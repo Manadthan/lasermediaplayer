@@ -1,6 +1,8 @@
 XXXX-XX-XX: Version 0.2.1
     - Fix CD-DA fallback to disc CD-Text when no MusicBrainz match is found
-    - Show a notification when a new release is available on Github
+    - Display a button when a new release is available on Github
+    - Improve skipping of a disc's unreadable area
+    - Update liblaser to version 0.3.3
 
 2026-11-24: Version 0.2.0
     - Show warnings for DVD region-mismatch or protection

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.pierrebog.lasermediaplayer.BuildConfig
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.settings.AppLanguage
 import io.github.pierrebog.lasermediaplayer.settings.AppSettings
@@ -301,23 +302,26 @@ private fun TabButton(
     }
 }
 
-/** Language, theme, and whether to look for a newer version of the app,
- * under one INTERFACE title. */
+/** Language, theme, and whether to look for a newer version of the app -
+ * not in a build F-Droid updates - under one INTERFACE title. */
 @Composable
 private fun InterfacePage(settings: AppSettings, metrics: OptionsMetrics, open: (Picker) -> Unit) {
     val theme by settings.theme.collectAsStateWithLifecycle()
     val checkUpdates by settings.checkUpdates.collectAsStateWithLifecycle()
     val language = languageLabel(settings.language)
     val themeValue = themeLabel(theme)
-    Section(stringResource(R.string.options_interface), metrics) {
-        Rows(
-            { ValueRow(stringResource(R.string.options_language_short), language, metrics) {
-                open(Picker.LANGUAGE) } },
-            { ValueRow(stringResource(R.string.options_theme), themeValue, metrics) {
-                open(Picker.THEME) } },
+    val rows = listOfNotNull<@Composable () -> Unit>(
+        { ValueRow(stringResource(R.string.options_language_short), language, metrics) {
+            open(Picker.LANGUAGE) } },
+        { ValueRow(stringResource(R.string.options_theme), themeValue, metrics) {
+            open(Picker.THEME) } },
+        if (BuildConfig.UPDATE_CHECK) {
             { SwitchRow(stringResource(R.string.options_check_updates), checkUpdates, metrics,
-                        onChange = settings::setCheckUpdates) },
-        )
+                        onChange = settings::setCheckUpdates) }
+        } else null,
+    )
+    Section(stringResource(R.string.options_interface), metrics) {
+        Rows(*rows.toTypedArray())
     }
 }
 

@@ -1,0 +1,8 @@
+[submodule "external/libvlcjni"]
+	path = external/libvlcjni
+	url = https://code.videolan.org/Pierrebog/libvlcjni.git
+	branch = laser-media-player
+[submodule "external/vlc"]
+	path = external/vlc
+	url = https://code.videolan.org/Pierrebog/vlc.git
+	branch = laser-media-player

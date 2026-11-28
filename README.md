@@ -70,15 +70,43 @@ https://play.google.com/store/apps/details?id=scd.lcex
 
 ## Building
 
-1. Build the libVLC AAR with libvlcjni from your VLC 4 tree (laser module,
-   liblaser, libdvdcss, libdvdread, libdvdnav, libbluray, libaacs), and copy
-   it to `app/libs/libvlc-release.aar`. libvlcjni's `libvlc/jni/libvlc.mk`
-   must build `laser-jni.c` into `libvlc.so`: the app's calls to liblaser
-   (`drive/LaserDrive.kt`).
-2. For the Blu-ray menus, copy libbluray's three dex jars from the contrib's
-   `share/java/` to `app/src/main/assets/bdj/` (see the README there).
-   Without them, Blu-ray discs play without their menus.
-3. Open the project in Android Studio, or run `./gradlew assembleDebug`.
+libVLC comes from two submodules, on their `laser-media-player` branches:
+`external/libvlcjni` and `external/vlc` (VLC 4 with the laser module,
+liblaser and the disc libraries). Clone with them:
+
+```
+git clone --recurse-submodules https://github.com/liblaser/LaserMediaPlayer.git
+```
+
+or, in a clone made without them, `git submodule update --init`.
+
+**Requirements:** Linux, the Android SDK and NDK r28 or r29, a JDK, and the
+tools VLC's contribs build with - among them autoconf, automake, autopoint,
+libtool, gettext, pkg-config, cmake, meson, ninja, nasm, ant, bison, flex,
+gperf, ragel and python3.
+
+1. Build libVLC for the three ABIs the app ships (arm64-v8a, armeabi-v7a,
+   x86_64):
+
+   ```
+   export ANDROID_NDK=/path/to/ndk
+   external/build-libvlc.sh
+   ```
+
+   It puts the libVLC AAR in `app/libs/libvlc-release.aar` and libbluray's
+   BD-J jars, for the Blu-ray menus, in `app/src/main/assets/bdj/`. The
+   Android SDK is taken from `ANDROID_HOME`, else from `local.properties`.
+   The first build downloads the contribs' sources and takes a long while;
+   the next ones only build what changed. `-a arm64` builds one ABI, for
+   testing; `--rebuild laser` builds a contrib again from its sources after
+   changing it. `external/build-libvlc.sh --help` lists the options.
+2. Open the project in Android Studio, or run `./gradlew assembleDebug`.
+
+A release build, `./gradlew assembleRelease`, is signed with the key that
+`keystore.properties`, at the project's root and not in git, names
+(`storeFile`, `storePassword`, `keyAlias`, `keyPassword`); without it, the APK
+comes out unsigned. `-Pfdroid` makes F-Droid's build: the same app, without
+its own check for new releases.
 
 The libaacs provider APK (`org.libaacs.provider`) can be built from this
 branch: https://code.videolan.org/Pierrebog/libaacs/-/tree/org-libaacs-provider
@@ -138,4 +166,4 @@ libraries linked into it, and AndroidX and Kotlin's (Apache 2.0); Options ›
 About lists them with their licences.
 
 For the Blu-ray menus, the APK carries a dexer, AOSP's dx 1.16 (Apache 2.0),
-as kept for libbluray atnhttps://github.com/liblaser/bdj-dx.
+as kept for libbluray at https://github.com/liblaser/bdj-dx.

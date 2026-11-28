@@ -3,6 +3,7 @@ package io.github.pierrebog.lasermediaplayer.ui.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.pierrebog.lasermediaplayer.BuildConfig
 import io.github.pierrebog.lasermediaplayer.LaserApp
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
@@ -99,8 +100,9 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
 
     init {
         /* Looked for while the option is on: at once, then once a day - a TV
-         * box may keep the app open for weeks. */
-        viewModelScope.launch {
+         * box may keep the app open for weeks. Never in a build F-Droid
+         * updates. */
+        if (BuildConfig.UPDATE_CHECK) viewModelScope.launch {
             app.settings.checkUpdates.collectLatest { on ->
                 update.value = null
                 while (on) {

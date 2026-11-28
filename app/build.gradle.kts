@@ -9,6 +9,11 @@ plugins {
 
 val appVersion = "0.2.1"
 
+/* F-Droid's build, asked for with -Pfdroid: F-Droid updates the app, which
+ * then does not look for its releases itself. Without it, the build released
+ * on GitHub. */
+val fdroid = providers.gradleProperty("fdroid").isPresent
+
 /* The release key, from keystore.properties at the project's root - not in
  * git: storeFile, storePassword, keyAlias, keyPassword. Without it, a
  * release build comes out unsigned. */
@@ -16,9 +21,10 @@ val keystore = rootProject.file("keystore.properties").takeIf { it.isFile }
     ?.let { file -> Properties().apply { file.inputStream().use { load(it) } } }
 
 /* The APKs' and bundles' names: LaserMediaPlayer-0.2.0-release.apk rather
- * than app-release.apk. */
+ * than app-release.apk - LaserMediaPlayer-0.2.0-fdroid-release.apk for
+ * F-Droid's build. */
 base {
-    archivesName = "LaserMediaPlayer-$appVersion"
+    archivesName = "LaserMediaPlayer-$appVersion" + if (fdroid) "-fdroid" else ""
 }
 
 android {
@@ -31,6 +37,7 @@ android {
         targetSdk = 37
         versionCode = 2
         versionName = appVersion
+        buildConfigField("boolean", "UPDATE_CHECK", (!fdroid).toString())
         /* The ABIs of the libVLC AAR. */
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
