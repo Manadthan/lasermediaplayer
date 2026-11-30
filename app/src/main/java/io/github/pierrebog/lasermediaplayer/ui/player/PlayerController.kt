@@ -956,14 +956,23 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     }
 
     /**
-     * The libVLC title lasting [lengthMs], give or take a second - the
-     * closest if several do; null if none.
+     * The libVLC title lasting [lengthMs], give or take a second; null if
+     * none. Several may: a disc may reach the same film through two titles,
+     * one of them without its chapters. Then the one playing - the disc's
+     * main title - else the one with the most chapters, else the closest.
      */
-    private fun titleOfLength(lengthMs: Long): Int? =
-        player.titles.orEmpty().withIndex()
+    private fun titleOfLength(lengthMs: Long): Int? {
+        val playing = player.title
+        val chosen = player.titles.orEmpty().withIndex()
             .map { (i, t) -> i to kotlin.math.abs(t.duration - lengthMs) }
             .filter { it.second <= LENGTH_TOLERANCE_MS }
-            .minByOrNull { it.second }?.first
+            .minWithOrNull(compareBy<Pair<Int, Long>>(
+                { if (it.first == playing) 0 else 1 },
+                { -(player.getChapters(it.first)?.size ?: 0) },
+                { it.second }))?.first
+        Log.d(LASER_TAG, "title of length $lengthMs ms: $chosen")
+        return chosen
+    }
 
     /**
      * The version of the film a libVLC [title] plays, by its number in the
