@@ -1,6 +1,6 @@
 /*
- * DBZ — moteur de synchro FLAC en Kotlin pur (aucune dépendance Android) : SyncPolicy (FlacSync V2.1),
- * modèles du catalogue Pony Canyon. Copiés à l'identique de dbz-dvd-player v4.0.2 (897337f).
+ * DBZ — moteur de synchro FLAC en Kotlin pur (aucune dépendance Android) : SyncPolicy et FlacSyncCore
+ * (FlacSync V2.1), modèles du catalogue Pony Canyon. Copiés à l'identique de dbz-dvd-player v4.0.2 (897337f).
  * Testable sur JVM sans SDK Android : ./gradlew :dbz-sync:test
  * Versions déclarées ici (et non dans gradle/libs.versions.toml) pour ne pas modifier les fichiers amont.
  */
@@ -21,5 +21,6 @@ kotlin {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")  // = dbz-dvd-player v4.0.2
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")              // StateFlow de FlacSyncCore (= coroutines de l'amont)
     testImplementation("junit:junit:4.13.2")
 }
