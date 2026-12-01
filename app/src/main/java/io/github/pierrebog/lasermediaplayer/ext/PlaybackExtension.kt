@@ -65,6 +65,10 @@ interface PlaybackSession {
      * Fixed when the session opens. */
     val videoOutput: VideoOutput? get() = null
 
+    /** Shown over the player whatever its controls - which hide after a
+     * while - such as a dialog a control opens; or null. */
+    val screen: (@Composable () -> Unit)? get() = null
+
     /** Buttons beside the player's track buttons, or null. */
     val controls: (@Composable (height: Dp, fontSize: TextUnit) -> Unit)? get() = null
 }

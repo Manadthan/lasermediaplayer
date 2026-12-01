@@ -261,6 +261,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         _extensionControls += sessions.mapNotNull { it.controls }
     }
 
+    /** The extensions' screens, shown over the player whatever its controls. */
+    val extensionScreens: List<@Composable () -> Unit> = sessions.mapNotNull { it.screen }
+
     /** An extension's video output, used instead of the video layout; null
      * for the player's own. */
     val extensionVideo: VideoOutput? = sessions.firstNotNullOfOrNull { runCatching { it.videoOutput }.getOrNull() }

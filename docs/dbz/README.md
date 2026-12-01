@@ -55,7 +55,7 @@ L'image est lue avec ses menus (dvdnav, `dvd:///proc/self/fd/<fd>`) ; le nom du 
 (la session DBZ y reconnaît « DBZ » et le n° de volume).
 
 ## Panneau DBZ et sous-titres (M5, flavor `dbz`)
-Dans le lecteur, pendant un épisode, le bouton DBZ (« VF », « DVD JP », « … · ST ») ouvre le panneau : piste audio
+Dans le lecteur, pendant un épisode (commandes affichées), le bouton **« DBZ · VF »** (« DBZ · JP TV », « DBZ · DVD JP », « … · ST ») ouvre le panneau, qui reste ouvert jusqu'à sa fermeture : piste audio
 (DVD original / VF / JP TV), décalage audio (±10/±50 ms), **sous-titres**, décalage des sous-titres (±100/±500 ms),
 dossier DBZ, télémétrie de synchro. Les réglages DBZ restent dans ce panneau (pas dans les options de LMP).
 

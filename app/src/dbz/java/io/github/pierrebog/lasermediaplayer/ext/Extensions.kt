@@ -172,7 +172,18 @@ private class DbzSession(private val c: DbzPlaybackController) : PlaybackSession
     /* Shader GL activé pour cette lecture ; sinon la surface vidéo de Laser Media Player, intacte. */
     override val videoOutput: VideoOutput? = if (c.glShaderActive) DbzGlOutput(c) else null
 
-    override val controls: @Composable (Dp, TextUnit) -> Unit = { height, fontSize -> DbzControls(c, height, fontSize) }
+    /* Le panneau est ouvert par le bouton, mais affiché hors de la barre de commandes (qui se masque seule). */
+    private val panelOpen = mutableStateOf(false)
+
+    override val controls: @Composable (Dp, TextUnit) -> Unit = { height, fontSize ->
+        DbzControls(c, height, fontSize, onOpenPanel = { panelOpen.value = true })
+    }
+    override val screen: @Composable () -> Unit = {
+        if (panelOpen.value) {
+            val pickFolder = rememberFolderPicker(c)
+            DbzPanel(c, onPickFolder = { pickFolder.launch(null) }, onDismiss = { panelOpen.value = false })
+        }
+    }
 }
 
 /**
@@ -216,9 +227,8 @@ private class DbzGlOutput(private val c: DbzPlaybackController) : VideoOutput {
 
 /** Bouton DBZ du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau DBZ (M5). */
 @Composable
-private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit) {
+private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit, onOpenPanel: () -> Unit) {
     val state by c.state.collectAsState()
-    var panel by remember { mutableStateOf(false) }
     val pickFolder = rememberFolderPicker(c)
     if (!state.flacFolderSet) {
         PillButton(R.drawable.ic_audio, "Dossier DBZ", "Choisir le dossier des pistes FLAC et des sous-titres DBZ",
@@ -228,13 +238,14 @@ private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit
     val episode = state.episode ?: state.subtitleEpisode
     if (state.inMenu || episode == null) return
     val audio = state.options.firstOrNull { it.id == state.selectedId }
+    // « DBZ · VF », « DBZ · JP TV », « DBZ · DVD JP » (+ « · ST » avec des sous-titres) : bouton reconnaissable.
     val text = buildString {
-        append(if (audio?.isExternalFlac == true) audio.label.substringBefore(" (") else "DVD JP")
+        append("DBZ · ")
+        append(when (audio?.id) { "fr_vf" -> "VF"; "jp_broadcast_tv" -> "JP TV"; else -> "DVD JP" })
         if (state.selectedSubtitleId != null) append(" · ST")
     }
     PillButton(R.drawable.ic_audio, text, "DBZ épisode $episode : $text (réglages)", height, fontSize,
-               onClick = { panel = true }, translucent = true, selected = state.flacActive || state.selectedSubtitleId != null)
-    if (panel) DbzPanel(c, onPickFolder = { pickFolder.launch(null) }, onDismiss = { panel = false })
+               onClick = onOpenPanel, translucent = true, selected = state.flacActive || state.selectedSubtitleId != null)
 }
 
 @Composable

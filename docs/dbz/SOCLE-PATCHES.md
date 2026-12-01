@@ -22,5 +22,7 @@ modifications du socle.
 | `ui/player/PlayerController.kt` | M7 | sessions ouvertes à la **construction** (bloc `init`, déplacé de `start()`) ; `extensionVideo` + `videoOutputHost` (la sortie d'une extension reçoit libVLC : `setVideoSurface`/`attachViews`, puis `start(null)`) ; `tapMenu` : branche pour la sortie d'extension (~35 lignes) | shader GL DBZ ; sans sortie d'extension (stock, ou shader désactivé) le chemin LMP est inchangé |
 | `ui/player/VideoPlayer.kt` | M7 | `Video()` : si `controller.extensionVideo`, sa vue à la place du `VLCVideoLayout` (+9 lignes) | idem |
 | `ui/options/OptionsScreen.kt` | options | +2 lignes + 1 import : `optionsSections()` du flavor à la fin de la page Lecture (`stock` : aucune ; `dbz` : section « Dragon Ball Z » — dossier des FLAC et sous-titres, piste préférée) | choisir le dossier DBZ sans lancer de lecture (demande utilisateur) |
+| `ui/player/VideoPlayer.kt` | correctif panneau | +3 lignes : `controller.extensionScreens` affichés au niveau racine, hors de la barre de commandes qui se masque (comme la feuille de pistes de LMP) | le panneau DBZ disparaissait avec la barre (constat RP6) |
+| `ui/player/PlayerController.kt` | correctif panneau | +2 lignes : `extensionScreens` (écrans des sessions) | idem |
 
 Prévu : rien d'autre à ce stade (M8 : adaptations RP6 / 4:3 dans la couche DBZ).

@@ -287,6 +287,9 @@ fun VideoPlayer(
                         onChoice = { controller.chooseTracks(it); sheet = null },
                         onDismiss = { sheet = null })
         }
+        /* Extensions' screens - a dialog - outside the controls that hide
+         * (docs/dbz/SOCLE-PATCHES.md). */
+        controller.extensionScreens.forEach { it() }
     }
 }
 
