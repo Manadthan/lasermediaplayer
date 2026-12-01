@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import io.github.manadthan.dbzdvd.audio.port.SyncHandler
 import io.github.manadthan.dbzdvd.audio.port.SyncLog
@@ -28,7 +29,18 @@ class FlacSyncEngine(context: Context) {
     private val appContext = context.applicationContext
 
     private val core = FlacSyncCore(
-        exoPlayer = ExoFlacPlayer(ExoPlayer.Builder(appContext).build()),
+        exoPlayer = ExoFlacPlayer(
+            ExoPlayer.Builder(
+                appContext,
+                // Vitesse appliquée par AudioTrack.setPlaybackParams (API 23+) et non par la chaîne
+                // Sonic de Media3 : avec Sonic, chaque changement de vitesse de la PLL vide la chaîne
+                // de traitement (drainToEndOfStream), et le passage 0,97 -> 1,000 la désactive. Sur
+                // RP6 (épisode 103 complet, M7), les 9 underruns -> blocage -> hard seek (saccades
+                // entendues) suivaient tous un changement de vitesse de 0,1 à 0,6 s. Le tampon
+                // AudioTrack est aussi dimensionné pour la vitesse max (plus de marge).
+                DefaultRenderersFactory(appContext).setEnableAudioTrackPlaybackParams(true),
+            ).build(),
+        ),
         mainHandler = MainHandler(Handler(Looper.getMainLooper())),
         SystemClock = { SystemClock.elapsedRealtime() },
         Log = AndroidSyncLog(appContext),
