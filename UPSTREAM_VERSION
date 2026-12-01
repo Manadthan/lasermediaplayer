@@ -1,7 +1,7 @@
 # Version amont intégrée dans la branche DBZ (dbz/main) — lu par la CI et par le labo.
 # Mettre à jour à chaque intégration d'une release amont (voir docs/dbz/README.md).
 UPSTREAM_REPO=https://github.com/liblaser/LaserMediaPlayer
-UPSTREAM_COMMIT=13c2ede8
+UPSTREAM_COMMIT=9dbc70e8
 UPSTREAM_VERSION=0.2.1-dev
 UPSTREAM_DATE=2026-12-01
 UPSTREAM_LAST_TAG=v0.2.0
