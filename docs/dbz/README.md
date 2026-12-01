@@ -86,6 +86,10 @@ pour que les touches tombent juste). Le recadrage « plein écran » de LMP ne s
 centrée). Shaders validés hors ligne (glslang, GLSL ES 3.00).
 
 ## Dossier DBZ dans les options (flavor `dbz`)
-Options › Lecture › **Dragon Ball Z** : « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
+Options › Lecture › **Dragon Ball Z** : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
+logiciel, shader d'image GL, préréglage d'image), « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
 sous-dossier, Android refuse la racine du stockage et de Download) et « Piste audio préférée » (VF, JP TV, DVD
 original). Pris en compte à la prochaine lecture. Le bouton « Dossier DBZ » du lecteur reste disponible.
+
+Depuis le déplacement des réglages vidéo dans les options : le panneau DBZ du lecteur ne garde que le **préréglage
+d'image quand le shader est actif** (appliqué immédiatement).

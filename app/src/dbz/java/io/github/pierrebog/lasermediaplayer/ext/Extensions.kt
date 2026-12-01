@@ -18,7 +18,6 @@ import android.content.Context
 import android.view.Surface
 import android.view.View
 import androidx.compose.material3.Surface as M3Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,6 +47,7 @@ import io.github.manadthan.dbzdvd.session.DbzPlaybackController
 import io.github.manadthan.dbzdvd.session.DiscPlayer
 import io.github.manadthan.dbzdvd.video.DeinterlaceMode
 import io.github.manadthan.dbzdvd.video.GlVideoFilterView
+import io.github.manadthan.dbzdvd.video.VideoPrefs
 import kotlin.math.roundToInt
 import io.github.manadthan.dbzdvd.video.VideoFilterPreset
 import io.github.pierrebog.lasermediaplayer.LaserApp
@@ -60,8 +60,16 @@ import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 /** Édition DBZ : la piste FLAC synchronisée des DVD Dragon Ball Z Pony Canyon. */
 fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(DbzExtension(app))
 
-/** Options › Lecture › Dragon Ball Z : dossier des FLAC et sous-titres, piste préférée. */
+/** Options › Lecture › Dragon Ball Z : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> DbzOptionsSection(metrics) }
+
+private val DEINT_CHOICES = listOf(
+    null to "Comme Laser Media Player",
+    DeinterlaceMode.OFF to "Aucun",
+    DeinterlaceMode.YADIF to "Yadif",
+    DeinterlaceMode.YADIF_2X to "Yadif 2× (60 images/s)",
+    DeinterlaceMode.IVTC to "IVTC (télécinéma)",
+)
 
 private val TRACK_CHOICES = listOf(
     "fr_vf" to "Français (VF FLAC)",
@@ -75,6 +83,13 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     val prefs = remember { UserPrefsStore(context) }
     var folder by remember { mutableStateOf(prefs.flacTreeUri) }
     var track by remember { mutableStateOf(prefs.preferredTrackId) }
+    val video = remember { VideoPrefs(context) }
+    /* null = « Comme Laser Media Player ». */
+    var deint by remember { mutableStateOf(if (video.lmpDefaults) null else video.deinterlace) }
+    var soft by remember { mutableStateOf(video.softwareMpeg2) }
+    var gl by remember { mutableStateOf(video.glShader) }
+    var preset by remember { mutableStateOf(prefs.videoPreset) }
+    val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -87,9 +102,29 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     }
     Section("Dragon Ball Z", metrics,
             footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
-                     "sous-dossiers lus sur 2 niveaux. Pris en compte à la prochaine lecture.") {
+                     "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
         Rows(
             { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
+            { ValueRow("Désentrelacement", deintLabel, metrics,
+                       detail = "Vidéo NTSC 480i. « Comme Laser Media Player » : aucun réglage DBZ, image identique",
+                       onClick = {
+                           val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
+                           deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
+                           deint.let { m -> if (m == null) video.lmpDefaults = true else { video.deinterlace = m; video.lmpDefaults = false } }
+                       }) },
+            { ValueRow("Décodage MPEG-2 logiciel", if (deint == null && !gl) "Selon Laser Media Player" else if (soft || gl) "Oui" else "Non",
+                       metrics, detail = "Nécessaire au désentrelacement de libVLC ; imposé par le shader",
+                       onClick = { soft = !soft; video.softwareMpeg2 = soft; video.lmpDefaults = false; deint = video.deinterlace }) },
+            { ValueRow("Shader d'image GL", if (gl) "Activé" else "Désactivé", metrics,
+                       detail = "Couleurs Dragon Box, netteté, deband, overscan, CRT. Désactivé : image de Laser Media Player",
+                       onClick = { gl = !gl; video.glShader = gl }) },
+            { ValueRow("Préréglage d'image", preset.displayName, metrics,
+                       detail = "Pour le shader ; modifiable aussi pendant la lecture (bouton DBZ)",
+                       onClick = {
+                           val all = VideoFilterPreset.entries
+                           preset = all[(all.indexOf(preset) + 1) % all.size]
+                           prefs.videoPreset = preset
+                       }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {
@@ -241,27 +276,11 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                 if (state.selectedSubtitleId != null)
                     Nudges("Décalage sous-titres", state.subtitleOffsetMs, listOf(-500L, -100L, 100L, 500L)) { c.nudgeSubtitleOffsetMs(it) }
 
-                Section("Vidéo")
-                Text("Désentrelacement (vidéo NTSC 480i)", fontSize = 14.sp)
-                Choice("Comme Laser Media Player (image identique, aucun réglage DBZ)", state.lmpVideo) { c.useLmpVideo() }
-                listOf(DeinterlaceMode.OFF to "Aucun", DeinterlaceMode.YADIF to "Yadif",
-                       DeinterlaceMode.YADIF_2X to "Yadif 2× (60 images/s)", DeinterlaceMode.IVTC to "IVTC (télécinéma)")
-                    .forEach { (mode, label) -> Choice(label, !state.lmpVideo && state.deinterlace == mode) { c.setDeinterlace(mode) } }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Décodage MPEG-2 logiciel (nécessaire au désentrelacement libVLC)", Modifier.weight(1f), fontSize = 14.sp)
-                    Switch(checked = !state.lmpVideo && state.softwareMpeg2, onCheckedChange = { c.setSoftwareMpeg2(it) })
+                if (state.glShaderActive) {
+                    Section("Préréglage d'image (shader, immédiat)")
+                    VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Shader d'image GL (couleurs, netteté, deband, overscan, CRT) — impose le MPEG-2 logiciel",
-                         Modifier.weight(1f), fontSize = 14.sp)
-                    Switch(checked = state.glShader, onCheckedChange = { c.setGlShader(it) })
-                }
-                Text(if (state.glShaderActive) "Préréglage d'image (appliqué immédiatement)"
-                     else "Préréglage d'image (actif avec le shader)", fontSize = 14.sp)
-                VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
-                if (state.videoChangedSinceStart)
-                    Text("Modifié : s'applique à la prochaine lecture (libVLC fixe ces réglages à l'ouverture du disque).",
-                         color = LaserColors.Accent, fontSize = 13.sp)
+                // Autres réglages vidéo : Options › Lecture › Dragon Ball Z (appliqués à la lecture suivante).
 
                 Section("Dossier DBZ (FLAC et sous-titres)")
                 TextButton(onClick = onPickFolder) { Text("Changer de dossier…") }
