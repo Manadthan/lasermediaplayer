@@ -213,6 +213,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         else -> -1
     }
     private var titleReached = false
+    private val MEDIACODEC_EXCLUDE = ":mediacodec-exclude="
     /* A disc image's file, open while it plays. */
     private var imageFd: android.os.ParcelFileDescriptor? = null
 
@@ -280,6 +281,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
 
+        /* The extensions' sessions, before the media: their options are its
+         * (docs/dbz/SOCLE-PATCHES.md). */
+        for (extension in playbackExtensions(app)) {
+            try { extension.open(request, playerAccess)?.let { sessions += it } }
+            catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
+        }
+        val extensionOptions = sessions.flatMap { s -> runCatching { s.mediaOptions }.getOrDefault(emptyList()) }
+        val extensionSoftwareCodecs = extensionOptions.filter { it.startsWith(MEDIACODEC_EXCLUDE) }
+            .flatMap { it.removePrefix(MEDIACODEC_EXCLUDE).split(',') }.filter { it.isNotBlank() }
+
         val media = Media(app.engine.libVlc, mrl.toUri())
         request.options.forEach { media.addOption(it) }
         /* The disc menus, and the audio by default, in LMP's language - the
@@ -307,11 +318,14 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          * an old device's MPEG-2 decoder may get wrong. */
         if (kind == DiscKind.VIDEO_CD || kind.isFilm) {
             media.setHWDecoderEnabled(true, false)
-            app.settings.playback.value.softwareCodecs.takeIf { it.isNotEmpty() }?.let {
+            (app.settings.playback.value.softwareCodecs + extensionSoftwareCodecs).distinct().takeIf { it.isNotEmpty() }?.let {
                 media.addOption(":mediacodec-exclude=" + it.joinToString(","))
             }
         }
         speedOption?.let { media.addOption(it) }
+        /* The extensions' options; their software codecs joined above to the
+         * options' own, one mediacodec-exclude overriding the other. */
+        extensionOptions.filterNot { it.startsWith(MEDIACODEC_EXCLUDE) }.forEach { media.addOption(it) }
         /* A CD's names are the disc's already (AlbumLookup): its CD-Text,
          * which some drives take seconds to say a disc has none of, is not
          * read again. */
@@ -324,10 +338,6 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         /* No media title drawn over the first seconds of the picture. */
         player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
         player.setEventListener(::onEvent)
-        for (extension in playbackExtensions(app)) {
-            try { extension.open(request, playerAccess)?.let { sessions += it } }
-            catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
-        }
         /* Not during the composition that called start(). */
         sessions.mapNotNull { it.controls }.takeIf { it.isNotEmpty() }?.let { main.post { _extensionControls += it } }
         player.play()

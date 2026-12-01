@@ -55,6 +55,11 @@ interface PlaybackSession {
     /** The player closes: release everything. */
     fun close() {}
 
+    /** Options of the media, read once when it opens (e.g. ":deinterlace=1").
+     * A ":mediacodec-exclude=" is joined to the codecs the options leave to
+     * the software decoder, not set over them. */
+    val mediaOptions: List<String> get() = emptyList()
+
     /** Buttons beside the player's track buttons, or null. */
     val controls: (@Composable (height: Dp, fontSize: TextUnit) -> Unit)? get() = null
 }

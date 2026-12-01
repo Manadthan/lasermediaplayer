@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,6 +36,8 @@ import androidx.compose.ui.window.Dialog
 import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import io.github.manadthan.dbzdvd.session.DbzPlaybackController
 import io.github.manadthan.dbzdvd.session.DiscPlayer
+import io.github.manadthan.dbzdvd.video.DeinterlaceMode
+import io.github.manadthan.dbzdvd.video.VideoFilterPreset
 import io.github.pierrebog.lasermediaplayer.LaserApp
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
@@ -77,6 +80,7 @@ private class DbzSession(private val c: DbzPlaybackController) : PlaybackSession
     override fun onJump(timeMs: Long) = c.onJump(timeMs)
     override fun onEnded() = c.onEnded()
     override fun close() = c.close()
+    override val mediaOptions get() = c.mediaOptions
 
     override val controls: @Composable (Dp, TextUnit) -> Unit = { height, fontSize -> DbzControls(c, height, fontSize) }
 }
@@ -142,6 +146,21 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                          color = LaserColors.Muted, fontSize = 13.sp)
                 if (state.selectedSubtitleId != null)
                     Nudges("Décalage sous-titres", state.subtitleOffsetMs, listOf(-500L, -100L, 100L, 500L)) { c.nudgeSubtitleOffsetMs(it) }
+
+                Section("Vidéo")
+                Text("Désentrelacement (vidéo NTSC 480i)", fontSize = 14.sp)
+                listOf(DeinterlaceMode.OFF to "Aucun", DeinterlaceMode.YADIF to "Yadif",
+                       DeinterlaceMode.YADIF_2X to "Yadif 2× (60 images/s)", DeinterlaceMode.IVTC to "IVTC (télécinéma)")
+                    .forEach { (mode, label) -> Choice(label, state.deinterlace == mode) { c.setDeinterlace(mode) } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Décodage MPEG-2 logiciel (nécessaire au désentrelacement libVLC)", Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(checked = state.softwareMpeg2, onCheckedChange = { c.setSoftwareMpeg2(it) })
+                }
+                Text("Préréglage d'image (couleurs, netteté, overscan : shader, à venir)", fontSize = 14.sp)
+                VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
+                if (state.videoChangedSinceStart)
+                    Text("Modifié : s'applique à la prochaine lecture (libVLC fixe ces réglages à l'ouverture du disque).",
+                         color = LaserColors.Accent, fontSize = 13.sp)
 
                 Section("Dossier DBZ (FLAC et sous-titres)")
                 TextButton(onClick = onPickFolder) { Text("Changer de dossier…") }

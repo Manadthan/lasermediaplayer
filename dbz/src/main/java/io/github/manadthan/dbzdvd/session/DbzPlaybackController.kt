@@ -13,6 +13,10 @@ import io.github.manadthan.dbzdvd.catalog.EpisodeMapping
 import io.github.manadthan.dbzdvd.catalog.PonyCanyonLayout
 import io.github.manadthan.dbzdvd.storage.UserPrefsStore
 import io.github.manadthan.dbzdvd.subtitles.ExternalSubtitle
+import io.github.manadthan.dbzdvd.video.DeinterlaceMode
+import io.github.manadthan.dbzdvd.video.VideoFilterConfig
+import io.github.manadthan.dbzdvd.video.VideoFilterPreset
+import io.github.manadthan.dbzdvd.video.VideoPrefs
 import io.github.manadthan.dbzdvd.subtitles.SubtitleNames
 import io.github.manadthan.dbzdvd.subtitles.SubtitlePrefs
 import io.github.manadthan.dbzdvd.subtitles.SubtitleRepository
@@ -56,6 +60,11 @@ data class DbzSessionState(
     val subtitles: List<ExternalSubtitle> = emptyList(),
     val selectedSubtitleId: String? = null,
     val subtitleOffsetMs: Long = 0L,
+    /** Vidéo (M6) : réglages actuels, et ceux de la lecture en cours (appliqués à l'ouverture du média). */
+    val videoPreset: VideoFilterPreset = VideoFilterPreset.DRAGON_BOX_BALANCED,
+    val deinterlace: DeinterlaceMode = DeinterlaceMode.YADIF,
+    val softwareMpeg2: Boolean = true,
+    val videoChangedSinceStart: Boolean = false,
 ) {
     companion object {
         val DVD_ORIGINAL = DbzAudioOption(DVD_ORIGINAL_ID, "DVD Original (JP)", isExternalFlac = false, available = true)
@@ -84,7 +93,19 @@ class DbzPlaybackController private constructor(
     private val prefs: UserPrefsStore,
     private val subtitleRepository: SubtitleRepository,
     private val subtitlePrefs: SubtitlePrefs,
+    private val videoPrefs: VideoPrefs,
 ) {
+    /** Configuration vidéo de la lecture, figée à l'ouverture (libVLC ne change pas ces options en cours). */
+    private val videoAtStart: VideoFilterConfig = videoConfig()
+
+    /**
+     * Options libVLC du média (v4.0.2 : VideoFilterConfig.toVlcMediaOptions) : désentrelacement, MPEG-2 logiciel
+     * (le lecteur l'ajoute à ses propres codecs logiciels). Sans :laser-speed : Laser Media Player a son réglage.
+     */
+    val mediaOptions: List<String> = videoAtStart.toVlcMediaOptions(limitDriveSpeed2x = false)
+
+    private fun videoConfig(): VideoFilterConfig = VideoFilterConfig.fromPreset(prefs.videoPreset)
+        .copy(deinterlace = videoPrefs.deinterlace, softwareMpeg2 = videoPrefs.softwareMpeg2)
     private val flacEngine = FlacSyncEngine(context)
 
     /* ---- sous-titres externes (M5) ---- */
@@ -111,8 +132,12 @@ class DbzPlaybackController private constructor(
     }
 
     private val _state = MutableStateFlow(
-        DbzSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null),
+        DbzSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null,
+                        videoPreset = videoAtStart.preset, deinterlace = videoAtStart.deinterlace,
+                        softwareMpeg2 = videoAtStart.softwareMpeg2),
     )
+
+    init { Log.i(TAG, "options vidéo du média : $mediaOptions") }
     val state: StateFlow<DbzSessionState> = _state.asStateFlow()
     val telemetry: StateFlow<FlacSyncTelemetry> get() = flacEngine.telemetry
 
@@ -230,6 +255,20 @@ class DbzPlaybackController private constructor(
         player.hideSubtitles()
         subtitleShown = false
         applySubtitleSelection()
+    }
+
+    /* ---- vidéo (M6) : appliquée à la prochaine lecture ---- */
+
+    fun setVideoPreset(preset: VideoFilterPreset) { prefs.videoPreset = preset; refreshVideoState() }
+    fun setDeinterlace(mode: DeinterlaceMode) { videoPrefs.deinterlace = mode; refreshVideoState() }
+    fun setSoftwareMpeg2(on: Boolean) { videoPrefs.softwareMpeg2 = on; refreshVideoState() }
+
+    private fun refreshVideoState() {
+        val v = videoConfig()
+        _state.update {
+            it.copy(videoPreset = v.preset, deinterlace = v.deinterlace, softwareMpeg2 = v.softwareMpeg2,
+                    videoChangedSinceStart = v.toVlcMediaOptions(false) != mediaOptions || v.preset != videoAtStart.preset)
+        }
     }
 
     fun nudgeSubtitleOffsetMs(deltaMs: Long) {
@@ -386,7 +425,8 @@ class DbzPlaybackController private constructor(
             val key = discId ?: discLabel
             return DbzPlaybackController(context.applicationContext, key, entry, entry?.volumeNumber ?: volume,
                                          menusNumbering, player, repo, prefs,
-                                         SubtitleRepository(context.applicationContext), SubtitlePrefs(context.applicationContext))
+                                         SubtitleRepository(context.applicationContext), SubtitlePrefs(context.applicationContext),
+                                         VideoPrefs(context.applicationContext))
         }
     }
 }

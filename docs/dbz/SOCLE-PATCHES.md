@@ -18,6 +18,6 @@ modifications du socle.
 | `ui/home/HomeViewModel.kt` | M4 | `PlaybackRequest.image: Uri? = null` (+3 lignes) | lecture d'une image disque |
 | `ui/player/PlayerController.kt` | M4 | `start()` : si `request.image`, ouvre le fichier (`DiscImage.open`) et lit `dvd:///proc/self/fd/<fd>` (dvdnav, menus) au lieu du lecteur USB, sans `startPlayback` ; `finish()` ferme le fichier (~15 lignes, code existant non réindenté) | idem |
 | `ui/player/PlayerController.kt` | M5 | `PlayerAccess` : +6 lignes (`addSubtitle` → `addSlave`, `hideSubtitles` → `unselectTrackType(Text)`, `subtitleDelayMs` → `spuDelay`) | sous-titres externes des extensions |
+| `ui/player/PlayerController.kt` | M6 | `start()` : sessions ouvertes **avant** le média (déplacement de la boucle d'ouverture) ; options des extensions ajoutées au média, leurs codecs `:mediacodec-exclude=` **fusionnés** avec ceux des options de LMP (une seule option, sinon l'une écrase l'autre) ; +1 constante (~12 lignes) | presets vidéo DBZ (désentrelacement, MPEG-2 logiciel) |
 
-Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : presets vidéo (M6, options du média dans `start()`),
-shader GL (M7, surface vidéo de `VideoPlayer.kt`), contrôles en portrait.
+Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : shader GL (M7, surface vidéo de `VideoPlayer.kt`), contrôles en portrait.
