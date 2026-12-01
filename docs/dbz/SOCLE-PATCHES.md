@@ -9,6 +9,7 @@ Les fichiers **ajoutés** (`UPSTREAM_VERSION`, `docs/dbz/`, `.github/workflows/d
 |---|---|---|---|
 | — | M0 | aucune | M0 n'ajoute que des fichiers |
 | `settings.gradle.kts` | M1 | `include(":dbz-sync")` (1 ligne, en fin de fichier) | module du moteur de synchro ; conflit possible seulement si l'amont ajoute lui aussi un module |
+| `settings.gradle.kts` | M2 | `include(":dbz")` (1 ligne, en fin de fichier) | module Android DBZ |
 
 Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : `settings.gradle.kts`, `app/build.gradle.kts`
 (flavors `stock`/`dbz`, dépendance `:dbz`), `LaserApp.kt`, `PlayerController.kt` (appels `PlaybackExtension`,
