@@ -1,0 +1,136 @@
+# DBZ — construit l'AAR libVLC 4 + liblaser depuis les sous-modules épinglés de cette branche,
+# pour arm64 (RP6, tablettes) et x86_64 (émulateur), et le publie dans une release dont le nom
+# identifie exactement ses sources : libvlc-aar-<vlc7>-<libvlcjni7>-<liblaser7>.
+# Une release déjà publiée pour les mêmes sources n'est pas reconstruite (sauf force=true).
+name: DBZ libVLC AAR
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Reconstruire même si la release existe déjà"
+        type: boolean
+        default: false
+  push:
+    branches: [ "dbz/main" ]
+    paths: [ ".gitmodules", "external/**", "UPSTREAM_VERSION", ".github/workflows/dbz-libvlc-aar.yml" ]
+
+permissions:
+  contents: write
+
+jobs:
+  pins:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.p.outputs.tag }}
+      liblaser_repo: ${{ steps.p.outputs.liblaser_repo }}
+      liblaser_commit: ${{ steps.p.outputs.liblaser_commit }}
+      exists: ${{ steps.p.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . ./UPSTREAM_VERSION
+          vlc=$(git ls-tree HEAD external/vlc | awk '{print substr($3,1,7)}')
+          jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
+          tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "liblaser_repo=$LIBLASER_REPO" >> "$GITHUB_OUTPUT"
+          echo "liblaser_commit=$LIBLASER_COMMIT" >> "$GITHUB_OUTPUT"
+          if gh api "repos/${{ github.repository }}/releases/tags/$tag" >/dev/null 2>&1 && [ "${{ inputs.force }}" != "true" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"; echo "Release $tag déjà publiée : rien à faire."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: pins
+    if: needs.pins.outputs.exists != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [ arm64, x86_64 ]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Dépendances de build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git build-essential autoconf automake autopoint libtool gettext \
+            pkg-config cmake meson ninja-build nasm ant bison flex gperf ragel python3 curl unzip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Android SDK et NDK r28
+        run: |
+          for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk; do
+            [ -n "$d" ] && [ -d "$d" ] && { ANDROID_HOME="$d"; break; }
+          done
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null
+          "$SDKM" "ndk;28.0.13004108" > /dev/null
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
+
+      - name: liblaser épinglé (${{ needs.pins.outputs.liblaser_commit }}) à la place du tarball 0.3.2
+        run: |
+          git init -q /tmp/liblaser && cd /tmp/liblaser
+          git fetch -q --depth 1 "${{ needs.pins.outputs.liblaser_repo }}" "${{ needs.pins.outputs.liblaser_commit }}"
+          git checkout -q FETCH_HEAD && git submodule update -q --init --depth 1
+          cd "$GITHUB_WORKSPACE/external/vlc"
+          V=$(sed -n 's/^LASER_VERSION := //p' contrib/src/laser/rules.mak)
+          mkdir -p contrib/tarballs
+          tar -cjf "contrib/tarballs/liblaser-$V.tar.bz2" -C /tmp/liblaser --exclude=.git --transform "s,^\.,liblaser-$V," .
+          (cd contrib/tarballs && sha512sum "liblaser-$V.tar.bz2") > contrib/src/laser/SHA512SUMS
+
+      - name: Cache des contribs VLC
+        uses: actions/cache@v4
+        with:
+          path: |
+            external/vlc/contrib/tarballs
+            external/vlc/contrib/contrib-android-*
+          key: vlc-contribs-${{ matrix.abi }}-${{ needs.pins.outputs.tag }}
+          restore-keys: vlc-contribs-${{ matrix.abi }}-
+
+      - name: build-libvlc.sh -a ${{ matrix.abi }}
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ./external/build-libvlc.sh -a ${{ matrix.abi }} --rebuild laser   # liblaser toujours recompilé (cache restauré possiblement ancien)
+          cp app/libs/libvlc-release.aar "libvlc-release-${{ matrix.abi }}.aar"
+          (cd app/src/main/assets && zip -qr "$GITHUB_WORKSPACE/bdj-jars.zip" bdj)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aar-${{ matrix.abi }}
+          path: |
+            libvlc-release-${{ matrix.abi }}.aar
+            bdj-jars.zip
+
+  publish:
+    needs: [ pins, build ]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.pins.outputs.tag }}"
+          mkdir -p assets
+          cp out/aar-arm64/libvlc-release-arm64.aar out/aar-x86_64/libvlc-release-x86_64.aar assets/
+          cp out/aar-arm64/bdj-jars.zip assets/
+          gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1 \
+            && gh release upload "$TAG" assets/* --clobber -R "${{ github.repository }}" \
+            || gh release create "$TAG" assets/* -R "${{ github.repository }}" --prerelease \
+                 --target "${{ github.sha }}" --title "$TAG" \
+                 --notes "libVLC 4 + liblaser pour la branche DBZ. Sources : external/vlc, external/libvlcjni de ${{ github.sha }}, liblaser ${{ needs.pins.outputs.liblaser_commit }}. ABI : arm64, x86_64. bdj-jars.zip = jars BD-J de libbluray (app/src/main/assets/bdj)."

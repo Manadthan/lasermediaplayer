@@ -1,0 +1,35 @@
+# Branche DBZ de Laser Media Player
+
+`dbz/main` = Laser Media Player (amont : https://github.com/liblaser/LaserMediaPlayer) + intégration
+d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Canyon.
+
+| Branche | Contenu | Règle |
+|---|---|---|
+| `master` | miroir exact de `liblaser/LaserMediaPlayer` | aucun commit propre ; mise à jour en fast-forward |
+| `dbz/main` | `master` + travail DBZ | intégration des releases amont par **merge** |
+
+- Version amont intégrée : [`UPSTREAM_VERSION`](../../UPSTREAM_VERSION).
+- Modifications du code amont (`app/`, `external/`, build) : [`SOCLE-PATCHES.md`](SOCLE-PATCHES.md) — à tenir à jour à chaque commit qui en touche.
+- Le code DBZ vivra dans des modules séparés (`dbz-sync/`, `dbz/`) pour limiter les conflits.
+
+## État des commits DBZ
+```
+git log --oneline master..dbz/main                 # commits DBZ
+git diff --stat master dbz/main -- app/ external/  # fichiers du socle modifiés
+```
+
+## CI
+| Workflow | Rôle |
+|---|---|
+| `dbz-libvlc-aar.yml` | AAR libVLC + liblaser (arm64, x86_64) depuis les sous-modules épinglés ; release `libvlc-aar-<vlc7>-<libvlcjni7>-<liblaser7>` (+ `bdj-jars.zip`) ; ne reconstruit pas une release existante |
+| `dbz-android-ci.yml` | tests unitaires + APK debug avec l'AAR correspondant (repli temporaire : AAR arm64 de dbz-dvd-player) |
+
+## Intégrer une release amont
+1. `git fetch upstream && git checkout master && git merge --ff-only upstream/master && git push origin master`
+2. `git checkout -b dbz/upstream-<version> dbz/main && git merge <tag-ou-commit-amont>` ; résoudre (activer `git config rerere.enabled true`).
+3. Mettre à jour `UPSTREAM_VERSION` (commit, version, sous-modules ; `LIBLASER_COMMIT` si l'amont exige un liblaser plus récent).
+4. Pousser : si les sous-modules ont changé, `dbz-libvlc-aar.yml` construit la nouvelle release AAR (1-3 h).
+5. Valider avec le laboratoire (`./lab.sh test all`, puis campagne sur appareil), fusionner dans `dbz/main`,
+   compléter `SOCLE-PATCHES.md` si besoin.
+
+Aucun média (ISO, FLAC) ni journal d'appareil dans ce dépôt public.

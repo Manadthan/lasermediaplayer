@@ -1,0 +1,54 @@
+# DBZ — build de contrôle de la branche produit : récupère l'AAR correspondant aux sous-modules
+# épinglés (release libvlc-aar-<vlc7>-<libvlcjni7>-<liblaser7>, cf. dbz-libvlc-aar.yml), lance les
+# tests unitaires et construit l'APK debug. Aucun média dans cette CI (dépôt public).
+name: DBZ Android CI
+
+on:
+  push:
+    branches: [ "dbz/main", "dbz/**" ]
+  pull_request:
+    branches: [ "dbz/main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: AAR libVLC (arm64) correspondant aux sous-modules
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . ./UPSTREAM_VERSION
+          vlc=$(git ls-tree HEAD external/vlc | awk '{print substr($3,1,7)}')
+          jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
+          tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
+          mkdir -p app/libs
+          if gh release download "$tag" -R "${{ github.repository }}" -p libvlc-release-arm64.aar -O app/libs/libvlc-release.aar 2>/dev/null; then
+            gh release download "$tag" -R "${{ github.repository }}" -p bdj-jars.zip -O /tmp/bdj.zip \
+              && (cd app/src/main/assets && unzip -oq /tmp/bdj.zip)
+            echo "AAR : $tag"
+          else
+            # Repli transitoire tant que la release n'est pas construite : AAR arm64 de dbz-dvd-player.
+            echo "::warning::Release $tag absente : repli sur Manadthan/dbz-dvd-player@libvlc-aar-arm64"
+            gh release download libvlc-aar-arm64 -R Manadthan/dbz-dvd-player -p libvlc-release.aar -O app/libs/libvlc-release.aar
+          fi
+          ls -lh app/libs/
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tests unitaires et APK debug
+        run: ./gradlew testDebugUnitTest assembleDebug --console=plain
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
