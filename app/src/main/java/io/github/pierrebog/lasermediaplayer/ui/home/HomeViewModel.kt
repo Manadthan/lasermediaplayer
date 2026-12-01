@@ -49,6 +49,9 @@ data class PlaybackRequest(
      * episode, from 0 (see EpisodeInfo.title). Null for the demuxer's own
      * start. */
     val startTitle: Int? = null,
+    /** A disc image (ISO) played instead of a drive's disc: see DiscImage
+     * (docs/dbz/SOCLE-PATCHES.md). */
+    val image: android.net.Uri? = null,
 )
 
 /** One play button of the disc screen. */

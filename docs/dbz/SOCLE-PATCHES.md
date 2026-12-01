@@ -3,7 +3,7 @@
 Toute modification d'un fichier **amont** par la branche DBZ est listée ici, avec sa raison. Objectif : savoir
 avant chaque intégration amont quels fichiers peuvent entrer en conflit, et garder cette liste courte.
 Les fichiers **ajoutés** (`UPSTREAM_VERSION`, `docs/dbz/`, `.github/workflows/dbz-*.yml`, modules `dbz-sync/` et `dbz/`,
-`app/src/main/.../ext/PlaybackExtension.kt` (interface générique), `app/src/{stock,dbz,dbzDebug}/`) ne sont pas des
+`app/src/main/.../ext/PlaybackExtension.kt` (interface générique), `app/src/main/.../disc/DiscImage.kt` (image ISO), `app/src/{stock,dbz,dbzDebug}/`) ne sont pas des
 modifications du socle.
 
 | Fichier amont | Étape | Modification | Raison |
@@ -14,7 +14,9 @@ modifications du socle.
 | `app/build.gradle.kts` | M2 | flavors `stock` / `dbz` (dimension `edition`, applicationId `io.github.manadthan.dbzlaser`, suffixe `-dbz`) ; `dbzImplementation(project(":dbz"))` | décision 5 : LMP d'origine et version DBZ depuis le même arbre, installables côte à côte. **Conséquences** : `assembleDebug` produit `apk/stock/debug` et `apk/dbz/debug` ; une build F-Droid du fork devrait viser `assembleStockRelease` |
 | `ui/player/PlayerController.kt` | M3 | ~70 lignes **ajoutées**, aucune logique modifiée : liste de `PlaybackSession` ouvertes dans `start()` (via `playbackExtensions(app)`, une par flavor), appels protégés (`try/catch`) sur `Playing`, `Paused`, `Buffering` (nouvelle branche), `TimeChanged`, `LengthChanged`, `EndReached`, `EncounteredError`, `Stopped`, `refreshMenuState()`, `seekTo()`, `nextChapter()`/`previousChapter()` (le chapitre est un saut : décision 11), reprise (`applyResume`, `applyPendingResume`), `close()` ; accès lecteur limité (`PlayerAccess` : titre, temps, lecture, **volume**) ; `extensionControls` (état Compose) | point d'extension générique ; conflits possibles à chaque modification amont de ces fonctions — ce sont des lignes isolées, faciles à reporter |
 | `ui/player/VideoPlayer.kt` | M3 | +2 lignes dans `Overlay` : boutons des extensions avant les boutons de pistes | contrôles DBZ dans le lecteur (paysage / TV ; pas encore en portrait) |
+| `MainActivity.kt` | M4 | +~20 lignes : une intention `VIEW` (image ISO) devient une lecture (`DiscImage.request`), seulement au 1er lancement de l'activité ; le filtre d'intention n'existe que dans le flavor `dbz` (`app/src/dbz/AndroidManifest.xml`) | tests sans lecteur USB (fichier, ou `adb am start`) |
+| `ui/home/HomeViewModel.kt` | M4 | `PlaybackRequest.image: Uri? = null` (+3 lignes) | lecture d'une image disque |
+| `ui/player/PlayerController.kt` | M4 | `start()` : si `request.image`, ouvre le fichier (`DiscImage.open`) et lit `dvd:///proc/self/fd/<fd>` (dvdnav, menus) au lieu du lecteur USB, sans `startPlayback` ; `finish()` ferme le fichier (~15 lignes, code existant non réindenté) | idem |
 
-Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : source ISO locale pour les tests sans lecteur (M4, accueil),
-réglages DBZ dans les options (M5, `OptionsScreen.kt`), presets vidéo (M6, options du média dans `start()`),
+Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : réglages DBZ dans les options (M5, `OptionsScreen.kt`), presets vidéo (M6, options du média dans `start()`),
 shader GL (M7, surface vidéo de `VideoPlayer.kt`), contrôles en portrait.

@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -17,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.pierrebog.lasermediaplayer.disc.DiscImage
 import io.github.pierrebog.lasermediaplayer.settings.ThemeMode
 import io.github.pierrebog.lasermediaplayer.ui.home.HomeScreen
 import io.github.pierrebog.lasermediaplayer.ui.home.HomeViewModel
@@ -39,9 +41,14 @@ class MainActivity : AppCompatActivity() {
 
     private val app get() = application as LaserApp
 
+    /* A disc image to play, from a VIEW intent (DiscImage; docs/dbz/SOCLE-PATCHES.md). */
+    private val imageRequest = mutableStateOf<PlaybackRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        /* Not again when recreated (a change of language): the image played already. */
+        if (savedInstanceState == null) playImage(intent)
         setContent {
             val theme by app.settings.theme.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
@@ -64,6 +71,13 @@ class MainActivity : AppCompatActivity() {
                            else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
                 onDispose {}
+            }
+
+            imageRequest.value?.let { image ->
+                LaunchedEffect(image) {
+                    if (playing == null) playing = image
+                    imageRequest.value = null
+                }
             }
 
             LaserTheme(if (dark) DarkPalette else LightPalette) {
@@ -104,5 +118,11 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) app.drives.refresh()
+        playImage(intent)
+    }
+
+    private fun playImage(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        intent.data?.let { DiscImage.request(this, it) }?.let { imageRequest.value = it }
     }
 }

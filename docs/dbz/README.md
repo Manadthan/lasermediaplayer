@@ -42,3 +42,14 @@ git diff --stat master dbz/main -- app/ external/  # fichiers du socle modifiés
    compléter `SOCLE-PATCHES.md` si besoin.
 
 Aucun média (ISO, FLAC) ni journal d'appareil dans ce dépôt public.
+
+## Lire une image ISO sans lecteur (M4, flavor `dbz`)
+Depuis l'app Fichiers : « Ouvrir avec » Laser Media Player DBZ. Ou par adb (fichier dans le dossier de l'app, lisible
+sans permission) :
+```
+adb push DBZ_Vol18.iso /sdcard/Android/data/io.github.manadthan.dbzlaser.debug/files/
+adb shell am start -a android.intent.action.VIEW -t application/x-iso9660-image \
+  -d file:///sdcard/Android/data/io.github.manadthan.dbzlaser.debug/files/DBZ_Vol18.iso
+```
+L'image est lue avec ses menus (dvdnav, `dvd:///proc/self/fd/<fd>`) ; le nom du fichier sert de titre du disque
+(la session DBZ y reconnaît « DBZ » et le n° de volume).

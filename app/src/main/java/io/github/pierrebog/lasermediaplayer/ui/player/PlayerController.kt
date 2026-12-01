@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.core.net.toUri
 import io.github.pierrebog.lasermediaplayer.LASER_TAG
 import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.disc.DiscImage
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.LaserMrl
 import io.github.pierrebog.lasermediaplayer.disc.PlayMode
@@ -212,6 +213,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         else -> -1
     }
     private var titleReached = false
+    /* A disc image's file, open while it plays. */
+    private var imageFd: android.os.ParcelFileDescriptor? = null
 
     /* ---- extensions (docs/dbz/SOCLE-PATCHES.md) ----------------------- */
 
@@ -248,19 +251,26 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (started) return
         started = true
 
+        /* A disc image: its file, no drive (DiscImage). */
+        val mrl = if (request.image != null) {
+            DiscImage.open(app, request.image)?.let { imageFd = it; DiscImage.mrl(request.row, it) }
+        } else {
         val device = UsbDrives.byName(app, deviceName)
         val connection = device?.let { DriveConnections.open(app, it) }
         /* From the title asked for, else the demuxer's own start: the
          * row's "#title" is for a player that does not choose. */
-        val mrl = connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
+        connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
             ?.let { LaserMrl.withTitle(it, request.startTitle) }
+        }
         if (mrl == null) {
             Log.w(LASER_TAG, "cannot open $deviceName for playback")
             _state.update { it.copy(error = true) }
             return
         }
-        app.drives.startPlayback(deviceName)
-        driveTaken = true
+        if (request.image == null) {
+            app.drives.startPlayback(deviceName)
+            driveTaken = true
+        }
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
 
@@ -780,6 +790,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         player.detachViews()
         layout = null
         player.release()
+        imageFd?.close()
+        imageFd = null
         subItems?.forEach { it.release() }
         subItems = null
         /* libVLC has stopped: all it wrote is there. */
