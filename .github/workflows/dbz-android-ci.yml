@@ -33,7 +33,7 @@ jobs:
           mkdir -p app/libs
           if gh release download "$tag" -R "${{ github.repository }}" -p libvlc-release-arm64.aar -O app/libs/libvlc-release.aar 2>/dev/null; then
             gh release download "$tag" -R "${{ github.repository }}" -p bdj-jars.zip -O /tmp/bdj.zip \
-              && (cd app/src/main/assets && unzip -oq /tmp/bdj.zip)
+              && mkdir -p app/src/main/assets && unzip -oq /tmp/bdj.zip -d app/src/main/assets
             echo "AAR : $tag"
           else
             # Repli transitoire tant que la release n'est pas construite : AAR arm64 de dbz-dvd-player.
