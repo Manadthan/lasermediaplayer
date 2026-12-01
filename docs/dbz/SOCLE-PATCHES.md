@@ -15,6 +15,6 @@ modifications du socle.
 | `ui/player/PlayerController.kt` | M3 | ~70 lignes **ajoutées**, aucune logique modifiée : liste de `PlaybackSession` ouvertes dans `start()` (via `playbackExtensions(app)`, une par flavor), appels protégés (`try/catch`) sur `Playing`, `Paused`, `Buffering` (nouvelle branche), `TimeChanged`, `LengthChanged`, `EndReached`, `EncounteredError`, `Stopped`, `refreshMenuState()`, `seekTo()`, `nextChapter()`/`previousChapter()` (le chapitre est un saut : décision 11), reprise (`applyResume`, `applyPendingResume`), `close()` ; accès lecteur limité (`PlayerAccess` : titre, temps, lecture, **volume**) ; `extensionControls` (état Compose) | point d'extension générique ; conflits possibles à chaque modification amont de ces fonctions — ce sont des lignes isolées, faciles à reporter |
 | `ui/player/VideoPlayer.kt` | M3 | +2 lignes dans `Overlay` : boutons des extensions avant les boutons de pistes | contrôles DBZ dans le lecteur (paysage / TV ; pas encore en portrait) |
 
-Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : `settings.gradle.kts`, `app/build.gradle.kts`
-(flavors `stock`/`dbz`, dépendance `:dbz`), `LaserApp.kt`, `PlayerController.kt` (appels `PlaybackExtension`,
-dont changement de chapitre traité comme un seek), `VideoPlayer.kt`, `OptionsScreen.kt`, source ISO locale.
+Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : source ISO locale pour les tests sans lecteur (M4, accueil),
+réglages DBZ dans les options (M5, `OptionsScreen.kt`), presets vidéo (M6, options du média dans `start()`),
+shader GL (M7, surface vidéo de `VideoPlayer.kt`), contrôles en portrait.
