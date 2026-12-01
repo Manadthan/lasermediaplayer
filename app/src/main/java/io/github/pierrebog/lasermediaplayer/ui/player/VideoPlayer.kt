@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -54,6 +55,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -103,9 +105,10 @@ import org.videolan.libvlc.util.VLCVideoLayout
  * full screen, when the picture's shape is not the screen's, and the choice
  * is remembered for the disc, like its tracks.
  *
- * The remote: while the controls are hidden, left/right seek and any other
- * key shows them; while a disc menu shows, the arrows and OK go to it. Media
- * keys work at any time.
+ * The remote: while the controls are hidden, left/right seek, the controls
+ * staying hidden, and OK, up and down show them; while they show, the arrows
+ * move between them; while a disc menu shows, the arrows and OK go to it.
+ * Media keys work at any time.
  *
  * A first picture long in coming is waited for with the disc turning, as
  * when it is identified, and what it waits for when that is known (Wait).
@@ -143,8 +146,14 @@ fun VideoPlayer(
         }
     }
     /* The remote's focus: on play/pause with the controls, else on the screen
-     * itself, which takes the keys. */
-    LaunchedEffect(controls, ui.inMenu) {
+     * itself, which takes the keys. Asked again when the input mode changes:
+     * after a touch or a mouse click - the controls brought up that way -
+     * nothing takes the focus, the buttons not being focusable in touch
+     * mode, and the first key ends that mode. */
+    val inputMode = LocalInputModeManager.current.inputMode
+    /* The screen itself has the focus, not one of the controls. */
+    var rootFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(controls, ui.inMenu, inputMode) {
         runCatching {
             if (controls && !ui.inMenu) playFocus.requestFocus() else rootFocus.requestFocus()
         }
@@ -196,9 +205,18 @@ fun VideoPlayer(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || sheet != null) return@onPreviewKeyEvent false
                 activity++
-                handleKey(event.key, ui, controller, controlsShown = controls || !overlay,
+                val controlsShown = controls || !overlay
+                /* The controls are up but the focus is not on them - as at
+                 * the start of playback: an arrow puts it on play/pause, from
+                 * where the next ones move it. */
+                if (controlsShown && rootFocused && !ui.inMenu && event.key in ARROWS) {
+                    runCatching { playFocus.requestFocus() }
+                    return@onPreviewKeyEvent true
+                }
+                handleKey(event.key, ui, controller, controlsShown = controlsShown,
                           showControls = showControls)
             }
+            .onFocusChanged { rootFocused = it.isFocused }
             .focusRequester(rootFocus)
             .focusable(),
     ) {
@@ -283,8 +301,9 @@ private fun handleKey(key: Key, ui: PlayerUi, controller: PlayerController,
     /* The controls are up: the focus moves between them. */
     if (controlsShown) return false
     when (key) {
-        Key.DirectionLeft -> controller.seekBy(-SEEK_STEP_MS)
-        Key.DirectionRight -> controller.seekBy(SEEK_STEP_MS)
+        /* A seek leaves the picture alone: the controls stay hidden. */
+        Key.DirectionLeft -> { controller.seekBy(-SEEK_STEP_MS); return true }
+        Key.DirectionRight -> { controller.seekBy(SEEK_STEP_MS); return true }
         Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.DirectionUp, Key.DirectionDown -> {}
         else -> return false
     }
@@ -607,7 +626,9 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private const val SEEK_STEP_MS = 10_000L
+private const val SEEK_STEP_MS = 30_000L
+
+private val ARROWS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 private val CONTROLS_TIMEOUT = 4.seconds
 /* Shapes closer than this are the same: a DVD's 720 pixels hold a few
  * columns of margin. */

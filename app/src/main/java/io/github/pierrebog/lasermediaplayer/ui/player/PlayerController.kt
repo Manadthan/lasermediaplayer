@@ -326,9 +326,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (player.isPlaying) player.pause() else player.play()
     }
 
+    /**
+     * Moves playback by [deltaMs] from the time shown - TimeChanged's, from
+     * what has been played. Not from getTime(), the demuxer's position: on a
+     * Blu-ray, ahead of the picture by all that is buffered, which every
+     * step would add to its own.
+     */
     fun seekBy(deltaMs: Long) {
         if (finished) return
-        seekTo(player.time + deltaMs)
+        val shown = _state.value.timeMs.takeIf { it > 0 } ?: player.time
+        seekTo(shown + deltaMs)
     }
 
     fun seekTo(timeMs: Long) {
@@ -963,15 +970,13 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      */
     private fun titleOfLength(lengthMs: Long): Int? {
         val playing = player.title
-        val chosen = player.titles.orEmpty().withIndex()
+        return player.titles.orEmpty().withIndex()
             .map { (i, t) -> i to kotlin.math.abs(t.duration - lengthMs) }
             .filter { it.second <= LENGTH_TOLERANCE_MS }
             .minWithOrNull(compareBy<Pair<Int, Long>>(
                 { if (it.first == playing) 0 else 1 },
                 { -(player.getChapters(it.first)?.size ?: 0) },
                 { it.second }))?.first
-        Log.d(LASER_TAG, "title of length $lengthMs ms: $chosen")
-        return chosen
     }
 
     /**
