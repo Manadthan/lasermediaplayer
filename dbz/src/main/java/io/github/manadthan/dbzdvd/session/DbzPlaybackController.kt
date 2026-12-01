@@ -64,6 +64,8 @@ data class DbzSessionState(
     val videoPreset: VideoFilterPreset = VideoFilterPreset.DRAGON_BOX_BALANCED,
     val deinterlace: DeinterlaceMode = DeinterlaceMode.YADIF,
     val softwareMpeg2: Boolean = true,
+    /** Aucune option vidéo : image identique à Laser Media Player (défaut). */
+    val lmpVideo: Boolean = true,
     val videoChangedSinceStart: Boolean = false,
 ) {
     companion object {
@@ -102,7 +104,10 @@ class DbzPlaybackController private constructor(
      * Options libVLC du média (v4.0.2 : VideoFilterConfig.toVlcMediaOptions) : désentrelacement, MPEG-2 logiciel
      * (le lecteur l'ajoute à ses propres codecs logiciels). Sans :laser-speed : Laser Media Player a son réglage.
      */
-    val mediaOptions: List<String> = videoAtStart.toVlcMediaOptions(limitDriveSpeed2x = false)
+    val mediaOptions: List<String> = mediaOptionsOf(videoAtStart, videoPrefs.lmpDefaults)
+
+    private fun mediaOptionsOf(v: VideoFilterConfig, lmp: Boolean): List<String> =
+        if (lmp) emptyList() else v.toVlcMediaOptions(limitDriveSpeed2x = false)
 
     private fun videoConfig(): VideoFilterConfig = VideoFilterConfig.fromPreset(prefs.videoPreset)
         .copy(deinterlace = videoPrefs.deinterlace, softwareMpeg2 = videoPrefs.softwareMpeg2)
@@ -134,7 +139,7 @@ class DbzPlaybackController private constructor(
     private val _state = MutableStateFlow(
         DbzSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null,
                         videoPreset = videoAtStart.preset, deinterlace = videoAtStart.deinterlace,
-                        softwareMpeg2 = videoAtStart.softwareMpeg2),
+                        softwareMpeg2 = videoAtStart.softwareMpeg2, lmpVideo = videoPrefs.lmpDefaults),
     )
 
     init { Log.i(TAG, "options vidéo du média : $mediaOptions") }
@@ -260,14 +265,17 @@ class DbzPlaybackController private constructor(
     /* ---- vidéo (M6) : appliquée à la prochaine lecture ---- */
 
     fun setVideoPreset(preset: VideoFilterPreset) { prefs.videoPreset = preset; refreshVideoState() }
-    fun setDeinterlace(mode: DeinterlaceMode) { videoPrefs.deinterlace = mode; refreshVideoState() }
-    fun setSoftwareMpeg2(on: Boolean) { videoPrefs.softwareMpeg2 = on; refreshVideoState() }
+    fun setDeinterlace(mode: DeinterlaceMode) { videoPrefs.deinterlace = mode; videoPrefs.lmpDefaults = false; refreshVideoState() }
+    fun setSoftwareMpeg2(on: Boolean) { videoPrefs.softwareMpeg2 = on; videoPrefs.lmpDefaults = false; refreshVideoState() }
+    /** Revient à l'image de Laser Media Player : aucune option vidéo DBZ. */
+    fun useLmpVideo() { videoPrefs.lmpDefaults = true; refreshVideoState() }
 
     private fun refreshVideoState() {
         val v = videoConfig()
         _state.update {
             it.copy(videoPreset = v.preset, deinterlace = v.deinterlace, softwareMpeg2 = v.softwareMpeg2,
-                    videoChangedSinceStart = v.toVlcMediaOptions(false) != mediaOptions || v.preset != videoAtStart.preset)
+                    lmpVideo = videoPrefs.lmpDefaults,
+                    videoChangedSinceStart = mediaOptionsOf(v, videoPrefs.lmpDefaults) != mediaOptions)
         }
     }
 

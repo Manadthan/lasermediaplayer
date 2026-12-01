@@ -16,6 +16,15 @@ class VideoPrefs(context: Context) {
             ?: defaults.deinterlace
         set(value) = prefs.edit().putString("deinterlace", value.name).apply()
 
+    /**
+     * Vidéo « comme Laser Media Player » (défaut) : aucune option transmise à libVLC, image identique à celle de
+     * LMP (décodage matériel selon ses options, désentrelacement automatique de libVLC). Désactivé dès qu'un
+     * désentrelacement ou le MPEG-2 logiciel est choisi.
+     */
+    var lmpDefaults: Boolean
+        get() = prefs.getBoolean("lmp_defaults", true)
+        set(value) = prefs.edit().putBoolean("lmp_defaults", value).apply()
+
     var softwareMpeg2: Boolean
         get() = prefs.getBoolean("software_mpeg2", defaults.softwareMpeg2)
         set(value) = prefs.edit().putBoolean("software_mpeg2", value).apply()

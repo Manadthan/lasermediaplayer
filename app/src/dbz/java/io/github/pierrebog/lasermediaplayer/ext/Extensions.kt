@@ -149,12 +149,13 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
 
                 Section("Vidéo")
                 Text("Désentrelacement (vidéo NTSC 480i)", fontSize = 14.sp)
+                Choice("Comme Laser Media Player (image identique, aucun réglage DBZ)", state.lmpVideo) { c.useLmpVideo() }
                 listOf(DeinterlaceMode.OFF to "Aucun", DeinterlaceMode.YADIF to "Yadif",
                        DeinterlaceMode.YADIF_2X to "Yadif 2× (60 images/s)", DeinterlaceMode.IVTC to "IVTC (télécinéma)")
-                    .forEach { (mode, label) -> Choice(label, state.deinterlace == mode) { c.setDeinterlace(mode) } }
+                    .forEach { (mode, label) -> Choice(label, !state.lmpVideo && state.deinterlace == mode) { c.setDeinterlace(mode) } }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Décodage MPEG-2 logiciel (nécessaire au désentrelacement libVLC)", Modifier.weight(1f), fontSize = 14.sp)
-                    Switch(checked = state.softwareMpeg2, onCheckedChange = { c.setSoftwareMpeg2(it) })
+                    Switch(checked = !state.lmpVideo && state.softwareMpeg2, onCheckedChange = { c.setSoftwareMpeg2(it) })
                 }
                 Text("Préréglage d'image (couleurs, netteté, overscan : shader, à venir)", fontSize = 14.sp)
                 VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }

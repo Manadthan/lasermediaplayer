@@ -68,8 +68,9 @@ l'épisode seul convient aux titres-épisodes (3..8) ; en « Play All », le dé
 est ajouté au décalage.
 
 ## Vidéo (M6, flavor `dbz`)
-Panneau DBZ › Vidéo : **désentrelacement** (aucun, yadif, yadif 2×, IVTC) et **décodage MPEG-2 logiciel**, par
-défaut yadif + logiciel comme dbz-dvd-player v4.0.2. Transmis à libVLC à l'ouverture du disque (`mediaOptions`) :
+Panneau DBZ › Vidéo : par défaut **« Comme Laser Media Player »** — aucune option transmise, image identique à LMP
+(décodage selon ses options, désentrelacement automatique de libVLC). Au choix : **désentrelacement** (aucun, yadif,
+yadif 2×, IVTC) et **décodage MPEG-2 logiciel** (le réglage de dbz-dvd-player v4.0.2 était yadif + logiciel). Transmis à libVLC à l'ouverture du disque (`mediaOptions`) :
 un changement s'applique à la **lecture suivante** (cette libvlcjni n'a pas de réglage à chaud). Le filtre de
 désentrelacement de libVLC ne s'applique pas aux images décodées par MediaCodec (opaques) : il faut le MPEG-2
 logiciel. Le codec logiciel est ajouté à ceux des options de LMP (Options › Lecture), pas substitué. La vitesse du
