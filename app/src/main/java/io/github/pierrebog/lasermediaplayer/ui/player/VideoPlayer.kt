@@ -34,6 +34,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -131,6 +134,20 @@ fun VideoPlayer(
     val playFocus = remember { FocusRequester() }
 
     if (overlay) FullScreen()
+    /* Out of sight - Home - the picture stops and the sound plays on; back,
+     * the picture comes back. See PlayerController.toBackground(). */
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> controller.toBackground()
+                Lifecycle.Event.ON_START -> controller.toForeground()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     BackHandler {
         when {
             sheet != null -> sheet = null
