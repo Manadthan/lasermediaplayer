@@ -1,0 +1,53 @@
+package io.github.pierrebog.lasermediaplayer.ext
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
+
+/**
+ * Something that follows a playback without driving it: told what libVLC
+ * plays, it may play a sound of its own beside it (and turn the disc's down)
+ * and add a control to the player. The player itself is unchanged by it.
+ *
+ * The extensions of a build are those [playbackExtensions] lists (one file
+ * per product flavor). All calls are on the main thread.
+ */
+interface PlaybackExtension {
+    /** A playback starts: the session following it, or null when it is none
+     * of this extension's business. */
+    fun open(request: PlaybackRequest, player: PlayerAccess): PlaybackSession?
+}
+
+/** What a session may read of the playback, and the one thing it may set. */
+interface PlayerAccess {
+    /** The title playing, as libVLC numbers it: with a DVD's menus
+     * (dvdnav), the disc's title number, 0 being the menus; without them
+     * (dvdread), from 0. */
+    val title: Int
+    val timeMs: Long
+    val isPlaying: Boolean
+    /** libVLC's output volume, 0..100 (100 by default). */
+    var volume: Int
+}
+
+interface PlaybackSession {
+    fun onPlaying() {}
+    fun onPaused() {}
+    /** libVLC's Buffering event: a DVD reports brief ones at cell changes. */
+    fun onBuffering(percent: Float) {}
+    fun onTime(timeMs: Long) {}
+    /** The title, or whether a disc menu is on screen, may have changed:
+     * called again often - a session compares with what it last saw. */
+    fun onTitle(title: Int, inMenu: Boolean) {}
+    /** Playback jumped to [timeMs] of the title: a seek, a chapter change, a
+     * resume point. */
+    fun onJump(timeMs: Long) {}
+    /** Played to the end, stopped, or failed. */
+    fun onEnded() {}
+    /** The player closes: release everything. */
+    fun close() {}
+
+    /** Buttons beside the player's track buttons, or null. */
+    val controls: (@Composable (height: Dp, fontSize: TextUnit) -> Unit)? get() = null
+}

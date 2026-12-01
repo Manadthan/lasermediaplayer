@@ -439,6 +439,8 @@ private fun BoxScope.Overlay(
                                    if (tv) 18.sp else 14.sp, onClick = { controller.chooseFill(!ui.fill) },
                                    translucent = true, selected = ui.fill)
                     }
+                    /* Extensions' buttons (docs/dbz/SOCLE-PATCHES.md). */
+                    controller.extensionControls.forEach { it(if (tv) 52.dp else 44.dp, if (tv) 18.sp else 14.sp) }
                     TrackButtons(request, ui, controller, if (tv) 52.dp else 44.dp,
                                  if (tv) 18.sp else 14.sp, onAudio, onSubtitles, translucent = true)
                 }

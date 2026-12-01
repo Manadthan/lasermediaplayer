@@ -1,0 +1,305 @@
+package io.github.manadthan.dbzdvd.session
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import io.github.manadthan.dbzdvd.audio.FlacSyncEngine
+import io.github.manadthan.dbzdvd.audio.FlacSyncTelemetry
+import io.github.manadthan.dbzdvd.catalog.CatalogRepository
+import io.github.manadthan.dbzdvd.catalog.DiscEntry
+import io.github.manadthan.dbzdvd.catalog.EpisodeMapping
+import io.github.manadthan.dbzdvd.catalog.PonyCanyonLayout
+import io.github.manadthan.dbzdvd.storage.UserPrefsStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+private const val TAG = "DbzDvd/Session"
+/** = DvdPlayerController (v4.0.2) : on ignore les micro-Buffering libVLC (changement de cellule DVD). */
+private const val BUFFERING_PAUSE_DEBOUNCE_MS = 600L
+const val DVD_ORIGINAL_ID = "dvd_original"
+
+/** Le lecteur vidéo vu par la session DBZ (libVLC dans Laser Media Player). */
+interface DiscPlayer {
+    /** Titre courant tel que libVLC le numérote (voir [DbzPlaybackController.menusNumbering]). */
+    val title: Int
+    val timeMs: Long
+    val isPlaying: Boolean
+    fun setVolume(volume: Int)
+}
+
+data class DbzAudioOption(val id: String, val label: String, val isExternalFlac: Boolean, val available: Boolean)
+
+data class DbzSessionState(
+    val volumeNumber: Int?,
+    val episode: Int? = null,
+    val inMenu: Boolean = true,
+    val options: List<DbzAudioOption> = listOf(DVD_ORIGINAL),
+    val selectedId: String = DVD_ORIGINAL_ID,
+    val flacActive: Boolean = false,
+    val userOffsetMs: Long = 0L,
+    val flacFolderSet: Boolean = false,
+) {
+    companion object {
+        val DVD_ORIGINAL = DbzAudioOption(DVD_ORIGINAL_ID, "DVD Original (JP)", isExternalFlac = false, available = true)
+    }
+}
+
+/**
+ * Logique DBZ d'une lecture de DVD Pony Canyon, portée de DvdPlayerController (dbz-dvd-player v4.0.2) :
+ * résolution de l'épisode joué (catalogue, puis découverte des FLAC), choix de la piste (DVD original / VF /
+ * JP TV), son du DVD coupé seulement pendant un épisode dont le FLAC est actif, offsets utilisateur,
+ * anti-rebond des Buffering libVLC, et transmission des événements vidéo à [FlacSyncEngine] dans le même
+ * ordre que l'original. Le lecteur DVD, ses menus et son cycle de vie restent ceux de Laser Media Player.
+ *
+ * Différences voulues avec l'original : le changement de chapitre est transmis comme un seek
+ * (décision 11, via [onJump]) ; l'état « menu » est celui de Laser Media Player (titre marqué menu par libVLC).
+ */
+class DbzPlaybackController private constructor(
+    context: Context,
+    private val discKey: String,
+    private val discEntry: DiscEntry?,
+    private val volumeNumber: Int?,
+    /** true : titres numérotés comme le DVD (dvdnav, menus ; 0 = menus) ; false : depuis 0 (dvdread, sans menus). */
+    private val menusNumbering: Boolean,
+    private val player: DiscPlayer,
+    private val catalogRepository: CatalogRepository,
+    private val prefs: UserPrefsStore,
+) {
+    private val flacEngine = FlacSyncEngine(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var currentEpisode: EpisodeMapping? = null
+    private var resolvedTrackUris: Map<String, Uri> = emptyMap()
+    private var selectedTrackId: String = prefs.preferredTrackId
+    private var inMenu = true
+    private var closed = false
+
+    /** Cache de l'auto-découverte FLAC par titre (scan SAF hors de chaque TimeChanged, cf. v4.0.2). */
+    private var autoDiscoveryCache: Pair<Int, EpisodeMapping?>? = null
+
+    private var bufferingPausePending = false
+    private val bufferingPause = Runnable {
+        bufferingPausePending = false
+        flacEngine.onVideoPlayStateChanged(false)
+    }
+
+    private val _state = MutableStateFlow(
+        DbzSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null),
+    )
+    val state: StateFlow<DbzSessionState> = _state.asStateFlow()
+    val telemetry: StateFlow<FlacSyncTelemetry> get() = flacEngine.telemetry
+
+    /* ---- événements de lecture (même ordre que DvdPlayerController.onVlcEvent) ---- */
+
+    fun onPlaying() {
+        if (closed) return
+        flacEngine.onVideoPlayStateChanged(true)
+    }
+
+    fun onPaused() {
+        if (closed) return
+        flacEngine.onVideoPlayStateChanged(false)
+    }
+
+    fun onBuffering(percent: Float) {
+        if (closed) return
+        if (percent < 100f) {
+            if (!bufferingPausePending) {
+                bufferingPausePending = true
+                mainHandler.postDelayed(bufferingPause, BUFFERING_PAUSE_DEBOUNCE_MS)
+            }
+        } else {
+            cancelBufferingPause()
+            if (player.isPlaying) flacEngine.onVideoPlayStateChanged(true)
+        }
+    }
+
+    fun onTime(timeMs: Long) {
+        if (closed) return
+        cancelBufferingPause()
+        flacEngine.onVideoTimeChanged(timeMs)
+        checkEpisodeTransition(timeMs)
+    }
+
+    /** = refreshDvdState() de v4.0.2, sur l'état menu de Laser Media Player. */
+    fun onTitle(menu: Boolean) {
+        if (closed) return
+        if (menu != inMenu) {
+            inMenu = menu
+            _state.update { it.copy(inMenu = menu) }
+            flacEngine.onMenuStateChanged(menu)
+        }
+        if (menu) {
+            // Dans les menus japonais : toujours le son natif du DVD.
+            player.setVolume(100)
+            _state.update { it.copy(flacActive = false) }
+        } else {
+            checkEpisodeTransition(player.timeMs.coerceAtLeast(0L))
+        }
+    }
+
+    fun onJump(timeMs: Long) {
+        if (closed || inMenu) return
+        flacEngine.onVideoSeeked(timeMs)
+    }
+
+    fun onEnded() {
+        if (closed) return
+        flacEngine.onVideoPlayStateChanged(false)
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        cancelBufferingPause()
+        flacEngine.release()
+    }
+
+    /* ---- actions de l'utilisateur ---- */
+
+    fun selectAudioTrack(trackId: String) {
+        selectedTrackId = trackId
+        prefs.preferredTrackId = trackId
+        _state.update { it.copy(selectedId = trackId) }
+        applyActiveAudioSelection()
+    }
+
+    /** Piste suivante parmi les disponibles (DVD original -> VF -> JP TV -> ...). */
+    fun cycleAudioTrack() {
+        val available = _state.value.options.filter { it.available }
+        if (available.isEmpty()) return
+        val i = available.indexOfFirst { it.id == selectedTrackId }
+        selectAudioTrack(available[(i + 1) % available.size].id)
+    }
+
+    fun nudgeOffsetMs(deltaMs: Long) {
+        val ep = currentEpisode ?: return
+        if (selectedTrackId == DVD_ORIGINAL_ID) return
+        val newOffset = _state.value.userOffsetMs + deltaMs
+        prefs.saveUserOffsetMs(discKey, ep.episode, selectedTrackId, newOffset)
+        _state.update { it.copy(userOffsetMs = newOffset) }
+        flacEngine.setUserOffsetAdjustmentMs(newOffset)
+    }
+
+    /** Dossier des FLAC choisi par l'utilisateur (SAF, permission persistante déjà prise). */
+    fun setFlacFolder(treeUri: Uri) {
+        prefs.flacTreeUri = treeUri
+        catalogRepository.invalidateCache()
+        autoDiscoveryCache = null
+        currentEpisode = null
+        _state.update { it.copy(flacFolderSet = true) }
+        if (!inMenu) checkEpisodeTransition(player.timeMs.coerceAtLeast(0L))
+    }
+
+    /* ---- épisode et piste (portés de v4.0.2) ---- */
+
+    /** Numéro de titre DVD (depuis 1) du titre courant, ou null (menus, inconnu). */
+    private fun dvdTitle(): Int? {
+        val t = player.title
+        return (if (menusNumbering) t else t + 1).takeIf { t >= 0 && it > 0 }
+    }
+
+    private fun checkEpisodeTransition(timeMs: Long) {
+        if (inMenu) return
+        val dvdTitle = dvdTitle() ?: return
+        val resolved = discEntry?.resolveEpisode(dvdTitle, timeMs) ?: cachedAutoDiscoveredEpisode(dvdTitle)
+        if (resolved?.episode != currentEpisode?.episode || resolved?.dvdTitle != currentEpisode?.dvdTitle) {
+            currentEpisode = resolved
+            Log.i(TAG, "titre $dvdTitle -> épisode ${resolved?.episode}")
+            refreshAvailableTracksForCurrentEpisode()
+            applyActiveAudioSelection()
+        }
+    }
+
+    private fun cachedAutoDiscoveredEpisode(dvdTitle: Int): EpisodeMapping? {
+        autoDiscoveryCache?.let { (title, mapping) -> if (title == dvdTitle) return mapping }
+        val mapping = autoDiscoveredEpisode(dvdTitle)
+        autoDiscoveryCache = dvdTitle to mapping
+        return mapping
+    }
+
+    private fun autoDiscoveredEpisode(dvdTitle: Int): EpisodeMapping? {
+        val volume = discEntry?.volumeNumber ?: volumeNumber
+        // Pony Canyon : Title 3..8 = épisodes ; Title 1 (Play All) / 2 (Marathon) exigent le catalogue.
+        val episodeNumber = if (volume != null) {
+            PonyCanyonLayout.episodeNumber(volume, dvdTitle) ?: return null
+        } else {
+            PonyCanyonLayout.episodeIndexForTitle(dvdTitle) ?: return null
+        }
+        val discovered = catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, episodeNumber)
+        if (discovered.isEmpty()) return null
+        return EpisodeMapping(episode = episodeNumber, dvdTitle = dvdTitle, externalAudioTracks = discovered)
+    }
+
+    private fun refreshAvailableTracksForCurrentEpisode() {
+        val ep = currentEpisode
+        val uriMap = mutableMapOf<String, Uri>()
+        val options = mutableListOf(DbzSessionState.DVD_ORIGINAL)
+        ep?.externalAudioTracks?.forEach { track ->
+            val resolvedUri = catalogRepository.resolveFlacUri(prefs.flacTreeUri, track.audioFile)
+            if (resolvedUri != null) uriMap[track.id] = resolvedUri
+            options += DbzAudioOption(track.id, track.label, isExternalFlac = true, available = resolvedUri != null)
+        }
+        resolvedTrackUris = uriMap
+        _state.update { it.copy(episode = ep?.episode, options = options) }
+    }
+
+    private fun applyActiveAudioSelection() {
+        if (inMenu) {
+            player.setVolume(100)
+            return
+        }
+        val ep = currentEpisode
+        val track = ep?.externalAudioTracks?.firstOrNull { it.id == selectedTrackId }
+        val uri = track?.let { resolvedTrackUris[it.id] }
+        if (selectedTrackId == DVD_ORIGINAL_ID || ep == null || track == null || uri == null) {
+            flacEngine.useDvdOriginal()
+            player.setVolume(100)
+            _state.update { it.copy(userOffsetMs = 0L, flacActive = false) }
+            return
+        }
+        // Coupe le son natif du DVD en conservant son flux audio (horloge de libVLC inchangée).
+        player.setVolume(0)
+        val savedOffset = prefs.getUserOffsetMs(discKey, ep.episode, track.id)
+        _state.update { it.copy(userOffsetMs = savedOffset, flacActive = true) }
+        flacEngine.loadExternalTrack(episode = ep, track = track, uri = uri, userOffsetAdjustmentMs = savedOffset)
+    }
+
+    private fun cancelBufferingPause() {
+        bufferingPausePending = false
+        mainHandler.removeCallbacks(bufferingPause)
+    }
+
+    companion object {
+        private val DBZ_LABEL = Regex("""(?i)(dbz|dragon[\s_]*ball)""")
+
+        /**
+         * La session DBZ d'un DVD, ou null si ce n'est pas un DVD Dragon Ball Z Pony Canyon : disque du
+         * catalogue (disc_id puis volume_id), ou label évoquant DBZ dont on lit un n° de volume.
+         */
+        fun open(
+            context: Context,
+            discLabel: String,
+            discId: String?,
+            menusNumbering: Boolean,
+            player: DiscPlayer,
+        ): DbzPlaybackController? {
+            val prefs = UserPrefsStore(context)
+            val repo = CatalogRepository(context)
+            val catalog = repo.loadCatalog(prefs.flacTreeUri)
+            val volume = PonyCanyonLayout.parseVolumeNumber(discLabel)
+            val entry = catalog.findDisc(discId, discLabel)
+                ?: volume?.takeIf { DBZ_LABEL.containsMatchIn(discLabel) }?.let { catalog.findDiscByVolume(it) }
+            if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) return null
+            Log.i(TAG, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} catalogue=${entry != null}")
+            // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
+            val key = discId ?: discLabel
+            return DbzPlaybackController(context.applicationContext, key, entry, entry?.volumeNumber ?: volume,
+                                         menusNumbering, player, repo, prefs)
+        }
+    }
+}

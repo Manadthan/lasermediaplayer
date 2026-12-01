@@ -8,6 +8,10 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.util.Log
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.core.net.toUri
 import io.github.pierrebog.lasermediaplayer.LASER_TAG
 import io.github.pierrebog.lasermediaplayer.LaserApp
@@ -16,6 +20,9 @@ import io.github.pierrebog.lasermediaplayer.disc.LaserMrl
 import io.github.pierrebog.lasermediaplayer.disc.PlayMode
 import io.github.pierrebog.lasermediaplayer.drive.DriveConnections
 import io.github.pierrebog.lasermediaplayer.drive.UsbDrives
+import io.github.pierrebog.lasermediaplayer.ext.PlaybackSession
+import io.github.pierrebog.lasermediaplayer.ext.PlayerAccess
+import io.github.pierrebog.lasermediaplayer.ext.playbackExtensions
 import io.github.pierrebog.lasermediaplayer.resume.AudioChannel
 import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
 import io.github.pierrebog.lasermediaplayer.resume.TrackChoice
@@ -206,6 +213,33 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     }
     private var titleReached = false
 
+    /* ---- extensions (docs/dbz/SOCLE-PATCHES.md) ----------------------- */
+
+    /* The sessions of the build's playback extensions following this
+     * playback; none in Laser Media Player itself. */
+    private val sessions = mutableListOf<PlaybackSession>()
+
+    /** The extensions' buttons, beside the track buttons: state the player
+     * screen observes - the sessions open in start(), after it is shown. */
+    private val _extensionControls = mutableStateListOf<@Composable (Dp, TextUnit) -> Unit>()
+    val extensionControls: List<@Composable (Dp, TextUnit) -> Unit> get() = _extensionControls
+
+    private val playerAccess = object : PlayerAccess {
+        override val title get() = player.title
+        override val timeMs get() = player.time
+        override val isPlaying get() = player.isPlaying
+        override var volume
+            get() = player.volume
+            set(value) { player.volume = value }
+    }
+
+    /* An extension failing does not stop the playback. */
+    private inline fun sessions(call: (PlaybackSession) -> Unit) {
+        for (session in sessions) {
+            try { call(session) } catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
+        }
+    }
+
     /**
      * Opens the drive and starts playback, into [layout] for a video, or
      * without any for the audio screen.
@@ -274,6 +308,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         /* No media title drawn over the first seconds of the picture. */
         player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
         player.setEventListener(::onEvent)
+        for (extension in playbackExtensions(app)) {
+            try { extension.open(request, playerAccess)?.let { sessions += it } }
+            catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
+        }
+        /* Not during the composition that called start(). */
+        sessions.mapNotNull { it.controls }.takeIf { it.isNotEmpty() }?.let { main.post { _extensionControls += it } }
         player.play()
         Log.d(LASER_TAG, "playing $mrl ${request.options}")
     }
@@ -392,6 +432,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         val target = if (length > 0) timeMs.coerceIn(0, length - 1) else timeMs.coerceAtLeast(0)
         player.time = target
         _state.update { it.copy(timeMs = target) }
+        sessions { it.onJump(target) }
     }
 
     /** Sends a remote key to the disc's menu. */
@@ -475,14 +516,19 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         val chapter = ui.chapters.getOrNull(ui.chapter) ?: return
         if (ui.chapter == 0 || ui.timeMs - chapter.startMs > RESTART_THRESHOLD_MS)
             seekTo(chapter.startMs)
-        else
+        else {
             player.chapter = ui.chapter - 1
+            ui.chapters.getOrNull(ui.chapter - 1)?.let { prev -> sessions { it.onJump(prev.startMs) } }
+        }
     }
 
     fun nextChapter() {
         if (finished) return
         val ui = _state.value
-        if (ui.chapter >= 0 && ui.chapter + 1 < ui.chapters.size) player.chapter = ui.chapter + 1
+        if (ui.chapter >= 0 && ui.chapter + 1 < ui.chapters.size) {
+            player.chapter = ui.chapter + 1
+            sessions { it.onJump(ui.chapters[ui.chapter + 1].startMs) }
+        }
     }
 
     /* ---- playlist (audio screen) ---------------------------------------- */
@@ -561,6 +607,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     fun close(onStopped: () -> Unit = {}) {
         if (closing) return
         closing = true
+        sessions { it.close() }
+        sessions.clear()
+        _extensionControls.clear()
         endWait()
         stoppedCallback = onStopped
         if (!mediaSet) {
@@ -612,12 +661,18 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 refreshChapters()
                 applyChannel()
                 refreshSelected()
+                sessions { it.onPlaying() }
             }
-            MediaPlayer.Event.Paused -> _state.update { it.copy(playing = false) }
+            MediaPlayer.Event.Paused -> {
+                _state.update { it.copy(playing = false) }
+                sessions { it.onPaused() }
+            }
+            MediaPlayer.Event.Buffering -> sessions { it.onBuffering(event.buffering) }
             MediaPlayer.Event.TimeChanged -> {
                 if (leftTitle()) return
                 refreshChaptersOfTitle()
                 onTime(event.timeChanged)
+                sessions { it.onTime(event.timeChanged) }
                 applyPendingResume()
                 /* The video track's size may be known only once its first
                  * pictures are decoded - after the events above. */
@@ -629,6 +684,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 /* A new title (DVD) has new chapters. */
                 refreshChapters()
                 noteVersion()
+                player.title.let { t -> sessions { it.onTitle(t, player.titles?.getOrNull(t)?.isMenu == true) } }
             }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESSelected -> {
                 if (leftTitle()) return
@@ -659,6 +715,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
                 endWait()
                 _state.update { it.copy(playing = false, ended = true) }
+                sessions { it.onEnded() }
             }
             MediaPlayer.Event.EncounteredError -> {
                 endWait()
@@ -667,8 +724,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                  * the playback, the key file too. */
                 val aacs = !playedOnce && kind == DiscKind.BLURAY && request.disc.aacs != false
                 _state.update { it.copy(playing = false, error = true, aacsError = aacs) }
+                sessions { it.onEnded() }
             }
-            MediaPlayer.Event.Stopped -> _state.update { it.copy(playing = false) }
+            MediaPlayer.Event.Stopped -> {
+                _state.update { it.copy(playing = false) }
+                sessions { it.onEnded() }
+            }
         }
     }
 
@@ -969,6 +1030,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             pendingResumeTitle = point.title
         } else {
             player.time = point.timeMs
+            sessions { it.onJump(point.timeMs) }
         }
     }
 
@@ -977,6 +1039,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (player.title != pendingResumeTitle) return
         pendingResumeMs = null
         player.time = timeMs
+        sessions { it.onJump(timeMs) }
     }
 
     private fun saveResumePoint() {
@@ -1066,6 +1129,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         /* A Blu-ray menu closing over its film: the tracks shown are the
          * ones the film plays now. */
         if (wasInMenu && !inMenu && kind == DiscKind.BLURAY) refreshSelected()
+        sessions { it.onTitle(current, inMenu) }
     }
 
     /*

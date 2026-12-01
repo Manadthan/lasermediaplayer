@@ -14,7 +14,12 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
   - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.
-  - `dbz/` (M2, à venir) : partie Android (lecteur FLAC Media3, catalogue, UI).
+  - `dbz/` (M2) : partie Android — `FlacSyncEngine` (façade Media3 de `FlacSyncCore`), catalogue SAF, préférences,
+    presets vidéo, et (M3) `session/DbzPlaybackController` : logique DBZ d'une lecture (épisode, piste, son du DVD
+    coupé pendant un épisode avec FLAC, offsets), portée de `DvdPlayerController` v4.0.2.
+- Branchement (M3) : interface générique `app/src/main/.../ext/PlaybackExtension.kt` (une lecture observée, sans
+  rien de DBZ — proposable à l'amont) ; chaque flavor fournit `playbackExtensions()` : `stock` aucune, `dbz` la
+  session DBZ (`app/src/dbz/.../ext/Extensions.kt`, avec des contrôles minimaux : dossier FLAC, piste, décalage ±50 ms).
 
 ## État des commits DBZ
 ```
