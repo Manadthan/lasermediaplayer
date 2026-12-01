@@ -284,6 +284,11 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      */
     fun attach(layout: VLCVideoLayout) {
         if (this.layout === layout || finished) return
+        /* Out of sight: attached on return, by toForeground(). */
+        if (inBackground) {
+            this.layout = layout
+            return
+        }
         if (this.layout != null) player.detachViews()
         player.attachViews(layout, null, true, false)
         this.layout = layout
@@ -317,8 +322,51 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     fun detach(layout: VLCVideoLayout) {
         if (this.layout !== layout || finished) return
-        player.detachViews()
+        if (!inBackground) player.detachViews()
         this.layout = null
+    }
+
+    /** Out of sight, between toBackground() and toForeground(). */
+    private var inBackground = false
+
+    /** The video track playing when the app left the screen. */
+    private var videoTrackBefore: String? = null
+
+    /**
+     * The app left the screen - Home: its window's surface goes, and
+     * libVLC's video output would go on drawing on the dead one, the
+     * picture black on return while the sound plays on. So the picture
+     * stops - the video track unselected, the views detached - and the
+     * sound plays on.
+     */
+    fun toBackground() {
+        if (finished || inBackground) return
+        inBackground = true
+        videoTrackBefore = player.getSelectedTrack(IMedia.Track.Type.Video)?.id
+        player.unselectTrackType(IMedia.Track.Type.Video)
+        if (layout != null) player.detachViews()
+    }
+
+    /**
+     * Back on the screen: the views attached again, and the video track
+     * selected again, which starts a video output on the new surface. Any
+     * track the disc selected meanwhile is unselected first, the video
+     * output it started having had no surface; the track playing then, if
+     * it still exists - a Blu-ray's change from one clip to the next makes
+     * new ones - else the first.
+     */
+    fun toForeground() {
+        if (finished || !inBackground) return
+        inBackground = false
+        layout?.let {
+            player.attachViews(it, null, true, false)
+            applyScale()
+        }
+        val tracks = player.getTracks(IMedia.Track.Type.Video)
+        val track = tracks?.firstOrNull { it.id == videoTrackBefore } ?: tracks?.firstOrNull()
+        player.unselectTrackType(IMedia.Track.Type.Video)
+        track?.let { player.selectTrack(it.id) }
+        videoTrackBefore = null
     }
 
     fun togglePause() {
@@ -326,9 +374,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (player.isPlaying) player.pause() else player.play()
     }
 
+    /**
+     * Moves playback by [deltaMs] from the time shown - TimeChanged's, from
+     * what has been played. Not from getTime(), the demuxer's position: on a
+     * Blu-ray, ahead of the picture by all that is buffered, which every
+     * step would add to its own.
+     */
     fun seekBy(deltaMs: Long) {
         if (finished) return
-        seekTo(player.time + deltaMs)
+        val shown = _state.value.timeMs.takeIf { it > 0 } ?: player.time
+        seekTo(shown + deltaMs)
     }
 
     fun seekTo(timeMs: Long) {
@@ -963,15 +1018,13 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      */
     private fun titleOfLength(lengthMs: Long): Int? {
         val playing = player.title
-        val chosen = player.titles.orEmpty().withIndex()
+        return player.titles.orEmpty().withIndex()
             .map { (i, t) -> i to kotlin.math.abs(t.duration - lengthMs) }
             .filter { it.second <= LENGTH_TOLERANCE_MS }
             .minWithOrNull(compareBy<Pair<Int, Long>>(
                 { if (it.first == playing) 0 else 1 },
                 { -(player.getChapters(it.first)?.size ?: 0) },
                 { it.second }))?.first
-        Log.d(LASER_TAG, "title of length $lengthMs ms: $chosen")
-        return chosen
     }
 
     /**

@@ -1,7 +1,11 @@
 XXXX-XX-XX: Version 0.2.1
     - Fix CD-DA fallback to disc CD-Text when no MusicBrainz match is found
+    - Fix a case where the subtitles were missing when resuming a DVD first played with its menu
+    - Fix the movie picture staying black after the app returns from the background
     - Display a button when a new release is available on Github
     - Improve skipping of a disc's unreadable area
+    - Improve handling of a waking up drive
+    - Improve BD-J menus compatibility
     - Update liblaser to version 0.3.3
 
 2026-11-24: Version 0.2.0
