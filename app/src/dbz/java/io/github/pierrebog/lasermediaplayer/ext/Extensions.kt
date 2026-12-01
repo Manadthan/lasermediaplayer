@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import io.github.manadthan.dbzdvd.session.DVD_ORIGINAL_ID
 import io.github.manadthan.dbzdvd.storage.DbzFolder
+import io.github.manadthan.dbzdvd.storage.DbzLog
 import io.github.manadthan.dbzdvd.storage.UserPrefsStore
 import io.github.pierrebog.lasermediaplayer.ui.options.OptionsMetrics
 import io.github.pierrebog.lasermediaplayer.ui.options.Rows
@@ -125,6 +127,9 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                            preset = all[(all.indexOf(preset) + 1) % all.size]
                            prefs.videoPreset = preset
                        }) },
+            { ValueRow("Dernière lecture DBZ", "", metrics,
+                       detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD DBZ pour l'instant",
+                       onClick = {}) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {
@@ -139,7 +144,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
 private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
     override fun open(request: PlaybackRequest, player: PlayerAccess): PlaybackSession? {
         if (request.row.kind != DiscKind.DVD_VIDEO) return null
-        val controller = DbzPlaybackController.open(
+        val controller = try { DbzPlaybackController.open(
             context = app,
             discLabel = request.disc.title,
             discId = request.disc.discId,
@@ -154,7 +159,11 @@ private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
                 override fun hideSubtitles() = player.hideSubtitles()
                 override fun setSubtitleDelayMs(ms: Long) { player.subtitleDelayMs = ms }
             },
-        ) ?: return null
+        ) } catch (e: Exception) {
+            DbzLog.e(app, "ouverture de la session DBZ (${request.disc.title})", e)
+            DbzLog.saveSummary(app, "Erreur à l'ouverture de la session DBZ : ${e.javaClass.simpleName}: ${e.message}")
+            null
+        } ?: return null
         return DbzSession(controller)
     }
 }
@@ -173,16 +182,22 @@ private class DbzSession(private val c: DbzPlaybackController) : PlaybackSession
     override val videoOutput: VideoOutput? = if (c.glShaderActive) DbzGlOutput(c) else null
 
     /* Le panneau est ouvert par le bouton, mais affiché hors de la barre de commandes (qui se masque seule). */
+    /* Le sélecteur de dossier aussi : enregistré dans la barre, son résultat était perdu si elle se masquait pendant
+     * que le sélecteur Android était ouvert. */
     private val panelOpen = mutableStateOf(false)
+    private val pickFolderRequested = mutableStateOf(false)
 
     override val controls: @Composable (Dp, TextUnit) -> Unit = { height, fontSize ->
-        DbzControls(c, height, fontSize, onOpenPanel = { panelOpen.value = true })
+        DbzControls(c, height, fontSize, onOpenPanel = { panelOpen.value = true },
+                    onPickFolder = { pickFolderRequested.value = true })
     }
     override val screen: @Composable () -> Unit = {
-        if (panelOpen.value) {
-            val pickFolder = rememberFolderPicker(c)
-            DbzPanel(c, onPickFolder = { pickFolder.launch(null) }, onDismiss = { panelOpen.value = false })
+        val pickFolder = rememberFolderPicker(c)
+        if (pickFolderRequested.value) {
+            LaunchedEffect(Unit) { pickFolderRequested.value = false; pickFolder.launch(null) }
         }
+        if (panelOpen.value)
+            DbzPanel(c, onPickFolder = { pickFolder.launch(null) }, onDismiss = { panelOpen.value = false })
     }
 }
 
@@ -227,19 +242,20 @@ private class DbzGlOutput(private val c: DbzPlaybackController) : VideoOutput {
 
 /** Bouton DBZ du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau DBZ (M5). */
 @Composable
-private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit, onOpenPanel: () -> Unit) {
+private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit, onOpenPanel: () -> Unit,
+                        onPickFolder: () -> Unit) {
     val state by c.state.collectAsState()
-    val pickFolder = rememberFolderPicker(c)
     if (!state.flacFolderSet) {
         PillButton(R.drawable.ic_audio, "Dossier DBZ", "Choisir le dossier des pistes FLAC et des sous-titres DBZ",
-                   height, fontSize, onClick = { pickFolder.launch(null) }, translucent = true)
+                   height, fontSize, onClick = onPickFolder, translucent = true)
         return
     }
     val episode = state.episode ?: state.subtitleEpisode
-    if (state.inMenu || episode == null) return
+    // Visible hors menus même sans épisode identifié (« DBZ · ? ») : le panneau dit pourquoi.
+    if (state.inMenu) return
     val audio = state.options.firstOrNull { it.id == state.selectedId }
     // « DBZ · VF », « DBZ · JP TV », « DBZ · DVD JP » (+ « · ST » avec des sous-titres) : bouton reconnaissable.
-    val text = buildString {
+    val text = if (episode == null) "DBZ · ?" else buildString {
         append("DBZ · ")
         append(when (audio?.id) { "fr_vf" -> "VF"; "jp_broadcast_tv" -> "JP TV"; else -> "DVD JP" })
         if (state.selectedSubtitleId != null) append(" · ST")
@@ -252,9 +268,13 @@ private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit
 private fun rememberFolderPicker(c: DbzPlaybackController) = LocalContext.current.let { context ->
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            c.setFlacFolder(uri)
-        }
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                c.setFlacFolder(uri)
+            } catch (e: Exception) {
+                DbzLog.e(context, "dossier DBZ $uri", e)
+            }
+        } else DbzLog.i(context, "choix du dossier DBZ annulé")
     }
 }
 
@@ -292,6 +312,17 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                     VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
                 }
                 // Autres réglages vidéo : Options › Lecture › Dragon Ball Z (appliqués à la lecture suivante).
+
+                Section("Diagnostic")
+                Text("Disque « ${state.discLabel} » · volume ${state.volumeNumber ?: "?"} · " +
+                         (if (state.inCatalog) "au catalogue" else "hors catalogue") + "\n" +
+                         "titre libVLC ${state.libvlcTitle} → titre DVD ${state.dvdTitle ?: "?"} " +
+                         "(${if (state.menusNumbering) "avec menus" else "sans menus"}) · épisode " +
+                         "${state.episode ?: state.subtitleEpisode ?: "non identifié"}\n" +
+                         "dossier : ${state.folderName ?: "aucun"} · FLAC trouvés : ${state.flacFound} · sous-titres : ${state.subtitles.size}" +
+                         (state.lastError?.let { "\nErreur : $it" } ?: "") +
+                         "\nJournal : Android/data/<app>/files/dbz.log",
+                     color = LaserColors.Muted, fontSize = 13.sp)
 
                 Section("Dossier DBZ (FLAC et sous-titres)")
                 TextButton(onClick = onPickFolder) { Text("Changer de dossier…") }

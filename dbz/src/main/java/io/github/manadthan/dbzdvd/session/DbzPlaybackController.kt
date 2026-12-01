@@ -11,6 +11,8 @@ import io.github.manadthan.dbzdvd.catalog.CatalogRepository
 import io.github.manadthan.dbzdvd.catalog.DiscEntry
 import io.github.manadthan.dbzdvd.catalog.EpisodeMapping
 import io.github.manadthan.dbzdvd.catalog.PonyCanyonLayout
+import io.github.manadthan.dbzdvd.storage.DbzFolder
+import io.github.manadthan.dbzdvd.storage.DbzLog
 import io.github.manadthan.dbzdvd.storage.UserPrefsStore
 import io.github.manadthan.dbzdvd.subtitles.ExternalSubtitle
 import io.github.manadthan.dbzdvd.video.DeinterlaceMode
@@ -69,6 +71,15 @@ data class DbzSessionState(
     /** Shader GL : réglage enregistré (lecture suivante) et état de la lecture en cours. */
     val glShader: Boolean = false,
     val glShaderActive: Boolean = false,
+    /** Diagnostic : ce que la session voit (affiché dans le panneau). */
+    val discLabel: String = "",
+    val inCatalog: Boolean = false,
+    val menusNumbering: Boolean = true,
+    val libvlcTitle: Int = -1,
+    val dvdTitle: Int? = null,
+    val folderName: String? = null,
+    val flacFound: Int = 0,
+    val lastError: String? = null,
     val videoChangedSinceStart: Boolean = false,
 ) {
     companion object {
@@ -88,6 +99,7 @@ data class DbzSessionState(
  */
 class DbzPlaybackController private constructor(
     context: Context,
+    private val discLabel: String,
     private val discKey: String,
     private val discEntry: DiscEntry?,
     private val volumeNumber: Int?,
@@ -100,6 +112,7 @@ class DbzPlaybackController private constructor(
     private val subtitlePrefs: SubtitlePrefs,
     private val videoPrefs: VideoPrefs,
 ) {
+    private val appContext: Context = context.applicationContext
     /** Configuration vidéo de la lecture, figée à l'ouverture (libVLC ne change pas ces options en cours). */
     private val videoAtStart: VideoFilterConfig = videoConfig()
 
@@ -162,7 +175,9 @@ class DbzPlaybackController private constructor(
         DbzSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null,
                         videoPreset = videoAtStart.preset, deinterlace = videoAtStart.deinterlace,
                         softwareMpeg2 = videoAtStart.softwareMpeg2, lmpVideo = videoPrefs.lmpDefaults,
-                        glShader = videoPrefs.glShader, glShaderActive = videoPrefs.glShader),
+                        glShader = videoPrefs.glShader, glShaderActive = videoPrefs.glShader,
+                        discLabel = discLabel, inCatalog = discEntry != null, menusNumbering = menusNumbering,
+                        folderName = prefs.flacTreeUri?.let { DbzFolder.displayName(context, it) }),
     )
 
     init { Log.i(TAG, "options vidéo du média : $mediaOptions") }
@@ -272,6 +287,8 @@ class DbzPlaybackController private constructor(
         currentEpisode = null
         _state.update { it.copy(flacFolderSet = true) }
         subtitleEpisode = null
+        _state.update { it.copy(folderName = DbzFolder.displayName(appContext, treeUri), lastError = null) }
+        DbzLog.i(appContext, "dossier DBZ choisi : ${_state.value.folderName}")
         if (!inMenu) checkEpisodeTransition(player.timeMs.coerceAtLeast(0L))
     }
 
@@ -365,14 +382,32 @@ class DbzPlaybackController private constructor(
 
     private fun checkEpisodeTransition(timeMs: Long) {
         if (inMenu) return
-        val dvdTitle = dvdTitle() ?: return
-        checkSubtitleEpisode(dvdTitle, timeMs)
-        val resolved = discEntry?.resolveEpisode(dvdTitle, timeMs) ?: cachedAutoDiscoveredEpisode(dvdTitle)
-        if (resolved?.episode != currentEpisode?.episode || resolved?.dvdTitle != currentEpisode?.dvdTitle) {
-            currentEpisode = resolved
-            Log.i(TAG, "titre $dvdTitle -> épisode ${resolved?.episode}")
-            refreshAvailableTracksForCurrentEpisode()
-            applyActiveAudioSelection()
+        val raw = player.title
+        val dvdTitle = dvdTitle()
+        if (raw != _state.value.libvlcTitle || dvdTitle != _state.value.dvdTitle) {
+            _state.update { it.copy(libvlcTitle = raw, dvdTitle = dvdTitle) }
+            DbzLog.i(appContext, "titre libVLC $raw -> titre DVD $dvdTitle (numérotation ${if (menusNumbering) "menus/dvdnav" else "sans menus/dvdread"})")
+        }
+        dvdTitle ?: return
+        // Une erreur (dossier SAF illisible...) ne doit pas faire disparaître la session : elle est journalisée et affichée.
+        try {
+            checkSubtitleEpisode(dvdTitle, timeMs)
+            val resolved = discEntry?.resolveEpisode(dvdTitle, timeMs) ?: cachedAutoDiscoveredEpisode(dvdTitle)
+            if (resolved?.episode != currentEpisode?.episode || resolved?.dvdTitle != currentEpisode?.dvdTitle) {
+                currentEpisode = resolved
+                refreshAvailableTracksForCurrentEpisode()
+                applyActiveAudioSelection()
+                val found = resolvedTrackUris.size
+                _state.update { it.copy(flacFound = found) }
+                val summary = "$discLabel (vol. ${volumeNumber ?: "?"}) · titre DVD $dvdTitle · épisode " +
+                    "${resolved?.episode ?: _state.value.subtitleEpisode ?: "non identifié"} · FLAC trouvés : $found · " +
+                    "sous-titres : ${_state.value.subtitles.size} · dossier : ${_state.value.folderName ?: "aucun"}"
+                DbzLog.i(appContext, summary)
+                DbzLog.saveSummary(appContext, summary)
+            }
+        } catch (e: Exception) {
+            DbzLog.e(appContext, "épisode du titre $dvdTitle", e)
+            _state.update { it.copy(lastError = "${e.javaClass.simpleName}: ${e.message}") }
         }
     }
 
@@ -451,15 +486,24 @@ class DbzPlaybackController private constructor(
         ): DbzPlaybackController? {
             val prefs = UserPrefsStore(context)
             val repo = CatalogRepository(context)
-            val catalog = repo.loadCatalog(prefs.flacTreeUri)
+            // Catalogue du dossier choisi, sinon catalogue embarqué (un dossier illisible ne doit pas tout bloquer).
+            val catalog = try { repo.loadCatalog(prefs.flacTreeUri) } catch (e: Exception) {
+                DbzLog.e(context, "catalogue du dossier DBZ illisible, catalogue embarqué utilisé", e)
+                repo.invalidateCache(); repo.loadCatalog(null)
+            }
             val volume = PonyCanyonLayout.parseVolumeNumber(discLabel)
             val entry = catalog.findDisc(discId, discLabel)
                 ?: volume?.takeIf { DBZ_LABEL.containsMatchIn(discLabel) }?.let { catalog.findDiscByVolume(it) }
-            if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) return null
-            Log.i(TAG, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} catalogue=${entry != null}")
+            if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) {
+                DbzLog.i(context, "disque non reconnu comme DBZ : label=$discLabel discId=$discId volume=$volume")
+                DbzLog.saveSummary(context, "Dernier disque non reconnu comme DBZ : « $discLabel » (volume lu : ${volume ?: "aucun"})")
+                return null
+            }
+            DbzLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +
+                              "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null}")
             // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
             val key = discId ?: discLabel
-            return DbzPlaybackController(context.applicationContext, key, entry, entry?.volumeNumber ?: volume,
+            return DbzPlaybackController(context.applicationContext, discLabel, key, entry, entry?.volumeNumber ?: volume,
                                          menusNumbering, player, repo, prefs,
                                          SubtitleRepository(context.applicationContext), SubtitlePrefs(context.applicationContext),
                                          VideoPrefs(context.applicationContext))

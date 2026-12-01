@@ -52,7 +52,9 @@ android {
         create("dbz") {
             dimension = "edition"
             applicationId = "io.github.manadthan.dbzlaser"
-            versionNameSuffix = "-dbz"
+            /* Le commit du build, lisible dans Options › À propos (diagnostic). */
+            versionNameSuffix = "-dbz-" + providers.exec { commandLine("git", "rev-parse", "--short", "HEAD"); isIgnoreExitValue = true }
+                .standardOutput.asText.map { it.trim() }.getOrElse("").ifEmpty { "local" }
         }
     }
 

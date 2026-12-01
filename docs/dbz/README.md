@@ -93,3 +93,11 @@ original). Pris en compte à la prochaine lecture. Le bouton « Dossier DBZ » d
 
 Depuis le déplacement des réglages vidéo dans les options : le panneau DBZ du lecteur ne garde que le **préréglage
 d'image quand le shader est actif** (appliqué immédiatement).
+
+## Diagnostic (flavor `dbz`)
+- Le bouton DBZ s'affiche dès qu'un DVD DBZ est reconnu (hors menus), « DBZ · ? » si l'épisode n'est pas identifié ;
+  le panneau › Diagnostic indique le label du disque, le volume, le titre libVLC → titre DVD, l'épisode, le dossier,
+  les FLAC et sous-titres trouvés et la dernière erreur.
+- Journal `Android/data/io.github.manadthan.dbzlaser.debug/files/dbz.log` (à côté de `sync.log`) ; résumé de la
+  dernière lecture dans Options › Lecture › Dragon Ball Z.
+- Version : Options › À propos affiche `0.2.1-dbz-<commit>-debug`.
