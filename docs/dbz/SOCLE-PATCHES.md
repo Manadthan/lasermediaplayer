@@ -21,5 +21,6 @@ modifications du socle.
 | `ui/player/PlayerController.kt` | M6 | `start()` : sessions ouvertes **avant** le média (déplacement de la boucle d'ouverture) ; options des extensions ajoutées au média, leurs codecs `:mediacodec-exclude=` **fusionnés** avec ceux des options de LMP (une seule option, sinon l'une écrase l'autre) ; +1 constante (~12 lignes) | presets vidéo DBZ (désentrelacement, MPEG-2 logiciel) |
 | `ui/player/PlayerController.kt` | M7 | sessions ouvertes à la **construction** (bloc `init`, déplacé de `start()`) ; `extensionVideo` + `videoOutputHost` (la sortie d'une extension reçoit libVLC : `setVideoSurface`/`attachViews`, puis `start(null)`) ; `tapMenu` : branche pour la sortie d'extension (~35 lignes) | shader GL DBZ ; sans sortie d'extension (stock, ou shader désactivé) le chemin LMP est inchangé |
 | `ui/player/VideoPlayer.kt` | M7 | `Video()` : si `controller.extensionVideo`, sa vue à la place du `VLCVideoLayout` (+9 lignes) | idem |
+| `ui/options/OptionsScreen.kt` | options | +2 lignes + 1 import : `optionsSections()` du flavor à la fin de la page Lecture (`stock` : aucune ; `dbz` : section « Dragon Ball Z » — dossier des FLAC et sous-titres, piste préférée) | choisir le dossier DBZ sans lancer de lecture (demande utilisateur) |
 
 Prévu : rien d'autre à ce stade (M8 : adaptations RP6 / 4:3 dans la couche DBZ).

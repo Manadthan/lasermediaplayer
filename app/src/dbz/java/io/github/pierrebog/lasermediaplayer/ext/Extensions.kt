@@ -36,6 +36,13 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import io.github.manadthan.dbzdvd.session.DVD_ORIGINAL_ID
+import io.github.manadthan.dbzdvd.storage.DbzFolder
+import io.github.manadthan.dbzdvd.storage.UserPrefsStore
+import io.github.pierrebog.lasermediaplayer.ui.options.OptionsMetrics
+import io.github.pierrebog.lasermediaplayer.ui.options.Rows
+import io.github.pierrebog.lasermediaplayer.ui.options.Section
+import io.github.pierrebog.lasermediaplayer.ui.options.ValueRow
 import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import io.github.manadthan.dbzdvd.session.DbzPlaybackController
 import io.github.manadthan.dbzdvd.session.DiscPlayer
@@ -52,6 +59,47 @@ import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 
 /** Édition DBZ : la piste FLAC synchronisée des DVD Dragon Ball Z Pony Canyon. */
 fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(DbzExtension(app))
+
+/** Options › Lecture › Dragon Ball Z : dossier des FLAC et sous-titres, piste préférée. */
+internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> DbzOptionsSection(metrics) }
+
+private val TRACK_CHOICES = listOf(
+    "fr_vf" to "Français (VF FLAC)",
+    "jp_broadcast_tv" to "Japonais Broadcast TV (FLAC)",
+    DVD_ORIGINAL_ID to "DVD original (JP)",
+)
+
+@Composable
+private fun DbzOptionsSection(metrics: OptionsMetrics) {
+    val context = LocalContext.current
+    val prefs = remember { UserPrefsStore(context) }
+    var folder by remember { mutableStateOf(prefs.flacTreeUri) }
+    var track by remember { mutableStateOf(prefs.preferredTrackId) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            prefs.flacTreeUri = uri
+            folder = uri
+        }
+    }
+    val folderName = remember(folder) {
+        folder?.let { DbzFolder.displayName(context, it) } ?: "Aucun"
+    }
+    Section("Dragon Ball Z", metrics,
+            footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
+                     "sous-dossiers lus sur 2 niveaux. Pris en compte à la prochaine lecture.") {
+        Rows(
+            { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
+            { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
+                       detail = "Choisie automatiquement dans un épisode quand le fichier existe",
+                       onClick = {
+                           val i = TRACK_CHOICES.indexOfFirst { it.first == track }
+                           track = TRACK_CHOICES[(i + 1) % TRACK_CHOICES.size].first
+                           prefs.preferredTrackId = track
+                       }) },
+        )
+    }
+}
 
 private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
     override fun open(request: PlaybackRequest, player: PlayerAccess): PlaybackSession? {

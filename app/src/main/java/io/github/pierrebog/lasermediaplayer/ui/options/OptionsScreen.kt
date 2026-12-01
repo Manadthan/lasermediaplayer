@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.pierrebog.lasermediaplayer.ext.optionsSections
 import io.github.pierrebog.lasermediaplayer.BuildConfig
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.settings.AppLanguage
@@ -378,6 +379,8 @@ private fun PlaybackPage(settings: AppSettings, metrics: OptionsMetrics, open: (
         if (metrics.big) Rows(clock) else Rows(clock, arrows)
     }
     BlurayKeysSection(metrics)
+    /* The build's extensions' settings (docs/dbz/SOCLE-PATCHES.md). */
+    optionsSections().forEach { it(metrics) }
 }
 
 /**
