@@ -25,6 +25,14 @@ class VideoPrefs(context: Context) {
         get() = prefs.getBoolean("lmp_defaults", true)
         set(value) = prefs.edit().putBoolean("lmp_defaults", value).apply()
 
+    /**
+     * Shader d'image GL (M7) : désactivé par défaut (surface vidéo de Laser Media Player intacte, image identique).
+     * Fixé pour une lecture ; impose le MPEG-2 logiciel. (UserPrefsStore.useGlShader de v4.0.2 valait true : non repris.)
+     */
+    var glShader: Boolean
+        get() = prefs.getBoolean("gl_shader", false)
+        set(value) = prefs.edit().putBoolean("gl_shader", value).apply()
+
     var softwareMpeg2: Boolean
         get() = prefs.getBoolean("software_mpeg2", defaults.softwareMpeg2)
         set(value) = prefs.edit().putBoolean("software_mpeg2", value).apply()

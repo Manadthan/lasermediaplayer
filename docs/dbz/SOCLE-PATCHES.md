@@ -19,5 +19,7 @@ modifications du socle.
 | `ui/player/PlayerController.kt` | M4 | `start()` : si `request.image`, ouvre le fichier (`DiscImage.open`) et lit `dvd:///proc/self/fd/<fd>` (dvdnav, menus) au lieu du lecteur USB, sans `startPlayback` ; `finish()` ferme le fichier (~15 lignes, code existant non réindenté) | idem |
 | `ui/player/PlayerController.kt` | M5 | `PlayerAccess` : +6 lignes (`addSubtitle` → `addSlave`, `hideSubtitles` → `unselectTrackType(Text)`, `subtitleDelayMs` → `spuDelay`) | sous-titres externes des extensions |
 | `ui/player/PlayerController.kt` | M6 | `start()` : sessions ouvertes **avant** le média (déplacement de la boucle d'ouverture) ; options des extensions ajoutées au média, leurs codecs `:mediacodec-exclude=` **fusionnés** avec ceux des options de LMP (une seule option, sinon l'une écrase l'autre) ; +1 constante (~12 lignes) | presets vidéo DBZ (désentrelacement, MPEG-2 logiciel) |
+| `ui/player/PlayerController.kt` | M7 | sessions ouvertes à la **construction** (bloc `init`, déplacé de `start()`) ; `extensionVideo` + `videoOutputHost` (la sortie d'une extension reçoit libVLC : `setVideoSurface`/`attachViews`, puis `start(null)`) ; `tapMenu` : branche pour la sortie d'extension (~35 lignes) | shader GL DBZ ; sans sortie d'extension (stock, ou shader désactivé) le chemin LMP est inchangé |
+| `ui/player/VideoPlayer.kt` | M7 | `Video()` : si `controller.extensionVideo`, sa vue à la place du `VLCVideoLayout` (+9 lignes) | idem |
 
-Prévu (voir le labo, `documentation/ARCHITECTURE.md`) : shader GL (M7, surface vidéo de `VideoPlayer.kt`), contrôles en portrait.
+Prévu : rien d'autre à ce stade (M8 : adaptations RP6 / 4:3 dans la couche DBZ).

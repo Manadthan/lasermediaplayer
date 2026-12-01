@@ -66,6 +66,9 @@ data class DbzSessionState(
     val softwareMpeg2: Boolean = true,
     /** Aucune option vidéo : image identique à Laser Media Player (défaut). */
     val lmpVideo: Boolean = true,
+    /** Shader GL : réglage enregistré (lecture suivante) et état de la lecture en cours. */
+    val glShader: Boolean = false,
+    val glShaderActive: Boolean = false,
     val videoChangedSinceStart: Boolean = false,
 ) {
     companion object {
@@ -104,10 +107,29 @@ class DbzPlaybackController private constructor(
      * Options libVLC du média (v4.0.2 : VideoFilterConfig.toVlcMediaOptions) : désentrelacement, MPEG-2 logiciel
      * (le lecteur l'ajoute à ses propres codecs logiciels). Sans :laser-speed : Laser Media Player a son réglage.
      */
-    val mediaOptions: List<String> = mediaOptionsOf(videoAtStart, videoPrefs.lmpDefaults)
+    /** Shader GL de cette lecture (M7), fixé à l'ouverture. */
+    val glShaderActive: Boolean = videoPrefs.glShader
 
-    private fun mediaOptionsOf(v: VideoFilterConfig, lmp: Boolean): List<String> =
-        if (lmp) emptyList() else v.toVlcMediaOptions(limitDriveSpeed2x = false)
+    val mediaOptions: List<String> = mediaOptionsOf(videoAtStart, videoPrefs.lmpDefaults, glShaderActive)
+
+    /**
+     * Shader GL : MPEG-2 logiciel imposé (comme v4.0.2) — libVLC dessine alors lui-même dans la surface GL, avec
+     * les surbrillances des menus DVD et les sous-titres ; décodées par MediaCodec, ces incrustations exigeraient
+     * une surface séparée, non alignée sur l'image du shader.
+     */
+    private fun mediaOptionsOf(v: VideoFilterConfig, lmp: Boolean, gl: Boolean): List<String> {
+        val base = if (lmp) emptyList() else v.toVlcMediaOptions(limitDriveSpeed2x = false)
+        return if (gl && base.none { it.startsWith(":mediacodec-exclude=") && "mpgv" in it }) base + ":mediacodec-exclude=mpgv" else base
+    }
+
+    /** Reçoit la configuration du shader (préréglage ; réglage sûr dans les menus) : la vue GL de la lecture. */
+    var filterSink: ((VideoFilterConfig) -> Unit)? = null
+        set(value) { field = value; pushFilterConfig() }
+
+    private fun pushFilterConfig() {
+        val v = videoConfig()
+        filterSink?.invoke(if (inMenu) v.forDvdMenu() else v)
+    }
 
     private fun videoConfig(): VideoFilterConfig = VideoFilterConfig.fromPreset(prefs.videoPreset)
         .copy(deinterlace = videoPrefs.deinterlace, softwareMpeg2 = videoPrefs.softwareMpeg2)
@@ -139,7 +161,8 @@ class DbzPlaybackController private constructor(
     private val _state = MutableStateFlow(
         DbzSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null,
                         videoPreset = videoAtStart.preset, deinterlace = videoAtStart.deinterlace,
-                        softwareMpeg2 = videoAtStart.softwareMpeg2, lmpVideo = videoPrefs.lmpDefaults),
+                        softwareMpeg2 = videoAtStart.softwareMpeg2, lmpVideo = videoPrefs.lmpDefaults,
+                        glShader = videoPrefs.glShader, glShaderActive = videoPrefs.glShader),
     )
 
     init { Log.i(TAG, "options vidéo du média : $mediaOptions") }
@@ -185,6 +208,7 @@ class DbzPlaybackController private constructor(
             inMenu = menu
             _state.update { it.copy(inMenu = menu) }
             flacEngine.onMenuStateChanged(menu)
+            pushFilterConfig()
         }
         if (menu) {
             // Dans les menus japonais : toujours le son natif du DVD.
@@ -269,14 +293,18 @@ class DbzPlaybackController private constructor(
     fun setSoftwareMpeg2(on: Boolean) { videoPrefs.softwareMpeg2 = on; videoPrefs.lmpDefaults = false; refreshVideoState() }
     /** Revient à l'image de Laser Media Player : aucune option vidéo DBZ. */
     fun useLmpVideo() { videoPrefs.lmpDefaults = true; refreshVideoState() }
+    fun setGlShader(on: Boolean) { videoPrefs.glShader = on; refreshVideoState() }
 
     private fun refreshVideoState() {
         val v = videoConfig()
         _state.update {
             it.copy(videoPreset = v.preset, deinterlace = v.deinterlace, softwareMpeg2 = v.softwareMpeg2,
-                    lmpVideo = videoPrefs.lmpDefaults,
-                    videoChangedSinceStart = mediaOptionsOf(v, videoPrefs.lmpDefaults) != mediaOptions)
+                    lmpVideo = videoPrefs.lmpDefaults, glShader = videoPrefs.glShader,
+                    videoChangedSinceStart = mediaOptionsOf(v, videoPrefs.lmpDefaults, videoPrefs.glShader) != mediaOptions ||
+                        videoPrefs.glShader != glShaderActive)
         }
+        // Préréglage : appliqué à chaud par le shader s'il est actif.
+        pushFilterConfig()
     }
 
     fun nudgeSubtitleOffsetMs(deltaMs: Long) {

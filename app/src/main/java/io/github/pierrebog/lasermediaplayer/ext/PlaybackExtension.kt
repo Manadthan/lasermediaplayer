@@ -60,6 +60,32 @@ interface PlaybackSession {
      * the software decoder, not set over them. */
     val mediaOptions: List<String> get() = emptyList()
 
+    /** A video output of the session's own - a picture filter, say - used
+     * instead of the player's for the whole playback; null for the player's.
+     * Fixed when the session opens. */
+    val videoOutput: VideoOutput? get() = null
+
     /** Buttons beside the player's track buttons, or null. */
     val controls: (@Composable (height: Dp, fontSize: TextUnit) -> Unit)? get() = null
+}
+
+/**
+ * A session's own video output: a view libVLC draws into through a Surface
+ * the view hands over (see [VideoOutputHost]). The player screen shows it
+ * in place of its video layout.
+ */
+interface VideoOutput {
+    fun createView(context: android.content.Context, host: VideoOutputHost): android.view.View
+    fun releaseView(view: android.view.View) {}
+    /** A tap at ([windowX], [windowY]) in window coordinates, in libVLC's
+     * video window coordinates for a disc menu; null when outside the picture. */
+    fun menuPoint(windowX: Float, windowY: Float): Pair<Int, Int>?
+}
+
+/** The player's side of a [VideoOutput]. */
+interface VideoOutputHost {
+    /** libVLC is to draw into [surface]. */
+    fun surfaceReady(surface: android.view.Surface)
+    /** [surface] is gone: libVLC stops drawing into it. */
+    fun surfaceGone(surface: android.view.Surface)
 }

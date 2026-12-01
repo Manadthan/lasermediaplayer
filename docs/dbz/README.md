@@ -75,3 +75,12 @@ un changement s'applique à la **lecture suivante** (cette libvlcjni n'a pas de 
 désentrelacement de libVLC ne s'applique pas aux images décodées par MediaCodec (opaques) : il faut le MPEG-2
 logiciel. Le codec logiciel est ajouté à ceux des options de LMP (Options › Lecture), pas substitué. La vitesse du
 lecteur reste le réglage de LMP. Le préréglage d'image (couleurs, netteté, overscan, CRT) concerne le shader GL (M7).
+
+## Shader d'image GL (M7, flavor `dbz`)
+Panneau DBZ › Vidéo › « Shader d'image GL » : **désactivé par défaut** — la surface vidéo de Laser Media Player n'est
+alors pas touchée (image identique à LMP). Activé, pour la **lecture suivante** : l'image passe par
+`GlVideoFilterView` + `dbz_enhance.frag` de v4.0.2 (couleur Dragon Box, netteté CAS, deband, overscan, scanlines CRT),
+le **MPEG-2 logiciel est imposé** (libVLC dessine alors lui-même dans la surface GL, surbrillances des menus et
+sous-titres compris) ; le **préréglage** change à chaud ; dans les menus, réglage sûr (sans overscan ni scanlines,
+pour que les touches tombent juste). Le recadrage « plein écran » de LMP ne s'applique pas à cette sortie (image 4:3
+centrée). Shaders validés hors ligne (glslang, GLSL ES 3.00).

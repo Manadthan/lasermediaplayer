@@ -331,6 +331,15 @@ private fun handleKey(key: Key, ui: PlayerUi, controller: PlayerController,
 /** The picture. The black is drawn under the view, which shows through it. */
 @Composable
 private fun Video(controller: PlayerController, modifier: Modifier) {
+    /* An extension's video output instead (docs/dbz/SOCLE-PATCHES.md). */
+    controller.extensionVideo?.let { output ->
+        AndroidView(
+            factory = { context -> output.createView(context, controller.videoOutputHost).also { it.keepScreenOn = true } },
+            onRelease = { output.releaseView(it) },
+            modifier = modifier.background(Color.Black),
+        )
+        return
+    }
     AndroidView(
         factory = { context ->
             VLCVideoLayout(context).also {

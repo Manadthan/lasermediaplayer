@@ -14,7 +14,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
+import android.content.Context
+import android.view.Surface
+import android.view.View
+import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +40,8 @@ import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import io.github.manadthan.dbzdvd.session.DbzPlaybackController
 import io.github.manadthan.dbzdvd.session.DiscPlayer
 import io.github.manadthan.dbzdvd.video.DeinterlaceMode
+import io.github.manadthan.dbzdvd.video.GlVideoFilterView
+import kotlin.math.roundToInt
 import io.github.manadthan.dbzdvd.video.VideoFilterPreset
 import io.github.pierrebog.lasermediaplayer.LaserApp
 import io.github.pierrebog.lasermediaplayer.R
@@ -81,8 +86,49 @@ private class DbzSession(private val c: DbzPlaybackController) : PlaybackSession
     override fun onEnded() = c.onEnded()
     override fun close() = c.close()
     override val mediaOptions get() = c.mediaOptions
+    /* Shader GL activé pour cette lecture ; sinon la surface vidéo de Laser Media Player, intacte. */
+    override val videoOutput: VideoOutput? = if (c.glShaderActive) DbzGlOutput(c) else null
 
     override val controls: @Composable (Dp, TextUnit) -> Unit = { height, fontSize -> DbzControls(c, height, fontSize) }
+}
+
+/**
+ * Sortie vidéo GL (M7) : GlVideoFilterView de v4.0.2 (SurfaceTexture 720x480 + shader dbz_enhance.frag). Les touches
+ * dans les menus sont rapportées à l'image 720x480, comme DvdPlayerController.tapMenu de v4.0.2.
+ */
+private class DbzGlOutput(private val c: DbzPlaybackController) : VideoOutput {
+    private var view: GlVideoFilterView? = null
+    private var surface: Surface? = null
+
+    override fun createView(context: Context, host: VideoOutputHost): View {
+        lateinit var gl: GlVideoFilterView
+        gl = GlVideoFilterView(
+            context,
+            onSurfaceReady = { s -> surface = s; host.surfaceReady(s) },
+            onSurfaceDestroyed = { surface?.let { host.surfaceGone(it) }; surface = null },
+        )
+        gl.updateSourceSize(720, 480, 4f / 3f)
+        view = gl
+        c.filterSink = { cfg -> view?.updateFilterConfig(cfg) }
+        return gl
+    }
+
+    override fun releaseView(view: View) {
+        c.filterSink = null
+        (view as? GlVideoFilterView)?.releaseSurface()
+        this.view = null
+    }
+
+    override fun menuPoint(windowX: Float, windowY: Float): Pair<Int, Int>? {
+        val v = view ?: return null
+        val at = IntArray(2).also { v.getLocationInWindow(it) }
+        val x = (windowX - at[0]).roundToInt()
+        val y = (windowY - at[1]).roundToInt()
+        val rect = v.currentVideoRect()
+        if (rect.width() <= 0 || rect.height() <= 0 || !rect.contains(x, y)) return null
+        return ((x - rect.left).toFloat() / rect.width() * 720f).roundToInt().coerceIn(0, 719) to
+            ((y - rect.top).toFloat() / rect.height() * 480f).roundToInt().coerceIn(0, 479)
+    }
 }
 
 /** Bouton DBZ du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau DBZ (M5). */
@@ -124,7 +170,7 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
     val state by c.state.collectAsState()
     val t by c.telemetry.collectAsState()
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
+        M3Surface(shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
             Column(Modifier.widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(20.dp),
                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Dragon Ball Z — épisode ${state.episode ?: state.subtitleEpisode ?: "?"}" +
@@ -157,7 +203,13 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                     Text("Décodage MPEG-2 logiciel (nécessaire au désentrelacement libVLC)", Modifier.weight(1f), fontSize = 14.sp)
                     Switch(checked = !state.lmpVideo && state.softwareMpeg2, onCheckedChange = { c.setSoftwareMpeg2(it) })
                 }
-                Text("Préréglage d'image (couleurs, netteté, overscan : shader, à venir)", fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Shader d'image GL (couleurs, netteté, deband, overscan, CRT) — impose le MPEG-2 logiciel",
+                         Modifier.weight(1f), fontSize = 14.sp)
+                    Switch(checked = state.glShader, onCheckedChange = { c.setGlShader(it) })
+                }
+                Text(if (state.glShaderActive) "Préréglage d'image (appliqué immédiatement)"
+                     else "Préréglage d'image (actif avec le shader)", fontSize = 14.sp)
                 VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
                 if (state.videoChangedSinceStart)
                     Text("Modifié : s'applique à la prochaine lecture (libVLC fixe ces réglages à l'ouverture du disque).",

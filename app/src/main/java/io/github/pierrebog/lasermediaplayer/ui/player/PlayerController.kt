@@ -23,6 +23,8 @@ import io.github.pierrebog.lasermediaplayer.drive.DriveConnections
 import io.github.pierrebog.lasermediaplayer.drive.UsbDrives
 import io.github.pierrebog.lasermediaplayer.ext.PlaybackSession
 import io.github.pierrebog.lasermediaplayer.ext.PlayerAccess
+import io.github.pierrebog.lasermediaplayer.ext.VideoOutput
+import io.github.pierrebog.lasermediaplayer.ext.VideoOutputHost
 import io.github.pierrebog.lasermediaplayer.ext.playbackExtensions
 import io.github.pierrebog.lasermediaplayer.resume.AudioChannel
 import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
@@ -223,8 +225,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * playback; none in Laser Media Player itself. */
     private val sessions = mutableListOf<PlaybackSession>()
 
-    /** The extensions' buttons, beside the track buttons: state the player
-     * screen observes - the sessions open in start(), after it is shown. */
+    /** The extensions' buttons, beside the track buttons. */
     private val _extensionControls = mutableStateListOf<@Composable (Dp, TextUnit) -> Unit>()
     val extensionControls: List<@Composable (Dp, TextUnit) -> Unit> get() = _extensionControls
 
@@ -247,6 +248,40 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private inline fun sessions(call: (PlaybackSession) -> Unit) {
         for (session in sessions) {
             try { call(session) } catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
+        }
+    }
+
+    /* The sessions open with the controller, before the screen shows: it
+     * then knows their video output and buttons. */
+    init {
+        for (extension in playbackExtensions(app)) {
+            try { extension.open(request, playerAccess)?.let { sessions += it } }
+            catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
+        }
+        _extensionControls += sessions.mapNotNull { it.controls }
+    }
+
+    /** An extension's video output, used instead of the video layout; null
+     * for the player's own. */
+    val extensionVideo: VideoOutput? = sessions.firstNotNullOfOrNull { runCatching { it.videoOutput }.getOrNull() }
+
+    /* The extension's output surface libVLC draws into, while it exists. */
+    private var outputSurface: android.view.Surface? = null
+
+    val videoOutputHost = object : VideoOutputHost {
+        override fun surfaceReady(surface: android.view.Surface) {
+            if (finished) return
+            val vout = player.vlcVout
+            if (vout.areViewsAttached()) vout.detachViews()
+            vout.setVideoSurface(surface, null)
+            vout.attachViews()
+            outputSurface = surface
+            start(null)
+        }
+        override fun surfaceGone(surface: android.view.Surface) {
+            if (finished || outputSurface !== surface) return
+            player.vlcVout.detachViews()
+            outputSurface = null
         }
     }
 
@@ -281,12 +316,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
 
-        /* The extensions' sessions, before the media: their options are its
-         * (docs/dbz/SOCLE-PATCHES.md). */
-        for (extension in playbackExtensions(app)) {
-            try { extension.open(request, playerAccess)?.let { sessions += it } }
-            catch (e: Exception) { Log.e(LASER_TAG, "playback extension", e) }
-        }
+        /* The extensions' options are the media's (docs/dbz/SOCLE-PATCHES.md). */
         val extensionOptions = sessions.flatMap { s -> runCatching { s.mediaOptions }.getOrDefault(emptyList()) }
         val extensionSoftwareCodecs = extensionOptions.filter { it.startsWith(MEDIACODEC_EXCLUDE) }
             .flatMap { it.removePrefix(MEDIACODEC_EXCLUDE).split(',') }.filter { it.isNotBlank() }
@@ -338,8 +368,6 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         /* No media title drawn over the first seconds of the picture. */
         player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
         player.setEventListener(::onEvent)
-        /* Not during the composition that called start(). */
-        sessions.mapNotNull { it.controls }.takeIf { it.isNotEmpty() }?.let { main.post { _extensionControls += it } }
         player.play()
         Log.d(LASER_TAG, "playing $mrl ${request.options}")
     }
@@ -484,6 +512,14 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      */
     fun tapMenu(x: Float, y: Float) {
         if (finished || !_state.value.inMenu) return
+        /* An extension's output: its own mapping to libVLC's window. */
+        extensionVideo?.let { output ->
+            if (outputSurface == null) return
+            val (px, py) = output.menuPoint(x, y) ?: return
+            player.vlcVout.sendMouseEvent(MotionEvent.ACTION_DOWN, 0, px, py)
+            player.vlcVout.sendMouseEvent(MotionEvent.ACTION_UP, 0, px, py)
+            return
+        }
         val view = videoView() ?: return
         val at = IntArray(2)
         view.getLocationInWindow(at)
