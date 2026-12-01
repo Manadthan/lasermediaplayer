@@ -1,9 +1,9 @@
 # Version amont intégrée dans la branche DBZ (dbz/main) — lu par la CI et par le labo.
 # Mettre à jour à chaque intégration d'une release amont (voir docs/dbz/README.md).
 UPSTREAM_REPO=https://github.com/liblaser/LaserMediaPlayer
-UPSTREAM_COMMIT=18f40b2c
+UPSTREAM_COMMIT=13c2ede8
 UPSTREAM_VERSION=0.2.1-dev
-UPSTREAM_DATE=2026-11-30
+UPSTREAM_DATE=2026-12-01
 UPSTREAM_LAST_TAG=v0.2.0
 
 # libVLC : sous-modules épinglés par ce commit amont (informatif ; la source de vérité est l'index Git)
