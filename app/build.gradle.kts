@@ -44,6 +44,18 @@ android {
         }
     }
 
+    /* DBZ (docs/dbz/SOCLE-PATCHES.md) : "stock" = Laser Media Player d'origine, "dbz" = avec la piste
+     * FLAC synchronisée des DVD Dragon Ball Z ; identifiants distincts, installables côte à côte. */
+    flavorDimensions += "edition"
+    productFlavors {
+        create("stock") { dimension = "edition" }
+        create("dbz") {
+            dimension = "edition"
+            applicationId = "io.github.manadthan.dbzlaser"
+            versionNameSuffix = "-dbz"
+        }
+    }
+
     signingConfigs {
         if (keystore != null) create("release") {
             storeFile = rootProject.file(keystore.getProperty("storeFile"))
@@ -105,4 +117,5 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    "dbzImplementation"(project(":dbz"))   // DBZ (docs/dbz/SOCLE-PATCHES.md)
 }

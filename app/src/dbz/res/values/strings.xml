@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Édition DBZ : nom distinct de Laser Media Player dans le lanceur. -->
+    <string name="app_name" translatable="false">Laser Media Player DBZ</string>
+</resources>
