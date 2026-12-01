@@ -1,3 +1,7 @@
+[![Release](https://img.shields.io/github/v/release/liblaser/LaserMediaPlayer)](https://github.com/liblaser/LaserMediaPlayer/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/liblaser/LaserMediaPlayer/total)](https://github.com/liblaser/LaserMediaPlayer/releases)
+<img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" />
+
 # Laser Media Player
 
 Plays audio CDs, Video CDs, DVD-Video, DVD-Audio and Blu-ray discs from a USB
