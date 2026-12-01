@@ -10,7 +10,11 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
 
 - Version amont intégrée : [`UPSTREAM_VERSION`](../../UPSTREAM_VERSION).
 - Modifications du code amont (`app/`, `external/`, build) : [`SOCLE-PATCHES.md`](SOCLE-PATCHES.md) — à tenir à jour à chaque commit qui en touche.
-- Le code DBZ vivra dans des modules séparés (`dbz-sync/`, `dbz/`) pour limiter les conflits.
+- Le code DBZ vit dans des modules séparés pour limiter les conflits :
+  - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
+    de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
+    `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.
+  - `dbz/` (M2, à venir) : partie Android (lecteur FLAC Media3, catalogue, UI).
 
 ## État des commits DBZ
 ```
