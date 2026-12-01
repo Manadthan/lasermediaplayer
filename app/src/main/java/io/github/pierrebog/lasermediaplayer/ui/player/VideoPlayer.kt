@@ -483,6 +483,8 @@ private fun Portrait(
                     ChapterTransport(ui, controller, 52.dp, 64.dp, 28.dp, playFocus)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    /* Extensions' buttons (docs/dbz/SOCLE-PATCHES.md). */
+                    controller.extensionControls.forEach { it(48.dp, 15.sp) }
                     TrackButtons(request, ui, controller, 48.dp, 15.sp, onAudio, onSubtitles,
                                  weighted = true, withMenu = false)
                 }

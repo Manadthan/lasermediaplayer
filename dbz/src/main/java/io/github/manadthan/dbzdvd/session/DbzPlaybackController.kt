@@ -12,6 +12,11 @@ import io.github.manadthan.dbzdvd.catalog.DiscEntry
 import io.github.manadthan.dbzdvd.catalog.EpisodeMapping
 import io.github.manadthan.dbzdvd.catalog.PonyCanyonLayout
 import io.github.manadthan.dbzdvd.storage.UserPrefsStore
+import io.github.manadthan.dbzdvd.subtitles.ExternalSubtitle
+import io.github.manadthan.dbzdvd.subtitles.SubtitleNames
+import io.github.manadthan.dbzdvd.subtitles.SubtitlePrefs
+import io.github.manadthan.dbzdvd.subtitles.SubtitleRepository
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +34,10 @@ interface DiscPlayer {
     val timeMs: Long
     val isPlaying: Boolean
     fun setVolume(volume: Int)
+    /** Ajoute et affiche un fichier de sous-titres local ; false si refusé. */
+    fun addSubtitle(file: java.io.File): Boolean
+    fun hideSubtitles()
+    fun setSubtitleDelayMs(ms: Long)
 }
 
 data class DbzAudioOption(val id: String, val label: String, val isExternalFlac: Boolean, val available: Boolean)
@@ -42,6 +51,11 @@ data class DbzSessionState(
     val flacActive: Boolean = false,
     val userOffsetMs: Long = 0L,
     val flacFolderSet: Boolean = false,
+    /** Épisode pour les sous-titres : connu même sans FLAC (catalogue ou disposition Pony Canyon). */
+    val subtitleEpisode: Int? = null,
+    val subtitles: List<ExternalSubtitle> = emptyList(),
+    val selectedSubtitleId: String? = null,
+    val subtitleOffsetMs: Long = 0L,
 ) {
     companion object {
         val DVD_ORIGINAL = DbzAudioOption(DVD_ORIGINAL_ID, "DVD Original (JP)", isExternalFlac = false, available = true)
@@ -68,8 +82,17 @@ class DbzPlaybackController private constructor(
     private val player: DiscPlayer,
     private val catalogRepository: CatalogRepository,
     private val prefs: UserPrefsStore,
+    private val subtitleRepository: SubtitleRepository,
+    private val subtitlePrefs: SubtitlePrefs,
 ) {
     private val flacEngine = FlacSyncEngine(context)
+
+    /* ---- sous-titres externes (M5) ---- */
+    private var subtitleEpisode: EpisodeMapping? = null
+    private var subtitleUris: Map<String, Uri> = emptyMap()
+    private var subtitleCache = mutableMapOf<String, File>()
+    private var activeSubtitle: ExternalSubtitle? = null
+    private var subtitleShown = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var currentEpisode: EpisodeMapping? = null
@@ -137,8 +160,10 @@ class DbzPlaybackController private constructor(
             // Dans les menus japonais : toujours le son natif du DVD.
             player.setVolume(100)
             _state.update { it.copy(flacActive = false) }
+            if (subtitleShown) { player.hideSubtitles(); subtitleShown = false }
         } else {
             checkEpisodeTransition(player.timeMs.coerceAtLeast(0L))
+            if (!subtitleShown) applySubtitleSelection()
         }
     }
 
@@ -192,7 +217,67 @@ class DbzPlaybackController private constructor(
         autoDiscoveryCache = null
         currentEpisode = null
         _state.update { it.copy(flacFolderSet = true) }
+        subtitleEpisode = null
         if (!inMenu) checkEpisodeTransition(player.timeMs.coerceAtLeast(0L))
+    }
+
+    /** Sous-titre de l'épisode : null = aucun. Retenu pour les épisodes suivants (même langue). */
+    fun selectSubtitle(subtitleId: String?) {
+        val sub = _state.value.subtitles.firstOrNull { it.id == subtitleId }
+        subtitlePrefs.preferredLang = sub?.let { it.lang ?: "" }
+        activeSubtitle = sub
+        _state.update { it.copy(selectedSubtitleId = sub?.id) }
+        player.hideSubtitles()
+        subtitleShown = false
+        applySubtitleSelection()
+    }
+
+    fun nudgeSubtitleOffsetMs(deltaMs: Long) {
+        val ep = subtitleEpisode ?: return
+        val sub = activeSubtitle ?: return
+        val newOffset = _state.value.subtitleOffsetMs + deltaMs
+        subtitlePrefs.saveOffsetMs(discKey, ep.episode, sub.id, newOffset)
+        _state.update { it.copy(subtitleOffsetMs = newOffset) }
+        player.setSubtitleDelayMs(SubtitleNames.delayMs(ep, newOffset))
+    }
+
+    /* ---- sous-titres : épisode, choix, affichage ---- */
+
+    /** Épisode du titre pour les sous-titres, indépendamment des FLAC (catalogue, puis disposition Pony Canyon). */
+    private fun checkSubtitleEpisode(dvdTitle: Int, timeMs: Long) {
+        val volume = discEntry?.volumeNumber ?: volumeNumber
+        val ep = discEntry?.resolveEpisode(dvdTitle, timeMs)
+            ?: volume?.let { PonyCanyonLayout.episodeNumber(it, dvdTitle) }?.let { EpisodeMapping(episode = it, dvdTitle = dvdTitle) }
+        if (ep?.episode == subtitleEpisode?.episode && ep?.dvdTitle == subtitleEpisode?.dvdTitle) return
+        subtitleEpisode = ep
+        if (subtitleShown) { player.hideSubtitles(); subtitleShown = false }
+        val found = ep?.let { subtitleRepository.discover(prefs.flacTreeUri, it.episode) }.orEmpty()
+        subtitleUris = found.associate { it.first.id to it.second }
+        val subs = found.map { it.first }
+        // Même langue qu'avant (choix de l'utilisateur, ou dernier choix enregistré), sinon rien.
+        val wanted = activeSubtitle ?: subtitlePrefs.preferredLang?.let { lang ->
+            subs.firstOrNull { (it.lang ?: "") == lang } ?: return@let null
+        }
+        activeSubtitle = if (activeSubtitle != null) SubtitleNames.pickLike(activeSubtitle, subs) else wanted
+        Log.i(TAG, "sous-titres épisode ${ep?.episode} : ${subs.size} fichier(s), choisi ${activeSubtitle?.id}")
+        _state.update { it.copy(subtitleEpisode = ep?.episode, subtitles = subs, selectedSubtitleId = activeSubtitle?.id) }
+        applySubtitleSelection()
+    }
+
+    private fun applySubtitleSelection() {
+        val ep = subtitleEpisode
+        val sub = activeSubtitle
+        if (inMenu || ep == null || sub == null) {
+            _state.update { it.copy(subtitleOffsetMs = 0L) }
+            return
+        }
+        val uri = subtitleUris[sub.id] ?: return
+        val file = subtitleCache[sub.id] ?: subtitleRepository.localCopy(sub, uri)?.also { subtitleCache[sub.id] = it } ?: return
+        val offset = subtitlePrefs.offsetMs(discKey, ep.episode, sub.id)
+        player.setSubtitleDelayMs(SubtitleNames.delayMs(ep, offset))
+        subtitleShown = player.addSubtitle(file)
+        _state.update { it.copy(subtitleOffsetMs = offset) }
+        Log.i(TAG, "sous-titre ${sub.id} affiché=$subtitleShown délai=${SubtitleNames.delayMs(ep, offset)} ms")
     }
 
     /* ---- épisode et piste (portés de v4.0.2) ---- */
@@ -206,6 +291,7 @@ class DbzPlaybackController private constructor(
     private fun checkEpisodeTransition(timeMs: Long) {
         if (inMenu) return
         val dvdTitle = dvdTitle() ?: return
+        checkSubtitleEpisode(dvdTitle, timeMs)
         val resolved = discEntry?.resolveEpisode(dvdTitle, timeMs) ?: cachedAutoDiscoveredEpisode(dvdTitle)
         if (resolved?.episode != currentEpisode?.episode || resolved?.dvdTitle != currentEpisode?.dvdTitle) {
             currentEpisode = resolved
@@ -299,7 +385,8 @@ class DbzPlaybackController private constructor(
             // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
             val key = discId ?: discLabel
             return DbzPlaybackController(context.applicationContext, key, entry, entry?.volumeNumber ?: volume,
-                                         menusNumbering, player, repo, prefs)
+                                         menusNumbering, player, repo, prefs,
+                                         SubtitleRepository(context.applicationContext), SubtitlePrefs(context.applicationContext))
         }
     }
 }

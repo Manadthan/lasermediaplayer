@@ -3,12 +3,36 @@ package io.github.pierrebog.lasermediaplayer.ext
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import io.github.manadthan.dbzdvd.session.DbzPlaybackController
 import io.github.manadthan.dbzdvd.session.DiscPlayer
 import io.github.pierrebog.lasermediaplayer.LaserApp
@@ -35,6 +59,9 @@ private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
                 override val timeMs get() = player.timeMs
                 override val isPlaying get() = player.isPlaying
                 override fun setVolume(volume: Int) { player.volume = volume }
+                override fun addSubtitle(file: java.io.File) = player.addSubtitle(file, select = true)
+                override fun hideSubtitles() = player.hideSubtitles()
+                override fun setSubtitleDelayMs(ms: Long) { player.subtitleDelayMs = ms }
             },
         ) ?: return null
         return DbzSession(controller)
@@ -54,30 +81,102 @@ private class DbzSession(private val c: DbzPlaybackController) : PlaybackSession
     override val controls: @Composable (Dp, TextUnit) -> Unit = { height, fontSize -> DbzControls(c, height, fontSize) }
 }
 
-/** Contrôles minimaux (M3) : dossier des FLAC, piste audio, décalage ±50 ms. L'interface complète vient en M5. */
+/** Bouton DBZ du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau DBZ (M5). */
 @Composable
 private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit) {
     val state by c.state.collectAsState()
-    val context = LocalContext.current
-    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    var panel by remember { mutableStateOf(false) }
+    val pickFolder = rememberFolderPicker(c)
+    if (!state.flacFolderSet) {
+        PillButton(R.drawable.ic_audio, "Dossier DBZ", "Choisir le dossier des pistes FLAC et des sous-titres DBZ",
+                   height, fontSize, onClick = { pickFolder.launch(null) }, translucent = true)
+        return
+    }
+    val episode = state.episode ?: state.subtitleEpisode
+    if (state.inMenu || episode == null) return
+    val audio = state.options.firstOrNull { it.id == state.selectedId }
+    val text = buildString {
+        append(if (audio?.isExternalFlac == true) audio.label.substringBefore(" (") else "DVD JP")
+        if (state.selectedSubtitleId != null) append(" · ST")
+    }
+    PillButton(R.drawable.ic_audio, text, "DBZ épisode $episode : $text (réglages)", height, fontSize,
+               onClick = { panel = true }, translucent = true, selected = state.flacActive || state.selectedSubtitleId != null)
+    if (panel) DbzPanel(c, onPickFolder = { pickFolder.launch(null) }, onDismiss = { panel = false })
+}
+
+@Composable
+private fun rememberFolderPicker(c: DbzPlaybackController) = LocalContext.current.let { context ->
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             c.setFlacFolder(uri)
         }
     }
-    if (!state.flacFolderSet) {
-        PillButton(R.drawable.ic_audio, "Dossier FLAC", "Choisir le dossier des pistes FLAC DBZ", height, fontSize,
-                   onClick = { pickFolder.launch(null) }, translucent = true)
-        return
+}
+
+/** Panneau DBZ : piste audio, décalage, sous-titres, dossier, télémétrie de synchro. */
+@Composable
+private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismiss: () -> Unit) {
+    val state by c.state.collectAsState()
+    val t by c.telemetry.collectAsState()
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
+            Column(Modifier.widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+                   verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Dragon Ball Z — épisode ${state.episode ?: state.subtitleEpisode ?: "?"}" +
+                         (state.volumeNumber?.let { " (Vol. $it)" } ?: ""),
+                     fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+
+                Section("Piste audio")
+                state.options.forEach { o ->
+                    Choice(o.label + if (!o.available) " — fichier introuvable" else "", o.id == state.selectedId,
+                           enabled = o.available) { c.selectAudioTrack(o.id) }
+                }
+                if (state.flacActive) Nudges("Décalage audio", state.userOffsetMs, listOf(-50L, -10L, 10L, 50L)) { c.nudgeOffsetMs(it) }
+
+                Section("Sous-titres")
+                Choice("Aucun", state.selectedSubtitleId == null) { c.selectSubtitle(null) }
+                state.subtitles.forEach { sub -> Choice(sub.label, sub.id == state.selectedSubtitleId) { c.selectSubtitle(sub.id) } }
+                if (state.subtitles.isEmpty())
+                    Text("Aucun fichier .srt / .ass / .ssa / .vtt portant le numéro de l'épisode dans le dossier DBZ.",
+                         color = LaserColors.Muted, fontSize = 13.sp)
+                if (state.selectedSubtitleId != null)
+                    Nudges("Décalage sous-titres", state.subtitleOffsetMs, listOf(-500L, -100L, 100L, 500L)) { c.nudgeSubtitleOffsetMs(it) }
+
+                Section("Dossier DBZ (FLAC et sous-titres)")
+                TextButton(onClick = onPickFolder) { Text("Changer de dossier…") }
+
+                if (state.flacActive) {
+                    Section("Synchro FLAC")
+                    Text("drift ${t.driftMs} ms · lissé ${t.smoothedDriftMs} ms · vitesse ${"%.3f".format(t.playbackSpeed)}\n" +
+                             "recalages ${t.hardSeekCount} · latence de seek ${t.seekLatencyMs} ms" + (t.error?.let { "\n$it" } ?: ""),
+                         color = LaserColors.Muted, fontSize = 13.sp)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Fermer") }
+                }
+            }
+        }
     }
-    if (state.inMenu || state.episode == null) return
-    val label = state.options.firstOrNull { it.id == state.selectedId }?.label ?: "DVD"
-    PillButton(R.drawable.ic_audio, label, "Piste DBZ : $label (changer)", height, fontSize,
-               onClick = c::cycleAudioTrack, translucent = true, selected = state.flacActive)
-    if (state.flacActive) {
-        PillButton(R.drawable.ic_audio, "−50", "Décalage FLAC −50 ms (${state.userOffsetMs} ms)", height, fontSize,
-                   onClick = { c.nudgeOffsetMs(-50) }, translucent = true)
-        PillButton(R.drawable.ic_audio, "+50", "Décalage FLAC +50 ms (${state.userOffsetMs} ms)", height, fontSize,
-                   onClick = { c.nudgeOffsetMs(50) }, translucent = true)
+}
+
+@Composable
+private fun Section(title: String) =
+    Text(title, Modifier.padding(top = 10.dp), color = LaserColors.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+
+@Composable
+private fun Choice(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
+        Text(label, color = if (enabled) LaserColors.Text else LaserColors.Muted)
+    }
+}
+
+@Composable
+private fun Nudges(title: String, valueMs: Long, steps: List<Long>, onNudge: (Long) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("$title : ${if (valueMs > 0) "+" else ""}$valueMs ms", Modifier.weight(1f), fontSize = 14.sp)
+        steps.forEach { step -> TextButton(onClick = { onNudge(step) }) { Text(if (step > 0) "+$step" else "$step") } }
     }
 }

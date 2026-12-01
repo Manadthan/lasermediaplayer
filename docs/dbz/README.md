@@ -53,3 +53,16 @@ adb shell am start -a android.intent.action.VIEW -t application/x-iso9660-image 
 ```
 L'image est lue avec ses menus (dvdnav, `dvd:///proc/self/fd/<fd>`) ; le nom du fichier sert de titre du disque
 (la session DBZ y reconnaît « DBZ » et le n° de volume).
+
+## Panneau DBZ et sous-titres (M5, flavor `dbz`)
+Dans le lecteur, pendant un épisode, le bouton DBZ (« VF », « DVD JP », « … · ST ») ouvre le panneau : piste audio
+(DVD original / VF / JP TV), décalage audio (±10/±50 ms), **sous-titres**, décalage des sous-titres (±100/±500 ms),
+dossier DBZ, télémétrie de synchro. Les réglages DBZ restent dans ce panneau (pas dans les options de LMP).
+
+**Sous-titres externes** : fichiers `.srt`, `.ass`, `.ssa` ou `.vtt` rangés dans le dossier DBZ (avec les FLAC,
+sous-dossiers sur 2 niveaux), reconnus au **numéro d'épisode** dans le nom (`DBZ_103_FR.srt`,
+`DBZ 103 - Fuji (vostfr).ass`) ; langue lue dans le chemin (fr/vostfr, en, ja). Indépendants de la piste audio :
+utilisables avec le son du DVD, la VF ou la piste JP TV. La langue choisie est reprise aux épisodes suivants ; le
+décalage est mémorisé par disque, épisode et fichier. Masqués dans les menus du DVD. Un fichier minuté pour
+l'épisode seul convient aux titres-épisodes (3..8) ; en « Play All », le début de l'épisode dans le titre (catalogue)
+est ajouté au décalage.

@@ -29,6 +29,13 @@ interface PlayerAccess {
     val isPlaying: Boolean
     /** libVLC's output volume, 0..100 (100 by default). */
     var volume: Int
+    /** Adds a subtitle file to the playback (libVLC's slave), shown at once
+     * if [select]; false if libVLC refused it. */
+    fun addSubtitle(file: java.io.File, select: Boolean): Boolean
+    /** No subtitle track shown. */
+    fun hideSubtitles()
+    /** The subtitles' delay, in ms: positive, later. */
+    var subtitleDelayMs: Long
 }
 
 interface PlaybackSession {

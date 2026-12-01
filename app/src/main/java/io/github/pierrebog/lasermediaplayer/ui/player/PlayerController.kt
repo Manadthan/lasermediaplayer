@@ -234,6 +234,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         override var volume
             get() = player.volume
             set(value) { player.volume = value }
+        override fun addSubtitle(file: java.io.File, select: Boolean) =
+            player.addSlave(IMedia.Slave.Type.Subtitle, android.net.Uri.fromFile(file), select)
+        override fun hideSubtitles() = player.unselectTrackType(IMedia.Track.Type.Text)
+        override var subtitleDelayMs
+            get() = player.spuDelay / 1000
+            set(value) { player.spuDelay = value * 1000 }
     }
 
     /* An extension failing does not stop the playback. */
