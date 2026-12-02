@@ -81,7 +81,7 @@ jobs:
           "$SDKM" "ndk;28.0.13004108" > /dev/null
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
 
-      - name: liblaser épinglé (${{ needs.pins.outputs.liblaser_commit }}) à la place du tarball 0.3.2
+      - name: liblaser épinglé (${{ needs.pins.outputs.liblaser_commit }}) à la place du tarball du contrib
         run: |
           git init -q /tmp/liblaser && cd /tmp/liblaser
           git fetch -q --depth 1 "${{ needs.pins.outputs.liblaser_repo }}" "${{ needs.pins.outputs.liblaser_commit }}"
