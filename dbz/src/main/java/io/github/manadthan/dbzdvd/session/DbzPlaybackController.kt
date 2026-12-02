@@ -211,6 +211,7 @@ class DbzPlaybackController private constructor(
 
     fun onPaused() {
         if (closed) return
+        flushTimeTrace()
         resetClockFilter()
         flacEngine.onVideoPlayStateChanged(false)
     }
@@ -231,7 +232,10 @@ class DbzPlaybackController private constructor(
     fun onTime(timeMs: Long) {
         if (closed) return
         cancelBufferingPause()
-        flacEngine.onVideoTimeChanged(clockFilter?.filter(timeMs, SystemClock.elapsedRealtime()) ?: timeMs)
+        val now = SystemClock.elapsedRealtime()
+        val sent = clockFilter?.filter(timeMs, now) ?: timeMs
+        traceTime(now, timeMs, sent)
+        flacEngine.onVideoTimeChanged(sent)
         checkEpisodeTransition(timeMs)
     }
 
@@ -267,12 +271,31 @@ class DbzPlaybackController private constructor(
         flacEngine.onVideoPlayStateChanged(false)
     }
 
+    /**
+     * Trace des positions vidéo dans sync.log : « <elapsedRealtime> VT v=<libVLC> o=<transmis> » à chaque TimeChanged
+     * (avec ou sans filtre). Données brutes de la gigue des lecteurs USB, analysées par le laboratoire (rp6-report)
+     * et rejouables dans le simulateur. Écrites par paquets (une écriture de fichier toutes les ~2 s).
+     */
+    private val timeTrace = StringBuilder()
+    private var timeTraceLines = 0
+    private fun traceTime(now: Long, raw: Long, sent: Long) {
+        timeTrace.append(now).append(" VT v=").append(raw).append(" o=").append(sent).append('\n')
+        if (++timeTraceLines >= 40) flushTimeTrace()
+    }
+    private fun flushTimeTrace() {
+        if (timeTraceLines == 0) return
+        io.github.manadthan.dbzdvd.storage.DbzLogs.append(appContext, io.github.manadthan.dbzdvd.storage.DbzLogs.SYNC_LOG,
+            timeTrace.toString().trimEnd('\n'))
+        timeTrace.setLength(0); timeTraceLines = 0
+    }
+
     /** Diagnostic du filtre de position vidéo (panneau) : null si désactivé. */
     val clockFilterStats: Pair<Int, Int>? get() = clockFilter?.let { it.rejected to it.jumpsAccepted }
 
     fun close() {
         if (closed) return
         closed = true
+        flushTimeTrace()
         clockFilter?.let { DbzLog.i(appContext, "filtre d'horloge vidéo : ${it.rejected} positions ignorées, ${it.jumpsAccepted} sauts acceptés") }
         cancelBufferingPause()
         flacEngine.release()

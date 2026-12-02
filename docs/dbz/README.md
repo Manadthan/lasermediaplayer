@@ -143,3 +143,6 @@ par le moteur et par logparse ; le labo s'en sert pour analyser chaque lecture s
 version, appareil, réglages, dernière lecture), copié dans Téléchargements/LaserMediaPlayerPlus (Android 10+) puis
 partagé (FileProvider `<applicationId>.dbzlogs`, déclaré dans le module `:dbz` : absent du flavor `stock`).
 Analyse : `./lab.sh rp6-report <zip>` dans le labo.
+Trace des positions vidéo : `sync.log` reçoit aussi `<elapsedRealtime> VT v=<position libVLC> o=<position transmise
+au moteur>` à chaque TimeChanged (écrit par paquets de 40), avec ou sans filtre : données brutes de la gigue des lecteurs
+USB (rythme, gels, dispersion), résumées par `rp6-report` et rejouables dans le simulateur.

@@ -27,12 +27,16 @@ check() {  # <nom> <0|1> <détail>
 ui() { python3 "$HERE/ui.py" "$@"; }
 reveal() { dismiss; adb shell input keyevent KEYCODE_DPAD_UP; sleep 1; }   # commandes du lecteur (sans effet si déjà là)
 wide() { adb exec-out screencap -p | python3 -c 'import sys,struct; d=sys.stdin.buffer.read(24); w,h=struct.unpack(">II",d[16:24]); sys.exit(0 if w>h else 1)'; }
-rotate() {  # <0|1> : 0 = portrait, 1 = paysage ; vérifié sur la capture, deux méthodes
-  adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation "$1"
-  adb shell wm user-rotation lock "$1" >/dev/null 2>&1; sleep 3; dismiss
-  if [ "$1" = 1 ]; then wide; else ! wide; fi && return 0
-  adb emu rotate >/dev/null 2>&1; sleep 3; dismiss
-  if [ "$1" = 1 ]; then wide; else ! wide; fi; }
+rotate() {  # <0|1> : 0 = portrait, 1 = paysage ; vérifié sur la capture, trois essais
+  local i
+  for i in 1 2 3; do
+    adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation "$1"
+    adb shell wm user-rotation lock "$1" >/dev/null 2>&1; sleep 3; dismiss
+    if [ "$1" = 1 ]; then wide && return 0; else wide || return 0; fi
+    adb emu rotate >/dev/null 2>&1; sleep 3; dismiss
+    if [ "$1" = 1 ]; then wide && return 0; else wide || return 0; fi
+  done
+  return 1; }
 landscape() { rotate 1 || echo "  (rotation paysage non obtenue)"; }
 portrait()  { rotate 0 || echo "  (rotation portrait non obtenue)"; }
 play_iso() { adb shell am start -n "$PKG/$ACT" -a android.intent.action.VIEW -t application/x-iso9660-image -d "file://$FILES/DBZ_Vol18.iso" >/dev/null; }
@@ -126,7 +130,15 @@ close_panel
 
 # 7. Options › Advanced (retour à l'accueil de l'app)
 adb shell input keyevent KEYCODE_BACK; sleep 3; shot accueil
-ui tap '^Settings$|^Options$|^Paramètres$' 8 && sleep 2 && ui tap '^Advanced$' 8; check options-advanced $? "onglet Options › Advanced"
+# Paysage : onglet « Advanced » ; portrait : section « Advanced » plus bas dans la liste (défilement)
+opt=1
+if ui tap '^Settings$|^Options$|^Paramètres$' 8; then
+  sleep 2
+  for _ in 1 2 3 4 5 6; do ui has '^Advanced$|^ADVANCED$|Filtre de la position vidéo' 2 >/dev/null && { opt=0; break; }
+    adb shell input swipe 500 1600 500 500 300; sleep 1; done
+  ui tap '^Advanced$' 2 >/dev/null
+fi
+check options-advanced $opt "Options › Advanced (onglet ou section)"
 sleep 2; shot options-advanced
 # Exporter les journaux : bouton en bas de l'onglet (défilement), feuille de partage, zip dans Téléchargements
 exp=1
