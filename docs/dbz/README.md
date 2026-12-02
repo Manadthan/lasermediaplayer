@@ -124,3 +124,13 @@ d'image quand le shader est actif** (appliqué immédiatement).
   sur la piste choisie, boutons de décalage focalisables, « Fermer » en haut ; **deux colonnes** défilant séparément
   quand l'écran est large et en paysage (RP6 16:9, tablette 4:3 en paysage : piste/sous-titres | préréglage, dossier,
   synchro, diagnostic), une seule en portrait ; hauteur limitée à l'écran.
+
+## Filtre de la position vidéo (synchro FLAC, 2026-12-02)
+`dbz-sync/.../audio/VideoClockFilter.kt` (Kotlin pur, 5 tests), appliqué par `DbzPlaybackController.onTime` **avant**
+le moteur FlacSync V2.1 (inchangé : `SyncPolicy`, `FlacSyncCore`, garde T0). Il ignore les positions TimeChanged figées
+ou aberrantes (lecteur USB) et ne transmet que l'écart le moins retardé parmi les 9 derniers ; un vrai saut est accepté
+après 4 valeurs cohérentes ; remise à zéro sur seek, pause / reprise, menu. Simulateur (labo, `./lab.sh sim-experiments`,
+modèle calibré sur la campagne RP6 n°1) : 11,9 → 1,5 changements de vitesse/min, drift réel moyen 219 → 33 ms ; le
+labo vérifie que ce fichier = la variante évaluée. Options › Advanced › « Filtre de la position vidéo » (activé par
+défaut, lecture suivante) ; le panneau affiche les positions ignorées ; `dbz.log` : `filtreHorloge=` à l'ouverture et
+bilan à la fermeture.

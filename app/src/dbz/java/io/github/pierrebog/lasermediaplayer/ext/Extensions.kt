@@ -107,6 +107,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     var soft by remember { mutableStateOf(video.softwareMpeg2) }
     var gl by remember { mutableStateOf(video.glShader) }
     var preset by remember { mutableStateOf(prefs.videoPreset) }
+    var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -150,6 +151,10 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                            track = TRACK_CHOICES[(i + 1) % TRACK_CHOICES.size].first
                            prefs.preferredTrackId = track
                        }) },
+            { ValueRow("Filtre de la position vidéo (synchro FLAC)", if (clockFilter) "Activé" else "Désactivé", metrics,
+                       detail = "Ignore les positions figées ou aberrantes du lecteur USB (moins de corrections de vitesse). " +
+                                "Désactivé : comportement FlacSync V2.1 d'origine, pour comparer",
+                       onClick = { clockFilter = !clockFilter; prefs.videoClockFilter = clockFilter }) },
             { ValueRow("Dernière lecture Advanced", "", metrics,
                        detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD reconnu pour l'instant",
                        onClick = {}) },
@@ -342,7 +347,9 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
         if (state.flacActive) {
             Header("Synchro FLAC")
             Note("drift ${t.driftMs} ms · lissé ${t.smoothedDriftMs} ms · vitesse ${"%.3f".format(t.playbackSpeed)}\n" +
-                     "recalages ${t.hardSeekCount} · latence de seek ${t.seekLatencyMs} ms" + (t.error?.let { "\n$it" } ?: ""))
+                     "recalages ${t.hardSeekCount} · latence de seek ${t.seekLatencyMs} ms\n" +
+                         (c.clockFilterStats?.let { (r, j) -> "filtre de position vidéo : $r positions ignorées, $j sauts acceptés" }
+                             ?: "filtre de position vidéo : désactivé") + (t.error?.let { "\n$it" } ?: ""))
         }
 
         Header("Diagnostic")

@@ -15,7 +15,10 @@ n=0; failures=0
 : > "$OUT/checks.tsv"
 
 # Fenêtre « … isn't responding » du système (lanceur lent sur émulateur) : on attend (« Wait »).
-dismiss() { python3 "$HERE/ui.py" has "isn't responding|ne répond pas" 1 >/dev/null 2>&1 && python3 "$HERE/ui.py" tap '^Wait$|^Attendre$' 3 >/dev/null 2>&1; true; }
+# et bulle « Viewing full screen » (mode immersif du lecteur) : « Got it ».
+dismiss() {
+  python3 "$HERE/ui.py" has "isn't responding|ne répond pas" 1 >/dev/null 2>&1 && python3 "$HERE/ui.py" tap '^Wait$|^Attendre$' 3 >/dev/null 2>&1
+  python3 "$HERE/ui.py" tap '^Got it$|^J.ai compris$' 1 >/dev/null 2>&1; true; }
 shot() { dismiss; n=$((n + 1)); local f; f="$(printf '%02d' "$n")-$1"
          adb exec-out screencap -p > "$OUT/screens/$f.png"; python3 "$HERE/ui.py" dump "$OUT/ui/$f.xml" >/dev/null 2>&1 || true; }
 check() {  # <nom> <0|1> <détail>
@@ -39,6 +42,7 @@ open_panel() {
 # Émulateur fraîchement démarré : laisser le système se stabiliser, masquer les dialogues d'erreur/ANR
 adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
 adb shell settings put global hide_error_dialogs 1; adb shell settings put secure anr_show_background 0
+adb shell settings put secure immersive_mode_confirmations confirmed
 sleep 30; dismiss; adb shell input keyevent KEYCODE_HOME; sleep 5; dismiss
 adb logcat -c
 adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
@@ -50,9 +54,8 @@ check media-push $? "ISO dans $FILES, FLAC et .srt dans Download/DBZ"
 
 # 1. Ouverture de l'ISO (comme « Ouvrir avec » / M4) : menu 5 s puis Title 3
 landscape
-wide; check paysage $? "rotation paysage de l'émulateur"
 play_iso
-sleep 3; shot menu-dvd
+sleep 3; landscape; wide; check paysage $? "lecteur en paysage"; shot menu-dvd
 sleep 12; shot lecture-titre3
 
 # 2. Dossier : bouton « Advanced · dossier » -> sélecteur Android -> Download/DBZ -> Utiliser ce dossier -> Autoriser

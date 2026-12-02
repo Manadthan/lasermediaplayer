@@ -43,6 +43,16 @@ class UserPrefsStore(context: Context) {
             prefs.edit().putBoolean(KEY_USE_GL_SHADER, value).apply()
         }
 
+    /**
+     * Filtre de la position vidéo avant la synchro FLAC (VideoClockFilter, gigue des lecteurs USB) : activé par
+     * défaut ; désactivable dans Options › Advanced pour comparer. Pris en compte à la lecture suivante.
+     */
+    var videoClockFilter: Boolean
+        get() = prefs.getBoolean(KEY_VIDEO_CLOCK_FILTER, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VIDEO_CLOCK_FILTER, value).apply()
+        }
+
     var limitDriveSpeed2x: Boolean
         get() = prefs.getBoolean(KEY_LIMIT_SPEED_2X, true)
         set(value) {
@@ -66,5 +76,6 @@ class UserPrefsStore(context: Context) {
         private const val KEY_VIDEO_PRESET = "video_preset"
         private const val KEY_USE_GL_SHADER = "use_gl_shader"
         private const val KEY_LIMIT_SPEED_2X = "limit_drive_speed_2x"
+        private const val KEY_VIDEO_CLOCK_FILTER = "video_clock_filter"
     }
 }

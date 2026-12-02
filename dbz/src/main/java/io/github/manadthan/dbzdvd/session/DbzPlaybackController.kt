@@ -7,6 +7,8 @@ import android.os.Looper
 import android.util.Log
 import io.github.manadthan.dbzdvd.audio.FlacSyncEngine
 import io.github.manadthan.dbzdvd.audio.FlacSyncTelemetry
+import io.github.manadthan.dbzdvd.audio.VideoClockFilter
+import android.os.SystemClock
 import io.github.manadthan.dbzdvd.catalog.CatalogRepository
 import io.github.manadthan.dbzdvd.catalog.DiscEntry
 import io.github.manadthan.dbzdvd.catalog.EpisodeMapping
@@ -171,9 +173,18 @@ class DbzPlaybackController private constructor(
     /** Dernière situation journalisée (titre DVD, épisode, FLAC) : une ligne par changement. */
     private var lastLogged: String? = null
 
+    /**
+     * Position vidéo filtrée avant le moteur (VideoClockFilter : TimeChanged figés / aberrants des lecteurs USB ;
+     * laboratoire, documentation/SYNC-GIGUE-RP6.md). Null = désactivé (Options › Advanced). Moteur V2.1 inchangé.
+     */
+    private val clockFilter: VideoClockFilter? = if (prefs.videoClockFilter) VideoClockFilter() else null
+    private fun resetClockFilter(seekTargetMs: Long? = null) =
+        clockFilter?.reset(SystemClock.elapsedRealtime(), seekTargetMs)
+
     private var bufferingPausePending = false
     private val bufferingPause = Runnable {
         bufferingPausePending = false
+        resetClockFilter()
         flacEngine.onVideoPlayStateChanged(false)
     }
 
@@ -194,11 +205,13 @@ class DbzPlaybackController private constructor(
 
     fun onPlaying() {
         if (closed) return
+        resetClockFilter()
         flacEngine.onVideoPlayStateChanged(true)
     }
 
     fun onPaused() {
         if (closed) return
+        resetClockFilter()
         flacEngine.onVideoPlayStateChanged(false)
     }
 
@@ -211,14 +224,14 @@ class DbzPlaybackController private constructor(
             }
         } else {
             cancelBufferingPause()
-            if (player.isPlaying) flacEngine.onVideoPlayStateChanged(true)
+            if (player.isPlaying) { resetClockFilter(); flacEngine.onVideoPlayStateChanged(true) }
         }
     }
 
     fun onTime(timeMs: Long) {
         if (closed) return
         cancelBufferingPause()
-        flacEngine.onVideoTimeChanged(timeMs)
+        flacEngine.onVideoTimeChanged(clockFilter?.filter(timeMs, SystemClock.elapsedRealtime()) ?: timeMs)
         checkEpisodeTransition(timeMs)
     }
 
@@ -228,6 +241,7 @@ class DbzPlaybackController private constructor(
         if (menu != inMenu) {
             inMenu = menu
             _state.update { it.copy(inMenu = menu) }
+            resetClockFilter()
             flacEngine.onMenuStateChanged(menu)
             pushFilterConfig()
         }
@@ -244,6 +258,7 @@ class DbzPlaybackController private constructor(
 
     fun onJump(timeMs: Long) {
         if (closed || inMenu) return
+        resetClockFilter(seekTargetMs = timeMs)
         flacEngine.onVideoSeeked(timeMs)
     }
 
@@ -252,9 +267,13 @@ class DbzPlaybackController private constructor(
         flacEngine.onVideoPlayStateChanged(false)
     }
 
+    /** Diagnostic du filtre de position vidéo (panneau) : null si désactivé. */
+    val clockFilterStats: Pair<Int, Int>? get() = clockFilter?.let { it.rejected to it.jumpsAccepted }
+
     fun close() {
         if (closed) return
         closed = true
+        clockFilter?.let { DbzLog.i(appContext, "filtre d'horloge vidéo : ${it.rejected} positions ignorées, ${it.jumpsAccepted} sauts acceptés") }
         cancelBufferingPause()
         flacEngine.release()
     }
@@ -537,7 +556,8 @@ class DbzPlaybackController private constructor(
                 return null
             }
             DbzLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +
-                              "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null}")
+                              "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null} " +
+                              "filtreHorloge=${prefs.videoClockFilter}")
             // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
             val key = discId ?: discLabel
             return DbzPlaybackController(context.applicationContext, discLabel, key, entry, entry?.volumeNumber ?: volume,
