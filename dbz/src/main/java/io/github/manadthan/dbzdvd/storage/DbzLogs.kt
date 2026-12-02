@@ -16,7 +16,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Journaux Advanced (Android/data/<pkg>/files) : écriture avec rotation (le fichier plein devient « .1 » au lieu
+ * Journaux Avancé (Android/data/<pkg>/files) : écriture avec rotation (le fichier plein devient « .1 » au lieu
  * d'être vidé), marqueurs de lecture dans sync.log, et export en un zip (journaux + version + réglages) à partager
  * ou copié dans Téléchargements — Android/data n'est plus lisible par la plupart des apps Fichiers depuis Android 11.
  */

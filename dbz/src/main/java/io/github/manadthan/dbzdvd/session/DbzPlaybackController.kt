@@ -175,7 +175,7 @@ class DbzPlaybackController private constructor(
 
     /**
      * Position vidéo filtrée avant le moteur (VideoClockFilter : TimeChanged figés / aberrants des lecteurs USB ;
-     * laboratoire, documentation/SYNC-GIGUE-RP6.md). Null = désactivé (Options › Advanced). Moteur V2.1 inchangé.
+     * laboratoire, documentation/SYNC-GIGUE-RP6.md). Null = désactivé (Options › Avancé). Moteur V2.1 inchangé.
      */
     private val clockFilter: VideoClockFilter? = if (prefs.videoClockFilter) VideoClockFilter() else null
     private fun resetClockFilter(seekTargetMs: Long? = null) =
@@ -575,7 +575,7 @@ class DbzPlaybackController private constructor(
                 ?: volume?.takeIf { DBZ_LABEL.containsMatchIn(discLabel) }?.let { catalog.findDiscByVolume(it) }
             if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) {
                 DbzLog.i(context, "disque non reconnu comme DBZ : label=$discLabel discId=$discId volume=$volume")
-                DbzLog.saveSummary(context, "Dernier disque non reconnu (Advanced) : « $discLabel » (volume lu : ${volume ?: "aucun"})")
+                DbzLog.saveSummary(context, "Dernier disque non reconnu (Avancé) : « $discLabel » (volume lu : ${volume ?: "aucun"})")
                 return null
             }
             DbzLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +

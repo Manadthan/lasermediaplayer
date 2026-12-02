@@ -1,7 +1,7 @@
 # Branche DBZ de Laser Media Player — édition « Laser Media Player Plus »
 
 Le flavor `dbz` s'appelle **Laser Media Player Plus** dans le lanceur (M8, demande utilisateur du 2026-12-02) ; ses
-boutons et options s'appellent **Advanced** (plus « DBZ » ni « Dragon Ball Z » dans l'interface). Les noms internes
+boutons et options s'appellent **Avancé** (anciennement « Advanced ») (plus « DBZ » ni « Dragon Ball Z » dans l'interface). Les noms internes
 (flavor `dbz`, module `:dbz`, package `io.github.manadthan.dbzlaser`, `dbz.log`) ne changent pas : préférences et
 dossier choisi sont conservés. Chaque APK est numéroté : [`VERSIONING.md`](VERSIONING.md).
 
@@ -59,8 +59,8 @@ adb shell am start -a android.intent.action.VIEW -t application/x-iso9660-image 
 L'image est lue avec ses menus (dvdnav, `dvd:///proc/self/fd/<fd>`) ; le nom du fichier sert de titre du disque
 (la session DBZ y reconnaît « DBZ » et le n° de volume).
 
-## Panneau Advanced et sous-titres (M5, M8, flavor `dbz`)
-Dans le lecteur, pendant un épisode (commandes affichées), le bouton **« Advanced · VF »** (« Advanced · JP TV », « Advanced · DVD JP », « … · ST » ; « Advanced · dossier » tant que le dossier n'est pas choisi) ouvre le panneau, qui reste ouvert jusqu'à sa fermeture : piste audio
+## Panneau Avancé et sous-titres (M5, M8, flavor `dbz`)
+Dans le lecteur, pendant un épisode (commandes affichées), le bouton **« Avancé · VF »** (« Avancé · JP TV », « Avancé · DVD JP », « … · ST » ; « Avancé · dossier » tant que le dossier n'est pas choisi) ouvre le panneau, qui reste ouvert jusqu'à sa fermeture : piste audio
 (DVD original / VF / JP TV), décalage audio (±10/±50 ms), **sous-titres**, décalage des sous-titres (±100/±500 ms),
 dossier DBZ, télémétrie de synchro. Les réglages DBZ restent dans ce panneau (pas dans les options de LMP).
 
@@ -91,7 +91,7 @@ pour que les touches tombent juste). Le recadrage « plein écran » de LMP ne s
 centrée). Shaders validés hors ligne (glslang, GLSL ES 3.00).
 
 ## Dossier DBZ dans les options (flavor `dbz`)
-Options › **Advanced** (onglet dédié en paysage/TV, entre « Affiches » et « À propos » ; en portrait, section avant « À propos ») : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
+Options › **Avancé** (onglet dédié en paysage/TV, entre « Affiches » et « À propos » ; en portrait, section avant « À propos ») : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
 logiciel, shader d'image GL, préréglage d'image), « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
 sous-dossier, Android refuse la racine du stockage et de Download) et « Piste audio préférée » (VF, JP TV, DVD
 original). Pris en compte à la prochaine lecture. Le bouton « Dossier DBZ » du lecteur reste disponible.
@@ -100,11 +100,11 @@ Depuis le déplacement des réglages vidéo dans les options : le panneau DBZ du
 d'image quand le shader est actif** (appliqué immédiatement).
 
 ## Diagnostic (flavor `dbz`)
-- Le bouton Advanced s'affiche dès qu'un DVD DBZ est reconnu (hors menus), « Advanced · ? » si l'épisode n'est pas identifié ;
+- Le bouton Avancé s'affiche dès qu'un DVD DBZ est reconnu (hors menus), « Avancé · ? » si l'épisode n'est pas identifié ;
   le panneau › Diagnostic indique le label du disque, le volume, le titre libVLC → titre DVD, l'épisode, le dossier,
   les FLAC et sous-titres trouvés et la dernière erreur.
 - Journal `Android/data/io.github.manadthan.dbzlaser.debug/files/dbz.log` (à côté de `sync.log`) ; résumé de la
-  dernière lecture dans Options › Advanced.
+  dernière lecture dans Options › Avancé.
 - Version : Options › À propos affiche `0.2.1-dbz-<commit>-debug`.
 
 ## Épisodes reconnus
@@ -113,14 +113,14 @@ d'image quand le shader est actif** (appliqué immédiatement).
   sur le Vol. 18). L'épisode est déduit du chapitre (épisode k = chapitres 5k..5k+4) et son début dans le titre sert
   de `titleStartMs` (synchro FLAC et sous-titres) ; mêmes pistes et décalages que l'épisode seul du catalogue.
   Constat RP6 (ISO, menus) : le menu japonais peut lancer un épisode **dans Play All**.
-- Title 2 « Marathon » (sans OP/ED) : non pris en charge (le FLAC contient l'OP et l'ED) — bouton « Advanced · ? ».
+- Title 2 « Marathon » (sans OP/ED) : non pris en charge (le FLAC contient l'OP et l'ED) — bouton « Avancé · ? ».
 
 ## M8 — adaptations RP6 / 4:3, nom et icône (flavor `dbz`)
 - Nom **Laser Media Player Plus** (`app/src/dbz/res/values/strings.xml`) ; debug : « Laser Media Player Plus (debug) »
   (`app/src/dbzDebug/`, le type de build l'emporterait sur le flavor). Icône : celle de LMP + pastille « + »
   (adaptative, Android 8+ ; avant Android 8, les PNG de LMP), bannière TV idem.
 - Pas de proposition de mise à jour vers les releases de Laser Media Player (`UPDATE_CHECK = false` dans le flavor).
-- Panneau Advanced : lignes au style des feuilles de LMP (focus = ligne pleine, visible à la manette), focus initial
+- Panneau Avancé : lignes au style des feuilles de LMP (focus = ligne pleine, visible à la manette), focus initial
   sur la piste choisie, boutons de décalage focalisables, « Fermer » en haut ; **deux colonnes** défilant séparément
   quand l'écran est large et en paysage (RP6 16:9, tablette 4:3 en paysage : piste/sous-titres | préréglage, dossier,
   synchro, diagnostic), une seule en portrait ; hauteur limitée à l'écran.
@@ -131,7 +131,7 @@ le moteur FlacSync V2.1 (inchangé : `SyncPolicy`, `FlacSyncCore`, garde T0). Il
 ou aberrantes (lecteur USB) et ne transmet que l'écart le moins retardé parmi les 9 derniers ; un vrai saut est accepté
 après 4 valeurs cohérentes ; remise à zéro sur seek, pause / reprise, menu. Simulateur (labo, `./lab.sh sim-experiments`,
 modèle calibré sur la campagne RP6 n°1) : 11,9 → 1,5 changements de vitesse/min, drift réel moyen 219 → 33 ms ; le
-labo vérifie que ce fichier = la variante évaluée. Options › Advanced › « Filtre de la position vidéo » (activé par
+labo vérifie que ce fichier = la variante évaluée. Options › Avancé › « Filtre de la position vidéo » (activé par
 défaut, lecture suivante) ; le panneau affiche les positions ignorées ; `dbz.log` : `filtreHorloge=` à l'ouverture et
 bilan à la fermeture.
 
@@ -139,7 +139,7 @@ bilan à la fermeture.
 `dbz/.../storage/DbzLogs.kt` : `dbz.log` (512 Ko) et `sync.log` (2 Mo) ne sont plus vidés mais tournent en `.1` ;
 une ligne `<elapsedRealtime> SESSION version=… disque=… filtreHorloge=…` marque chaque lecture dans `sync.log` (ignorée
 par le moteur et par logparse ; le labo s'en sert pour analyser chaque lecture séparément). **Exporter les journaux**
-(Options › Advanced, et panneau › Diagnostic) : zip `LMPPlus-journaux-<version>-<date>.zip` (journaux, `.1`, `info.txt` :
+(Options › Avancé, et panneau › Diagnostic) : zip `LMPPlus-journaux-<version>-<date>.zip` (journaux, `.1`, `info.txt` :
 version, appareil, réglages, dernière lecture), copié dans Téléchargements/LaserMediaPlayerPlus (Android 10+) puis
 partagé (FileProvider `<applicationId>.dbzlogs`, déclaré dans le module `:dbz` : absent du flavor `stock`).
 Analyse : `./lab.sh rp6-report <zip>` dans le labo.

@@ -81,10 +81,10 @@ import io.github.pierrebog.lasermediaplayer.disc.PlayMode
 import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 
-/** Laser Media Player Plus (flavor dbz) : la piste FLAC synchronisée des DVD Pony Canyon ; réglages « Advanced ». */
+/** Laser Media Player Plus (flavor dbz) : la piste FLAC synchronisée des DVD Pony Canyon ; réglages « Avancé ». */
 fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(DbzExtension(app))
 
-/** Options › Advanced : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
+/** Options › Avancé : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> DbzOptionsSection(metrics) }
 
 private val DEINT_CHOICES = listOf(
@@ -101,7 +101,7 @@ private val TRACK_CHOICES = listOf(
     DVD_ORIGINAL_ID to "DVD original (JP)",
 )
 
-/** info.txt de l'export : application, appareil, réglages Advanced, dernière lecture. */
+/** info.txt de l'export : application, appareil, réglages Avancé, dernière lecture. */
 private fun advancedInfo(context: Context): String = buildString {
     append(DbzLogs.deviceInfo(context))
     val prefs = UserPrefsStore(context); val video = VideoPrefs(context)
@@ -157,7 +157,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     val folderName = remember(folder) {
         folder?.let { DbzFolder.displayName(context, it) } ?: "Aucun"
     }
-    Section("Advanced", metrics,
+    Section("Avancé", metrics,
             footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
                      "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
         Rows(
@@ -175,7 +175,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                        detail = "Couleurs Dragon Box, netteté, deband, overscan, CRT. Désactivé : image de Laser Media Player",
                        onClick = { gl = !gl; video.glShader = gl }) },
             { ValueRow("Préréglage d'image", preset.displayName, metrics,
-                       detail = "Pour le shader ; modifiable aussi pendant la lecture (bouton Advanced)",
+                       detail = "Pour le shader ; modifiable aussi pendant la lecture (bouton Avancé)",
                        onClick = {
                            val all = VideoFilterPreset.entries
                            preset = all[(all.indexOf(preset) + 1) % all.size]
@@ -193,7 +193,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                        detail = "Ignore les positions figées ou aberrantes du lecteur USB (moins de corrections de vitesse). " +
                                 "Désactivé : comportement FlacSync V2.1 d'origine, pour comparer",
                        onClick = { clockFilter = !clockFilter; prefs.videoClockFilter = clockFilter }) },
-            { ValueRow("Dernière lecture Advanced", "", metrics,
+            { ValueRow("Dernière lecture Avancé", "", metrics,
                        detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD reconnu pour l'instant",
                        onClick = {}) },
             { ValueRow("Exporter les journaux", "Partager", metrics,
@@ -225,7 +225,7 @@ private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
             },
         ) } catch (e: Exception) {
             DbzLog.e(app, "ouverture de la session DBZ (${request.disc.title})", e)
-            DbzLog.saveSummary(app, "Erreur à l'ouverture de la session Advanced : ${e.javaClass.simpleName}: ${e.message}")
+            DbzLog.saveSummary(app, "Erreur à l'ouverture de la session Avancé : ${e.javaClass.simpleName}: ${e.message}")
             null
         } ?: return null
         return DbzSession(controller)
@@ -304,23 +304,23 @@ private class DbzGlOutput(private val c: DbzPlaybackController) : VideoOutput {
     }
 }
 
-/** Bouton Advanced du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau Advanced (M5, M8). */
+/** Bouton Avancé du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau Avancé (M5, M8). */
 @Composable
 private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit, onOpenPanel: () -> Unit,
                         onPickFolder: () -> Unit) {
     val state by c.state.collectAsState()
     if (!state.flacFolderSet) {
-        PillButton(R.drawable.ic_audio, "Advanced · dossier", "Choisir le dossier des pistes FLAC et des sous-titres",
+        PillButton(R.drawable.ic_audio, "Avancé · dossier", "Choisir le dossier des pistes FLAC et des sous-titres",
                    height, fontSize, onClick = onPickFolder, translucent = true)
         return
     }
     val episode = state.episode ?: state.subtitleEpisode
-    // Visible hors menus même sans épisode identifié (« Advanced · ? ») : le panneau dit pourquoi.
+    // Visible hors menus même sans épisode identifié (« Avancé · ? ») : le panneau dit pourquoi.
     if (state.inMenu) return
     val audio = state.options.firstOrNull { it.id == state.selectedId }
-    // « Advanced · VF », « Advanced · JP TV », « Advanced · DVD JP » (+ « · ST » avec des sous-titres).
-    val text = if (episode == null) "Advanced · ?" else buildString {
-        append("Advanced · ")
+    // « Avancé · VF », « Avancé · JP TV », « Avancé · DVD JP » (+ « · ST » avec des sous-titres).
+    val text = if (episode == null) "Avancé · ?" else buildString {
+        append("Avancé · ")
         append(when (audio?.id) { "fr_vf" -> "VF"; "jp_broadcast_tv" -> "JP TV"; else -> "DVD JP" })
         if (state.selectedSubtitleId != null) append(" · ST")
     }
@@ -336,14 +336,14 @@ private fun rememberFolderPicker(c: DbzPlaybackController) = LocalContext.curren
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 c.setFlacFolder(uri)
             } catch (e: Exception) {
-                DbzLog.e(context, "dossier Advanced $uri", e)
+                DbzLog.e(context, "dossier Avancé $uri", e)
             }
-        } else DbzLog.i(context, "choix du dossier Advanced annulé")
+        } else DbzLog.i(context, "choix du dossier Avancé annulé")
     }
 }
 
 /**
- * Panneau Advanced : piste audio, décalage, sous-titres, dossier, télémétrie de synchro.
+ * Panneau Avancé : piste audio, décalage, sous-titres, dossier, télémétrie de synchro.
  * M8 (RP6 16:9 à la manette, tablette 4:3) : lignes au style de Laser Media Player (focus = ligne pleine, lisible à
  * la manette), focus initial sur la piste choisie, deux colonnes défilant séparément en paysage large (RP6,
  * tablette 4:3 en paysage), une seule en portrait ; hauteur limitée à l'écran.
@@ -382,7 +382,7 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
             Header("Préréglage d'image (shader, immédiat)")
             VideoFilterPreset.entries.forEach { p -> PanelRow(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
         }
-        // Autres réglages vidéo : Options › Advanced (appliqués à la lecture suivante).
+        // Autres réglages vidéo : Options › Avancé (appliqués à la lecture suivante).
 
         Header("Dossier (FLAC et sous-titres)")
         PanelButton("Changer de dossier… (${state.folderName ?: "aucun"})", onClick = onPickFolder)
@@ -416,7 +416,7 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                   shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Advanced — épisode ${state.episode ?: state.subtitleEpisode ?: "?"}" +
+                    Text("Avancé — épisode ${state.episode ?: state.subtitleEpisode ?: "?"}" +
                              (state.volumeNumber?.let { " (Vol. $it)" } ?: ""),
                          Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     PanelButton("Fermer", onClick = onDismiss)

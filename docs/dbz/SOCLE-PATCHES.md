@@ -28,4 +28,4 @@ modifications du socle.
 | `ui/options/OptionsScreen.kt` | onglet DBZ | onglet `EXTENSIONS` (affiché seulement si le flavor a des sections ; libellé `options_extensions` = « Dragon Ball Z » dans `dbz`) ; sections retirées du bas de la page Lecture ; en portrait, avant À propos (~6 lignes) ; `values/strings.xml` +2 lignes (non traduite) | la section en bas de Lecture n'était pas trouvée (2 retours RP6) |
 | `app/build.gradle.kts` | versions Plus | flavor `dbz` : `versionCode` = nombre de commits, `versionNameSuffix` = `-plus.<n>-<commit>`, `UPDATE_CHECK = false` ; 4 valeurs lues dans git en tête de fichier ; bloc `androidComponents` en fin de fichier (nom d'APK `LaserMediaPlayerPlus-<version>.apk`, API interne `VariantOutputImpl` d'AGP) | chaque APK numéroté et installable par-dessus le précédent ([`VERSIONING.md`](VERSIONING.md)) ; `stock` inchangé (versionCode et nom d'APK amont) |
 
-M8 (nom, icône, panneau Advanced) : aucun fichier du socle, seulement `app/src/dbz*/` et le build ci-dessus.
+M8 (nom, icône, panneau Avancé) : aucun fichier du socle, seulement `app/src/dbz*/` et le build ci-dessus.

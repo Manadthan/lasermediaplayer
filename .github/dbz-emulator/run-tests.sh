@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # DBZ T3 — scénario sur émulateur (lancé par .github/workflows/dbz-emulator.yml dans android-emulator-runner).
 # Laser Media Player Plus + médias synthétiques (make-test-dvd.sh) : ouverture de l'ISO (menus -> Title 3 =
-# épisode 103), choix du dossier par le sélecteur Android, bouton et panneau Advanced, piste VF, sous-titres,
-# focus à la manette, paysage / portrait / 4:3, arrière-plan, Options › Advanced. Captures et journaux dans $OUT.
+# épisode 103), choix du dossier par le sélecteur Android, bouton et panneau Avancé, piste VF, sous-titres,
+# focus à la manette, paysage / portrait / 4:3, arrière-plan, Options › Avancé. Captures et journaux dans $OUT.
 # Usage : run-tests.sh <apk> <dossier des médias synthétiques> <dossier de sortie>
 set -uo pipefail
 APK="$1"; MEDIA="$2"; OUT="$3"
@@ -50,17 +50,17 @@ open_panel() {
   local k; k="$(screen_key | tr -d '\n')"
   if [ -z "${BTN[$k]:-}" ]; then
     pause_toggle; reveal
-    BTN[$k]="$(python3 "$HERE/ui.py" locate '^Advanced · (?!dossier)' 6)" || BTN[$k]=""
+    BTN[$k]="$(python3 "$HERE/ui.py" locate '^Avancé · (?!dossier)' 6)" || BTN[$k]=""
     pause_toggle
   fi
   [ -n "${BTN[$k]}" ] || return 1
   for _ in 1 2 3; do
     adb shell input keyevent KEYCODE_DPAD_UP; adb shell input tap ${BTN[$k]}; sleep 2
-    ui has 'Advanced — épisode' 4 && return 0
+    ui has 'Avancé — épisode' 4 && return 0
   done
   return 1; }
 # Fermer le panneau par « retour » SEULEMENT s'il est ouvert (sinon « retour » quitterait le lecteur).
-close_panel() { ui has 'Advanced — épisode' 2 >/dev/null && { adb shell input keyevent KEYCODE_BACK; sleep 1; }; true; }
+close_panel() { ui has 'Avancé — épisode' 2 >/dev/null && { adb shell input keyevent KEYCODE_BACK; sleep 1; }; true; }
 
 # Émulateur fraîchement démarré : laisser le système se stabiliser, masquer les dialogues d'erreur/ANR
 adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
@@ -81,10 +81,10 @@ play_iso
 sleep 3; landscape; wide; check paysage $? "lecteur en paysage"; shot menu-dvd
 sleep 12; shot lecture-titre3
 
-# 2. Dossier : bouton « Advanced · dossier » -> sélecteur Android -> Download/DBZ -> Utiliser ce dossier -> Autoriser
+# 2. Dossier : bouton « Avancé · dossier » -> sélecteur Android -> Download/DBZ -> Utiliser ce dossier -> Autoriser
 folder=1
 pause_toggle
-for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · dossier|Choisir le dossier' 4 && { folder=0; break; }; done
+for _ in 1 2 3 4 5; do reveal; ui tap '^Avancé · dossier|Choisir le dossier' 4 && { folder=0; break; }; done
 check bouton-advanced-dossier $folder "bouton affiché tant qu'aucun dossier n'est choisi"
 if [ $folder = 0 ]; then
   sleep 3; shot selecteur
@@ -102,10 +102,10 @@ if [ $folder = 0 ]; then
 fi
 pause_toggle; sleep 3
 
-# 3. Bouton et panneau Advanced (paysage), piste VF, sous-titres
-open_panel; check panneau-ouvert $? "bouton « Advanced · … » puis panneau"
+# 3. Bouton et panneau Avancé (paysage), piste VF, sous-titres
+open_panel; check panneau-ouvert $? "bouton « Avancé · … » puis panneau"
 sleep 2; shot panneau-paysage
-ui has 'Advanced — épisode 103' 5; check episode-103 $? "épisode identifié (Vol. 18, Title 3)"
+ui has 'Avancé — épisode 103' 5; check episode-103 $? "épisode identifié (Vol. 18, Title 3)"
 ui tap 'Français \(VF FLAC\)' 5; sleep 3
 ui has 'drift .* ms' 10; check synchro-flac-active $? "télémétrie de synchro affichée (VF FLAC active)"
 ui tap 'DBZ_103_fr|\(fr\)|fr\b' 5; check sous-titres-choisis $? "fichier .srt de l'épisode"
@@ -114,9 +114,9 @@ sleep 3; shot panneau-vf-st
 # 4. Manette : le focus doit être visible et parcourir le panneau
 for k in DOWN DOWN DOWN; do adb shell input keyevent "KEYCODE_DPAD_$k"; sleep 0.5; done; shot focus-manette-bas
 adb shell input keyevent KEYCODE_DPAD_RIGHT; sleep 0.5; shot focus-manette-droite
-if ui has 'Advanced — épisode' 2 >/dev/null; then
+if ui has 'Avancé — épisode' 2 >/dev/null; then
   adb shell input keyevent KEYCODE_BACK; sleep 2
-  ui has 'Advanced — épisode' 2 >/dev/null; [ $? = 1 ]; check panneau-ferme-retour $? "touche retour ferme le panneau"
+  ui has 'Avancé — épisode' 2 >/dev/null; [ $? = 1 ]; check panneau-ferme-retour $? "touche retour ferme le panneau"
 else check panneau-ferme-retour 1 "panneau non ouvert"; fi
 sleep 2; shot lecture-vf-st
 reveal; shot commandes-paysage
@@ -128,20 +128,20 @@ landscape
 # 6. Arrière-plan / premier plan (correctif amont de l'image)
 adb shell input keyevent KEYCODE_HOME; sleep 4
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 6; shot retour-premier-plan
-open_panel; check panneau-apres-arriere-plan $? "session Advanced toujours là"; sleep 1; shot panneau-apres-arriere-plan
+open_panel; check panneau-apres-arriere-plan $? "session Avancé toujours là"; sleep 1; shot panneau-apres-arriere-plan
 close_panel
 
-# 7. Options › Advanced (retour à l'accueil de l'app)
+# 7. Options › Avancé (retour à l'accueil de l'app)
 adb shell input keyevent KEYCODE_BACK; sleep 3; shot accueil
-# Paysage : onglet « Advanced » ; portrait : section « Advanced » plus bas dans la liste (défilement)
+# Paysage : onglet « Avancé » ; portrait : section « Avancé » plus bas dans la liste (défilement)
 opt=1
 if ui tap '^Settings$|^Options$|^Paramètres$' 8; then
   sleep 2
-  for _ in 1 2 3 4 5 6; do ui has '^Advanced$|^ADVANCED$|Filtre de la position vidéo' 2 >/dev/null && { opt=0; break; }
+  for _ in 1 2 3 4 5 6; do ui has '^Avancé$|^AVANCÉ$|Filtre de la position vidéo' 2 >/dev/null && { opt=0; break; }
     adb shell input swipe 500 1600 500 500 300; sleep 1; done
-  ui tap '^Advanced$' 2 >/dev/null
+  ui tap '^Avancé$' 2 >/dev/null
 fi
-check options-advanced $opt "Options › Advanced (onglet ou section)"
+check options-advanced $opt "Options › Avancé (onglet ou section)"
 sleep 2; shot options-advanced
 # Exporter les journaux : bouton en bas de l'onglet (défilement), feuille de partage, zip dans Téléchargements
 exp=1

@@ -45,7 +45,7 @@ class UserPrefsStore(context: Context) {
 
     /**
      * Filtre de la position vidéo avant la synchro FLAC (VideoClockFilter, gigue des lecteurs USB) : activé par
-     * défaut ; désactivable dans Options › Advanced pour comparer. Pris en compte à la lecture suivante.
+     * défaut ; désactivable dans Options › Avancé pour comparer. Pris en compte à la lecture suivante.
      */
     var videoClockFilter: Boolean
         get() = prefs.getBoolean(KEY_VIDEO_CLOCK_FILTER, true)

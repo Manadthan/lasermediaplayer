@@ -3,5 +3,5 @@
     <!-- Laser Media Player Plus (flavor dbz) : nom distinct de Laser Media Player dans le lanceur. -->
     <string name="app_name" translatable="false">Laser Media Player Plus</string>
     <!-- Options : onglet des réglages avancés (dossier, piste, vidéo, diagnostic). -->
-    <string name="options_extensions" translatable="false">Advanced</string>
+    <string name="options_extensions" translatable="false">Avancé</string>
 </resources>

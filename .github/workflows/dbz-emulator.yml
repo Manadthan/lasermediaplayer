@@ -1,6 +1,6 @@
 # DBZ — T3 (décision 8) : Laser Media Player Plus sur émulateur Android x86_64, avec des médias SYNTHÉTIQUES
 # générés ici (.github/dbz-emulator/make-test-dvd.sh : aucun contenu réel). Scénario : .github/dbz-emulator/run-tests.sh
-# (ouverture d'ISO, sélecteur de dossier, bouton et panneau Advanced, VF FLAC, sous-titres, manette, paysage /
+# (ouverture d'ISO, sélecteur de dossier, bouton et panneau Avancé, VF FLAC, sous-titres, manette, paysage /
 # portrait / 4:3, arrière-plan, Options). Captures d'écran, journaux et résumé en artefact.
 # Ne remplace pas le RP6 : ni lecteur USB, ni décodage matériel, ni gigue réelle.
 name: DBZ Emulator Tests
