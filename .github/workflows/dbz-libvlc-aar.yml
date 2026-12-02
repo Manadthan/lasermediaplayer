@@ -37,6 +37,10 @@ jobs:
           vlc=$(git ls-tree HEAD external/vlc | awk '{print substr($3,1,7)}')
           jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
           tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
+          # Patchs DBZ appliqués à vlc (external/dbz-patches/vlc) : leur empreinte entre dans le nom.
+          if ls external/dbz-patches/vlc/*.patch >/dev/null 2>&1; then
+            tag="$tag-p$(cat external/dbz-patches/vlc/*.patch | sha256sum | cut -c1-7)"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "vlc=$vlc" >> "$GITHUB_OUTPUT"
           echo "liblaser_repo=$LIBLASER_REPO" >> "$GITHUB_OUTPUT"
@@ -60,6 +64,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
+
+      - name: Patchs DBZ sur vlc (external/dbz-patches/vlc)
+        run: |
+          for p in external/dbz-patches/vlc/*.patch; do
+            [ -e "$p" ] || continue
+            echo "== $p"; git -C external/vlc apply "$GITHUB_WORKSPACE/$p"
+          done
 
       - name: Dépendances de build
         run: |
@@ -114,7 +125,7 @@ jobs:
       - name: build-libvlc.sh -a ${{ matrix.abi }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          ./external/build-libvlc.sh -a ${{ matrix.abi }} --rebuild laser   # liblaser toujours recompilé (cache restauré possiblement ancien)
+          ./external/build-libvlc.sh -a ${{ matrix.abi }} --rebuild laser --rebuild dvdnav   # liblaser et libdvdnav (patch DBZ) toujours recompilés (cache possiblement ancien)
           cp app/libs/libvlc-release.aar "libvlc-release-${{ matrix.abi }}.aar"
           (cd app/src/main/assets && zip -qr "$GITHUB_WORKSPACE/bdj-jars.zip" bdj)
 

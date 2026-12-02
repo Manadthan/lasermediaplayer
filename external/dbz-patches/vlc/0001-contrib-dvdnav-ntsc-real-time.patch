@@ -1,0 +1,68 @@
+DBZ (Laser Media Player Plus) — appliqué par .github/workflows/dbz-libvlc-aar.yml sur external/vlc avant le build.
+libdvdnav : temps DVD NTSC (timecode « 30 i/s ») converti en temps réel (×1001/1000). Sans lui, la position
+libVLC d'un titre NTSC retarde de 0,1 % sur l'image (1,4 s en fin d'épisode, 0,76-1,3 s après un saut en
+2e partie de DBZ Vol. 18) ; mesuré sur l'ISO avec libdvdnav 7.0.0 + patchs 0001-0003 du contrib.
+
+diff --git a/contrib/src/dvdnav/0004-convert_time-NTSC-30-fps-time-codes-in-real-time.patch b/contrib/src/dvdnav/0004-convert_time-NTSC-30-fps-time-codes-in-real-time.patch
+new file mode 100644
+index 0000000..bb0c4f3
+--- /dev/null
++++ b/contrib/src/dvdnav/0004-convert_time-NTSC-30-fps-time-codes-in-real-time.patch
+@@ -0,0 +1,45 @@
++From: Laser Media Player Plus <dbz@localhost>
++Subject: [PATCH] dvdnav_convert_time: NTSC "30 fps" time codes in real time
++
++The DVD time codes of NTSC titles count 30 frames to the second while the
++picture runs at 30000/1001: every time libdvdnav gave - the current time,
++the cell, chapter and title lengths - ran 0.1% behind the picture, up to
++1.5 s at the end of a 25 min title. Scale them to real time, and the time
++map interval with them, so that a seek by time lands where it was asked.
++---
++
++diff --git a/src/dvdnav.c b/src/dvdnav.c
++index c3f1205..3a392b2 100644
++--- a/src/dvdnav.c
+++++ b/src/dvdnav.c
++@@ -331,9 +331,13 @@ int64_t dvdnav_convert_time(const dvd_time_t *time) {
++   frames  = ((time->frame_u & 0x30) >> 4) * 10;
++   frames += ((time->frame_u & 0x0f)     )     ;
++ 
++-  if (time->frame_u & 0x80)
+++  if (time->frame_u & 0x80) {
+++    /* "30 fps" is NTSC's 30000/1001: the time code counts 30 frames to the
+++     * second, so it runs 0.1% behind the picture - 1.5 s over 25 minutes.
+++     * Give the real time. */
++     result += frames * 3000;
++-  else
+++    result = result * 1001 / 1000;
+++  } else
++     result += frames * 3600;
++ 
++   return result;
++diff --git a/src/searching.c b/src/searching.c
++index 88f4820..587f3a6 100644
++--- a/src/searching.c
+++++ b/src/searching.c
++@@ -872,6 +872,10 @@ static const vts_tmap_t* dvdnav_tmap_get(dvdnav_t *this, dvd_state_t *state,
++ 
++   /* tmap->tmu is in seconds; convert to millisecs */
++   *tmap_interval = tmap->tmu * 1000;
+++  /* tmu counts NTSC time code seconds, 1001 ms each in real time like the
+++   * cell times dvdnav_convert_time() gives */
+++  if (state->pgc && (state->pgc->playback_time.frame_u & 0x80))
+++    *tmap_interval = tmap->tmu * 1001;
++   if (*tmap_interval == 0) {
++     Log1(this, "tmap_interval == 0");
++     return NULL;
+diff --git a/contrib/src/dvdnav/rules.mak b/contrib/src/dvdnav/rules.mak
+index 67ee857..2a46d10 100644
+--- a/contrib/src/dvdnav/rules.mak
++++ b/contrib/src/dvdnav/rules.mak
+@@ -24,6 +24,7 @@ dvdnav: libdvdnav-$(LIBDVDNAV_VERSION).tar.xz .sum-dvdnav
+ 	$(APPLY) $(SRC)/dvdnav/0001-configure-don-t-use-ms-style-packing.patch
+ 	$(APPLY) $(SRC)/dvdnav/0002-Allow-a-stream-open-to-name-the-device-it-reads-from.patch
+ 	$(APPLY) $(SRC)/dvdnav/0003-searching-seek-by-time-from-the-time-map-in-interleaved-cells.patch
++	$(APPLY) $(SRC)/dvdnav/0004-convert_time-NTSC-30-fps-time-codes-in-real-time.patch
+ 	$(MOVE)
+ 
+ DEPS_dvdnav = dvdread $(DEPS_dvdread)

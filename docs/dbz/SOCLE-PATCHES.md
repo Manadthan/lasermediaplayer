@@ -29,3 +29,12 @@ modifications du socle.
 | `app/build.gradle.kts` | versions Plus | flavor `dbz` : `versionCode` = nombre de commits, `versionNameSuffix` = `-plus.<n>-<commit>`, `UPDATE_CHECK = false` ; 4 valeurs lues dans git en tête de fichier ; bloc `androidComponents` en fin de fichier (nom d'APK `LaserMediaPlayerPlus-<version>.apk`, API interne `VariantOutputImpl` d'AGP) | chaque APK numéroté et installable par-dessus le précédent ([`VERSIONING.md`](VERSIONING.md)) ; `stock` inchangé (versionCode et nom d'APK amont) |
 
 M8 (nom, icône, panneau Advanced) : aucun fichier du socle, seulement `app/src/dbz*/` et le build ci-dessus.
+
+## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
+Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
+entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à
+chaque changement du sous-module vlc ; l'AAR concerne aussi le flavor `stock`.
+
+| Patch | Effet | Raison |
+|---|---|---|
+| `0001-contrib-dvdnav-ntsc-real-time.patch` | contrib libdvdnav, patch `0004` : `dvdnav_convert_time()` donne le temps réel des timecodes NTSC « 30 i/s » (×1001/1000) et l'intervalle de la carte des temps suit ; `rules.mak` +1 ligne | la position libVLC d'un titre NTSC retardait de 0,1 % sur l'image : jusqu'à 1,4 s en fin d'épisode, 0,76-1,3 s après un saut en 2e partie (DBZ Vol. 18, FLAC décalé d'≈ 1 s) ; durée affichée 24:39,98 au lieu de 24:38,5. Mesuré sur l'ISO : erreur de position ≤ 0,02 s après patch (1,44 s avant) |
