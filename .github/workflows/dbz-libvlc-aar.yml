@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.p.outputs.tag }}
+      vlc: ${{ steps.p.outputs.vlc }}
       liblaser_repo: ${{ steps.p.outputs.liblaser_repo }}
       liblaser_commit: ${{ steps.p.outputs.liblaser_commit }}
       exists: ${{ steps.p.outputs.exists }}
@@ -37,6 +38,7 @@ jobs:
           jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
           tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "vlc=$vlc" >> "$GITHUB_OUTPUT"
           echo "liblaser_repo=$LIBLASER_REPO" >> "$GITHUB_OUTPUT"
           echo "liblaser_commit=$LIBLASER_COMMIT" >> "$GITHUB_OUTPUT"
           if gh api "repos/${{ github.repository }}/releases/tags/$tag" >/dev/null 2>&1 && [ "${{ inputs.force }}" != "true" ]; then
@@ -99,7 +101,15 @@ jobs:
             external/vlc/contrib/tarballs
             external/vlc/contrib/contrib-android-*
           key: vlc-contribs-${{ matrix.abi }}-${{ needs.pins.outputs.tag }}
-          restore-keys: vlc-contribs-${{ matrix.abi }}-
+          # Seulement les caches du même commit vlc : après un changement (ou un rebase) de vlc, les contribs
+          # d'avant peuvent être incompatibles (cas de 9fcbc0e -> 77eae9f).
+          restore-keys: vlc-contribs-${{ matrix.abi }}-libvlc-aar-${{ needs.pins.outputs.vlc }}-
+
+      # Le venv Python des contribs (contrib/python-venv, VLC récent) n'est pas dans le cache alors que son témoin
+      # .python-venv l'est : sans venv, on retire le témoin pour qu'il soit recréé (sinon « pip3: not found »).
+      - name: Venv Python des contribs
+        run: |
+          [ -x external/vlc/contrib/python-venv/bin/pip3 ] || rm -f external/vlc/contrib/contrib-android-*/.python-venv
 
       - name: build-libvlc.sh -a ${{ matrix.abi }}
         run: |
