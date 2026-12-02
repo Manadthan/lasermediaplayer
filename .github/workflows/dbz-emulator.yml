@@ -46,7 +46,7 @@ jobs:
       - name: Médias synthétiques
         run: |
           sudo apt-get update -q && sudo apt-get install -yq ffmpeg dvdauthor genisoimage > /dev/null
-          .github/dbz-emulator/make-test-dvd.sh "$RUNNER_TEMP/media" 60
+          .github/dbz-emulator/make-test-dvd.sh "$RUNNER_TEMP/media" 300
 
       - name: KVM
         run: |

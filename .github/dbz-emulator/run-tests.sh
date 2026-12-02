@@ -23,8 +23,16 @@ check() {  # <nom> <0|1> <détail>
   [ "$2" = 0 ] || failures=$((failures + 1)); echo "[$([ "$2" = 0 ] && echo ok || echo KO)] $1 : $3"; }
 ui() { python3 "$HERE/ui.py" "$@"; }
 reveal() { dismiss; adb shell input keyevent KEYCODE_DPAD_UP; sleep 1; }   # commandes du lecteur (sans effet si déjà là)
-landscape() { adb shell wm user-rotation lock 1 >/dev/null; sleep 3; dismiss; }
-portrait()  { adb shell wm user-rotation lock 0 >/dev/null; sleep 3; dismiss; }
+wide() { adb exec-out screencap -p | python3 -c 'import sys,struct; d=sys.stdin.buffer.read(24); w,h=struct.unpack(">II",d[16:24]); sys.exit(0 if w>h else 1)'; }
+rotate() {  # <0|1> : 0 = portrait, 1 = paysage ; vérifié sur la capture, deux méthodes
+  adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation "$1"
+  adb shell wm user-rotation lock "$1" >/dev/null 2>&1; sleep 3; dismiss
+  if [ "$1" = 1 ]; then wide; else ! wide; fi && return 0
+  adb emu rotate >/dev/null 2>&1; sleep 3; dismiss
+  if [ "$1" = 1 ]; then wide; else ! wide; fi; }
+landscape() { rotate 1 || echo "  (rotation paysage non obtenue)"; }
+portrait()  { rotate 0 || echo "  (rotation portrait non obtenue)"; }
+play_iso() { adb shell am start -n "$PKG/$ACT" -a android.intent.action.VIEW -t application/x-iso9660-image -d "file://$FILES/DBZ_Vol18.iso" >/dev/null; }
 open_panel() {
   for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · (?!dossier)' 4 && return 0; done; return 1; }
 
@@ -42,7 +50,8 @@ check media-push $? "ISO dans $FILES, FLAC et .srt dans Download/DBZ"
 
 # 1. Ouverture de l'ISO (comme « Ouvrir avec » / M4) : menu 5 s puis Title 3
 landscape
-adb shell am start -n "$PKG/$ACT" -a android.intent.action.VIEW -t application/x-iso9660-image -d "file://$FILES/DBZ_Vol18.iso" >/dev/null
+wide; check paysage $? "rotation paysage de l'émulateur"
+play_iso
 sleep 3; shot menu-dvd
 sleep 12; shot lecture-titre3
 
@@ -66,10 +75,10 @@ fi
 open_panel; check panneau-ouvert $? "bouton « Advanced · … » puis panneau"
 sleep 2; shot panneau-paysage
 ui has 'Advanced — épisode 103' 5; check episode-103 $? "épisode identifié (Vol. 18, Title 3)"
-ui tap 'Français \(VF FLAC\)' 5; sleep 1
+ui tap 'Français \(VF FLAC\)' 5; sleep 3
+ui has 'drift .* ms' 10; check synchro-flac-active $? "télémétrie de synchro affichée (VF FLAC active)"
 ui tap 'DBZ_103_fr|\(fr\)|fr\b' 5; check sous-titres-choisis $? "fichier .srt de l'épisode"
-sleep 6; shot panneau-vf-st
-ui has 'drift .* ms' 5; check synchro-flac-active $? "télémétrie de synchro affichée (VF FLAC active)"
+sleep 3; shot panneau-vf-st
 
 # 4. Manette : le focus doit être visible et parcourir le panneau
 for k in DOWN DOWN DOWN; do adb shell input keyevent "KEYCODE_DPAD_$k"; sleep 0.5; done; shot focus-manette-bas
@@ -79,12 +88,9 @@ ui has 'Advanced — épisode' 2; [ $? = 1 ]; check panneau-ferme-retour $? "tou
 sleep 2; shot lecture-vf-st
 reveal; shot commandes-paysage
 
-# 5. Portrait, puis tablette 4:3 (2048x1536, 320 dpi) en paysage et portrait
+# 5. Portrait
 portrait; open_panel; sleep 2; shot panneau-portrait; adb shell input keyevent KEYCODE_BACK; sleep 1; shot lecture-portrait
-adb shell wm size 1536x2048; adb shell wm density 320; sleep 3
-landscape; open_panel; check panneau-4-3 $? "panneau en 4:3"; sleep 2; shot panneau-4-3-paysage; adb shell input keyevent KEYCODE_BACK
-portrait; open_panel; sleep 2; shot panneau-4-3-portrait; adb shell input keyevent KEYCODE_BACK
-adb shell wm size reset; adb shell wm density reset; landscape
+landscape
 
 # 6. Arrière-plan / premier plan (correctif amont de l'image)
 adb shell input keyevent KEYCODE_HOME; sleep 4
@@ -92,10 +98,18 @@ adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 open_panel; check panneau-apres-arriere-plan $? "session Advanced toujours là"; sleep 1; shot panneau-apres-arriere-plan
 adb shell input keyevent KEYCODE_BACK; sleep 1
 
-# 7. Options › Advanced (depuis l'accueil)
+# 7. Options › Advanced (retour à l'accueil de l'app)
 adb shell input keyevent KEYCODE_BACK; sleep 3; shot accueil
-ui tap '^Options$|Réglages|Settings' 8 && sleep 2 && ui tap '^Advanced$' 8; check options-advanced $? "onglet Options › Advanced"
+ui tap '^Settings$|^Options$|^Paramètres$' 8 && sleep 2 && ui tap '^Advanced$' 8; check options-advanced $? "onglet Options › Advanced"
 sleep 2; shot options-advanced
+adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 1
+
+# 8. Tablette 4:3 (2048x1536, 320 dpi) : le changement de taille recrée l'activité -> relancer l'ISO
+adb shell wm size 1536x2048; adb shell wm density 320; sleep 3
+landscape; play_iso; sleep 15
+open_panel; check panneau-4-3 $? "panneau en 4:3"; sleep 2; shot panneau-4-3-paysage; adb shell input keyevent KEYCODE_BACK
+portrait; open_panel; sleep 2; shot panneau-4-3-portrait; adb shell input keyevent KEYCODE_BACK
+adb shell wm size reset; adb shell wm density reset
 
 # Journaux
 adb shell pidof "$PKG" >/dev/null; check app-vivante $? "processus présent en fin de scénario"
