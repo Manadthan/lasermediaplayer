@@ -88,10 +88,13 @@ for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · dossier|Choisir le dossier' 
 check bouton-advanced-dossier $folder "bouton affiché tant qu'aucun dossier n'est choisi"
 if [ $folder = 0 ]; then
   sleep 3; shot selecteur
-  if ! ui has '^DBZ$' 5; then   # pas dans Téléchargements : passer par la liste des racines
-    ui tap 'Show roots|Afficher les racines' 5; sleep 1; ui tap '^Downloads?$|^Téléchargements$' 5; sleep 2
+  # Le sélecteur s'ouvre selon l'orientation dans Téléchargements ou à la racine du stockage (« Download » plus bas).
+  scroll_tap() { local i; for i in 1 2 3 4 5 6; do ui tap "$1" 2 && return 0; adb shell input swipe 1000 700 1000 250 300; sleep 1; done; return 1; }
+  if ! ui has '^DBZ$' 4; then
+    scroll_tap '^Download$|^Downloads$|^Téléchargements$' || { ui tap 'Show roots|Afficher les racines' 5; sleep 1; ui tap '^Downloads?$|^Téléchargements$' 5; }
+    sleep 2
   fi
-  ui tap '^DBZ$' 10; sleep 2; shot selecteur-dbz
+  scroll_tap '^DBZ$'; sleep 2; shot selecteur-dbz
   ui tap 'USE THIS FOLDER|Use this folder|UTILISER CE DOSSIER|Utiliser ce dossier' 10; sleep 2
   ui tap '^ALLOW$|^Allow$|^AUTORISER$|^Autoriser$' 10; folder=$?
   check dossier-choisi $folder "Download/DBZ autorisé"
