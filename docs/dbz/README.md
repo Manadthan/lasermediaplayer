@@ -134,3 +134,12 @@ modèle calibré sur la campagne RP6 n°1) : 11,9 → 1,5 changements de vitesse
 labo vérifie que ce fichier = la variante évaluée. Options › Advanced › « Filtre de la position vidéo » (activé par
 défaut, lecture suivante) ; le panneau affiche les positions ignorées ; `dbz.log` : `filtreHorloge=` à l'ouverture et
 bilan à la fermeture.
+
+## Journaux et export (2026-12-02)
+`dbz/.../storage/DbzLogs.kt` : `dbz.log` (512 Ko) et `sync.log` (2 Mo) ne sont plus vidés mais tournent en `.1` ;
+une ligne `<elapsedRealtime> SESSION version=… disque=… filtreHorloge=…` marque chaque lecture dans `sync.log` (ignorée
+par le moteur et par logparse ; le labo s'en sert pour analyser chaque lecture séparément). **Exporter les journaux**
+(Options › Advanced, et panneau › Diagnostic) : zip `LMPPlus-journaux-<version>-<date>.zip` (journaux, `.1`, `info.txt` :
+version, appareil, réglages, dernière lecture), copié dans Téléchargements/LaserMediaPlayerPlus (Android 10+) puis
+partagé (FileProvider `<applicationId>.dbzlogs`, déclaré dans le module `:dbz` : absent du flavor `stock`).
+Analyse : `./lab.sh rp6-report <zip>` dans le labo.

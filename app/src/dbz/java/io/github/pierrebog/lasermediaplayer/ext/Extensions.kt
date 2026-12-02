@@ -55,6 +55,12 @@ import io.github.pierrebog.lasermediaplayer.ui.theme.FocusColors
 import io.github.manadthan.dbzdvd.session.DVD_ORIGINAL_ID
 import io.github.manadthan.dbzdvd.storage.DbzFolder
 import io.github.manadthan.dbzdvd.storage.DbzLog
+import io.github.manadthan.dbzdvd.storage.DbzLogs
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.github.manadthan.dbzdvd.storage.UserPrefsStore
 import io.github.pierrebog.lasermediaplayer.ui.options.OptionsMetrics
 import io.github.pierrebog.lasermediaplayer.ui.options.Rows
@@ -95,6 +101,37 @@ private val TRACK_CHOICES = listOf(
     DVD_ORIGINAL_ID to "DVD original (JP)",
 )
 
+/** info.txt de l'export : application, appareil, réglages Advanced, dernière lecture. */
+private fun advancedInfo(context: Context): String = buildString {
+    append(DbzLogs.deviceInfo(context))
+    val prefs = UserPrefsStore(context); val video = VideoPrefs(context)
+    appendLine("filtre de position vidéo : ${if (prefs.videoClockFilter) "activé" else "désactivé"}")
+    appendLine("vidéo : ${if (video.lmpDefaults) "comme Laser Media Player" else "désentrelacement ${video.deinterlace}, MPEG-2 logiciel ${video.softwareMpeg2}"}" +
+               " · shader GL ${video.glShader} · préréglage ${prefs.videoPreset}")
+    appendLine("piste préférée : ${prefs.preferredTrackId} · dossier : ${prefs.flacTreeUri?.let { DbzFolder.displayName(context, it) } ?: "aucun"}")
+    appendLine("dernière lecture : ${DbzLog.summary(context) ?: "aucune"}")
+}
+
+/** Bouton « Exporter les journaux » : zip dans Téléchargements/LaserMediaPlayerPlus (Android 10+) et partage. */
+@Composable
+private fun rememberLogExport(): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { DbzLogs.export(context, advancedInfo(context)) } }
+            result.onSuccess { e ->
+                Toast.makeText(context, if (e.savedToDownloads) "${e.fileName} : copié dans Téléchargements/LaserMediaPlayerPlus"
+                                        else e.fileName, Toast.LENGTH_LONG).show()
+                runCatching { context.startActivity(DbzLogs.shareIntent(e).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }.onFailure { t ->
+                DbzLog.e(context, "export des journaux", t)
+                Toast.makeText(context, "Export impossible : ${t.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+}
+
 @Composable
 private fun DbzOptionsSection(metrics: OptionsMetrics) {
     val context = LocalContext.current
@@ -108,6 +145,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     var gl by remember { mutableStateOf(video.glShader) }
     var preset by remember { mutableStateOf(prefs.videoPreset) }
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
+    val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -158,6 +196,10 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
             { ValueRow("Dernière lecture Advanced", "", metrics,
                        detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD reconnu pour l'instant",
                        onClick = {}) },
+            { ValueRow("Exporter les journaux", "Partager", metrics,
+                       detail = "dbz.log, sync.log, version et réglages dans un zip : Téléchargements/LaserMediaPlayerPlus, " +
+                                "puis partage (Drive, messagerie…)",
+                       onClick = exportLogs) },
         )
     }
 }
@@ -312,6 +354,7 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
     val t by c.telemetry.collectAsState()
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    val exportLogs = rememberLogExport()
 
     val audioColumn: @Composable () -> Unit = {
         Header("Piste audio")
@@ -361,7 +404,8 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                  "${state.episode ?: state.subtitleEpisode ?: "non identifié"}\n" +
                  "dossier : ${state.folderName ?: "aucun"} · FLAC trouvés : ${state.flacFound} · sous-titres : ${state.subtitles.size}" +
                  (state.lastError?.let { "\nErreur : $it" } ?: "") +
-                 "\nJournal : Android/data/<app>/files/dbz.log")
+                 "\nJournaux : Android/data/<app>/files (dbz.log, sync.log)")
+        PanelButton("Exporter les journaux", onClick = exportLogs)
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {

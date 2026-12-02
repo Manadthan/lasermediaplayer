@@ -57,17 +57,10 @@ private class MainHandler(private val handler: Handler) : SyncHandler {
     override fun removeCallbacks(r: Runnable) = handler.removeCallbacks(r)
 }
 
-/** Log Android + journal de synchro lisible sans adb : Android/data/<pkg>/files/sync.log (vidé à 512 Ko). */
+/** Log Android + journal de synchro lisible sans adb : Android/data/<pkg>/files/sync.log (rotation en sync.log.1, DbzLogs). */
 private class AndroidSyncLog(private val appContext: Context) : SyncLog {
     override fun d(tag: String, msg: String) { Log.d(tag, msg) }
     override fun i(tag: String, msg: String) { Log.i(tag, msg) }
     override fun e(tag: String, msg: String, tr: Throwable?) { Log.e(tag, msg, tr) }
-    override fun syncLog(line: String) {
-        try {
-            val f = java.io.File(appContext.getExternalFilesDir(null), "sync.log")
-            if (f.length() > 512 * 1024) f.writeText("")
-            f.appendText("$line\n")
-        } catch (_: Exception) {
-        }
-    }
+    override fun syncLog(line: String) = io.github.manadthan.dbzdvd.storage.DbzLogs.append(appContext, io.github.manadthan.dbzdvd.storage.DbzLogs.SYNC_LOG, line)
 }

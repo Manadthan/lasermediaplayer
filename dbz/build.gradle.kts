@@ -23,6 +23,7 @@ dependencies {
     api(project(":dbz-sync"))
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation(libs.androidx.core.ktx)              // FileProvider (export des journaux)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation(libs.kotlinx.coroutines.android)
     testImplementation("junit:junit:4.13.2")

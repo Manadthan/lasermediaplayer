@@ -558,6 +558,9 @@ class DbzPlaybackController private constructor(
             DbzLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +
                               "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null} " +
                               "filtreHorloge=${prefs.videoClockFilter}")
+            io.github.manadthan.dbzdvd.storage.DbzLogs.markSession(context,
+                "version=${io.github.manadthan.dbzdvd.storage.DbzLogs.versionName(context)} disque=$discLabel " +
+                    "volume=${entry?.volumeNumber ?: volume} filtreHorloge=${prefs.videoClockFilter}")
             // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
             val key = discId ?: discLabel
             return DbzPlaybackController(context.applicationContext, discLabel, key, entry, entry?.volumeNumber ?: volume,

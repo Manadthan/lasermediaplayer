@@ -7,8 +7,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Journal de diagnostic DBZ, lisible sans adb : Android/data/<pkg>/files/dbz.log (vidé à 256 Ko), à côté de
- * sync.log ; et résumé de la dernière lecture, affiché dans Options › Dragon Ball Z.
+ * Journal de diagnostic DBZ, lisible sans adb : Android/data/<pkg>/files/dbz.log (rotation en dbz.log.1 à 512 Ko, DbzLogs), à côté de
+ * sync.log ; et résumé de la dernière lecture, affiché dans Options › Advanced.
  */
 object DbzLog {
     private const val TAG = "DbzDvd/Session"
@@ -28,12 +28,6 @@ object DbzLog {
     fun summary(context: Context): String? =
         context.getSharedPreferences("dbz_diag", Context.MODE_PRIVATE).getString("last", null)
 
-    private fun write(context: Context, line: String) {
-        try {
-            val f = java.io.File(context.getExternalFilesDir(null), "dbz.log")
-            if (f.length() > 256 * 1024) f.writeText("")
-            f.appendText("${time.format(Date())} $line\n")
-        } catch (_: Exception) {
-        }
-    }
+    private fun write(context: Context, line: String) =
+        DbzLogs.append(context, DbzLogs.DBZ_LOG, "${time.format(Date())} $line")
 }
