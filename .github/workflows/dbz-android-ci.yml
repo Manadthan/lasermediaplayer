@@ -57,8 +57,17 @@ jobs:
           path: dbz-sync/build/test-results/test/*.xml
           retention-days: 14
 
+      - name: Version de l'APK Laser Media Player Plus
+        id: plus
+        run: |
+          apk=$(ls app/build/outputs/apk/dbz/debug/LaserMediaPlayerPlus-*.apk)
+          echo "name=$(basename "$apk" .apk)" >> "$GITHUB_OUTPUT"
+          sha256sum app/build/outputs/apk/*/debug/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Une génération = un artefact nommé d'après sa version (docs/dbz/VERSIONING.md). Clé de debug jetable du
+      # runner : pour inspection ; les APK installés sur appareil viennent du laboratoire (clé stable).
       - uses: actions/upload-artifact@v4
         with:
-          name: apk-debug-${{ github.run_number }}-${{ github.sha }}
+          name: ${{ steps.plus.outputs.name }}
           path: app/build/outputs/apk/*/debug/*.apk
-          retention-days: 14
+          retention-days: 90

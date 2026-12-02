@@ -23,6 +23,9 @@ perte du dossier choisi et des réglages). Les APK de la CI GitHub (artefacts) s
 runner : pour inspection, pas pour l'installation.
 
 ## Registre
-Le laboratoire archive chaque APK construit (`./lab.sh build lmp`, `./lab.sh test all`) : registre versionné
-`test-results/apk-builds.tsv` (version, commit, SHA-256, taille) et release privée `plus-<versionName>` sur
-`Manadthan/dbz-lasermedia-lab` contenant l'APK (hors Git, téléchargeable depuis GitHub).
+- Laboratoire : chaque APK construit (`./lab.sh build lmp`, `./lab.sh test all`) est inscrit dans le registre
+  versionné `test-results/apk-builds.tsv` (version, commit, SHA-256, taille) et copié dans `build/apk/` (hors Git).
+  Il est aussi publié en release privée `plus-<versionName>` de `Manadthan/dbz-lasermedia-lab` quand la session
+  en a le droit (les sessions Claude Code cloud ne peuvent pas créer de release : registre seul).
+- CI : un artefact par génération, nommé `LaserMediaPlayerPlus-<versionName>` (conservé 90 jours), SHA-256 dans le
+  résumé du run.
