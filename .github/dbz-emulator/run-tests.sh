@@ -14,18 +14,24 @@ mkdir -p "$OUT/screens" "$OUT/ui"
 n=0; failures=0
 : > "$OUT/checks.tsv"
 
-shot() { n=$((n + 1)); local f; f="$(printf '%02d' "$n")-$1"
+# Fenêtre « … isn't responding » du système (lanceur lent sur émulateur) : on attend (« Wait »).
+dismiss() { python3 "$HERE/ui.py" has "isn't responding|ne répond pas" 1 >/dev/null 2>&1 && python3 "$HERE/ui.py" tap '^Wait$|^Attendre$' 3 >/dev/null 2>&1; true; }
+shot() { dismiss; n=$((n + 1)); local f; f="$(printf '%02d' "$n")-$1"
          adb exec-out screencap -p > "$OUT/screens/$f.png"; python3 "$HERE/ui.py" dump "$OUT/ui/$f.xml" >/dev/null 2>&1 || true; }
 check() {  # <nom> <0|1> <détail>
   printf '%s\t%s\t%s\n' "$1" "$([ "$2" = 0 ] && echo ok || echo ÉCHEC)" "$3" >> "$OUT/checks.tsv"
   [ "$2" = 0 ] || failures=$((failures + 1)); echo "[$([ "$2" = 0 ] && echo ok || echo KO)] $1 : $3"; }
 ui() { python3 "$HERE/ui.py" "$@"; }
-reveal() { adb shell input keyevent KEYCODE_DPAD_UP; sleep 1; }   # commandes du lecteur (sans effet si déjà là)
-landscape() { adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; sleep 3; }
-portrait()  { adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 0; sleep 3; }
+reveal() { dismiss; adb shell input keyevent KEYCODE_DPAD_UP; sleep 1; }   # commandes du lecteur (sans effet si déjà là)
+landscape() { adb shell wm user-rotation lock 1 >/dev/null; sleep 3; dismiss; }
+portrait()  { adb shell wm user-rotation lock 0 >/dev/null; sleep 3; dismiss; }
 open_panel() {
   for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · (?!dossier)' 4 && return 0; done; return 1; }
 
+# Émulateur fraîchement démarré : laisser le système se stabiliser, masquer les dialogues d'erreur/ANR
+adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+adb shell settings put global hide_error_dialogs 1; adb shell settings put secure anr_show_background 0
+sleep 30; dismiss; adb shell input keyevent KEYCODE_HOME; sleep 5; dismiss
 adb logcat -c
 adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
@@ -42,7 +48,7 @@ sleep 12; shot lecture-titre3
 
 # 2. Dossier : bouton « Advanced · dossier » -> sélecteur Android -> Download/DBZ -> Utiliser ce dossier -> Autoriser
 folder=1
-for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · dossier' 4 && { folder=0; break; }; done
+for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · dossier|Choisir le dossier' 4 && { folder=0; break; }; done
 check bouton-advanced-dossier $folder "bouton affiché tant qu'aucun dossier n'est choisi"
 if [ $folder = 0 ]; then
   sleep 3; shot selecteur
