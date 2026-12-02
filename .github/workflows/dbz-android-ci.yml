@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # numéro de build Laser Media Player Plus = nombre de commits (docs/dbz/VERSIONING.md)
 
       - uses: actions/setup-java@v4
         with:
@@ -57,6 +59,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: apk-debug-${{ github.sha }}
+          name: apk-debug-${{ github.run_number }}-${{ github.sha }}
           path: app/build/outputs/apk/*/debug/*.apk
           retention-days: 14

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">Laser Media Player DBZ (debug)</string>
+    <!-- Le type de build debug l'emporte sur le flavor : sans ce fichier, « Laser Media Player (debug) ». -->
+    <string name="app_name" translatable="false">Laser Media Player Plus (debug)</string>
 </resources>

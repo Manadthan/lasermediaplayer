@@ -9,6 +9,14 @@ plugins {
 
 val appVersion = "0.2.1"
 
+/* Laser Media Player Plus (flavor dbz) : numéro de build et commit, lus dans git (docs/dbz/VERSIONING.md).
+ * Clone superficiel (CI sans fetch-depth: 0) : décompte impossible, version marquée « -shallow ». */
+fun git(vararg args: String) = providers.exec { commandLine("git", *args); isIgnoreExitValue = true }
+    .standardOutput.asText.map { it.trim() }.getOrElse("")
+val plusShallow = git("rev-parse", "--is-shallow-repository") == "true"
+val plusBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { plusShallow } ?: 1
+val plusCommit = git("rev-parse", "--short=7", "HEAD").ifEmpty { "local" } + if (plusShallow) "-shallow" else ""
+
 /* F-Droid's build, asked for with -Pfdroid: F-Droid updates the app, which
  * then does not look for its releases itself. Without it, the build released
  * on GitHub. */
@@ -51,10 +59,14 @@ android {
         create("stock") { dimension = "edition" }
         create("dbz") {
             dimension = "edition"
-            applicationId = "io.github.manadthan.dbzlaser"
-            /* Le commit du build, lisible dans Options › À propos (diagnostic). */
-            versionNameSuffix = "-dbz-" + providers.exec { commandLine("git", "rev-parse", "--short", "HEAD"); isIgnoreExitValue = true }
-                .standardOutput.asText.map { it.trim() }.getOrElse("").ifEmpty { "local" }
+            applicationId = "io.github.manadthan.dbzlaser"   // inchangé : préférences et dossier conservés
+            /* Laser Media Player Plus : chaque build est numéroté (docs/dbz/VERSIONING.md).
+             * versionCode = nombre de commits de HEAD (croît à chaque commit de dbz/main : un APK plus récent
+             * s'installe par-dessus le précédent) ; versionName = 0.2.1-plus.<n>-<commit>[-debug]. */
+            versionCode = plusBuild
+            versionNameSuffix = "-plus.$plusBuild-$plusCommit"
+            /* Pas de proposition de mise à jour vers les releases de Laser Media Player (autre application). */
+            buildConfigField("boolean", "UPDATE_CHECK", "false")
         }
     }
 
@@ -120,4 +132,14 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
     "dbzImplementation"(project(":dbz"))   // DBZ (docs/dbz/SOCLE-PATCHES.md)
+}
+
+/* Laser Media Player Plus : APK nommé d'après sa version, LaserMediaPlayerPlus-0.2.1-plus.<n>-<commit>-debug.apk. */
+androidComponents {
+    onVariants(selector().withFlavor("edition" to "dbz")) { variant ->
+        variant.outputs.forEach { out ->
+            (out as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set(
+                out.versionName.map { "LaserMediaPlayerPlus-$it.apk" })
+        }
+    }
 }

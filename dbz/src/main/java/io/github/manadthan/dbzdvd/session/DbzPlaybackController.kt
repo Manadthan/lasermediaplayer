@@ -533,7 +533,7 @@ class DbzPlaybackController private constructor(
                 ?: volume?.takeIf { DBZ_LABEL.containsMatchIn(discLabel) }?.let { catalog.findDiscByVolume(it) }
             if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) {
                 DbzLog.i(context, "disque non reconnu comme DBZ : label=$discLabel discId=$discId volume=$volume")
-                DbzLog.saveSummary(context, "Dernier disque non reconnu comme DBZ : « $discLabel » (volume lu : ${volume ?: "aucun"})")
+                DbzLog.saveSummary(context, "Dernier disque non reconnu (Advanced) : « $discLabel » (volume lu : ${volume ?: "aucun"})")
                 return null
             }
             DbzLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +

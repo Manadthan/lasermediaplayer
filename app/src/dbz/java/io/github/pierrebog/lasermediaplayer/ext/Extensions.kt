@@ -13,13 +13,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.RadioButton
 import android.content.Context
 import android.view.Surface
 import android.view.View
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,6 +34,24 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.window.DialogProperties
+import io.github.pierrebog.lasermediaplayer.ui.theme.FocusColors
 import io.github.manadthan.dbzdvd.session.DVD_ORIGINAL_ID
 import io.github.manadthan.dbzdvd.storage.DbzFolder
 import io.github.manadthan.dbzdvd.storage.DbzLog
@@ -59,10 +75,10 @@ import io.github.pierrebog.lasermediaplayer.disc.PlayMode
 import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 
-/** Édition DBZ : la piste FLAC synchronisée des DVD Dragon Ball Z Pony Canyon. */
+/** Laser Media Player Plus (flavor dbz) : la piste FLAC synchronisée des DVD Pony Canyon ; réglages « Advanced ». */
 fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(DbzExtension(app))
 
-/** Options › Dragon Ball Z : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
+/** Options › Advanced : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> DbzOptionsSection(metrics) }
 
 private val DEINT_CHOICES = listOf(
@@ -102,12 +118,12 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     val folderName = remember(folder) {
         folder?.let { DbzFolder.displayName(context, it) } ?: "Aucun"
     }
-    Section("Dragon Ball Z", metrics,
+    Section("Advanced", metrics,
             footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
                      "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
         Rows(
             { ValueRow("Désentrelacement", deintLabel, metrics,
-                       detail = "Vidéo NTSC 480i. « Comme Laser Media Player » : aucun réglage DBZ, image identique",
+                       detail = "Vidéo NTSC 480i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
                        onClick = {
                            val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
                            deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
@@ -120,7 +136,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                        detail = "Couleurs Dragon Box, netteté, deband, overscan, CRT. Désactivé : image de Laser Media Player",
                        onClick = { gl = !gl; video.glShader = gl }) },
             { ValueRow("Préréglage d'image", preset.displayName, metrics,
-                       detail = "Pour le shader ; modifiable aussi pendant la lecture (bouton DBZ)",
+                       detail = "Pour le shader ; modifiable aussi pendant la lecture (bouton Advanced)",
                        onClick = {
                            val all = VideoFilterPreset.entries
                            preset = all[(all.indexOf(preset) + 1) % all.size]
@@ -134,8 +150,8 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                            track = TRACK_CHOICES[(i + 1) % TRACK_CHOICES.size].first
                            prefs.preferredTrackId = track
                        }) },
-            { ValueRow("Dernière lecture DBZ", "", metrics,
-                       detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD DBZ pour l'instant",
+            { ValueRow("Dernière lecture Advanced", "", metrics,
+                       detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD reconnu pour l'instant",
                        onClick = {}) },
         )
     }
@@ -162,7 +178,7 @@ private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
             },
         ) } catch (e: Exception) {
             DbzLog.e(app, "ouverture de la session DBZ (${request.disc.title})", e)
-            DbzLog.saveSummary(app, "Erreur à l'ouverture de la session DBZ : ${e.javaClass.simpleName}: ${e.message}")
+            DbzLog.saveSummary(app, "Erreur à l'ouverture de la session Advanced : ${e.javaClass.simpleName}: ${e.message}")
             null
         } ?: return null
         return DbzSession(controller)
@@ -241,27 +257,27 @@ private class DbzGlOutput(private val c: DbzPlaybackController) : VideoOutput {
     }
 }
 
-/** Bouton DBZ du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau DBZ (M5). */
+/** Bouton Advanced du lecteur : choix du dossier tant qu'il n'est pas fait, puis panneau Advanced (M5, M8). */
 @Composable
 private fun DbzControls(c: DbzPlaybackController, height: Dp, fontSize: TextUnit, onOpenPanel: () -> Unit,
                         onPickFolder: () -> Unit) {
     val state by c.state.collectAsState()
     if (!state.flacFolderSet) {
-        PillButton(R.drawable.ic_audio, "Dossier DBZ", "Choisir le dossier des pistes FLAC et des sous-titres DBZ",
+        PillButton(R.drawable.ic_audio, "Advanced · dossier", "Choisir le dossier des pistes FLAC et des sous-titres",
                    height, fontSize, onClick = onPickFolder, translucent = true)
         return
     }
     val episode = state.episode ?: state.subtitleEpisode
-    // Visible hors menus même sans épisode identifié (« DBZ · ? ») : le panneau dit pourquoi.
+    // Visible hors menus même sans épisode identifié (« Advanced · ? ») : le panneau dit pourquoi.
     if (state.inMenu) return
     val audio = state.options.firstOrNull { it.id == state.selectedId }
-    // « DBZ · VF », « DBZ · JP TV », « DBZ · DVD JP » (+ « · ST » avec des sous-titres) : bouton reconnaissable.
-    val text = if (episode == null) "DBZ · ?" else buildString {
-        append("DBZ · ")
+    // « Advanced · VF », « Advanced · JP TV », « Advanced · DVD JP » (+ « · ST » avec des sous-titres).
+    val text = if (episode == null) "Advanced · ?" else buildString {
+        append("Advanced · ")
         append(when (audio?.id) { "fr_vf" -> "VF"; "jp_broadcast_tv" -> "JP TV"; else -> "DVD JP" })
         if (state.selectedSubtitleId != null) append(" · ST")
     }
-    PillButton(R.drawable.ic_audio, text, "DBZ épisode $episode : $text (réglages)", height, fontSize,
+    PillButton(R.drawable.ic_audio, text, "Épisode $episode : $text (réglages avancés)", height, fontSize,
                onClick = onOpenPanel, translucent = true, selected = state.flacActive || state.selectedSubtitleId != null)
 }
 
@@ -273,93 +289,153 @@ private fun rememberFolderPicker(c: DbzPlaybackController) = LocalContext.curren
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 c.setFlacFolder(uri)
             } catch (e: Exception) {
-                DbzLog.e(context, "dossier DBZ $uri", e)
+                DbzLog.e(context, "dossier Advanced $uri", e)
             }
-        } else DbzLog.i(context, "choix du dossier DBZ annulé")
+        } else DbzLog.i(context, "choix du dossier Advanced annulé")
     }
 }
 
-/** Panneau DBZ : piste audio, décalage, sous-titres, dossier, télémétrie de synchro. */
+/**
+ * Panneau Advanced : piste audio, décalage, sous-titres, dossier, télémétrie de synchro.
+ * M8 (RP6 16:9 à la manette, tablette 4:3) : lignes au style de Laser Media Player (focus = ligne pleine, lisible à
+ * la manette), focus initial sur la piste choisie, deux colonnes défilant séparément en paysage large (RP6,
+ * tablette 4:3 en paysage), une seule en portrait ; hauteur limitée à l'écran.
+ */
 @Composable
 private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismiss: () -> Unit) {
     val state by c.state.collectAsState()
     val t by c.telemetry.collectAsState()
-    Dialog(onDismissRequest = onDismiss) {
-        M3Surface(shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
-            Column(Modifier.widthIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(20.dp),
-                   verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Dragon Ball Z — épisode ${state.episode ?: state.subtitleEpisode ?: "?"}" +
-                         (state.volumeNumber?.let { " (Vol. $it)" } ?: ""),
-                     fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
 
-                Section("Piste audio")
-                state.options.forEach { o ->
-                    Choice(o.label + if (!o.available) " — fichier introuvable" else "", o.id == state.selectedId,
-                           enabled = o.available) { c.selectAudioTrack(o.id) }
+    val audioColumn: @Composable () -> Unit = {
+        Header("Piste audio")
+        val focusIndex = state.options.indexOfFirst { it.id == state.selectedId }.coerceAtLeast(0)
+        state.options.forEachIndexed { i, o ->
+            PanelRow(o.label + if (!o.available) " — fichier introuvable" else "", o.id == state.selectedId,
+                     enabled = o.available, modifier = if (i == focusIndex) Modifier.focusRequester(firstFocus) else Modifier) {
+                c.selectAudioTrack(o.id)
+            }
+        }
+        if (state.options.isEmpty())
+            PanelButton("Fermer", Modifier.focusRequester(firstFocus), onClick = onDismiss)
+        if (state.flacActive) Nudges("Décalage audio", state.userOffsetMs, listOf(-50L, -10L, 10L, 50L)) { c.nudgeOffsetMs(it) }
+
+        Header("Sous-titres")
+        PanelRow("Aucun", state.selectedSubtitleId == null) { c.selectSubtitle(null) }
+        state.subtitles.forEach { sub -> PanelRow(sub.label, sub.id == state.selectedSubtitleId) { c.selectSubtitle(sub.id) } }
+        if (state.subtitles.isEmpty())
+            Note("Aucun fichier .srt / .ass / .ssa / .vtt portant le numéro de l'épisode dans le dossier.")
+        if (state.selectedSubtitleId != null)
+            Nudges("Décalage sous-titres", state.subtitleOffsetMs, listOf(-500L, -100L, 100L, 500L)) { c.nudgeSubtitleOffsetMs(it) }
+    }
+    val infoColumn: @Composable () -> Unit = {
+        if (state.glShaderActive) {
+            Header("Préréglage d'image (shader, immédiat)")
+            VideoFilterPreset.entries.forEach { p -> PanelRow(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
+        }
+        // Autres réglages vidéo : Options › Advanced (appliqués à la lecture suivante).
+
+        Header("Dossier (FLAC et sous-titres)")
+        PanelButton("Changer de dossier… (${state.folderName ?: "aucun"})", onClick = onPickFolder)
+
+        if (state.flacActive) {
+            Header("Synchro FLAC")
+            Note("drift ${t.driftMs} ms · lissé ${t.smoothedDriftMs} ms · vitesse ${"%.3f".format(t.playbackSpeed)}\n" +
+                     "recalages ${t.hardSeekCount} · latence de seek ${t.seekLatencyMs} ms" + (t.error?.let { "\n$it" } ?: ""))
+        }
+
+        Header("Diagnostic")
+        Note("Disque « ${state.discLabel} » · volume ${state.volumeNumber ?: "?"} · " +
+                 (if (state.inCatalog) "au catalogue" else "hors catalogue") + "\n" +
+                 "titre libVLC ${state.libvlcTitle} → titre DVD ${state.dvdTitle ?: "?"} " +
+                 "(${if (state.menusNumbering) "avec menus" else "sans menus"}" +
+                 when (state.dvdTitle) { 1 -> ", Play All"; 2 -> ", Marathon : non pris en charge"; else -> "" } + ") · épisode " +
+                 "${state.episode ?: state.subtitleEpisode ?: "non identifié"}\n" +
+                 "dossier : ${state.folderName ?: "aucun"} · FLAC trouvés : ${state.flacFound} · sous-titres : ${state.subtitles.size}" +
+                 (state.lastError?.let { "\nErreur : $it" } ?: "") +
+                 "\nJournal : Android/data/<app>/files/dbz.log")
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val screen = LocalConfiguration.current
+        val wide = screen.screenWidthDp >= 600 && screen.screenWidthDp > screen.screenHeightDp
+        M3Surface(Modifier.padding(16.dp).widthIn(max = if (wide) 960.dp else 560.dp)
+                      .heightIn(max = (screen.screenHeightDp - 32).coerceAtLeast(200).dp),
+                  shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Advanced — épisode ${state.episode ?: state.subtitleEpisode ?: "?"}" +
+                             (state.volumeNumber?.let { " (Vol. $it)" } ?: ""),
+                         Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    PanelButton("Fermer", onClick = onDismiss)
                 }
-                if (state.flacActive) Nudges("Décalage audio", state.userOffsetMs, listOf(-50L, -10L, 10L, 50L)) { c.nudgeOffsetMs(it) }
-
-                Section("Sous-titres")
-                Choice("Aucun", state.selectedSubtitleId == null) { c.selectSubtitle(null) }
-                state.subtitles.forEach { sub -> Choice(sub.label, sub.id == state.selectedSubtitleId) { c.selectSubtitle(sub.id) } }
-                if (state.subtitles.isEmpty())
-                    Text("Aucun fichier .srt / .ass / .ssa / .vtt portant le numéro de l'épisode dans le dossier DBZ.",
-                         color = LaserColors.Muted, fontSize = 13.sp)
-                if (state.selectedSubtitleId != null)
-                    Nudges("Décalage sous-titres", state.subtitleOffsetMs, listOf(-500L, -100L, 100L, 500L)) { c.nudgeSubtitleOffsetMs(it) }
-
-                if (state.glShaderActive) {
-                    Section("Préréglage d'image (shader, immédiat)")
-                    VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
-                }
-                // Autres réglages vidéo : Options › Dragon Ball Z (appliqués à la lecture suivante).
-
-                Section("Diagnostic")
-                Text("Disque « ${state.discLabel} » · volume ${state.volumeNumber ?: "?"} · " +
-                         (if (state.inCatalog) "au catalogue" else "hors catalogue") + "\n" +
-                         "titre libVLC ${state.libvlcTitle} → titre DVD ${state.dvdTitle ?: "?"} " +
-                         "(${if (state.menusNumbering) "avec menus" else "sans menus"}" +
-                         when (state.dvdTitle) { 1 -> ", Play All"; 2 -> ", Marathon : non pris en charge"; else -> "" } + ") · épisode " +
-                         "${state.episode ?: state.subtitleEpisode ?: "non identifié"}\n" +
-                         "dossier : ${state.folderName ?: "aucun"} · FLAC trouvés : ${state.flacFound} · sous-titres : ${state.subtitles.size}" +
-                         (state.lastError?.let { "\nErreur : $it" } ?: "") +
-                         "\nJournal : Android/data/<app>/files/dbz.log",
-                     color = LaserColors.Muted, fontSize = 13.sp)
-
-                Section("Dossier DBZ (FLAC et sous-titres)")
-                TextButton(onClick = onPickFolder) { Text("Changer de dossier…") }
-
-                if (state.flacActive) {
-                    Section("Synchro FLAC")
-                    Text("drift ${t.driftMs} ms · lissé ${t.smoothedDriftMs} ms · vitesse ${"%.3f".format(t.playbackSpeed)}\n" +
-                             "recalages ${t.hardSeekCount} · latence de seek ${t.seekLatencyMs} ms" + (t.error?.let { "\n$it" } ?: ""),
-                         color = LaserColors.Muted, fontSize = 13.sp)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Fermer") }
-                }
+                if (wide) Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    PanelColumn(Modifier.weight(1f), audioColumn)
+                    PanelColumn(Modifier.weight(1f), infoColumn)
+                } else PanelColumn(Modifier.weight(1f, fill = false)) { audioColumn(); infoColumn() }
             }
         }
     }
 }
 
 @Composable
-private fun Section(title: String) =
-    Text(title, Modifier.padding(top = 10.dp), color = LaserColors.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+private fun PanelColumn(modifier: Modifier, content: @Composable () -> Unit) =
+    Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected = selected, onClick = onClick, enabled = enabled)
-        Text(label, color = if (enabled) LaserColors.Text else LaserColors.Muted)
+private fun Header(title: String) =
+    Text(title, Modifier.padding(top = 8.dp), color = LaserColors.Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+
+@Composable
+private fun Note(text: String) = Text(text, color = LaserColors.Muted, fontSize = 13.sp)
+
+/** Ligne à choix unique, au style des feuilles de Laser Media Player (TrackSheet) : focus = ligne pleine. */
+@Composable
+private fun PanelRow(label: String, selected: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier,
+                     onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(10.dp)
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+            .background(when { focused -> LaserColors.Text; selected -> LaserColors.AccentSurface; else -> Color.Transparent })
+            .border(1.dp, when { focused -> Color.Transparent; selected -> LaserColors.Accent; else -> LaserColors.Track }, shape)
+            .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null,
+                        role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FocusColors(focused) {
+            Box(Modifier.size(20.dp)) {
+                if (selected) Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = LaserColors.Accent)
+            }
+            Text(label, color = if (enabled) LaserColors.Text else LaserColors.Muted,
+                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        }
+    }
+}
+
+/** Bouton texte focalisable à la manette (même rendu de focus que les PillButton de Laser Media Player). */
+@Composable
+private fun PanelButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(10.dp)
+    Box(modifier.heightIn(min = 40.dp).clip(shape)
+            .background(if (focused) LaserColors.Text else Color.Transparent)
+            .border(1.dp, if (focused) LaserColors.Text else LaserColors.Border, shape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center) {
+        FocusColors(focused) { Text(text, color = LaserColors.Text, fontSize = 14.sp) }
     }
 }
 
 @Composable
 private fun Nudges(title: String, valueMs: Long, steps: List<Long>, onNudge: (Long) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("$title : ${if (valueMs > 0) "+" else ""}$valueMs ms", Modifier.weight(1f), fontSize = 14.sp)
-        steps.forEach { step -> TextButton(onClick = { onNudge(step) }) { Text(if (step > 0) "+$step" else "$step") } }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("$title : ${if (valueMs > 0) "+" else ""}$valueMs ms", fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            steps.forEach { step -> PanelButton(if (step > 0) "+$step" else "$step") { onNudge(step) } }
+        }
     }
 }

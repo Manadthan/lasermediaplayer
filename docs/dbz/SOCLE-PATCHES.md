@@ -26,5 +26,6 @@ modifications du socle.
 | `ui/player/PlayerController.kt` | correctif panneau | +2 lignes : `extensionScreens` (écrans des sessions) | idem |
 | `ext/PlaybackExtension.kt` (ajouté) / `ui/player/PlayerController.kt` | Play All | `PlayerAccess.chapterStartsMs` (défaut vide) ; +1 ligne dans `playerAccess` (`getChapters(-1)` → `timeOffset`) | épisode DBZ lu dans le titre Play All (constat RP6 sur ISO) |
 | `ui/options/OptionsScreen.kt` | onglet DBZ | onglet `EXTENSIONS` (affiché seulement si le flavor a des sections ; libellé `options_extensions` = « Dragon Ball Z » dans `dbz`) ; sections retirées du bas de la page Lecture ; en portrait, avant À propos (~6 lignes) ; `values/strings.xml` +2 lignes (non traduite) | la section en bas de Lecture n'était pas trouvée (2 retours RP6) |
+| `app/build.gradle.kts` | versions Plus | flavor `dbz` : `versionCode` = nombre de commits, `versionNameSuffix` = `-plus.<n>-<commit>`, `UPDATE_CHECK = false` ; 4 valeurs lues dans git en tête de fichier ; bloc `androidComponents` en fin de fichier (nom d'APK `LaserMediaPlayerPlus-<version>.apk`, API interne `VariantOutputImpl` d'AGP) | chaque APK numéroté et installable par-dessus le précédent ([`VERSIONING.md`](VERSIONING.md)) ; `stock` inchangé (versionCode et nom d'APK amont) |
 
-Prévu : rien d'autre à ce stade (M8 : adaptations RP6 / 4:3 dans la couche DBZ).
+M8 (nom, icône, panneau Advanced) : aucun fichier du socle, seulement `app/src/dbz*/` et le build ci-dessus.
