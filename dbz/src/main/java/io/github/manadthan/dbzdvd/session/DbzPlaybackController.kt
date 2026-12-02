@@ -39,6 +39,8 @@ interface DiscPlayer {
     val title: Int
     val timeMs: Long
     val isPlaying: Boolean
+    /** Début de chaque chapitre du titre courant, en ms dans le titre (vide si inconnu). */
+    val chapterStartsMs: List<Long>
     fun setVolume(volume: Int)
     /** Ajoute et affiche un fichier de sous-titres local ; false si refusé. */
     fun addSubtitle(file: java.io.File): Boolean
@@ -162,8 +164,12 @@ class DbzPlaybackController private constructor(
     private var inMenu = true
     private var closed = false
 
-    /** Cache de l'auto-découverte FLAC par titre (scan SAF hors de chaque TimeChanged, cf. v4.0.2). */
-    private var autoDiscoveryCache: Pair<Int, EpisodeMapping?>? = null
+    /** Cache de l'auto-découverte FLAC par (titre, épisode) (scan SAF hors de chaque TimeChanged, cf. v4.0.2). */
+    private var autoDiscoveryCache: Pair<Pair<Int, Int>, EpisodeMapping?>? = null
+    /** Chapitres du titre Play All, lus une fois par titre (appel JNI hors de chaque TimeChanged). */
+    private var chaptersCache: Pair<Int, List<Long>>? = null
+    /** Dernière situation journalisée (titre DVD, épisode, FLAC) : une ligne par changement. */
+    private var lastLogged: String? = null
 
     private var bufferingPausePending = false
     private val bufferingPause = Runnable {
@@ -284,6 +290,7 @@ class DbzPlaybackController private constructor(
         prefs.flacTreeUri = treeUri
         catalogRepository.invalidateCache()
         autoDiscoveryCache = null
+        lastLogged = null
         currentEpisode = null
         _state.update { it.copy(flacFolderSet = true) }
         subtitleEpisode = null
@@ -337,9 +344,7 @@ class DbzPlaybackController private constructor(
 
     /** Épisode du titre pour les sous-titres, indépendamment des FLAC (catalogue, puis disposition Pony Canyon). */
     private fun checkSubtitleEpisode(dvdTitle: Int, timeMs: Long) {
-        val volume = discEntry?.volumeNumber ?: volumeNumber
-        val ep = discEntry?.resolveEpisode(dvdTitle, timeMs)
-            ?: volume?.let { PonyCanyonLayout.episodeNumber(it, dvdTitle) }?.let { EpisodeMapping(episode = it, dvdTitle = dvdTitle) }
+        val ep = episodeAt(dvdTitle, timeMs)
         if (ep?.episode == subtitleEpisode?.episode && ep?.dvdTitle == subtitleEpisode?.dvdTitle) return
         subtitleEpisode = ep
         if (subtitleShown) { player.hideSubtitles(); subtitleShown = false }
@@ -392,43 +397,75 @@ class DbzPlaybackController private constructor(
         // Une erreur (dossier SAF illisible...) ne doit pas faire disparaître la session : elle est journalisée et affichée.
         try {
             checkSubtitleEpisode(dvdTitle, timeMs)
-            val resolved = discEntry?.resolveEpisode(dvdTitle, timeMs) ?: cachedAutoDiscoveredEpisode(dvdTitle)
-            if (resolved?.episode != currentEpisode?.episode || resolved?.dvdTitle != currentEpisode?.dvdTitle) {
+            val resolved = resolveWithTracks(dvdTitle, timeMs)
+            if (resolved?.episode != currentEpisode?.episode || resolved?.dvdTitle != currentEpisode?.dvdTitle ||
+                resolved?.titleStartMs != currentEpisode?.titleStartMs) {
                 currentEpisode = resolved
                 refreshAvailableTracksForCurrentEpisode()
                 applyActiveAudioSelection()
-                val found = resolvedTrackUris.size
-                _state.update { it.copy(flacFound = found) }
-                val summary = "$discLabel (vol. ${volumeNumber ?: "?"}) · titre DVD $dvdTitle · épisode " +
-                    "${resolved?.episode ?: _state.value.subtitleEpisode ?: "non identifié"} · FLAC trouvés : $found · " +
-                    "sous-titres : ${_state.value.subtitles.size} · dossier : ${_state.value.folderName ?: "aucun"}"
-                DbzLog.i(appContext, summary)
-                DbzLog.saveSummary(appContext, summary)
+                _state.update { it.copy(flacFound = resolvedTrackUris.size) }
             }
+            logSituation(dvdTitle)
         } catch (e: Exception) {
             DbzLog.e(appContext, "épisode du titre $dvdTitle", e)
             _state.update { it.copy(lastError = "${e.javaClass.simpleName}: ${e.message}") }
         }
     }
 
-    private fun cachedAutoDiscoveredEpisode(dvdTitle: Int): EpisodeMapping? {
-        autoDiscoveryCache?.let { (title, mapping) -> if (title == dvdTitle) return mapping }
-        val mapping = autoDiscoveredEpisode(dvdTitle)
-        autoDiscoveryCache = dvdTitle to mapping
-        return mapping
+    /** Une ligne de journal (et le résumé des options) à chaque changement de titre, d'épisode ou de FLAC trouvés. */
+    private fun logSituation(dvdTitle: Int) {
+        val s = _state.value
+        val episode = currentEpisode?.episode ?: s.subtitleEpisode
+        val where = when {
+            dvdTitle == PonyCanyonLayout.PLAY_ALL_TITLE -> " (Play All, épisode à ${(currentEpisode?.titleStartMs ?: 0L) / 1000} s du titre, " +
+                "${chaptersCache?.second?.size ?: 0} chapitres)"
+            dvdTitle == PonyCanyonLayout.MARATHON_TITLE -> " (Marathon sans OP/ED : non pris en charge, lancer l'épisode seul)"
+            else -> ""
+        }
+        val summary = "$discLabel (vol. ${volumeNumber ?: "?"}) · titre DVD $dvdTitle$where · épisode " +
+            "${episode ?: "non identifié"} · FLAC trouvés : ${resolvedTrackUris.size} · " +
+            "sous-titres : ${s.subtitles.size} · dossier : ${s.folderName ?: "aucun"}"
+        if (summary == lastLogged) return
+        lastLogged = summary
+        DbzLog.i(appContext, summary)
+        DbzLog.saveSummary(appContext, summary)
     }
 
-    private fun autoDiscoveredEpisode(dvdTitle: Int): EpisodeMapping? {
-        val volume = discEntry?.volumeNumber ?: volumeNumber
-        // Pony Canyon : Title 3..8 = épisodes ; Title 1 (Play All) / 2 (Marathon) exigent le catalogue.
-        val episodeNumber = if (volume != null) {
-            PonyCanyonLayout.episodeNumber(volume, dvdTitle) ?: return null
-        } else {
-            PonyCanyonLayout.episodeIndexForTitle(dvdTitle) ?: return null
+    /** Chapitres du titre courant (Play All), relus quand le titre change ou tant qu'ils sont inconnus. */
+    private fun chapterStarts(dvdTitle: Int): List<Long> {
+        chaptersCache?.let { (title, starts) -> if (title == dvdTitle && starts.isNotEmpty()) return starts }
+        val starts = player.chapterStartsMs
+        chaptersCache = dvdTitle to starts
+        return starts
+    }
+
+    /**
+     * Épisode (sans pistes) au point [timeMs] du titre [dvdTitle] : catalogue, sinon disposition Pony Canyon —
+     * Title 3..8 = un épisode, Title 1 (Play All) = les 6 épisodes enchaînés, retrouvés par les chapitres.
+     * Title 2 (Marathon, sans OP/ED) : non pris en charge (le FLAC contient l'OP et l'ED).
+     */
+    private fun episodeAt(dvdTitle: Int, timeMs: Long): EpisodeMapping? {
+        discEntry?.resolveEpisode(dvdTitle, timeMs)?.let { return it }
+        val volume = discEntry?.volumeNumber ?: volumeNumber ?: return null
+        if (dvdTitle == PonyCanyonLayout.PLAY_ALL_TITLE) {
+            return PonyCanyonLayout.playAllEpisode(volume, chapterStarts(dvdTitle), timeMs)
         }
-        val discovered = catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, episodeNumber)
-        if (discovered.isEmpty()) return null
-        return EpisodeMapping(episode = episodeNumber, dvdTitle = dvdTitle, externalAudioTracks = discovered)
+        return PonyCanyonLayout.episodeNumber(volume, dvdTitle)?.let { EpisodeMapping(episode = it, dvdTitle = dvdTitle) }
+    }
+
+    /** [episodeAt] avec ses pistes FLAC : celles du catalogue pour cet épisode, sinon celles trouvées dans le dossier. */
+    private fun resolveWithTracks(dvdTitle: Int, timeMs: Long): EpisodeMapping? {
+        val ep = episodeAt(dvdTitle, timeMs) ?: return null
+        if (ep.externalAudioTracks.isNotEmpty()) return ep
+        val key = dvdTitle to ep.episode
+        autoDiscoveryCache?.let { (k, mapping) -> if (k == key) return mapping?.copy(titleStartMs = ep.titleStartMs, titleEndMs = ep.titleEndMs) }
+        // Play All : mêmes pistes (et décalages calibrés) que l'épisode seul du catalogue.
+        val tracks = discEntry?.episodes?.firstOrNull { it.episode == ep.episode && it.externalAudioTracks.isNotEmpty() }
+            ?.externalAudioTracks
+            ?: catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, ep.episode)
+        val mapping = ep.copy(externalAudioTracks = tracks).takeIf { tracks.isNotEmpty() }
+        autoDiscoveryCache = key to mapping
+        return mapping
     }
 
     private fun refreshAvailableTracksForCurrentEpisode() {

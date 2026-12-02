@@ -142,6 +142,8 @@
     <string name="options_playback">Playback</string>
     <string name="options_covers">Covers and posters</string>
     <string name="options_about">About</string>
+    <!-- The build's extensions' tab (a flavor names it). -->
+    <string name="options_extensions" translatable="false">Extensions</string>
     <string name="options_language">Interface language</string>
     <string name="options_language_short">Language</string>
     <string name="options_theme">Theme</string>

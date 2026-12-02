@@ -92,6 +92,8 @@ private enum class OptionsTab(@param:StringRes val label: Int, @param:DrawableRe
     INTERFACE(R.string.options_interface, R.drawable.ic_tab_interface),
     PLAYBACK(R.string.options_playback, R.drawable.ic_tab_playback),
     COVERS(R.string.options_covers, R.drawable.ic_tab_covers),
+    /* The build's extensions' settings, if it has some (docs/dbz/SOCLE-PATCHES.md). */
+    EXTENSIONS(R.string.options_extensions, R.drawable.ic_tab_playback),
     ABOUT(R.string.options_about, R.drawable.ic_tab_about),
 }
 
@@ -162,6 +164,7 @@ fun OptionsScreen(settings: AppSettings, onBack: () -> Unit) {
                     InterfacePage(settings, metrics, open)
                     PlaybackPage(settings, metrics, open)
                     CoversPage(settings, metrics, open)
+                    optionsSections().forEach { it(metrics) }
                     AboutTab(metrics, onOpen = { page = it })
                 }
             } else {
@@ -174,7 +177,7 @@ fun OptionsScreen(settings: AppSettings, onBack: () -> Unit) {
                         Modifier.width(if (tv) 300.dp else 230.dp).fillMaxHeight().selectableGroup(),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        OptionsTab.entries.forEach { t ->
+                        OptionsTab.entries.filter { it != OptionsTab.EXTENSIONS || optionsSections().isNotEmpty() }.forEach { t ->
                             TabButton(t, selected = t == tab, big = tv, onSelect = { tab = t },
                                       modifier = if (t == tab) Modifier.focusRequester(firstTab)
                                                  else Modifier)
@@ -189,6 +192,7 @@ fun OptionsScreen(settings: AppSettings, onBack: () -> Unit) {
                                 OptionsTab.INTERFACE -> InterfacePage(settings, metrics, open)
                                 OptionsTab.PLAYBACK -> PlaybackPage(settings, metrics, open)
                                 OptionsTab.COVERS -> CoversPage(settings, metrics, open)
+                                OptionsTab.EXTENSIONS -> optionsSections().forEach { it(metrics) }
                                 OptionsTab.ABOUT -> AboutTab(metrics, onOpen = { page = it })
                             }
                         }
@@ -379,8 +383,6 @@ private fun PlaybackPage(settings: AppSettings, metrics: OptionsMetrics, open: (
         if (metrics.big) Rows(clock) else Rows(clock, arrows)
     }
     BlurayKeysSection(metrics)
-    /* The build's extensions' settings (docs/dbz/SOCLE-PATCHES.md). */
-    optionsSections().forEach { it(metrics) }
 }
 
 /**

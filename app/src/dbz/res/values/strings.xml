@@ -2,4 +2,6 @@
 <resources>
     <!-- Édition DBZ : nom distinct de Laser Media Player dans le lanceur. -->
     <string name="app_name" translatable="false">Laser Media Player DBZ</string>
+    <!-- Options : onglet de la section DBZ (dossier, piste, vidéo, diagnostic). -->
+    <string name="options_extensions" translatable="false">Dragon Ball Z</string>
 </resources>

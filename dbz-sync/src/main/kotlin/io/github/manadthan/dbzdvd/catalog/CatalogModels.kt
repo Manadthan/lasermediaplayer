@@ -59,6 +59,29 @@ object PonyCanyonLayout {
         return ((volumeNumber - 1) * EPISODES_PER_VOLUME + idx).takeIf { it in 1..TOTAL_EPISODES }
     }
 
+    /** Chapitres d'un épisode dans Play All (OP, partie A, partie B, ED, aperçu). Mesuré sur le Vol. 18 : 32 chapitres = 6 × 5 + 2 de fin. */
+    const val PLAY_ALL_CHAPTERS_PER_EPISODE = 5
+
+    /**
+     * Épisode joué dans le titre Play All (Title 1), déduit des chapitres du titre : l'épisode k (0..5) commence au
+     * chapitre 5k. [chapterStartsMs] = début de chaque chapitre dans le titre (libVLC). Null si les chapitres ne
+     * correspondent pas à la disposition Pony Canyon (moins de 6 × 5 chapitres) ou si le volume est inconnu.
+     * L'épisode rendu a `dvdTitle = 1` et ses bornes dans le titre ([EpisodeMapping.titleStartMs] : la synchro
+     * FLAC et les sous-titres s'en servent déjà), sans piste : à compléter par le catalogue ou le dossier.
+     */
+    fun playAllEpisode(volumeNumber: Int, chapterStartsMs: List<Long>, timeMs: Long): EpisodeMapping? {
+        if (volumeNumber !in 1..TOTAL_VOLUMES) return null
+        if (chapterStartsMs.size < EPISODES_PER_VOLUME * PLAY_ALL_CHAPTERS_PER_EPISODE) return null
+        val starts = (0 until EPISODES_PER_VOLUME).map { chapterStartsMs[it * PLAY_ALL_CHAPTERS_PER_EPISODE] }
+        if (starts.zipWithNext().any { (a, b) -> b <= a }) return null
+        val k = starts.indexOfLast { timeMs >= it }.coerceAtLeast(0)
+        val episode = (volumeNumber - 1) * EPISODES_PER_VOLUME + k + 1
+        if (episode !in 1..TOTAL_EPISODES) return null
+        val end = chapterStartsMs.getOrNull((k + 1) * PLAY_ALL_CHAPTERS_PER_EPISODE)
+            ?.takeIf { k + 1 < EPISODES_PER_VOLUME }
+        return EpisodeMapping(episode = episode, dvdTitle = PLAY_ALL_TITLE, titleStartMs = starts[k], titleEndMs = end)
+    }
+
     private val trailingNumber = Regex("""(?<!\d)(\d{1,2})(?!.*\d)""")
 
     /** Extrait le n° de volume d'un label UDF / nom d'ISO ("DRAGON_BALL_Z_18", "Dragonball Z 18.iso"). */

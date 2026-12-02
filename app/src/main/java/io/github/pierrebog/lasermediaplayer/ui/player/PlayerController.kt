@@ -233,6 +233,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         override val title get() = player.title
         override val timeMs get() = player.time
         override val isPlaying get() = player.isPlaying
+        override val chapterStartsMs get() = player.getChapters(-1)?.map { it.timeOffset }.orEmpty()
         override var volume
             get() = player.volume
             set(value) { player.volume = value }

@@ -60,4 +60,30 @@ class CatalogModelsTest {
         val ep2 = discByVol.resolveEpisode(dvdTitle = 1, timeMs = 1_500_000L)
         assertEquals(2, ep2?.episode)
     }
+
+    /** Débuts des 32 chapitres du Title 1 (Play All) du Vol. 18 réel (lsdvd sur l'ISO de référence). */
+    private val vol18PlayAll = listOf(0L, 109000L, 760667L, 1351334L, 1447334L, 1478001L, 1587001L, 2247668L, 2829001L, 2925001L, 2955668L, 3064668L, 3649668L, 4307335L, 4403335L, 4434002L, 4543002L, 5121669L, 5785336L, 5881336L, 5912003L, 6021003L, 6572670L, 7263337L, 7359337L, 7390004L, 7499004L, 8076671L, 8741338L, 8837338L, 8868005L, 8878638L)
+
+    @Test
+    fun playAllEpisodeFollowsChaptersOfVolume18() {
+        val first = PonyCanyonLayout.playAllEpisode(18, vol18PlayAll, 0L)!!
+        assertEquals(103, first.episode)
+        assertEquals(1, first.dvdTitle)
+        assertEquals(0L, first.titleStartMs)
+        assertEquals(vol18PlayAll[5], first.titleEndMs)
+        val second = PonyCanyonLayout.playAllEpisode(18, vol18PlayAll, vol18PlayAll[5] + 10_000L)!!
+        assertEquals(104, second.episode)
+        assertEquals(vol18PlayAll[5], second.titleStartMs)
+        val last = PonyCanyonLayout.playAllEpisode(18, vol18PlayAll, vol18PlayAll[31] + 100L)!!
+        assertEquals(108, last.episode)
+        assertEquals(vol18PlayAll[25], last.titleStartMs)
+        assertEquals(null, last.titleEndMs)
+    }
+
+    @Test
+    fun playAllEpisodeNeedsPonyCanyonChapters() {
+        assertEquals(null, PonyCanyonLayout.playAllEpisode(18, emptyList(), 0L))
+        assertEquals(null, PonyCanyonLayout.playAllEpisode(18, vol18PlayAll.take(13), 0L))
+        assertEquals(null, PonyCanyonLayout.playAllEpisode(0, vol18PlayAll, 0L))
+    }
 }

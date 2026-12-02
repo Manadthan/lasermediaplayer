@@ -8,7 +8,7 @@ import java.util.Locale
 
 /**
  * Journal de diagnostic DBZ, lisible sans adb : Android/data/<pkg>/files/dbz.log (vidé à 256 Ko), à côté de
- * sync.log ; et résumé de la dernière lecture, affiché dans Options › Lecture › Dragon Ball Z.
+ * sync.log ; et résumé de la dernière lecture, affiché dans Options › Dragon Ball Z.
  */
 object DbzLog {
     private const val TAG = "DbzDvd/Session"

@@ -62,7 +62,7 @@ import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 /** Édition DBZ : la piste FLAC synchronisée des DVD Dragon Ball Z Pony Canyon. */
 fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(DbzExtension(app))
 
-/** Options › Lecture › Dragon Ball Z : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
+/** Options › Dragon Ball Z : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> DbzOptionsSection(metrics) }
 
 private val DEINT_CHOICES = listOf(
@@ -106,7 +106,6 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
             footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
                      "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
         Rows(
-            { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
             { ValueRow("Désentrelacement", deintLabel, metrics,
                        detail = "Vidéo NTSC 480i. « Comme Laser Media Player » : aucun réglage DBZ, image identique",
                        onClick = {
@@ -127,9 +126,7 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                            preset = all[(all.indexOf(preset) + 1) % all.size]
                            prefs.videoPreset = preset
                        }) },
-            { ValueRow("Dernière lecture DBZ", "", metrics,
-                       detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD DBZ pour l'instant",
-                       onClick = {}) },
+            { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {
@@ -137,6 +134,9 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                            track = TRACK_CHOICES[(i + 1) % TRACK_CHOICES.size].first
                            prefs.preferredTrackId = track
                        }) },
+            { ValueRow("Dernière lecture DBZ", "", metrics,
+                       detail = remember { DbzLog.summary(context) } ?: "Aucune lecture d'un DVD DBZ pour l'instant",
+                       onClick = {}) },
         )
     }
 }
@@ -154,6 +154,7 @@ private class DbzExtension(private val app: LaserApp) : PlaybackExtension {
                 override val title get() = player.title
                 override val timeMs get() = player.timeMs
                 override val isPlaying get() = player.isPlaying
+                override val chapterStartsMs get() = player.chapterStartsMs
                 override fun setVolume(volume: Int) { player.volume = volume }
                 override fun addSubtitle(file: java.io.File) = player.addSubtitle(file, select = true)
                 override fun hideSubtitles() = player.hideSubtitles()
@@ -311,13 +312,14 @@ private fun DbzPanel(c: DbzPlaybackController, onPickFolder: () -> Unit, onDismi
                     Section("Préréglage d'image (shader, immédiat)")
                     VideoFilterPreset.entries.forEach { p -> Choice(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
                 }
-                // Autres réglages vidéo : Options › Lecture › Dragon Ball Z (appliqués à la lecture suivante).
+                // Autres réglages vidéo : Options › Dragon Ball Z (appliqués à la lecture suivante).
 
                 Section("Diagnostic")
                 Text("Disque « ${state.discLabel} » · volume ${state.volumeNumber ?: "?"} · " +
                          (if (state.inCatalog) "au catalogue" else "hors catalogue") + "\n" +
                          "titre libVLC ${state.libvlcTitle} → titre DVD ${state.dvdTitle ?: "?"} " +
-                         "(${if (state.menusNumbering) "avec menus" else "sans menus"}) · épisode " +
+                         "(${if (state.menusNumbering) "avec menus" else "sans menus"}" +
+                         when (state.dvdTitle) { 1 -> ", Play All"; 2 -> ", Marathon : non pris en charge"; else -> "" } + ") · épisode " +
                          "${state.episode ?: state.subtitleEpisode ?: "non identifié"}\n" +
                          "dossier : ${state.folderName ?: "aucun"} · FLAC trouvés : ${state.flacFound} · sous-titres : ${state.subtitles.size}" +
                          (state.lastError?.let { "\nErreur : $it" } ?: "") +

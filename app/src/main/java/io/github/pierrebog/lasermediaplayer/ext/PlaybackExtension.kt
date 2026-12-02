@@ -27,6 +27,8 @@ interface PlayerAccess {
     val title: Int
     val timeMs: Long
     val isPlaying: Boolean
+    /** Where each chapter of the title playing starts, in ms (empty if unknown). */
+    val chapterStartsMs: List<Long> get() = emptyList()
     /** libVLC's output volume, 0..100 (100 by default). */
     var volume: Int
     /** Adds a subtitle file to the playback (libVLC's slave), shown at once

@@ -86,7 +86,7 @@ pour que les touches tombent juste). Le recadrage « plein écran » de LMP ne s
 centrée). Shaders validés hors ligne (glslang, GLSL ES 3.00).
 
 ## Dossier DBZ dans les options (flavor `dbz`)
-Options › Lecture › **Dragon Ball Z** : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
+Options › **Dragon Ball Z** (onglet dédié en paysage/TV, entre « Affiches » et « À propos » ; en portrait, section avant « À propos ») : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
 logiciel, shader d'image GL, préréglage d'image), « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
 sous-dossier, Android refuse la racine du stockage et de Download) et « Piste audio préférée » (VF, JP TV, DVD
 original). Pris en compte à la prochaine lecture. Le bouton « Dossier DBZ » du lecteur reste disponible.
@@ -99,5 +99,13 @@ d'image quand le shader est actif** (appliqué immédiatement).
   le panneau › Diagnostic indique le label du disque, le volume, le titre libVLC → titre DVD, l'épisode, le dossier,
   les FLAC et sous-titres trouvés et la dernière erreur.
 - Journal `Android/data/io.github.manadthan.dbzlaser.debug/files/dbz.log` (à côté de `sync.log`) ; résumé de la
-  dernière lecture dans Options › Lecture › Dragon Ball Z.
+  dernière lecture dans Options › Dragon Ball Z.
 - Version : Options › À propos affiche `0.2.1-dbz-<commit>-debug`.
+
+## Épisodes reconnus
+- Title 3..8 : un épisode par titre (catalogue, sinon disposition Pony Canyon : Vol. N, Title t → épisode 6(N−1)+t−2).
+- **Title 1 « Play All »** : les 6 épisodes enchaînés, 5 chapitres chacun (OP, A, B, ED, aperçu ; 32 chapitres
+  sur le Vol. 18). L'épisode est déduit du chapitre (épisode k = chapitres 5k..5k+4) et son début dans le titre sert
+  de `titleStartMs` (synchro FLAC et sous-titres) ; mêmes pistes et décalages que l'épisode seul du catalogue.
+  Constat RP6 (ISO, menus) : le menu japonais peut lancer un épisode **dans Play All**.
+- Title 2 « Marathon » (sans OP/ED) : non pris en charge (le FLAC contient l'OP et l'ED) — bouton « DBZ · ? ».

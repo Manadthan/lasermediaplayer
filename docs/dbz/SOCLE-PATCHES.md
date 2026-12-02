@@ -24,5 +24,7 @@ modifications du socle.
 | `ui/options/OptionsScreen.kt` | options | +2 lignes + 1 import : `optionsSections()` du flavor à la fin de la page Lecture (`stock` : aucune ; `dbz` : section « Dragon Ball Z » — dossier des FLAC et sous-titres, piste préférée) | choisir le dossier DBZ sans lancer de lecture (demande utilisateur) |
 | `ui/player/VideoPlayer.kt` | correctif panneau | +3 lignes : `controller.extensionScreens` affichés au niveau racine, hors de la barre de commandes qui se masque (comme la feuille de pistes de LMP) | le panneau DBZ disparaissait avec la barre (constat RP6) |
 | `ui/player/PlayerController.kt` | correctif panneau | +2 lignes : `extensionScreens` (écrans des sessions) | idem |
+| `ext/PlaybackExtension.kt` (ajouté) / `ui/player/PlayerController.kt` | Play All | `PlayerAccess.chapterStartsMs` (défaut vide) ; +1 ligne dans `playerAccess` (`getChapters(-1)` → `timeOffset`) | épisode DBZ lu dans le titre Play All (constat RP6 sur ISO) |
+| `ui/options/OptionsScreen.kt` | onglet DBZ | onglet `EXTENSIONS` (affiché seulement si le flavor a des sections ; libellé `options_extensions` = « Dragon Ball Z » dans `dbz`) ; sections retirées du bas de la page Lecture ; en portrait, avant À propos (~6 lignes) ; `values/strings.xml` +2 lignes (non traduite) | la section en bas de Lecture n'était pas trouvée (2 retours RP6) |
 
 Prévu : rien d'autre à ce stade (M8 : adaptations RP6 / 4:3 dans la couche DBZ).
