@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """DBZ T3 — touche un élément de l'écran (émulateur) d'après son texte ou sa description (uiautomator dump).
-Usage : ui.py tap <regex> [délai max s] | ui.py has <regex> [délai max s] | ui.py dump <fichier.xml>
+Usage : ui.py tap|has|locate <regex> [délai max s] | ui.py dump <fichier.xml>   (locate : affiche « x y »)
 Code de sortie 0 = trouvé (et touché pour « tap »), 1 = introuvable dans le délai."""
 import re, subprocess, sys, time, xml.etree.ElementTree as ET
 
@@ -44,6 +44,9 @@ def main():
             x, y, label = hit
             if cmd == "tap":
                 subprocess.run(["adb", "shell", "input", "tap", str(x), str(y)])
+            if cmd == "locate":
+                print(f"{x} {y}")
+                return 0
             print(f"{cmd} « {arg} » -> {label.strip(' |')} ({x},{y})")
             return 0
         time.sleep(1)

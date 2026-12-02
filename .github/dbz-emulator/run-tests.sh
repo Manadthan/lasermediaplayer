@@ -36,8 +36,27 @@ rotate() {  # <0|1> : 0 = portrait, 1 = paysage ; vérifié sur la capture, deux
 landscape() { rotate 1 || echo "  (rotation paysage non obtenue)"; }
 portrait()  { rotate 0 || echo "  (rotation portrait non obtenue)"; }
 play_iso() { adb shell am start -n "$PKG/$ACT" -a android.intent.action.VIEW -t application/x-iso9660-image -d "file://$FILES/DBZ_Vol18.iso" >/dev/null; }
+# Les commandes du lecteur se masquent après 4 s de lecture, plus vite qu'une analyse de l'écran : on relève la
+# position du bouton vidéo EN PAUSE (commandes fixes), on reprend, puis on touche ce point juste après les avoir
+# fait apparaître. Position mémorisée par orientation / taille d'écran.
+declare -A BTN
+pause_toggle() { adb shell input keyevent KEYCODE_MEDIA_PLAY_PAUSE; sleep 1; }
+screen_key() { adb shell wm size | tail -1 | tr -dc '0-9x'; wide && echo L || echo P; }
 open_panel() {
-  for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · (?!dossier)' 4 && return 0; done; return 1; }
+  local k; k="$(screen_key | tr -d '\n')"
+  if [ -z "${BTN[$k]:-}" ]; then
+    pause_toggle; reveal
+    BTN[$k]="$(python3 "$HERE/ui.py" locate '^Advanced · (?!dossier)' 6)" || BTN[$k]=""
+    pause_toggle
+  fi
+  [ -n "${BTN[$k]}" ] || return 1
+  for _ in 1 2 3; do
+    adb shell input keyevent KEYCODE_DPAD_UP; adb shell input tap ${BTN[$k]}; sleep 2
+    ui has 'Advanced — épisode' 4 && return 0
+  done
+  return 1; }
+# Fermer le panneau par « retour » SEULEMENT s'il est ouvert (sinon « retour » quitterait le lecteur).
+close_panel() { ui has 'Advanced — épisode' 2 >/dev/null && { adb shell input keyevent KEYCODE_BACK; sleep 1; }; true; }
 
 # Émulateur fraîchement démarré : laisser le système se stabiliser, masquer les dialogues d'erreur/ANR
 adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
@@ -60,6 +79,7 @@ sleep 12; shot lecture-titre3
 
 # 2. Dossier : bouton « Advanced · dossier » -> sélecteur Android -> Download/DBZ -> Utiliser ce dossier -> Autoriser
 folder=1
+pause_toggle
 for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · dossier|Choisir le dossier' 4 && { folder=0; break; }; done
 check bouton-advanced-dossier $folder "bouton affiché tant qu'aucun dossier n'est choisi"
 if [ $folder = 0 ]; then
@@ -71,8 +91,9 @@ if [ $folder = 0 ]; then
   ui tap 'USE THIS FOLDER|Use this folder|UTILISER CE DOSSIER|Utiliser ce dossier' 10; sleep 2
   ui tap '^ALLOW$|^Allow$|^AUTORISER$|^Autoriser$' 10; folder=$?
   check dossier-choisi $folder "Download/DBZ autorisé"
-  sleep 5
+  sleep 3
 fi
+pause_toggle; sleep 3
 
 # 3. Bouton et panneau Advanced (paysage), piste VF, sous-titres
 open_panel; check panneau-ouvert $? "bouton « Advanced · … » puis panneau"
@@ -86,20 +107,22 @@ sleep 3; shot panneau-vf-st
 # 4. Manette : le focus doit être visible et parcourir le panneau
 for k in DOWN DOWN DOWN; do adb shell input keyevent "KEYCODE_DPAD_$k"; sleep 0.5; done; shot focus-manette-bas
 adb shell input keyevent KEYCODE_DPAD_RIGHT; sleep 0.5; shot focus-manette-droite
-adb shell input keyevent KEYCODE_BACK; sleep 2
-ui has 'Advanced — épisode' 2; [ $? = 1 ]; check panneau-ferme-retour $? "touche retour ferme le panneau"
+if ui has 'Advanced — épisode' 2 >/dev/null; then
+  adb shell input keyevent KEYCODE_BACK; sleep 2
+  ui has 'Advanced — épisode' 2 >/dev/null; [ $? = 1 ]; check panneau-ferme-retour $? "touche retour ferme le panneau"
+else check panneau-ferme-retour 1 "panneau non ouvert"; fi
 sleep 2; shot lecture-vf-st
 reveal; shot commandes-paysage
 
 # 5. Portrait
-portrait; open_panel; sleep 2; shot panneau-portrait; adb shell input keyevent KEYCODE_BACK; sleep 1; shot lecture-portrait
+portrait; open_panel; sleep 2; shot panneau-portrait; close_panel; shot lecture-portrait
 landscape
 
 # 6. Arrière-plan / premier plan (correctif amont de l'image)
 adb shell input keyevent KEYCODE_HOME; sleep 4
 adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 6; shot retour-premier-plan
 open_panel; check panneau-apres-arriere-plan $? "session Advanced toujours là"; sleep 1; shot panneau-apres-arriere-plan
-adb shell input keyevent KEYCODE_BACK; sleep 1
+close_panel
 
 # 7. Options › Advanced (retour à l'accueil de l'app)
 adb shell input keyevent KEYCODE_BACK; sleep 3; shot accueil
@@ -118,14 +141,15 @@ adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE
 # 8. Tablette 4:3 (2048x1536, 320 dpi) : le changement de taille recrée l'activité -> relancer l'ISO
 adb shell wm size 1536x2048; adb shell wm density 320; sleep 3
 landscape; play_iso; sleep 15
-open_panel; check panneau-4-3 $? "panneau en 4:3"; sleep 2; shot panneau-4-3-paysage; adb shell input keyevent KEYCODE_BACK
-portrait; open_panel; sleep 2; shot panneau-4-3-portrait; adb shell input keyevent KEYCODE_BACK
+open_panel; check panneau-4-3 $? "panneau en 4:3"; sleep 2; shot panneau-4-3-paysage; close_panel
+portrait; open_panel; sleep 2; shot panneau-4-3-portrait; close_panel
 adb shell wm size reset; adb shell wm density reset
 
 # Journaux
 adb shell pidof "$PKG" >/dev/null; check app-vivante $? "processus présent en fin de scénario"
 adb logcat -d > "$OUT/logcat.txt"
-! grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; check aucun-plantage $? "pas de FATAL EXCEPTION"
+# (uiautomator plante parfois lui-même : seules les exceptions du processus de l'app comptent)
+! grep -A2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG"; check aucun-plantage $? "pas de FATAL EXCEPTION dans l'app"
 adb pull "$FILES/dbz.log" "$OUT/" >/dev/null 2>&1; adb pull "$FILES/sync.log" "$OUT/" >/dev/null 2>&1
 grep -q "103" "$OUT/dbz.log" 2>/dev/null; check dbz-log-episode $? "dbz.log mentionne l'épisode 103"
 adb shell dumpsys package "$PKG" | grep -m1 versionName > "$OUT/version.txt"
