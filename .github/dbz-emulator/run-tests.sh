@@ -105,6 +105,14 @@ adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell input keyevent KEYCODE_BACK; sleep 3; shot accueil
 ui tap '^Settings$|^Options$|^Paramètres$' 8 && sleep 2 && ui tap '^Advanced$' 8; check options-advanced $? "onglet Options › Advanced"
 sleep 2; shot options-advanced
+# Exporter les journaux : bouton en bas de l'onglet (défilement), feuille de partage, zip dans Téléchargements
+exp=1
+for _ in 1 2 3 4; do ui tap '^Exporter les journaux$' 3 && { exp=0; break; }; adb shell input swipe 500 1600 500 500 300; sleep 1; done
+sleep 4; shot export-partage
+adb shell ls /sdcard/Download/LaserMediaPlayerPlus/ 2>/dev/null | grep -q 'LMPPlus-journaux-.*\.zip' ; z=$?
+[ $exp = 0 ] && [ $z = 0 ]; check export-journaux $? "zip dans Download/LaserMediaPlayerPlus + feuille de partage"
+adb pull /sdcard/Download/LaserMediaPlayerPlus "$OUT/export" >/dev/null 2>&1
+adb shell input keyevent KEYCODE_BACK; sleep 1
 adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 1
 
 # 8. Tablette 4:3 (2048x1536, 320 dpi) : le changement de taille recrée l'activité -> relancer l'ISO
