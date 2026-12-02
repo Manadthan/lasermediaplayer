@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# DBZ T3 — scénario sur émulateur (lancé par .github/workflows/dbz-emulator.yml dans android-emulator-runner).
+# Laser Media Player Plus + médias synthétiques (make-test-dvd.sh) : ouverture de l'ISO (menus -> Title 3 =
+# épisode 103), choix du dossier par le sélecteur Android, bouton et panneau Advanced, piste VF, sous-titres,
+# focus à la manette, paysage / portrait / 4:3, arrière-plan, Options › Advanced. Captures et journaux dans $OUT.
+# Usage : run-tests.sh <apk> <dossier des médias synthétiques> <dossier de sortie>
+set -uo pipefail
+APK="$1"; MEDIA="$2"; OUT="$3"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PKG="io.github.manadthan.dbzlaser.debug"
+ACT="io.github.pierrebog.lasermediaplayer.MainActivity"
+FILES="/sdcard/Android/data/$PKG/files"
+mkdir -p "$OUT/screens" "$OUT/ui"
+n=0; failures=0
+: > "$OUT/checks.tsv"
+
+shot() { n=$((n + 1)); local f; f="$(printf '%02d' "$n")-$1"
+         adb exec-out screencap -p > "$OUT/screens/$f.png"; python3 "$HERE/ui.py" dump "$OUT/ui/$f.xml" >/dev/null 2>&1 || true; }
+check() {  # <nom> <0|1> <détail>
+  printf '%s\t%s\t%s\n' "$1" "$([ "$2" = 0 ] && echo ok || echo ÉCHEC)" "$3" >> "$OUT/checks.tsv"
+  [ "$2" = 0 ] || failures=$((failures + 1)); echo "[$([ "$2" = 0 ] && echo ok || echo KO)] $1 : $3"; }
+ui() { python3 "$HERE/ui.py" "$@"; }
+reveal() { adb shell input keyevent KEYCODE_DPAD_UP; sleep 1; }   # commandes du lecteur (sans effet si déjà là)
+landscape() { adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 1; sleep 3; }
+portrait()  { adb shell settings put system accelerometer_rotation 0; adb shell settings put system user_rotation 0; sleep 3; }
+open_panel() {
+  for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · (?!dossier)' 4 && return 0; done; return 1; }
+
+adb logcat -c
+adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
+adb install -r -g "$APK" >/dev/null; check install $? "$(basename "$APK")"
+adb shell mkdir -p "$FILES" /sdcard/Download/DBZ
+adb push "$MEDIA/DBZ_Vol18.iso" "$FILES/" >/dev/null && adb push "$MEDIA/DBZ/." /sdcard/Download/DBZ/ >/dev/null
+check media-push $? "ISO dans $FILES, FLAC et .srt dans Download/DBZ"
+
+# 1. Ouverture de l'ISO (comme « Ouvrir avec » / M4) : menu 5 s puis Title 3
+landscape
+adb shell am start -n "$PKG/$ACT" -a android.intent.action.VIEW -t application/x-iso9660-image -d "file://$FILES/DBZ_Vol18.iso" >/dev/null
+sleep 3; shot menu-dvd
+sleep 12; shot lecture-titre3
+
+# 2. Dossier : bouton « Advanced · dossier » -> sélecteur Android -> Download/DBZ -> Utiliser ce dossier -> Autoriser
+folder=1
+for _ in 1 2 3 4 5; do reveal; ui tap '^Advanced · dossier' 4 && { folder=0; break; }; done
+check bouton-advanced-dossier $folder "bouton affiché tant qu'aucun dossier n'est choisi"
+if [ $folder = 0 ]; then
+  sleep 3; shot selecteur
+  if ! ui has '^DBZ$' 5; then   # pas dans Téléchargements : passer par la liste des racines
+    ui tap 'Show roots|Afficher les racines' 5; sleep 1; ui tap '^Downloads?$|^Téléchargements$' 5; sleep 2
+  fi
+  ui tap '^DBZ$' 10; sleep 2; shot selecteur-dbz
+  ui tap 'USE THIS FOLDER|Use this folder|UTILISER CE DOSSIER|Utiliser ce dossier' 10; sleep 2
+  ui tap '^ALLOW$|^Allow$|^AUTORISER$|^Autoriser$' 10; folder=$?
+  check dossier-choisi $folder "Download/DBZ autorisé"
+  sleep 5
+fi
+
+# 3. Bouton et panneau Advanced (paysage), piste VF, sous-titres
+open_panel; check panneau-ouvert $? "bouton « Advanced · … » puis panneau"
+sleep 2; shot panneau-paysage
+ui has 'Advanced — épisode 103' 5; check episode-103 $? "épisode identifié (Vol. 18, Title 3)"
+ui tap 'Français \(VF FLAC\)' 5; sleep 1
+ui tap 'DBZ_103_fr|\(fr\)|fr\b' 5; check sous-titres-choisis $? "fichier .srt de l'épisode"
+sleep 6; shot panneau-vf-st
+ui has 'drift .* ms' 5; check synchro-flac-active $? "télémétrie de synchro affichée (VF FLAC active)"
+
+# 4. Manette : le focus doit être visible et parcourir le panneau
+for k in DOWN DOWN DOWN; do adb shell input keyevent "KEYCODE_DPAD_$k"; sleep 0.5; done; shot focus-manette-bas
+adb shell input keyevent KEYCODE_DPAD_RIGHT; sleep 0.5; shot focus-manette-droite
+adb shell input keyevent KEYCODE_BACK; sleep 2
+ui has 'Advanced — épisode' 2; [ $? = 1 ]; check panneau-ferme-retour $? "touche retour ferme le panneau"
+sleep 2; shot lecture-vf-st
+reveal; shot commandes-paysage
+
+# 5. Portrait, puis tablette 4:3 (2048x1536, 320 dpi) en paysage et portrait
+portrait; open_panel; sleep 2; shot panneau-portrait; adb shell input keyevent KEYCODE_BACK; sleep 1; shot lecture-portrait
+adb shell wm size 1536x2048; adb shell wm density 320; sleep 3
+landscape; open_panel; check panneau-4-3 $? "panneau en 4:3"; sleep 2; shot panneau-4-3-paysage; adb shell input keyevent KEYCODE_BACK
+portrait; open_panel; sleep 2; shot panneau-4-3-portrait; adb shell input keyevent KEYCODE_BACK
+adb shell wm size reset; adb shell wm density reset; landscape
+
+# 6. Arrière-plan / premier plan (correctif amont de l'image)
+adb shell input keyevent KEYCODE_HOME; sleep 4
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 6; shot retour-premier-plan
+open_panel; check panneau-apres-arriere-plan $? "session Advanced toujours là"; sleep 1; shot panneau-apres-arriere-plan
+adb shell input keyevent KEYCODE_BACK; sleep 1
+
+# 7. Options › Advanced (depuis l'accueil)
+adb shell input keyevent KEYCODE_BACK; sleep 3; shot accueil
+ui tap '^Options$|Réglages|Settings' 8 && sleep 2 && ui tap '^Advanced$' 8; check options-advanced $? "onglet Options › Advanced"
+sleep 2; shot options-advanced
+
+# Journaux
+adb shell pidof "$PKG" >/dev/null; check app-vivante $? "processus présent en fin de scénario"
+adb logcat -d > "$OUT/logcat.txt"
+! grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; check aucun-plantage $? "pas de FATAL EXCEPTION"
+adb pull "$FILES/dbz.log" "$OUT/" >/dev/null 2>&1; adb pull "$FILES/sync.log" "$OUT/" >/dev/null 2>&1
+grep -q "103" "$OUT/dbz.log" 2>/dev/null; check dbz-log-episode $? "dbz.log mentionne l'épisode 103"
+adb shell dumpsys package "$PKG" | grep -m1 versionName > "$OUT/version.txt"
+{ echo "## T3 émulateur — $(cat "$OUT/version.txt" | tr -d ' ')"; echo; echo "| Contrôle | Résultat | Détail |"; echo "|---|---|---|"
+  sed 's/\t/ | /g; s/^/| /; s/$/ |/' "$OUT/checks.tsv"; echo; echo "Échecs : $failures"; } > "$OUT/summary.md"
+cat "$OUT/summary.md"
+[ "$failures" = 0 ]

@@ -1,0 +1,76 @@
+# DBZ — T3 (décision 8) : Laser Media Player Plus sur émulateur Android x86_64, avec des médias SYNTHÉTIQUES
+# générés ici (.github/dbz-emulator/make-test-dvd.sh : aucun contenu réel). Scénario : .github/dbz-emulator/run-tests.sh
+# (ouverture d'ISO, sélecteur de dossier, bouton et panneau Advanced, VF FLAC, sous-titres, manette, paysage /
+# portrait / 4:3, arrière-plan, Options). Captures d'écran, journaux et résumé en artefact.
+# Ne remplace pas le RP6 : ni lecteur USB, ni décodage matériel, ni gigue réelle.
+name: DBZ Emulator Tests
+
+on:
+  push:
+    branches: [ "dbz/main" ]
+    paths: [ "app/**", "dbz/**", "dbz-sync/**", ".github/dbz-emulator/**", ".github/workflows/dbz-emulator.yml" ]
+  workflow_dispatch:
+
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # numéro de build Plus
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: AAR libVLC x86_64 correspondant aux sous-modules
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . ./UPSTREAM_VERSION
+          vlc=$(git ls-tree HEAD external/vlc | awk '{print substr($3,1,7)}')
+          jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
+          tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
+          mkdir -p app/libs app/src/main/assets
+          gh release download "$tag" -R "${{ github.repository }}" -p libvlc-release-x86_64.aar -O app/libs/libvlc-release.aar
+          gh release download "$tag" -R "${{ github.repository }}" -p bdj-jars.zip -O /tmp/bdj.zip && unzip -oq /tmp/bdj.zip -d app/src/main/assets
+          echo "AAR : $tag (x86_64)"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: APK Laser Media Player Plus (debug, x86_64)
+        run: ./gradlew :app:assembleDbzDebug --console=plain
+
+      - name: Médias synthétiques
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ffmpeg dvdauthor genisoimage > /dev/null
+          .github/dbz-emulator/make-test-dvd.sh "$RUNNER_TEMP/media" 60
+
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Scénario sur émulateur (API 34, x86_64)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: .github/dbz-emulator/run-tests.sh "$(ls app/build/outputs/apk/dbz/debug/*.apk)" "$RUNNER_TEMP/media" "$RUNNER_TEMP/t3"
+
+      - name: Résumé
+        if: always()
+        run: cat "$RUNNER_TEMP/t3/summary.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "pas de résumé" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dbz-t3-${{ github.run_number }}-${{ github.sha }}
+          path: ${{ runner.temp }}/t3
+          retention-days: 30
