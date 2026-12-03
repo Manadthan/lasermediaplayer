@@ -4,4 +4,7 @@
     <string name="app_name" translatable="false">Laser Media Player Plus</string>
     <!-- Options : onglet des réglages avancés (dossier, piste, vidéo, diagnostic). -->
     <string name="options_extensions" translatable="false">Avancé</string>
+    <!-- FEAT-001 : accueil sans lecteur, ouvrir une image ISO de DVD. -->
+    <string name="open_iso_image">Open an ISO image</string>
+    <string name="iso_not_readable">This file is not a readable DVD ISO image.</string>
 </resources>
