@@ -3,4 +3,10 @@
     <!-- FEAT-001 : accueil sans lecteur, ouvrir une image ISO de DVD. -->
     <string name="open_iso_image">Ouvrir une image ISO</string>
     <string name="iso_not_readable">Ce fichier n\'est pas une image ISO de DVD lisible.</string>
+    <!-- FEAT-002 : jaquettes locales. -->
+    <string name="cover_folder">Dossier des jaquettes</string>
+    <string name="cover_folder_none">Aucun</string>
+    <string name="cover_folder_inaccessible">Dossier inaccessible</string>
+    <string name="cover_expected">Jaquette : %1$s</string>
+    <string name="cover_folder_detail">Images nommées d\'après l\'étiquette du DVD (ex. DBZ_VOL_18.jpg) ou son identifiant ; .jpg, .jpeg, .png, .webp. Préférées à l\'affiche TMDB, dès le prochain disque inséré.</string>
 </resources>

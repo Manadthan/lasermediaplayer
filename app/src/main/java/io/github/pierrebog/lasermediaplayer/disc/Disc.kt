@@ -214,6 +214,8 @@ data class DiscInfo(
     /** The lookup of its name and picture is over, found or not - or there
      * is none for it (Video CD): what is shown is what there will be. */
     val lookupDone: Boolean = false,
+    /** The user's own picture for the disc, from the flavor (FEAT-002); before any lookup's. */
+    val localCover: File? = null,
 ) {
     /** The album's or the film's name when the lookup found one, else the
      * disc's title, a volume label written as a title. */
@@ -236,9 +238,9 @@ data class DiscInfo(
     /** [episode]'s number and name, if TMDB knows them. */
     fun episodeName(episode: EpisodeInfo): EpisodeName? = film?.episodes?.get(episode.title)
 
-    /** The album's cover or the film's poster. */
+    /** The user's own picture, else the album's cover or the film's poster. */
     val cover: File?
-        get() = album?.cover ?: film?.poster
+        get() = localCover ?: album?.cover ?: film?.poster
 
     val year: String?
         get() = album?.year ?: film?.year

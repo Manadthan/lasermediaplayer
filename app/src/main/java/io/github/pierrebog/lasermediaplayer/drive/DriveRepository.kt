@@ -13,6 +13,7 @@ import io.github.pierrebog.lasermediaplayer.disc.AlbumInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.FilmLookup
+import io.github.pierrebog.lasermediaplayer.ext.localCover
 import io.github.pierrebog.lasermediaplayer.settings.AppSettings
 import io.github.pierrebog.lasermediaplayer.vlc.AlbumLookup
 import io.github.pierrebog.lasermediaplayer.vlc.Classification
@@ -614,8 +615,9 @@ class DriveRepository(
         scope.launch {
             /* Nothing found: the title of an earlier language goes too. The
              * lookup is over either way. */
+            val local = withContext(Dispatchers.IO) { localCover(appContext, disc) }   // FEAT-002
             val film = films.find(disc)
-            updateDisc(disc) { it.copy(film = film, lookupDone = true) }
+            updateDisc(disc) { it.copy(film = film, localCover = local, lookupDone = true) }
         }
     }
 

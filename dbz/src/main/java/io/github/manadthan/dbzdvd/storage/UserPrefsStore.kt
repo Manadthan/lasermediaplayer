@@ -7,6 +7,7 @@ import io.github.manadthan.dbzdvd.video.VideoFilterPreset
 /**
  * Stockage léger et synchrone des préférences utilisateur :
  *  - Dossier SAF racine contenant les FLAC (FR / JP Broadcast TV) et un éventuel catalogue JSON
+ *  - Dossier SAF des jaquettes locales (FEAT-002)
  *  - Piste audio préférée ("fr_vf", "jp_broadcast_tv", "dvd_original")
  *  - Ajustements manuels d'offset calibrés par (discKey, episode, trackId)
  *  - Preset vidéo actif et activation du shader OpenGL ES 3.0
@@ -19,6 +20,13 @@ class UserPrefsStore(context: Context) {
         get() = prefs.getString(KEY_FLAC_TREE_URI, null)?.let(Uri::parse)
         set(value) {
             prefs.edit().putString(KEY_FLAC_TREE_URI, value?.toString()).apply()
+        }
+
+    /** FEAT-002 : dossier SAF des jaquettes locales (images nommées d'après l'étiquette ou l'identifiant du DVD). */
+    var coverTreeUri: Uri?
+        get() = prefs.getString(KEY_COVER_TREE_URI, null)?.let(Uri::parse)
+        set(value) {
+            prefs.edit().putString(KEY_COVER_TREE_URI, value?.toString()).apply()
         }
 
     var preferredTrackId: String
@@ -72,6 +80,7 @@ class UserPrefsStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "dbz_dvd_prefs"
         private const val KEY_FLAC_TREE_URI = "flac_tree_uri"
+        private const val KEY_COVER_TREE_URI = "cover_tree_uri"
         private const val KEY_PREFERRED_TRACK = "preferred_track_id"
         private const val KEY_VIDEO_PRESET = "video_preset"
         private const val KEY_USE_GL_SHADER = "use_gl_shader"

@@ -53,7 +53,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.DialogProperties
 import io.github.pierrebog.lasermediaplayer.ui.theme.FocusColors
 import io.github.manadthan.dbzdvd.session.DVD_ORIGINAL_ID
+import io.github.manadthan.dbzdvd.cover.LocalCoverStore
 import io.github.manadthan.dbzdvd.storage.DbzFolder
+import androidx.compose.ui.res.stringResource
 import io.github.manadthan.dbzdvd.storage.DbzLog
 import io.github.manadthan.dbzdvd.storage.DbzLogs
 import android.widget.Toast
@@ -157,6 +159,21 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
     val folderName = remember(folder) {
         folder?.let { DbzFolder.displayName(context, it) } ?: "Aucun"
     }
+    /* FEAT-002 : dossier des jaquettes locales. */
+    var coverFolder by remember { mutableStateOf(prefs.coverTreeUri) }
+    val pickCovers = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            prefs.coverTreeUri = uri
+            coverFolder = uri
+        }
+    }
+    val coverNone = stringResource(R.string.cover_folder_none)
+    val coverInaccessible = stringResource(R.string.cover_folder_inaccessible)
+    val coverFolderName = remember(coverFolder) {
+        coverFolder?.let { if (LocalCoverStore.inaccessible(context, it)) coverInaccessible
+                           else DbzFolder.displayName(context, it) } ?: coverNone
+    }
     Section("Avancé", metrics,
             footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
                      "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
@@ -182,6 +199,9 @@ private fun DbzOptionsSection(metrics: OptionsMetrics) {
                            prefs.videoPreset = preset
                        }) },
             { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
+            { ValueRow(stringResource(R.string.cover_folder), coverFolderName, metrics,
+                       detail = stringResource(R.string.cover_folder_detail),
+                       onClick = { pickCovers.launch(coverFolder) }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {
