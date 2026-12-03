@@ -132,6 +132,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
     "dbzImplementation"(project(":dbz"))   // DBZ (docs/dbz/SOCLE-PATCHES.md)
+    testImplementation("junit:junit:4.13.2")   // FEAT-002 : tests JVM du socle (docs/dbz/SOCLE-PATCHES.md)
 }
 
 /* Laser Media Player Plus : APK nommé d'après sa version, LaserMediaPlayerPlus-0.2.1-plus.<n>-<commit>-debug.apk. */

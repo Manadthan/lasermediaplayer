@@ -67,6 +67,7 @@ import io.github.pierrebog.lasermediaplayer.disc.EpisodeInfo
 import io.github.pierrebog.lasermediaplayer.disc.withTracksOf
 import io.github.pierrebog.lasermediaplayer.drive.Drive
 import io.github.pierrebog.lasermediaplayer.drive.DriveStatus
+import io.github.pierrebog.lasermediaplayer.ext.DiscCoverHint
 import io.github.pierrebog.lasermediaplayer.ext.rememberNoDriveAction
 import io.github.pierrebog.lasermediaplayer.resume.TrackChoice
 import io.github.pierrebog.lasermediaplayer.storage.AacsKeys
@@ -403,7 +404,7 @@ private fun DiscPanel(
 ) {
     val metrics = if (form == FormFactor.TV) TvMetrics else PhoneMetrics
     /* Lookup off: no case, a larger title - "sans affiche" in the mockups. */
-    val pictures = state.lookups.showsPicture(disc.kind)
+    val pictures = state.lookups.showsPicture(disc.kind) || disc.localCover != null
     val titleSize = when (form) {
         FormFactor.TV -> if (pictures) 72.sp else 88.sp
         FormFactor.LANDSCAPE -> if (pictures) 34.sp else 40.sp
@@ -436,6 +437,7 @@ private fun DiscPanel(
                     ?: disc.cdTracks.sum().takeIf { it > 0 }
                     ?: disc.dvdaTracks.sum()
                 ResumeProgress(state.resume?.timeMs ?: 0, length, byline, metrics.textSize)
+                DiscCoverHint(disc, metrics.textSize)   // FEAT-002
             }
             /* Above the ways of playing it: what may get in their way. */
             DiscWarnings(disc, state, form)

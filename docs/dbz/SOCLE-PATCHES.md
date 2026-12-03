@@ -3,7 +3,7 @@
 Toute modification d'un fichier **amont** par la branche DBZ est listée ici, avec sa raison. Objectif : savoir
 avant chaque intégration amont quels fichiers peuvent entrer en conflit, et garder cette liste courte.
 Les fichiers **ajoutés** (`UPSTREAM_VERSION`, `docs/dbz/`, `.github/workflows/dbz-*.yml`, modules `dbz-sync/` et `dbz/`,
-`app/src/main/.../ext/PlaybackExtension.kt` (interface générique), `app/src/main/.../disc/DiscImage.kt` (image ISO), `app/src/main/.../ext/HomeAction.kt` (FEAT-001), `app/src/{stock,dbz,dbzDebug}/`) ne sont pas des
+`app/src/main/.../ext/PlaybackExtension.kt` (interface générique), `app/src/main/.../disc/DiscImage.kt` (image ISO), `app/src/main/.../ext/HomeAction.kt` (FEAT-001), `app/src/test/` (FEAT-002), `app/src/{stock,dbz,dbzDebug}/`) ne sont pas des
 modifications du socle.
 
 | Fichier amont | Étape | Modification | Raison |
@@ -29,6 +29,10 @@ modifications du socle.
 | `app/build.gradle.kts` | versions Plus | flavor `dbz` : `versionCode` = nombre de commits, `versionNameSuffix` = `-plus.<n>-<commit>`, `UPDATE_CHECK = false` ; 4 valeurs lues dans git en tête de fichier ; bloc `androidComponents` en fin de fichier (nom d'APK `LaserMediaPlayerPlus-<version>.apk`, API interne `VariantOutputImpl` d'AGP) | chaque APK numéroté et installable par-dessus le précédent ([`VERSIONING.md`](VERSIONING.md)) ; `stock` inchangé (versionCode et nom d'APK amont) |
 | `ui/home/HomeScreen.kt` | FEAT-001 | branche « aucun lecteur » (une fois la détection terminée) : +1 import, `else` en bloc, `rememberNoDriveAction(onPlay)` du flavor passé à `StateMessage` (~6 lignes) ; `stock` : aucun bouton (`app/src/stock/.../ext/HomeExtensions.kt`), `dbz` : « Ouvrir une image ISO » | lancer un ISO de DVD depuis l'application sans lecteur branché ; logique dans `dbz/.../image/IsoImage.kt` et `app/src/dbz/.../ext/HomeExtensions.kt` (ajoutés) |
 | `ui/home/Components.kt` | FEAT-001 | `StateMessage` : paramètre `actionIcon` (défaut `ic_refresh`, comportement amont inchangé) (+1 ligne, 1 modifiée) | icône disque pour le bouton ISO |
+| `disc/Disc.kt` | FEAT-002 | `DiscInfo.localCover: File? = null` (+2 lignes) ; `cover` = `localCover ?: album?.cover ?: film?.poster` (1 ligne modifiée) | jaquette choisie par l'utilisateur, prioritaire sur TMDB ; `null` en `stock` → comportement amont inchangé |
+| `drive/DriveRepository.kt` | FEAT-002 | `nameFilm` : `localCover(appContext, disc)` du flavor (IO) avant `films.find`, passé dans le `copy` (+1 import, +1 ligne, 1 modifiée) | image du dossier des jaquettes ; `stock` : `null` (`app/src/stock/.../ext/CoverExtensions.kt`) |
+| `ui/home/HomeScreen.kt` | FEAT-002 | `pictures` vrai aussi si `disc.localCover != null` (1 ligne modifiée) ; `DiscCoverHint(disc, …)` sous le titre (+1 import, +1 ligne) | boîte affichée avec une image locale même recherche de films désactivée ; « Jaquette : DBZ_VOL_18.jpg » quand le dossier est choisi et l'image absente (`stock` : rien) |
+| `app/build.gradle.kts` | FEAT-002 | `testImplementation("junit:junit:4.13.2")` (+1 ligne) | premiers tests JVM du module `app` (`app/src/test/`, ajouté) : priorité des images (`DiscCoverTest`) |
 
 M8 (nom, icône, panneau Avancé) : aucun fichier du socle, seulement `app/src/dbz*/` et le build ci-dessus.
 
