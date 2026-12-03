@@ -39,7 +39,7 @@ M8 (nom, icône, panneau Avancé) : aucun fichier du socle, seulement `app/src/d
 ## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
 Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
 entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à
-chaque changement du sous-module vlc ; l'AAR concerne aussi le flavor `stock`.
+chaque changement du sous-module vlc ; l'AAR concerne aussi le flavor `stock`. La CI `dbz-android-ci.yml` calcule le même tag (suffixe `-p<sha7>` compris) et échoue si la release patchée manque.
 
 | Patch | Effet | Raison |
 |---|---|---|
