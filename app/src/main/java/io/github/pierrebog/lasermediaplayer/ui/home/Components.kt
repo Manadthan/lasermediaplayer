@@ -283,6 +283,7 @@ fun StateMessage(
     action: String? = null,
     onAction: () -> Unit = {},
     busy: Boolean = false,
+    @DrawableRes actionIcon: Int = R.drawable.ic_refresh,   // DBZ FEAT-001 (docs/dbz/SOCLE-PATCHES.md)
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -297,7 +298,7 @@ fun StateMessage(
         if (action != null) {
             Spacer(Modifier.height(8.dp))
             PlayButton(action, primary = false, metrics = PhoneMetrics, onClick = onAction,
-                       icon = R.drawable.ic_refresh, modifier = Modifier.width(280.dp))
+                       icon = actionIcon, modifier = Modifier.width(280.dp))
         }
     }
 }

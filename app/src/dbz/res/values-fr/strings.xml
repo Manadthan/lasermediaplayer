@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FEAT-001 : accueil sans lecteur, ouvrir une image ISO de DVD. -->
+    <string name="open_iso_image">Ouvrir une image ISO</string>
+    <string name="iso_not_readable">Ce fichier n\'est pas une image ISO de DVD lisible.</string>
+</resources>

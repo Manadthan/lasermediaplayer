@@ -67,6 +67,7 @@ import io.github.pierrebog.lasermediaplayer.disc.EpisodeInfo
 import io.github.pierrebog.lasermediaplayer.disc.withTracksOf
 import io.github.pierrebog.lasermediaplayer.drive.Drive
 import io.github.pierrebog.lasermediaplayer.drive.DriveStatus
+import io.github.pierrebog.lasermediaplayer.ext.rememberNoDriveAction
 import io.github.pierrebog.lasermediaplayer.resume.TrackChoice
 import io.github.pierrebog.lasermediaplayer.storage.AacsKeys
 import io.github.pierrebog.lasermediaplayer.vlc.NativeEnvironment
@@ -166,9 +167,13 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
                             StateMessage(stringResource(R.string.state_probing),
                                          stringResource(R.string.state_identifying_hint), busy = true)
                         /* No refresh button: plugging a drive is noticed on its own. */
-                        else
+                        else {
+                            /* DBZ FEAT-001: the flavor's button, if any (docs/dbz/SOCLE-PATCHES.md). */
+                            val extra = rememberNoDriveAction(onPlay)
                             StateMessage(stringResource(R.string.state_no_drive),
-                                         stringResource(R.string.state_no_drive_hint))
+                                         stringResource(R.string.state_no_drive_hint),
+                                         extra?.label, extra?.run ?: {}, actionIcon = extra?.icon ?: R.drawable.ic_refresh)
+                        }
                     DriveStatus.Identifying ->
                         StateMessage(stringResource(R.string.state_identifying),
                                      stringResource(R.string.state_identifying_hint), busy = true)
