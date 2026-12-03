@@ -38,4 +38,22 @@ class PonyCanyonLayoutTest {
         assertEquals("fr_vf", CatalogRepository.classifyTrack("Team_Mirolo_French/$fr"))
         assertEquals("jp_broadcast_tv", CatalogRepository.classifyTrack(jp))
     }
+
+    @Test
+    fun classifiesJpTracksSyncedByTeamMirolo() {
+        // Les pistes JP portent aussi « Team Mirolo » (équipe de synchro, comme la VF) : retour RP6 ép. 104, JP introuvable.
+        for (jp in listOf(
+            "DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac",
+            "DBZ 105 - Tokai - R2J DVD video synced - Team Mirolo.flac",
+            "DBZ 002 - Fuji + Drama Cassette - R2J DVD video synced - Team Mirolo.flac",
+            "DBZ 100 - Tokai - Ishikawa - R2J DVD video synced - Team Mirolo.flac",
+            "DBZ 125 - NBS + Fuji - R2J DVD video synced - Team Mirolo.flac",
+            "DBZ 229 - Big Box CD - R2J DVD video synced - Team Mirolo.flac",
+            "JP/DBZ_104_broadcast.flac",
+        )) assertEquals(jp, "jp_broadcast_tv", CatalogRepository.classifyTrack(jp))
+        for (fr in listOf("DBZ_104_FR_dragon_box_synced_Team_Mirolo.flac", "VF/DBZ_104.flac", "DBZ 104 dragon box.flac"))
+            assertEquals(fr, "fr_vf", CatalogRepository.classifyTrack(fr))
+        assertTrue(CatalogRepository.matchesEpisode("DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac", 104))
+        assertFalse(CatalogRepository.matchesEpisode("DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac", 2))
+    }
 }

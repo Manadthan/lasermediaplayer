@@ -143,6 +143,11 @@ par le moteur et par logparse ; le labo s'en sert pour analyser chaque lecture s
 version, appareil, réglages, dernière lecture), copié dans Téléchargements/LaserMediaPlayerPlus (Android 10+) puis
 partagé (FileProvider `<applicationId>.dbzlogs`, déclaré dans le module `:dbz` : absent du flavor `stock`).
 Analyse : `./lab.sh rp6-report <zip>` dans le labo.
-Trace des positions vidéo : `sync.log` reçoit aussi `<elapsedRealtime> VT v=<position libVLC> o=<position transmise
-au moteur>` à chaque TimeChanged (écrit par paquets de 40), avec ou sans filtre : données brutes de la gigue des lecteurs
-USB (rythme, gels, dispersion), résumées par `rp6-report` et rejouables dans le simulateur.
+Trace des positions vidéo (APK 94+) : `sync.log` reçoit `<elapsedRealtime> VS v=<position libVLC> o=<position transmise
+au moteur>` seulement aux ruptures de la position brute (écart ≥ 40 ms à la progression attendue : saut, fin de gel,
+recul ; avec l'échantillon précédent) et une fois par seconde, avec ou sans filtre. Les APK 89-93 écrivaient `VT` à
+chaque TimeChanged (≈ 450 lignes/s : `sync.log` ne couvrait que ≈ 2,5 min). Résumée par `rp6-report`.
+
+Pistes FLAC : le nom du catalogue est cherché d'abord ; s'il manque, le fichier du même type trouvé par n° d'épisode est
+utilisé (décalage du catalogue). Classement : « R2J », « jp », « broadcast »… = JP TV (même si « Team Mirolo », l'équipe
+de synchro, figure aussi dans le nom), puis « FR »/« VF »/« dragon box » = VF.

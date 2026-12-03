@@ -149,14 +149,21 @@ class CatalogRepository(private val context: Context) {
             return re.containsMatchIn(fileName.substringBeforeLast('.'))
         }
 
-        /** Classe une piste d'après son chemin relatif ; null si indéterminée. */
+        /**
+         * Classe une piste d'après son chemin relatif ; null si indéterminée.
+         * Marqueurs JP forts d'abord (« R2J », « jp », « broadcast »…) : les pistes JP portent aussi le nom de l'équipe
+         * qui les a synchronisées (« Team Mirolo », comme la VF), qui ne doit donc pas suffire à classer en VF.
+         * Ex. JP : "DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac" ; VF : "DBZ_104_FR_dragon_box_synced_Team_Mirolo.flac".
+         */
         fun classifyTrack(relativePath: String): String? {
             val tokens = relativePath.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.isNotEmpty() }.toSet()
-            val jpKeys = setOf("jp", "jap", "japanese", "japonais", "broadcast", "fuji", "hkb", "r2j", "tv")
-            val frKeys = setOf("fr", "vf", "french", "francais", "mirolo")
+            val jpStrong = setOf("jp", "jap", "japanese", "japonais", "broadcast", "r2j")
+            val frKeys = setOf("fr", "vf", "french", "francais")
+            val jpWeak = setOf("fuji", "hkb", "tv", "ishikawa", "tokai", "nbs")
             return when {
-                tokens.any { it in frKeys } -> "fr_vf"
-                tokens.any { it in jpKeys } -> "jp_broadcast_tv"
+                tokens.any { it in jpStrong } -> "jp_broadcast_tv"
+                tokens.any { it in frKeys } || ("dragon" in tokens && "box" in tokens) -> "fr_vf"
+                tokens.any { it in jpWeak } -> "jp_broadcast_tv"
                 else -> null
             }
         }

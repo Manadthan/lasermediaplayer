@@ -32,7 +32,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 001 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 001 - Fuji - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -58,7 +58,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 002 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 002 - Fuji + Drama Cassette - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -84,7 +84,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 003 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 003 - Fuji - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -110,7 +110,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 004 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 004 - Fuji - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -136,7 +136,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 005 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 005 - Fuji - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -162,7 +162,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 006 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 006 - Fuji - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -223,7 +223,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 104 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -249,7 +249,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 105 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 105 - Tokai - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []
@@ -301,7 +301,7 @@
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
-              "audio_file": "DBZ 107 - Fuji - R2J DVD video synced - HKB.flac",
+              "audio_file": "DBZ 107 - Fuji - R2J DVD video synced - Team Mirolo.flac",
               "offset_ms": -180,
               "rate_factor": 1.0,
               "segment_offsets": []

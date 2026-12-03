@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.update
 private const val TAG = "DbzDvd/Session"
 /** = DvdPlayerController (v4.0.2) : on ignore les micro-Buffering libVLC (changement de cellule DVD). */
 private const val BUFFERING_PAUSE_DEBOUNCE_MS = 600L
+/** Trace VS : écart minimal (ms) de la position brute libVLC à la progression attendue pour être écrit. */
+private const val TRACE_JUMP_MS = 40L
 const val DVD_ORIGINAL_ID = "dvd_original"
 
 /** Le lecteur vidéo vu par la session DBZ (libVLC dans Laser Media Player). */
@@ -272,17 +274,47 @@ class DbzPlaybackController private constructor(
     }
 
     /**
-     * Trace des positions vidéo dans sync.log : « <elapsedRealtime> VT v=<libVLC> o=<transmis> » à chaque TimeChanged
-     * (avec ou sans filtre). Données brutes de la gigue des lecteurs USB, analysées par le laboratoire (rp6-report)
-     * et rejouables dans le simulateur. Écrites par paquets (une écriture de fichier toutes les ~2 s).
+     * Trace allégée des positions vidéo dans sync.log : « <elapsedRealtime> VS v=<libVLC> o=<transmis> ».
+     * Avant (APK 89-93, « VT ») : une ligne à chaque TimeChanged (≈ 450 lignes/s sur RP6), si bien que sync.log + .1
+     * ne couvraient que ≈ 2,5 min. Maintenant : seulement les ruptures de la position brute (écart ≥ [TRACE_JUMP_MS] à la
+     * progression attendue depuis l'échantillon précédent : saut, fin de gel, recul), avec l'échantillon qui précède,
+     * plus un témoin par seconde. Analysé par le laboratoire (rp6-report). Écrit par paquets.
      */
     private val timeTrace = StringBuilder()
     private var timeTraceLines = 0
+    private var traceLastFlushMs = 0L
+    private var tracePrevT = -1L
+    private var tracePrevRaw = 0L
+    private var tracePrevSent = 0L
+    private var tracePrevWritten = false
+    private var traceLastWriteMs = 0L
     private fun traceTime(now: Long, raw: Long, sent: Long) {
-        timeTrace.append(now).append(" VT v=").append(raw).append(" o=").append(sent).append('\n')
-        if (++timeTraceLines >= 40) flushTimeTrace()
+        if (tracePrevT >= 0) {
+            val expected = tracePrevRaw + (now - tracePrevT)
+            if (kotlin.math.abs(raw - expected) >= TRACE_JUMP_MS) {
+                if (!tracePrevWritten) traceLine(tracePrevT, tracePrevRaw, tracePrevSent)
+                traceLine(now, raw, sent)
+                tracePrevWritten = true
+            } else if (now - traceLastWriteMs >= 1000L) {
+                traceLine(now, raw, sent)
+                tracePrevWritten = true
+            } else {
+                tracePrevWritten = false
+            }
+        } else {
+            traceLine(now, raw, sent)
+            tracePrevWritten = true
+        }
+        tracePrevT = now; tracePrevRaw = raw; tracePrevSent = sent
+        if (timeTraceLines >= 40 || (timeTraceLines > 0 && now - traceLastFlushMs >= 5000L)) flushTimeTrace()
+    }
+    private fun traceLine(t: Long, raw: Long, sent: Long) {
+        timeTrace.append(t).append(" VS v=").append(raw).append(" o=").append(sent).append('\n')
+        timeTraceLines++
+        traceLastWriteMs = t
     }
     private fun flushTimeTrace() {
+        traceLastFlushMs = android.os.SystemClock.elapsedRealtime()
         if (timeTraceLines == 0) return
         io.github.manadthan.dbzdvd.storage.DbzLogs.append(appContext, io.github.manadthan.dbzdvd.storage.DbzLogs.SYNC_LOG,
             timeTrace.toString().trimEnd('\n'))
@@ -514,8 +546,19 @@ class DbzPlaybackController private constructor(
         val ep = currentEpisode
         val uriMap = mutableMapOf<String, Uri>()
         val options = mutableListOf(DbzSessionState.DVD_ORIGINAL)
+        // Nom du catalogue d'abord ; s'il manque dans le dossier (autre source / équipe de synchro que celle du
+        // catalogue, ex. « DBZ 104 - Ishikawa - … - Team Mirolo.flac »), fichier de même type trouvé par n° d'épisode,
+        // avec le décalage du catalogue.
+        val discovered by lazy {
+            ep?.let { catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, it.episode) }.orEmpty()
+        }
         ep?.externalAudioTracks?.forEach { track ->
             val resolvedUri = catalogRepository.resolveFlacUri(prefs.flacTreeUri, track.audioFile)
+                ?: discovered.firstOrNull { it.id == track.id }?.let { found ->
+                    catalogRepository.resolveFlacUri(prefs.flacTreeUri, found.audioFile)?.also {
+                        DbzLog.i(appContext, "piste ${track.id} : « ${track.audioFile} » absent, « ${found.audioFile} » utilisé")
+                    }
+                }
             if (resolvedUri != null) uriMap[track.id] = resolvedUri
             options += DbzAudioOption(track.id, track.label, isExternalFlac = true, available = resolvedUri != null)
         }
