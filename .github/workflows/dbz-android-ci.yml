@@ -34,11 +34,20 @@ jobs:
           vlc=$(git ls-tree HEAD external/vlc | awk '{print substr($3,1,7)}')
           jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
           tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
+          # Même nom que dbz-libvlc-aar.yml : l'empreinte des patchs DBZ sur vlc entre dans le tag. Sans elle, l'APK
+          # prenait l'AAR non patché (APK 95-100 : temps NTSC libdvdnav en retard de 0,1 %, FLAC décalé ≈ 1 s).
+          patched=false
+          if ls external/dbz-patches/vlc/*.patch >/dev/null 2>&1; then
+            tag="$tag-p$(cat external/dbz-patches/vlc/*.patch | sha256sum | cut -c1-7)"; patched=true
+          fi
           mkdir -p app/libs
           if gh release download "$tag" -R "${{ github.repository }}" -p libvlc-release-arm64.aar -O app/libs/libvlc-release.aar 2>/dev/null; then
             gh release download "$tag" -R "${{ github.repository }}" -p bdj-jars.zip -O /tmp/bdj.zip \
               && mkdir -p app/src/main/assets && unzip -oq /tmp/bdj.zip -d app/src/main/assets
             echo "AAR : $tag"
+          elif $patched; then
+            # Pas de repli : un AAR sans les patchs DBZ produirait un APK silencieusement régressé.
+            echo "::error::Release $tag absente : lancer dbz-libvlc-aar.yml (patchs DBZ sur vlc) avant ce build"; exit 1
           else
             # Repli transitoire tant que la release n'est pas construite : AAR arm64 de dbz-dvd-player.
             echo "::warning::Release $tag absente : repli sur Manadthan/dbz-dvd-player@libvlc-aar-arm64"
