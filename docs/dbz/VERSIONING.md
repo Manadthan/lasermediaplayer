@@ -19,8 +19,10 @@ Chaque génération d'APK porte un numéro unique, lu dans git au moment du buil
 Les APK destinés au RP6 sont construits par le laboratoire avec une **clé de debug stable** (dépôt privé
 `dbz-lasermedia-lab`, `config/signing/`), installée comme clé de debug du conteneur avant chaque build : sinon chaque
 conteneur cloud éphémère génère sa propre clé et l'APK suivant ne s'installe plus par-dessus (désinstallation =
-perte du dossier choisi et des réglages). Les APK de la CI GitHub (artefacts) sont signés avec la clé jetable du
-runner : pour inspection, pas pour l'installation.
+perte du dossier choisi et des réglages). La CI GitHub signe avec la même clé, fournie par le secret
+`PLUS_KEYSTORE_B64` (keystore PKCS12 encodé en base64) ; sans ce secret (PR de fork…), elle signe avec la clé jetable du
+runner et ne publie pas de release. Empreinte SHA-256 du certificat stable, vérifiée par la CI avant publication :
+`ac0e30337102b881d1bfcf4eb85bae94db39ba93f3737660ef282dbc576b5b5c`.
 
 ## Registre
 - Laboratoire : chaque APK construit (`./lab.sh build lmp`, `./lab.sh test all`) est inscrit dans le registre
@@ -29,3 +31,6 @@ runner : pour inspection, pas pour l'installation.
   en a le droit (les sessions Claude Code cloud ne peuvent pas créer de release : registre seul).
 - CI : un artefact par génération, nommé `LaserMediaPlayerPlus-<versionName>` (conservé 90 jours), SHA-256 dans le
   résumé du run.
+- **Releases** : chaque push sur `dbz/main` (ou lancement manuel du workflow sur `dbz/main`) signé avec la clé stable
+  publie la release publique `plus-<versionName>` de `Manadthan/lasermediaplayer` (pré-release), avec l'APK du flavor
+  `dbz` et son `.sha256`. Dans le laboratoire : `./lab.sh fetch-apk <versionCode>` la télécharge.

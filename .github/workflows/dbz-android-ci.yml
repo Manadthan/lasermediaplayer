@@ -1,6 +1,8 @@
 # DBZ — build de contrôle de la branche produit : récupère l'AAR correspondant aux sous-modules
 # épinglés (release libvlc-aar-<vlc7>-<libvlcjni7>-<liblaser7>, cf. dbz-libvlc-aar.yml), lance les
 # tests unitaires et construit l'APK debug. Aucun média dans cette CI (dépôt public).
+# Chaque push sur dbz/main publie l'APK Laser Media Player Plus en release publique plus-<versionName>,
+# signée avec la clé de debug stable (secret PLUS_KEYSTORE_B64) : installable par-dessus les APK du laboratoire.
 name: DBZ Android CI
 
 on:
@@ -44,6 +46,19 @@ jobs:
           fi
           ls -lh app/libs/
 
+      # Clé de debug stable du laboratoire (secret base64 du keystore PKCS12 androiddebugkey/android) : sans elle,
+      # le runner signe avec une clé jetable et l'APK ne s'installe pas par-dessus les précédents (pas de release).
+      - name: Clé de signature stable
+        env:
+          PLUS_KEYSTORE_B64: ${{ secrets.PLUS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$PLUS_KEYSTORE_B64" ]; then
+            mkdir -p ~/.android && echo "$PLUS_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            echo "Clé de debug stable installée"
+          else
+            echo "::warning::Secret PLUS_KEYSTORE_B64 absent : APK signé avec la clé jetable du runner, pas de release"
+          fi
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Tests unitaires et APK debug
@@ -57,17 +72,68 @@ jobs:
           path: dbz-sync/build/test-results/test/*.xml
           retention-days: 14
 
-      - name: Version de l'APK Laser Media Player Plus
+      - name: Version et signature de l'APK Laser Media Player Plus
         id: plus
         run: |
           apk=$(ls app/build/outputs/apk/dbz/debug/LaserMediaPlayerPlus-*.apk)
           echo "name=$(basename "$apk" .apk)" >> "$GITHUB_OUTPUT"
           sha256sum app/build/outputs/apk/*/debug/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+          # Empreinte (publique) du certificat de la clé stable : seule condition pour publier une release.
+          expected="ac0e30337102b881d1bfcf4eb85bae94db39ba93f3737660ef282dbc576b5b5c"
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          cert=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          echo "Certificat : $cert" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$cert" = "$expected" ] && echo "stable=true" >> "$GITHUB_OUTPUT" || echo "stable=false" >> "$GITHUB_OUTPUT"
 
-      # Une génération = un artefact nommé d'après sa version (docs/dbz/VERSIONING.md). Clé de debug jetable du
-      # runner : pour inspection ; les APK installés sur appareil viennent du laboratoire (clé stable).
+      # Une génération = un artefact nommé d'après sa version (docs/dbz/VERSIONING.md).
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.plus.outputs.name }}
           path: app/build/outputs/apk/*/debug/*.apk
           retention-days: 90
+
+      - name: Copie de l'APK Plus pour la release
+        if: steps.plus.outputs.stable == 'true'
+        run: cp app/build/outputs/apk/dbz/debug/LaserMediaPlayerPlus-*.apk .
+      - uses: actions/upload-artifact@v4
+        if: steps.plus.outputs.stable == 'true'
+        with:
+          name: release-apk
+          path: LaserMediaPlayerPlus-*.apk
+          retention-days: 1
+
+    outputs:
+      name: ${{ steps.plus.outputs.name }}
+      stable: ${{ steps.plus.outputs.stable }}
+
+  # Release publique plus-<versionName> pour chaque génération de dbz/main signée avec la clé stable.
+  release:
+    needs: build
+    if: >-
+      needs.build.outputs.stable == 'true' && github.ref == 'refs/heads/dbz/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-apk
+      - name: Release plus-<versionName>
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: ${{ needs.build.outputs.name }}
+        run: |
+          apk="$NAME.apk"; ver="${NAME#LaserMediaPlayerPlus-}"; tag="plus-$ver"
+          sha=$(sha256sum "$apk" | cut -c1-64)
+          sha256sum "$apk" > "$apk.sha256"
+          notes="APK debug Laser Media Player Plus $ver (flavor dbz), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
+          Signé avec la clé de debug stable : s'installe par-dessus les versions précédentes.
+          SHA-256 : $sha"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" "$apk.sha256" --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "$apk" "$apk.sha256" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --title "Laser Media Player Plus $ver" --notes "$notes"
+          fi
+          echo "Release : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" | tee -a "$GITHUB_STEP_SUMMARY"
