@@ -331,7 +331,7 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
 
     /** Plays [file], one of [disc]'s; no resume point for a data disc. */
     fun playFile(disc: DiscInfo, file: DataEntry): PlaybackRequest? =
-        dataRequest(disc, listOf(file), 0)
+        dataRequest(disc, listOf(file))
 
     /**
      * Plays the audio files of the folder shown, one after the other, on
@@ -339,13 +339,14 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
      * if it has none.
      */
     fun playFolder(disc: DiscInfo, folder: DataFolder): PlaybackRequest? =
-        dataRequest(disc, folder.entries.orEmpty().filter { it.media == MediaType.AUDIO }, 0)
+        dataRequest(disc, folder.entries.orEmpty().filter { it.media == MediaType.AUDIO })
 
-    private fun dataRequest(disc: DiscInfo, files: List<DataEntry>, start: Int): PlaybackRequest? {
+    /* From the first file: the folder's audio files play as an album. */
+    private fun dataRequest(disc: DiscInfo, files: List<DataEntry>): PlaybackRequest? {
         if (files.isEmpty()) return null
         val row = disc.rows.firstOrNull { it.kind == DiscKind.DATA } ?: return null
         return PlaybackRequest(disc, row, emptyList(), null, TrackChoice(null, null),
-                               files = files, startIndex = start)
+                               files = files)
     }
 
     /**
