@@ -57,6 +57,7 @@ private fun bandColors(kind: DiscKind): Pair<Color, Color> = when (kind) {
     DiscKind.DVD_AUDIO -> Color(0xFF6A4BB0) to Color(0xFFC3B0FF)
     DiscKind.VIDEO_CD -> Color(0xFF1F7A72) to Color(0xFF7FD1C4)
     DiscKind.CD_AUDIO -> Color(0xFFA8741E) to Color(0xFFF0C478)
+    DiscKind.DATA -> Color(0xFF4A5464) to Color(0xFFB7C0CC)
 }
 
 /** The jewel case's square, for discs sold in one; else the 2:3 poster. */

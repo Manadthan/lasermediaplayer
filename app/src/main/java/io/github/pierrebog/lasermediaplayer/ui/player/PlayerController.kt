@@ -135,9 +135,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private val _state = MutableStateFlow(PlayerUi(byChapter = playlistByChapter,
                                                    tracks = request.tracks,
                                                    selected = request.tracks,
-                                                   playlist = namedPlaylist(
+                                                   playlist = if (kind == DiscKind.DATA) filesPlaylist()
+                                                   else namedPlaylist(
                                                        if (playlistByChapter) request.disc.dvdaTracks
                                                        else request.disc.cdTracks),
+                                                   current = if (kind == DiscKind.DATA) request.startIndex
+                                                             else -1,
                                                    fill = app.resume.fillScreen(request.disc)))
     val state: StateFlow<PlayerUi> = _state.asStateFlow()
 
@@ -217,8 +220,13 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         val device = UsbDrives.byName(app, deviceName)
         val connection = device?.let { DriveConnections.open(app, it) }
         /* From the title asked for, else the demuxer's own start: the
-         * row's "#title" is for a player that does not choose. */
-        val mrl = connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
+         * row's "#title" is for a player that does not choose. A data
+         * disc's file asked for. */
+        val mrl = if (kind == DiscKind.DATA)
+            connection?.let { c ->
+                request.files.getOrNull(request.startIndex)?.let { LaserMrl.dataFile(c.fileDescriptor, it.path) }
+            }
+        else connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
             ?.let { LaserMrl.withTitle(it, request.startTitle) }
         if (mrl == null) {
             Log.w(LASER_TAG, "cannot open $deviceName for playback")
@@ -230,7 +238,40 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
 
+        /* A data disc's files: one media each, played one after the other
+         * as a CD's tracks are (subItems), from the one asked for. */
+        if (kind == DiscKind.DATA) {
+            val fd = connection?.fileDescriptor ?: return
+            val files = request.files.map { file ->
+                Media(app.engine.libVlc, LaserMrl.dataFile(fd, file.path).toUri()).also(::addOptions)
+            }
+            subItems = files
+            player.media = files[request.startIndex]
+            mediaSet = true
+            if (layout != null) attach(layout)
+            player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
+            player.setEventListener(::onEvent)
+            player.play()
+            Log.d(LASER_TAG, "playing $mrl, ${files.size} file(s)")
+            return
+        }
+
         val media = Media(app.engine.libVlc, mrl.toUri())
+        addOptions(media)
+        player.media = media
+        media.release()
+        mediaSet = true
+
+        if (layout != null) attach(layout)
+        /* No media title drawn over the first seconds of the picture. */
+        player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
+        player.setEventListener(::onEvent)
+        player.play()
+        Log.d(LASER_TAG, "playing $mrl ${request.options}")
+    }
+
+    /** The options of a playback's [media]. */
+    private fun addOptions(media: Media) {
         request.options.forEach { media.addOption(it) }
         /* The disc menus, and the audio by default, in LMP's language - the
          * one chosen in its options, which may not be the system's that
@@ -255,7 +296,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          * mediacodec-exclude, stream by stream. A Blu-ray's H.264 film is
          * then decoded by the device while its MPEG-2 menus are not, which
          * an old device's MPEG-2 decoder may get wrong. */
-        if (kind == DiscKind.VIDEO_CD || kind.isFilm) {
+        if (kind == DiscKind.VIDEO_CD || kind.isFilm || kind == DiscKind.DATA) {
             media.setHWDecoderEnabled(true, false)
             app.settings.playback.value.softwareCodecs.takeIf { it.isNotEmpty() }?.let {
                 media.addOption(":mediacodec-exclude=" + it.joinToString(","))
@@ -266,16 +307,6 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          * which some drives take seconds to say a disc has none of, is not
          * read again. */
         if (kind == DiscKind.CD_AUDIO) media.addOption(":no-cdda-cdtext")
-        player.media = media
-        media.release()
-        mediaSet = true
-
-        if (layout != null) attach(layout)
-        /* No media title drawn over the first seconds of the picture. */
-        player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
-        player.setEventListener(::onEvent)
-        player.play()
-        Log.d(LASER_TAG, "playing $mrl ${request.options}")
     }
 
     /**
@@ -654,9 +685,11 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 if (switching || closing) return
                 if (playNextSubItem()) return
                 /* Played to the end: nothing to resume - in the version
-                 * played either. */
-                request.disc.let { app.resume.savePoint(it, ResumePoint(-1, 0, 0)) }
-                playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
+                 * played either. A data disc is never resumed. */
+                if (kind != DiscKind.DATA) {
+                    request.disc.let { app.resume.savePoint(it, ResumePoint(-1, 0, 0)) }
+                    playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
+                }
                 endWait()
                 _state.update { it.copy(playing = false, ended = true) }
             }
@@ -741,9 +774,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      */
     private val speedOption: String? =
         if (!app.settings.playback.value.limitSpeed) null
-        else ":laser-speed=" + when (kind) {
-            DiscKind.CD_AUDIO, DiscKind.VIDEO_CD -> CD_SPEED
-            DiscKind.DVD_VIDEO, DiscKind.DVD_AUDIO, DiscKind.BLURAY -> FILM_SPEED
+        else when (kind) {
+            DiscKind.CD_AUDIO, DiscKind.VIDEO_CD -> ":laser-speed=$CD_SPEED"
+            DiscKind.DVD_VIDEO, DiscKind.DVD_AUDIO, DiscKind.BLURAY -> ":laser-speed=$FILM_SPEED"
+            /* Not a data disc's: a file's bit rate is anyone's guess, a
+             * CD's 4x short of many a video. */
+            DiscKind.DATA -> null
         }
 
     /* ---- the wait for the first picture ---------------------------------- */
@@ -913,6 +949,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         }
     }
 
+    /** A data disc's files, named. */
+    private fun filesPlaylist(): List<PlaylistItem> =
+        request.files.map { PlaylistItem(it.name, 0) }
+
     /** Plays the CD's track [index]. The media is changed from a posted
      * message, never from within an event. */
     private fun playSubItem(index: Int) {
@@ -982,8 +1022,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun saveResumePoint() {
         if (_state.value.ended || _state.value.inMenu) return
         /* Audio - a CD, a DVD's audio part - is not resumed; nor does the
-         * audio part replace the point of the DVD's video part. */
-        if (kind.isAudio) return
+         * audio part replace the point of the DVD's video part. Nor is a
+         * data disc. */
+        if (kind.isAudio || kind == DiscKind.DATA) return
         /* The time last shown, which libVLC's TimeChanged gives from what has
          * been played. getTime() is the demuxer's position instead, ahead of
          * it by all that is buffered: on a Blu-ray, some ten seconds. */

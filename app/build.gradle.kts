@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersion = "0.2.1"
+val appVersion = "0.2.2"
 
 /* F-Droid's build, asked for with -Pfdroid: F-Droid updates the app, which
  * then does not look for its releases itself. Without it, the build released

@@ -29,6 +29,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video CD</string>
+    <string name="kind_data">Data disc</string>
     <string name="drive_empty">Empty</string>
     <string name="drive_identifying">Identifying…</string>
     <string name="drive_not_responding">Not responding</string>
@@ -200,4 +201,15 @@
     <string name="lic_named">%1$s License</string>
     <string name="lic_bsd">BSD %1$d-Clause</string>
     <string name="lic_either">%1$s or %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Hide incompatible files</string>
+    <string name="data_play_folder">Play whole folder</string>
+    <string name="data_parent">Parent folder</string>
+    <string name="data_unreadable">Not playable</string>
+    <string name="data_loading">Reading the folder…</string>
+    <string name="data_failed">This folder could not be read</string>
+    <string name="data_retry">Try again</string>
+    <string name="data_empty">This folder is empty</string>
+    <string name="data_nothing_playable">No compatible file in this folder</string>
 </resources>

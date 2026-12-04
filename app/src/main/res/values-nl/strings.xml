@@ -28,6 +28,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video-cd</string>
+    <string name="kind_data">Datadisc</string>
     <string name="drive_empty">Leeg</string>
     <string name="drive_identifying">Herkennen…</string>
     <string name="drive_not_responding">Reageert niet</string>
@@ -197,4 +198,15 @@
     <string name="lic_named">%1$s-licentie</string>
     <string name="lic_bsd">BSD %1$d-clausule</string>
     <string name="lic_either">%1$s of %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Niet-compatibele bestanden verbergen</string>
+    <string name="data_play_folder">Hele map afspelen</string>
+    <string name="data_parent">Bovenliggende map</string>
+    <string name="data_unreadable">Niet afspeelbaar</string>
+    <string name="data_loading">Map wordt gelezen…</string>
+    <string name="data_failed">Deze map kon niet worden gelezen</string>
+    <string name="data_retry">Opnieuw proberen</string>
+    <string name="data_empty">Deze map is leeg</string>
+    <string name="data_nothing_playable">Geen compatibel bestand in deze map</string>
 </resources>

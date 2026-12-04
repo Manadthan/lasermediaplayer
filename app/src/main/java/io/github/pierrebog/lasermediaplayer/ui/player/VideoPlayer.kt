@@ -94,8 +94,8 @@ import kotlin.time.Duration.Companion.seconds
 import org.videolan.libvlc.util.VLCVideoLayout
 
 /**
- * The video player: DVD-Video, Blu-ray, VCD. "Lecture vidéo" in the C′
- * mockups.
+ * The video player: DVD-Video, Blu-ray, VCD, and a data disc's video file
+ * or disc image, one at a time. "Lecture vidéo" in the C′ mockups.
  *
  * TV and landscape: the picture full screen, the controls over it - title and
  * chapter on top, and the time of day at the right (an option); seek bar
@@ -496,12 +496,13 @@ private fun Portrait(
 
 /* ---- shared pieces ----------------------------------------------------------- */
 
-/** The disc's title, and the chapter's name - "Le phare" - or, for a
- * chapter without one, "Chapitre 9 sur 18". None in a menu. */
+/** The disc's title - a data disc's file's name - and the chapter's name -
+ * "Le phare" - or, for a chapter without one, "Chapitre 9 sur 18". None in
+ * a menu. */
 @Composable
 private fun Titles(request: PlaybackRequest, ui: PlayerUi, titleSize: TextUnit, lineSize: TextUnit) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        OneLine(discTitle(request.disc),
+        OneLine(request.files.firstOrNull()?.name ?: discTitle(request.disc),
                 titleSize)
         if (!ui.inMenu && ui.chapters.size > 1 && ui.chapter >= 0) {
             val name = ui.chapters[ui.chapter].name

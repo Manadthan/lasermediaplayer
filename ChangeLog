@@ -1,3 +1,6 @@
+2026-XX-XX: Version 0.2.2
+    - Add file explorer for data discs
+
 2026-12-01: Version 0.2.1
     - Fix CD-DA fallback to disc CD-Text when no MusicBrainz match is found
     - Fix a case where the subtitles were missing when resuming a DVD first played with its menu

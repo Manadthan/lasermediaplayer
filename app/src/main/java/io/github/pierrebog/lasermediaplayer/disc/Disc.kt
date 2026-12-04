@@ -1,6 +1,7 @@
 package io.github.pierrebog.lasermediaplayer.disc
 
 import java.io.File
+import java.util.Locale
 
 /*
  * What classification tells about a disc, and the MRLs laser.c's DirRead()
@@ -14,12 +15,68 @@ import java.io.File
  */
 
 enum class DiscKind {
-    CD_AUDIO, DVD_VIDEO, DVD_AUDIO, BLURAY, VIDEO_CD;
+    CD_AUDIO, DVD_VIDEO, DVD_AUDIO, BLURAY, VIDEO_CD,
+    /** A data disc: its files, listed folder by folder (see [DataEntry]). */
+    DATA;
 
     /** Played on the audio screen, named by MusicBrainz. */
     val isAudio: Boolean get() = this == CD_AUDIO || this == DVD_AUDIO
     /** A film's disc, named by TMDB, with its disc menus. */
     val isFilm: Boolean get() = this == DVD_VIDEO || this == BLURAY
+}
+
+/** What a data disc's file is to LMP, by its extension alone. */
+enum class MediaType {
+    VIDEO, AUDIO,
+    /** A disc image: libVLC plays the disc in it. */
+    DISC_IMAGE,
+    /** Nothing LMP plays. */
+    NONE;
+
+    val playable: Boolean get() = this != NONE
+
+    companion object {
+        /* VLC's own lists (vlc_extensions.h), less ".bin", which a data
+         * disc holds for other ends, and ".iso", a disc image here; an
+         * extension in both lists is audio's: on a disc, an .ogg is music. */
+        private val VIDEO_EXTENSIONS = setOf(
+            "3g2", "3gp", "3gp2", "3gpp", "amv", "asf", "avi", "bik", "crf", "dav", "divx",
+            "drc", "dv", "dvr-ms", "evo", "f4v", "flv", "gvi", "gxf", "m1v", "m2t", "m2ts",
+            "m2v", "m4v", "mkv", "mov", "mp2v", "mp4", "mp4v", "mpe", "mpeg", "mpeg1",
+            "mpeg2", "mpeg4", "mpg", "mpv2", "mts", "mtv", "mxf", "mxg", "nsv", "nuv", "ogm",
+            "ogv", "ogx", "ps", "rec", "rm", "rmvb", "rpl", "thp", "tod", "tp", "ts", "tts",
+            "txd", "vob", "vro", "webm", "wm", "wmv", "wtv", "xesc")
+        private val AUDIO_EXTENSIONS = setOf(
+            "3ga", "669", "a52", "aac", "ac3", "adt", "adts", "aif", "aifc", "aiff", "amb",
+            "amr", "aob", "ape", "au", "awb", "caf", "dff", "dsf", "dts", "flac", "it", "kar",
+            "m4a", "m4b", "m4p", "m5p", "mid", "mka", "mlp", "mod", "mp1", "mp2", "mp3",
+            "mpa", "mpc", "mpga", "mus", "oga", "ogg", "oma", "opus", "qcp", "ra", "rmi",
+            "s3m", "sid", "spx", "tak", "thd", "tta", "voc", "vqf", "w64", "wav", "wma", "wv",
+            "xa", "xm")
+
+        fun of(name: String): MediaType {
+            val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            return when {
+                extension in AUDIO_EXTENSIONS -> AUDIO
+                extension in VIDEO_EXTENSIONS -> VIDEO
+                extension == "iso" -> DISC_IMAGE
+                else -> NONE
+            }
+        }
+    }
+}
+
+/**
+ * One entry of a data disc's folder, as laser.c's DirReadFolder() listed it.
+ *
+ * @param path from the disc's root, its components URI-encoded as laser.c
+ *             writes them in its MRLs: "/Vid%C3%A9os/plage.mp4". Without the
+ *             descriptor, which is the connection's: see [LaserMrl.dataFolder]
+ *             and [LaserMrl.dataFile].
+ * @param size in bytes; 0 for a folder
+ */
+data class DataEntry(val name: String, val path: String, val folder: Boolean, val size: Long) {
+    val media: MediaType get() = if (folder) MediaType.NONE else MediaType.of(name)
 }
 
 /** How a row plays the disc. A DVD-Video offers both menu modes. */
@@ -219,11 +276,12 @@ data class DiscInfo(
      * disc's title, a volume label written as a title. */
     val displayTitle: String
         get() = album?.title?.takeIf { it.isNotBlank() } ?: film?.title
-            ?: FilmLookup.displayTitle(title)
+            ?: if (kind == DiscKind.DATA) title else FilmLookup.displayTitle(title)
 
-    /** The title's "Disc 2", shown after the title, found or not. */
+    /** The title's "Disc 2", shown after the title, found or not. A data
+     * disc's label is shown as it is written. */
     val discPart: String?
-        get() = FilmLookup.discPartOf(title)
+        get() = if (kind == DiscKind.DATA) null else FilmLookup.discPartOf(title)
 
     /** The episodes to choose from: [episodes] when the disc is a series -
      * TMDB found one, or its title names a season ("FRIENDS_S1_D2") - else
@@ -268,8 +326,12 @@ object LaserMrl {
     private const val ACCESS = "laser"
 
     /** [mrl] with its trailing descriptor replaced by [fd], or null if it
-     * does not end in one. Its "#title", if any, is kept. */
+     * does not end in one. Its "#title", if any, is kept. A data disc's MRL
+     * has its descriptor after "://", before the path. */
     fun withFd(mrl: String, fd: Int): String? {
+        dataPathOf(mrl)?.let { path ->
+            return if (mrl.startsWith("$ACCESS-dir://")) dataFolder(fd, path) else dataFile(fd, path)
+        }
         val (base, anchor) = split(mrl)
         val prefix = base.dropLastWhile { it.isDigit() }
         if (prefix.length == base.length) return null
@@ -297,7 +359,35 @@ object LaserMrl {
     /** The classification MRL laser.c's OpenDir() answers to. */
     fun classification(fd: Int): String = "$ACCESS-dir://$fd"
 
+    /** A data disc's folder [path] (see [DataEntry.path]), as laser.c's
+     * OpenDir() lists it: "laser-dir://<fd>/" for the root. */
+    fun dataFolder(fd: Int, path: String): String =
+        "$ACCESS-dir://$fd" + path.ifEmpty { "/" }
+
+    /** A data disc's file [path], as laser.c plays it. */
+    fun dataFile(fd: Int, path: String): String = "$ACCESS://$fd$path"
+
+    /**
+     * The path of a data disc's folder or file MRL - "laser-dir://12/" or
+     * "laser://12/Vid%C3%A9os/a.mp4" - from the "/" after the descriptor,
+     * still encoded: "/", "/Vid%C3%A9os/a.mp4". Null for any other MRL, a
+     * classification's "laser-dir://12" included.
+     */
+    fun dataPathOf(mrl: String): String? {
+        val rest = when {
+            mrl.startsWith("$ACCESS-dir://") -> mrl.removePrefix("$ACCESS-dir://")
+            mrl.startsWith("$ACCESS://") -> mrl.removePrefix("$ACCESS://")
+            else -> return null
+        }
+        val slash = rest.indexOf('/')
+        if (slash <= 0 || !rest.substring(0, slash).all { it.isDigit() }) return null
+        return rest.substring(slash)
+    }
+
     fun rowOf(mrl: String): DiscRow? {
+        /* A data disc: its root folder. */
+        if (mrl.startsWith("$ACCESS-dir://") && dataPathOf(mrl) == "/")
+            return DiscRow(mrl, DiscKind.DATA, PlayMode.DIRECT)
         val (kind, mode) = when {
             mrl.startsWith("cdda://$ACCESS/") -> DiscKind.CD_AUDIO to PlayMode.DIRECT
             mrl.startsWith("$ACCESS/dvd://") -> DiscKind.DVD_VIDEO to PlayMode.MENUS

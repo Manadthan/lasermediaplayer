@@ -1,7 +1,9 @@
 package io.github.pierrebog.lasermediaplayer.vlc
 
+import android.net.Uri
 import android.util.Log
 import io.github.pierrebog.lasermediaplayer.LASER_TAG
+import io.github.pierrebog.lasermediaplayer.disc.DataEntry
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.LaserMrl
@@ -15,7 +17,7 @@ import org.videolan.libvlc.interfaces.IMedia
 sealed interface Classification {
     data class Disc(val disc: DiscInfo) : Classification
     /** Nothing to play: an empty drive, an open tray, a drive that did not
-     * become ready, a data disc. laser.c does not say which: the drive does
+     * become ready. laser.c does not say which: the drive does
      * ([io.github.pierrebog.lasermediaplayer.drive.LaserDrive.poll]). */
     data object NoDisc : Classification
     /** laser.c could not open the drive: its claim refused, the device gone,
@@ -64,6 +66,38 @@ class DiscClassifier(engine: VlcEngine) {
                 Classification.Unopened
             }
         }
+
+    /**
+     * The entries of the data disc's folder [path] (see [DataEntry.path]),
+     * folders first, by name, as laser.c sorts them; null if it could not be
+     * read. Through the same parser as classification: the caller
+     * (DriveRepository) runs one or the other at a time.
+     *
+     * @param fd the drive's opened descriptor, kept open until this returns
+     */
+    suspend fun listFolder(fd: Int, path: String, deviceName: String): List<DataEntry>? =
+        when (val parsed = parser.parse(LaserMrl.dataFolder(fd, path), emptyList(),
+                                        LIST_TIMEOUT_MS, LIST_SAFETY_TIMEOUT, ::entriesOf)) {
+            is Parsed.Done -> parsed.value
+            else -> {
+                Log.w(LASER_TAG, "$deviceName: cannot list '$path' ($parsed)")
+                null
+            }
+        }
+
+    /* Each item is a folder (laser-dir://) or a file (laser://), named as
+     * the disc names it, a file with its size. */
+    private fun entriesOf(medias: List<IMedia>): List<DataEntry> = medias.mapNotNull { media ->
+        val mrl = media.uri?.toString() ?: return@mapNotNull null
+        val path = LaserMrl.dataPathOf(mrl)?.takeIf { it.length > 1 } ?: run {
+            Log.w(LASER_TAG, "unexpected folder entry '$mrl', ignored")
+            return@mapNotNull null
+        }
+        val name = media.getMeta(IMedia.Meta.Title)?.takeIf { it.isNotEmpty() }
+            ?: Uri.decode(path.substringAfterLast('/'))
+        DataEntry(name, path, folder = mrl.startsWith("laser-dir://"),
+                  size = media.getMetaExtra(SIZE_META)?.toLongOrNull() ?: 0)
+    }
 
     private fun discOf(medias: List<IMedia>, deviceName: String): Classification {
         val rows = medias.mapNotNull { media ->
@@ -145,5 +179,11 @@ class DiscClassifier(engine: VlcEngine) {
          * "disc,drive" region masks if the drive's region forbids it. */
         const val DECOYS_META = "laser-decoys"
         const val REGION_META = "laser-region"
+        /* A data disc's folder: listed within a few reads, but the drive
+         * may have to spin up first. libVLC's, in milliseconds. */
+        const val LIST_TIMEOUT_MS = 30_000
+        val LIST_SAFETY_TIMEOUT = 45.seconds
+        /* Set by laser.c on a data disc's file: its size in bytes. */
+        const val SIZE_META = "laser-size"
     }
 }

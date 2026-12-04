@@ -28,6 +28,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video-CD</string>
+    <string name="kind_data">Daten-Disc</string>
     <string name="drive_empty">Leer</string>
     <string name="drive_identifying">Wird erkannt…</string>
     <string name="drive_not_responding">Antwortet nicht</string>
@@ -197,4 +198,15 @@
     <string name="lic_named">%1$s-Lizenz</string>
     <string name="lic_bsd">BSD %1$d-Klausel</string>
     <string name="lic_either">%1$s oder %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Inkompatible Dateien ausblenden</string>
+    <string name="data_play_folder">Ganzen Ordner abspielen</string>
+    <string name="data_parent">Übergeordneter Ordner</string>
+    <string name="data_unreadable">Nicht abspielbar</string>
+    <string name="data_loading">Ordner wird gelesen…</string>
+    <string name="data_failed">Dieser Ordner konnte nicht gelesen werden</string>
+    <string name="data_retry">Erneut versuchen</string>
+    <string name="data_empty">Dieser Ordner ist leer</string>
+    <string name="data_nothing_playable">Keine kompatible Datei in diesem Ordner</string>
 </resources>
