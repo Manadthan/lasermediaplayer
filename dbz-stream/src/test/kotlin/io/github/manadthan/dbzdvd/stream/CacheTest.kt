@@ -284,6 +284,15 @@ class CacheTest {
         }
     }
 
+    @Test fun `saut sur une source lente - deux blocs d'un coup, un seul sur une source rapide`() {
+        val slow = FakeSource(64 * mib, delayMs = 1000)
+        CachedSource(slow).use { c -> c.block(0); c.block(30) }                // latence 1 s mesurée : fenêtre 4
+        assertEquals(30 * mib to 2 * BLOCK, synchronized(slow) { slow.ranges.last() })
+        val fast = FakeSource(64 * mib)
+        CachedSource(fast).use { c -> c.block(0); c.block(30) }
+        assertEquals(30 * mib to BLOCK, synchronized(fast) { fast.ranges.last() })
+    }
+
     @Test fun `fenetre adaptee a la latence de la source`() {
         assertEquals(2, CachedSource.windowCap(60.0, 170.0, 8))      // Wi-Fi : 2 Mio d'avance suffisent
         assertEquals(5, CachedSource.windowCap(1270.0, 170.0, 8))    // Drive (1,1 s par requête)

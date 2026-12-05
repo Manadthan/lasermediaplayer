@@ -222,10 +222,16 @@ class CachedSource(
         return disk.get(key, i)?.also { diskHits++; ram[i] = it }
     }
 
-    /** Lecture du bloc [i] : la fenêtre double si [i] suit le bloc précédent, revient à 1 sur un saut ([midBlock]). */
+    /** Lecture du bloc [i] : la fenêtre double si [i] suit le bloc précédent, repart au minimum sur un saut ([midBlock]). */
     private fun advanceLocked(i: Long) {
         if (i != lastBlock) midBlock = false
-        window = if (i == lastBlock + 1) minOf(window * 2, capLocked()) else if (i == lastBlock) window else 1
+        window = when (i) {
+            lastBlock + 1 -> minOf(window * 2, capLocked())
+            lastBlock -> window
+            // saut : 1 Mio, ou une demi-fenêtre sur une source lente (Drive : le 2e bloc arrive 0,2 s après le 1er,
+            // au lieu d'une requête de plus à 1,1 s — coupures mesurées au démarrage d'un titre)
+            else -> maxOf(1, capLocked() / 2)
+        }
         lastBlock = i
     }
 
