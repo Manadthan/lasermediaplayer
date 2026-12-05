@@ -19,6 +19,18 @@ interface ByteSource : Closeable {
     @Throws(IOException::class)
     fun read(position: Long, length: Int): ByteArray
 
+    /**
+     * FEAT-005 — comme [read], mais livre les octets au fil de leur arrivée, par morceaux de [piece] octets (le dernier
+     * peut être court) : [sink] reçoit le décalage du morceau dans la plage et ses octets. Par défaut, après [read].
+     */
+    @Throws(IOException::class)
+    fun readPieces(position: Long, length: Int, piece: Int, sink: (offset: Int, data: ByteArray) -> Unit) {
+        val all = read(position, length)
+        if (all.size != length) throw IOException("réponse courte : ${all.size}/$length octets")
+        var o = 0
+        while (o < all.size) { val n = minOf(piece, all.size - o); sink(o, all.copyOfRange(o, o + n)); o += n }
+    }
+
     override fun close() {}
 }
 
@@ -58,7 +70,16 @@ class HttpByteSource(
         return fetch(position, n).first
     }
 
-    private fun fetch(position: Long, length: Int): Pair<ByteArray, Long> {
+    /** Le corps de la réponse est lu morceau par morceau : un bloc sert dès qu'il est arrivé, sans attendre la fin. */
+    override fun readPieces(position: Long, length: Int, piece: Int, sink: (offset: Int, data: ByteArray) -> Unit) {
+        if (length <= 0) return
+        if (position + length > size) throw IOException("plage $position+$length hors de l'ISO")
+        fetch(position, length, piece, sink)
+    }
+
+    private fun fetch(
+        position: Long, length: Int, piece: Int = length, sink: ((Int, ByteArray) -> Unit)? = null,
+    ): Pair<ByteArray, Long> {
         val c = URL(url).openConnection() as HttpURLConnection
         var ok = false
         try {
@@ -74,8 +95,22 @@ class HttpByteSource(
             val (start, _, total) = m.destructured
             if (start.toLong() != position) throw IOException("plage servie $range au lieu de $position")
             if (knownSize != null && total.toLong() != knownSize) throw IOException("taille ${total} ≠ $knownSize : ISO remplacé ?")
-            val body = c.inputStream.use { it.readNBytes(length) }
-            if (body.size != length) throw IOException("réponse tronquée : ${body.size}/$length octets")
+            var body = ByteArray(0)
+            c.inputStream.use { input ->
+                if (sink == null) {
+                    body = input.readNBytes(length)
+                    if (body.size != length) throw IOException("réponse tronquée : ${body.size}/$length octets")
+                } else {
+                    var o = 0
+                    while (o < length) {
+                        val want = minOf(piece, length - o)
+                        val part = input.readNBytes(want)
+                        if (part.size != want) throw IOException("réponse tronquée : ${o + part.size}/$length octets")
+                        sink(o, part)
+                        o += want
+                    }
+                }
+            }
             ok = true
             return body to total.toLong()
         } finally {

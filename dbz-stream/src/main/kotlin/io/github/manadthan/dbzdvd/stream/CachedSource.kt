@@ -27,6 +27,8 @@ class CachedSource(
     private val maxParallel: Int = 4,
     private val timeoutMs: Long = 15_000,
     private val maxWindowBlocks: Int = 8,
+    /** Fenêtre bornée d'après la latence mesurée de la source ([windowCap]) ; false : toujours [maxWindowBlocks]. */
+    private val adaptiveWindow: Boolean = true,
 ) : Closeable {
     val size: Long = remote.size
     val blockCount: Long = (size + BLOCK - 1) / BLOCK
@@ -62,8 +64,7 @@ class CachedSource(
 
     private fun fetchOnce(i: Long): ByteArray? {
         val f = synchronized(this) {
-            window = if (i == lastBlock + 1) minOf(window * 2, maxWindowBlocks) else 1
-            lastBlock = i
+            advanceLocked(i)
             cachedLocked(i)?.let { readAheadLocked(i); return it }
             (inflight[i] ?: scheduleLocked(i, runLocked(i, window))).also { readAheadLocked(i) }
         }
@@ -115,7 +116,27 @@ class CachedSource(
             rest = (runs.flatten().toSortedSet() - firstBlocks.toSet()).toList()
         }
         CompletableFuture.allOf(*first.toTypedArray()).whenComplete { _, _ ->
-            synchronized(this) { scheduleRunsLocked(rest.filter { !cachedOrPending(it) }) }
+            synchronized(this) { background.addAll(rest); pumpBackgroundLocked() }
+        }
+    }
+
+    /**
+     * Reste de la tête, en arrière-plan : un bloc à la fois, et seulement quand aucune lecture demandée par VLC n'est
+     * en cours. Une grosse requête de fond ferait attendre VLC (sa lecture anticipée, puis le saut de dvdnav vers l'IFO
+     * suivant) derrière des Mio dont il n'a pas encore besoin : ouvertures lentes « bimodales » mesurées au banc.
+     */
+    private val background = ArrayDeque<Long>()
+    private var backgroundBusy = false
+    private var foreground = 0
+
+    private fun pumpBackgroundLocked() {
+        if (backgroundBusy || foreground > 0) return
+        while (background.isNotEmpty()) {
+            val b = background.removeFirst()
+            if (cachedOrPending(b)) continue
+            backgroundBusy = true
+            scheduleLocked(b, 1, isBackground = true)
+            return
         }
     }
 
@@ -133,19 +154,24 @@ class CachedSource(
         dbg { "plage $pos+$len" }
         val f = CompletableFuture<Unit>()
         pendingSpans[pos] = len to f
+        foreground++
         pool.execute {
             val now = running.incrementAndGet()
             try {
                 synchronized(this) { maxConcurrent = maxOf(maxConcurrent, now) }
+                val t0 = System.nanoTime()
                 val data = remote.read(pos, len)
                 if (data.size != len) throw IOException("réponse courte : ${data.size}/$len octets")
-                synchronized(this) { requests++; networkBytes += len; ranges += pos to pos + len - 1; spans[pos] = data }
+                synchronized(this) {
+                    requests++; networkBytes += len; ranges += pos to pos + len - 1; spans[pos] = data
+                    measuredLocked((System.nanoTime() - t0) / 1e6, null)
+                }
                 f.complete(Unit)
             } catch (e: Throwable) {
                 f.completeExceptionally(e)
             } finally {
                 running.decrementAndGet()
-                synchronized(this) { pendingSpans.remove(pos) }
+                synchronized(this) { pendingSpans.remove(pos); foreground--; pumpBackgroundLocked() }
             }
         }
         return f
@@ -168,6 +194,10 @@ class CachedSource(
             val b = ram[i] ?: if (disk == null || key == null || !disk.contains(key, i)) null else cachedLocked(i)
             if (b != null) {
                 val off = (position % BLOCK).toInt()
+                if (i != lastBlock) { advanceLocked(i); readAheadLocked(i) }   // lecture servie du cache : la fenêtre avance aussi
+                else if (off >= BLOCK / 2 && !midBlock) {                      // mi-bloc atteint en lecture suivie
+                    midBlock = true; window = minOf(window * 2, capLocked()); readAheadLocked(i)
+                }
                 return Triple(b, off, b.size - off)
             }
             spans.floorEntry(position)?.let { (start, data) ->
@@ -183,17 +213,6 @@ class CachedSource(
         return Triple(b, off, b.size - off)
     }
 
-    /** Blocs [blocks] (triés) demandés par séries consécutives d'au plus 16 blocs. */
-    private fun scheduleRunsLocked(blocks: List<Long>) {
-        var i = 0
-        while (i < blocks.size) {
-            var j = i
-            while (j + 1 < blocks.size && blocks[j + 1] == blocks[j] + 1 && j + 1 - i < 16) j++
-            scheduleLocked(blocks[i], j - i + 1)
-            i = j + 1
-        }
-    }
-
     private fun cachedOrPending(i: Long) = ram.containsKey(i) || inflight.containsKey(i) ||
         (disk != null && key != null && disk.contains(key, i))
 
@@ -201,6 +220,36 @@ class CachedSource(
         ram[i]?.let { ramHits++; return it }
         if (disk == null || key == null) return null
         return disk.get(key, i)?.also { diskHits++; ram[i] = it }
+    }
+
+    /** Lecture du bloc [i] : la fenêtre double si [i] suit le bloc précédent, revient à 1 sur un saut ([midBlock]). */
+    private fun advanceLocked(i: Long) {
+        if (i != lastBlock) midBlock = false
+        window = if (i == lastBlock + 1) minOf(window * 2, capLocked()) else if (i == lastBlock) window else 1
+        lastBlock = i
+    }
+
+    /**
+     * La lecture a passé le milieu de [lastBlock] : la fenêtre double aussi à ce moment. Après un saut (début de titre,
+     * chapitre), elle repart d'1 Mio ; à 1,1 s par requête (Drive), la doubler seulement à chaque bloc laissait VLC
+     * attendre le bloc suivant (coupures mesurées au banc juste après le démarrage).
+     */
+    private var midBlock = false
+
+    // latence de la source (ms, moyennes glissantes) : délai jusqu'au 1er bloc d'une requête, puis durée d'un bloc
+    private var latencyMs = -1.0
+    private var blockMs = 0.0
+
+    private fun measuredLocked(firstMs: Double?, nextMs: Double?) {
+        if (firstMs != null) latencyMs = if (latencyMs < 0) firstMs else 0.7 * latencyMs + 0.3 * firstMs
+        if (nextMs != null) blockMs = if (blockMs == 0.0) nextMs else 0.7 * blockMs + 0.3 * nextMs
+    }
+
+    /** Latence encore inconnue (aucune requête finie) : 2 Mio, le minimum ; les plages du menu la mesurent dès l'ouverture. */
+    private fun capLocked(): Int = when {
+        !adaptiveWindow -> maxWindowBlocks
+        latencyMs < 0 -> minOf(2, maxWindowBlocks)
+        else -> windowCap(latencyMs, blockMs, maxWindowBlocks)
     }
 
     /** Nombre de blocs manquants consécutifs à partir de [i], au plus [max]. */
@@ -212,14 +261,17 @@ class CachedSource(
 
     /**
      * Lecture anticipée : quand il reste moins d'une demi-fenêtre d'avance après [i] (blocs en cache ou demandés),
-     * une fenêtre entière est demandée d'un coup à partir du 1er bloc manquant (requêtes de taille [window]).
+     * l'avance est complétée jusqu'à une fenêtre, d'un coup (requêtes d'au moins une demi-fenêtre) : jamais plus de
+     * [maxWindowBlocks] Mio d'avance, donc au plus autant de téléchargé pour rien à l'arrêt ou sur un saut.
      */
     private fun readAheadLocked(i: Long) {
+        window = minOf(window, capLocked())
         if (window <= 1) return
         var b = i + 1
         while (b < blockCount && b <= i + window && cachedOrPending(b)) b++
-        if (b >= blockCount || b > i + window || b - (i + 1) >= window / 2) return
-        scheduleLocked(b, runLocked(b, window))
+        val ahead = (b - (i + 1)).toInt()
+        if (b >= blockCount || b > i + window || ahead >= window / 2) return
+        scheduleLocked(b, runLocked(b, window - ahead))
     }
 
     private val debug = System.getenv("DBZ_STREAM_DEBUG") != null
@@ -227,37 +279,60 @@ class CachedSource(
     /** Journal de mise au point (variable d'environnement DBZ_STREAM_DEBUG) ; ni URL ni jeton. */
     private inline fun dbg(msg: () -> String) { if (debug) System.err.println("[%6d ms] %s".format((System.nanoTime() - t0) / 1_000_000, msg())) }
 
-    private fun scheduleLocked(first: Long, count: Int): CompletableFuture<Unit> {
-        dbg { "blocs $first+$count (${Thread.currentThread().name})" }
-        val f = CompletableFuture<Unit>()
-        for (b in first until first + count) inflight[b] = f
+    /**
+     * Demande les blocs [first]..[first]+[count]-1 en une requête bornée ; chaque bloc est servi dès son arrivée
+     * (`readPieces`), sans attendre la fin de la requête : à 10 Mbit/s, 8 Mio mettent ~7 s. Rend l'attente du 1er bloc.
+     */
+    private fun scheduleLocked(first: Long, count: Int, isBackground: Boolean = false): CompletableFuture<Unit> {
+        dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}" }
+        val futures = List(count) { CompletableFuture<Unit>() }
+        for (k in 0 until count) inflight[first + k] = futures[k]
+        if (!isBackground) foreground++
         val start = first * BLOCK
         val len = (minOf(size, (first + count) * BLOCK) - start).toInt()
         pool.execute {
             val now = running.incrementAndGet()
             try {
-                synchronized(this) { maxConcurrent = maxOf(maxConcurrent, now) }
-                val data = remote.read(start, len)                       // plage bornée [start, start+len-1]
-                if (data.size != len) throw IOException("réponse courte : ${data.size}/$len octets")
-                synchronized(this) {
-                    requests++; networkBytes += len; ranges += start to start + len - 1
-                    for (k in 0 until count) {
-                        val b = first + k
-                        val chunk = data.copyOfRange(k * BLOCK, minOf(len, (k + 1) * BLOCK))
+                // bloc seul dont le début est déjà là (plage prioritaire du menu) : ne demander que la suite
+                val prefix = synchronized(this) {
+                    if (count != 1) null
+                    else spans[start]?.takeIf { it.size < len }
+                }
+                val from = start + (prefix?.size ?: 0)
+                val n = len - (prefix?.size ?: 0)
+                synchronized(this) { maxConcurrent = maxOf(maxConcurrent, now); requests++; ranges += from to start + len - 1 }
+                val t0 = System.nanoTime()
+                var last = t0
+                remote.readPieces(from, n, if (prefix != null) n else BLOCK) { off0, part ->   // plage bornée
+                    val t = System.nanoTime()
+                    val chunk = if (prefix != null) prefix + part else part
+                    val off = off0 + (prefix?.size ?: 0)
+                    val k = off / BLOCK
+                    val b = first + k
+                    synchronized(this) {
+                        if (k == 0) measuredLocked((t - t0) / 1e6, null) else measuredLocked(null, (t - last) / 1e6)
+                        last = t
+                        networkBytes += part.size
                         ram[b] = chunk
                         fetchedBlocks += b
                         if (disk != null && key != null) disk.put(key, b, chunk)
+                        if (inflight[b] === futures[k]) inflight.remove(b)
                     }
+                    futures[k].complete(Unit)
                 }
-                f.complete(Unit)
+                futures.forEach { it.complete(Unit) }                       // sans effet sur les blocs déjà servis
             } catch (e: Throwable) {
-                f.completeExceptionally(e)
+                futures.forEach { it.completeExceptionally(e) }
             } finally {
                 running.decrementAndGet()
-                synchronized(this) { for (b in first until first + count) if (inflight[b] === f) inflight.remove(b) }
+                synchronized(this) {
+                    for (k in 0 until count) if (inflight[first + k] === futures[k]) inflight.remove(first + k)
+                    if (isBackground) backgroundBusy = false else foreground--
+                    pumpBackgroundLocked()
+                }
             }
         }
-        return f
+        return futures[0]
     }
 
     private fun await(f: CompletableFuture<Unit>, i: Long) {
@@ -275,8 +350,24 @@ class CachedSource(
 
     fun statsJson(): String = synchronized(this) {
         """{"size":$size,"requests":$requests,"network_bytes":$networkBytes,"ram_hits":$ramHits,"disk_hits":$diskHits,""" +
-            """"max_concurrent":$maxConcurrent,"fetched_blocks":${fetchedBlocks.size},"disk_blocks_at_open":${diskAtOpen.size},""" +
+            """"max_concurrent":$maxConcurrent,"window_cap":${capLocked()},"latency_ms":${latencyMs.toInt()},"fetched_blocks":${fetchedBlocks.size},"disk_blocks_at_open":${diskAtOpen.size},""" +
             """"refetched_from_disk":$refetchedFromDisk,"max_range_bytes":${ranges.maxOfOrNull { it.second - it.first + 1 } ?: 0}}"""
+    }
+
+    companion object {
+        /** Débit maximal d'un DVD-Video (10,08 Mbit/s) en blocs de 1 Mio par seconde. */
+        private const val DVD_BLOCKS_PER_S = 1.26
+
+        /**
+         * Fenêtre de lecture anticipée nécessaire (blocs) pour une source qui rend le 1er bloc d'une requête en
+         * [latencyMs] puis un bloc toutes les [blockMs] : la lecture anticipée repart à mi-fenêtre, donc une
+         * demi-fenêtre doit couvrir ce délai au débit maximal d'un DVD, avec 25 % de marge. Bornée à [2, max] :
+         * Wi-Fi (≈ 0,2 s) → 2 Mio ; Drive (≈ 1,4 s) → 5 Mio ; tout ce qui est d'avance est perdu à l'arrêt ou sur un saut.
+         */
+        fun windowCap(latencyMs: Double, blockMs: Double, max: Int): Int {
+            val need = 2 * DVD_BLOCKS_PER_S * 1.25 * (latencyMs + blockMs) / 1000
+            return Math.ceil(need).toInt().coerceIn(2, maxOf(2, max))
+        }
     }
 
     override fun close() {

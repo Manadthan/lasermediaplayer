@@ -6,7 +6,7 @@ import kotlin.system.exitProcess
 internal const val SERVE_USAGE = """usage : dbz-stream serve <ISO|URL> [--index INDEX.json] [--cache DOSSIER] [--cache-max-mb N]
                         [--header 'Nom: valeur']... [--source-version V] [--port N] [--stats FICHIER]
   Sert l'ISO à VLC sur http://127.0.0.1:PORT/disc.iso à travers le cache par blocs (FEAT-005) : plages bornées,
-  cache mémoire 32 Mo + disque (--cache, 2 Go par défaut), tête de l'index préchargée à la 1re requête.
+  cache mémoire 32 Mo + disque (--cache, 2 Go par défaut), tête de l'index préchargée dès le démarrage.
   Affiche « url=… » sur la sortie standard, puis sert jusqu'à l'arrêt ; statistiques : GET /stats, et --stats à l'arrêt."""
 
 internal fun serveMain(args: List<String>) {

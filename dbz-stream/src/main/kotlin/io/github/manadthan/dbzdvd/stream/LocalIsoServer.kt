@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  * [CachedSource] (blocs bornés, cache, lecture anticipée). L'en-tête d'authentification de la source (Drive) reste dans
  * [CachedSource] : VLC ne le voit jamais.
  *
- * À la 1re requête de VLC, les plages [head] (tête de l'index, FEAT-004) sont demandées en arrière-plan (S1).
+ * Dès [start], les plages [urgent] puis [head] (tête de l'index, FEAT-004) sont demandées en arrière-plan (S1).
  * `GET /stats` rend les compteurs (JSON) pour le banc du labo. Le corps d'une réponse est écrit au fil de la lecture :
  * quand VLC cesse de lire, le serveur cesse d'aller chercher des blocs.
  */
@@ -38,7 +38,12 @@ class LocalIsoServer(
     val port: Int get() = server.localPort
     val url: String get() = "http://127.0.0.1:$port/disc.iso"
 
+    /**
+     * Démarre le serveur. Le menu ([urgent], puis [head]) est demandé tout de suite : l'appli démarre le serveur quand
+     * l'utilisateur ouvre l'ISO, VLC arrive quelques centaines de ms plus tard (S1).
+     */
     fun start(): LocalIsoServer {
+        if (started.compareAndSet(false, true) && head.isNotEmpty()) source.prefetch(head, urgent)
         Thread({
             while (!closed.get()) {
                 val s = try { server.accept() } catch (_: IOException) { break }
@@ -57,7 +62,6 @@ class LocalIsoServer(
         try {
             while (true) {
                 val req = readRequest(input) ?: return
-                if (started.compareAndSet(false, true) && head.isNotEmpty()) source.prefetch(head, urgent)
                 val keep = handle(req, out)
                 if (!keep || req.headers["connection"]?.equals("close", true) == true) return
             }
@@ -123,7 +127,8 @@ class LocalIsoServer(
         var p = start
         while (p <= end) {
             val (b, off, avail) = source.chunk(p)           // IOException (source muette) : connexion coupée
-            val n = minOf(avail.toLong(), end - p + 1).toInt()
+            // par morceaux de 128 Kio : le cache suit la progression de VLC dans le bloc (fenêtre doublée à mi-bloc)
+            val n = minOf(avail.toLong(), end - p + 1, PIECE.toLong()).toInt()
             out.write(b, off, n)
             servedBytes.addAndGet(n.toLong())
             p += n
@@ -145,4 +150,6 @@ class LocalIsoServer(
     override fun close() {
         if (closed.compareAndSet(false, true)) server.close()
     }
+
+    private companion object { const val PIECE = 128 * 1024 }
 }

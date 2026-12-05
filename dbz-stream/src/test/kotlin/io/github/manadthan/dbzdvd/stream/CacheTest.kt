@@ -103,9 +103,20 @@ class CacheTest {
 
     @Test fun `lecture sequentielle - fenetre qui grandit, peu de requetes`() {
         val src = FakeSource(64 * mib)
-        CachedSource(src).use { c -> for (b in 0L until 40) c.block(b) }
-        assertTrue("requêtes=${src.ranges.size}", src.ranges.size <= 10)
+        CachedSource(src, adaptiveWindow = false).use { c -> for (b in 0L until 40) c.block(b) }
+        assertTrue("requêtes=${src.ranges.size}", src.ranges.size <= 12)
+        assertTrue("avance", src.ranges.sumOf { it.second.toLong() } <= 48L * BLOCK)   // jamais plus d'une fenêtre d'avance
         assertTrue(src.ranges.all { it.second <= 8 * BLOCK })
+    }
+
+    @Test fun `lecture sequentielle par chunk - la fenetre avance aussi sur les blocs deja recus`() {
+        val src = FakeSource(64 * mib, delayMs = 20)
+        CachedSource(src, adaptiveWindow = false).use { c ->
+            var p = 0L
+            while (p < 40L * BLOCK) { val (_, _, n) = c.chunk(p); p += minOf(n, 64 * 1024) }   // lectures de 64 Kio
+        }
+        assertTrue("requêtes=${src.ranges.size}", src.ranges.size <= 12)
+        assertTrue("avance", src.ranges.sumOf { it.second.toLong() } <= 48L * BLOCK)   // jamais plus d'une fenêtre d'avance
     }
 
     @Test fun `au plus 4 requetes simultanees`() {
@@ -141,10 +152,13 @@ class CacheTest {
         CachedSource(second, DiskCache(root), key).use { c ->
             assertArrayEquals(ByteArray((5 * mib).toInt()) { FakeSource.byteAt(it.toLong()) }, c.read(0, (5 * mib).toInt()))
             c.read(12 * mib, 1000)
-            assertEquals(0, second.ranges.size)
+            Thread.sleep(100)
+            // aucune plage ne touche les blocs en cache (0-4, 12) ; la lecture anticipée peut demander les suivants
+            val inCache = { r: Pair<Long, Int> -> (r.first / mib..(r.first + r.second - 1) / mib).any { it < 5 || it == 12L } }
+            assertTrue(synchronized(second) { second.ranges.toList() }.none(inCache))
             assertEquals(0, c.refetchedFromDisk)
             c.read(15 * mib, 10)                                              // bloc jamais lu : demandé
-            assertEquals(1, second.ranges.size)
+            assertTrue(synchronized(second) { second.ranges.toList() }.any { 15 * mib in it.first until it.first + it.second })
             assertEquals(0, c.refetchedFromDisk)
         }
     }
@@ -154,6 +168,37 @@ class CacheTest {
         CachedSource(src, DiskCache(tmp.newFolder()), key = null).use { c ->
             assertArrayEquals(ByteArray(10) { FakeSource.byteAt(mib + it) }, c.read(mib, 10))
             assertTrue(c.diskAtOpen.isEmpty())
+        }
+    }
+
+    @Test fun `bloc servi des son arrivee, sans attendre la fin de sa requete`() {
+        val src = object : ByteSource {
+            val inner = FakeSource(64 * mib)
+            override val size = inner.size
+            override fun read(position: Long, length: Int) = inner.read(position, length)
+            override fun readPieces(position: Long, length: Int, piece: Int, sink: (Int, ByteArray) -> Unit) {
+                var o = 0
+                while (o < length) { Thread.sleep(150); val n = minOf(piece, length - o); sink(o, read(position + o, n)); o += n }
+            }
+        }
+        CachedSource(src).use { c ->
+            c.block(0)
+            val t0 = System.nanoTime()
+            assertEquals(FakeSource.byteAt(BLOCK.toLong()), c.block(1)[0])        // requête des blocs 1-2
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("attente $ms ms", ms < 270)                                 // 1 morceau, pas 2
+            assertEquals(FakeSource.byteAt(2L * BLOCK + 5), c.block(2)[5])
+        }
+    }
+
+    @Test fun `HTTP - morceaux livres dans l'ordre, contenu exact`() {
+        LocalIsoServer(CachedSource(FakeSource(8 * mib))).start().use { srv ->
+            val http = HttpByteSource(srv.url, knownSize = 8L * mib)
+            val got = mutableListOf<Int>()
+            val out = ByteArray(3 * BLOCK + 100)
+            http.readPieces(mib.toLong() - 50, out.size, BLOCK) { off, d -> got += off; System.arraycopy(d, 0, out, off, d.size) }
+            assertEquals(listOf(0, BLOCK, 2 * BLOCK, 3 * BLOCK), got)
+            assertArrayEquals(ByteArray(out.size) { FakeSource.byteAt(mib - 50L + it) }, out)
         }
     }
 
@@ -168,16 +213,16 @@ class CacheTest {
         return Triple(code, h, body)
     }
 
-    @Test fun `serveur - plages, HEAD, 416, stats, tete prechargee a la 1re requete`() {
+    @Test fun `serveur - plages, HEAD, 416, stats, tete prechargee des le demarrage`() {
         val src = FakeSource(10 * mib)
         val c = CachedSource(src)
         LocalIsoServer(c, head = listOf(SectorRange(2048, 10))).start().use { s ->   // secteur 2048 = bloc 4
+            Thread.sleep(200)
+            assertTrue("tête (bloc 4) demandée avant toute requête", src.ranges.any { it.first == 4 * mib })
             val (code, h, body) = get(s.url, "bytes=${mib - 5}-${mib + 4}")
             assertEquals(206, code)
             assertEquals("bytes ${mib - 5}-${mib + 4}/${10 * mib}", h["Content-Range"])
             assertArrayEquals(ByteArray(10) { FakeSource.byteAt(mib - 5 + it) }, body)
-            Thread.sleep(200)
-            assertTrue("tête (bloc 4) demandée", src.ranges.any { it.first == 4 * mib })
             val (hc, hh, _) = get(s.url, null, "HEAD")
             assertEquals(200, hc); assertEquals("${10 * mib}", hh["Content-Length"]); assertEquals("bytes", hh["Accept-Ranges"])
             assertEquals(416, get(s.url, "bytes=${20 * mib}-").first)
@@ -232,8 +277,35 @@ class CacheTest {
             assertEquals(FakeSource.byteAt(1000), data[off])
             assertEquals(0L to 400 * SECTOR, synchronized(src) { src.ranges.first() })
             Thread.sleep(600)
-            assertTrue(synchronized(src) { src.ranges.drop(1) }.all { it.first % BLOCK == 0L })   // puis les blocs entiers
-            assertEquals(1 + 1, synchronized(src) { src.ranges.size })         // 1 plage + 1 requête de 3 blocs
+            // puis les blocs de fond, un à un ; du bloc 0, seule la suite de la plage déjà reçue est demandée
+            assertEquals(listOf(400L * SECTOR to (BLOCK - 400 * SECTOR).toInt(), mib to BLOCK, 2 * mib to BLOCK),
+                synchronized(src) { src.ranges.drop(1) })
+            assertArrayEquals(ByteArray(BLOCK) { FakeSource.byteAt(it.toLong()) }, c.block(0))   // bloc recomposé exact
+        }
+    }
+
+    @Test fun `fenetre adaptee a la latence de la source`() {
+        assertEquals(2, CachedSource.windowCap(60.0, 170.0, 8))      // Wi-Fi : 2 Mio d'avance suffisent
+        assertEquals(5, CachedSource.windowCap(1270.0, 170.0, 8))    // Drive (1,1 s par requête)
+        assertEquals(3, CachedSource.windowCap(100.0, 840.0, 8))     // Wi-Fi ancien (10 Mbit/s)
+        assertEquals(8, CachedSource.windowCap(5000.0, 200.0, 8))    // borne haute
+        val src = FakeSource(64 * mib)                                  // source locale, instantanée
+        CachedSource(src).use { c -> for (b in 0L until 40) c.block(b) }
+        assertTrue("max=${src.ranges.maxOf { it.second }}", src.ranges.drop(1).all { it.second <= 2 * BLOCK })
+    }
+
+    @Test fun `tete de fond - un bloc a la fois, cede le pas aux lectures de VLC`() {
+        val src = FakeSource(200 * mib, delayMs = 200)
+        CachedSource(src).use { c ->
+            c.prefetch(listOf(SectorRange(0, 40L * BLOCK / SECTOR)))        // 40 blocs de tête, en fond
+            Thread.sleep(50)
+            val t0 = System.nanoTime()
+            c.block(150)                                                       // lecture de VLC ailleurs
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("attente $ms ms", ms < 400)                             // pas derrière les 40 Mio de fond
+            assertTrue("max=${src.maxConcurrent}", src.maxConcurrent <= 2)    // 1 de fond + 1 demandé
+            assertTrue(synchronized(src) { src.ranges.filter { it.first < 40L * BLOCK } }
+                .all { it.second == BLOCK })
         }
     }
 
