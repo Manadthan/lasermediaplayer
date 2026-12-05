@@ -16,6 +16,11 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
 - Version amont intégrée : [`UPSTREAM_VERSION`](../../UPSTREAM_VERSION).
 - Modifications du code amont (`app/`, `external/`, build) : [`SOCLE-PATCHES.md`](SOCLE-PATCHES.md) — à tenir à jour à chaque commit qui en touche.
 - Le code DBZ vit dans des modules séparés pour limiter les conflits :
+  - `dbz-stream/` (FEAT-004) : Kotlin pur — index d'un ISO de DVD-Video local ou distant (S3, Google Drive) lu par
+    plages : UDF / ISO 9660, IFO (titres, chapitres), identité `DVDDiscID` (= `DiscInfo.discId`), état CSS, JSON
+    versionné, préremplissage du cache de clés libdvdcss (supprime le balayage CSS d'un ISO déchiffré lu en flux).
+    Tests : `./gradlew :dbz-stream:test` (image synthétique ; `-Pdbz.stream.iso=<ISO>` ajoute le test sur un vrai
+    ISO). Outil : `./gradlew :dbz-stream:installDist` puis `dbz-stream/build/install/dbz-stream/bin/dbz-stream <ISO|URL>`.
   - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.
