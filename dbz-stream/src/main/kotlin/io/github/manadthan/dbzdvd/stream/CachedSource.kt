@@ -29,6 +29,12 @@ class CachedSource(
     private val maxWindowBlocks: Int = 8,
     /** Fenêtre bornée d'après la latence mesurée de la source ([windowCap]) ; false : toujours [maxWindowBlocks]. */
     private val adaptiveWindow: Boolean = true,
+    /**
+     * Blocs des VOB de titres (index : `DvdIndex.titleBlocks`) : un saut qui y tombe (début de titre, chapitre) est
+     * suivi d'une lecture continue ; ailleurs (menus, IFO, paquets NAV), dvdnav saute souvent pour peu d'octets.
+     * Vide : tout l'ISO est traité comme des titres.
+     */
+    private val titleBlocks: List<LongRange> = emptyList(),
 ) : Closeable {
     val size: Long = remote.size
     val blockCount: Long = (size + BLOCK - 1) / BLOCK
@@ -228,9 +234,10 @@ class CachedSource(
         window = when (i) {
             lastBlock + 1 -> minOf(window * 2, capLocked())
             lastBlock -> window
-            // saut : 1 Mio, ou une demi-fenêtre sur une source lente (Drive : le 2e bloc arrive 0,2 s après le 1er,
-            // au lieu d'une requête de plus à 1,1 s — coupures mesurées au démarrage d'un titre)
-            else -> maxOf(1, capLocked() / 2)
+            // saut : 1 Mio, ou une demi-fenêtre sur une source limitée par sa latence et non par son débit (Drive : le
+            // 2e bloc arrive 0,2 s après le 1er au lieu d'une requête de plus à 1,1 s — coupures mesurées au démarrage
+            // d'un titre) ; en 4G (débit limité), ce 2e bloc prendrait le débit de la lecture anticipée
+            else -> if (latencyBoundLocked() && inTitle(i)) maxOf(1, capLocked() / 2) else 1
         }
         lastBlock = i
     }
@@ -252,6 +259,11 @@ class CachedSource(
     }
 
     /** Latence encore inconnue (aucune requête finie) : 2 Mio, le minimum ; les plages du menu la mesurent dès l'ouverture. */
+    private fun inTitle(i: Long) = titleBlocks.isEmpty() || titleBlocks.any { i in it }
+
+    /** Attente avant le 1er octet (≈ 1er bloc − durée d'un bloc) plus longue que la durée d'un bloc. */
+    private fun latencyBoundLocked() = latencyMs > 0 && latencyMs - blockMs > blockMs
+
     private fun capLocked(): Int = when {
         !adaptiveWindow -> maxWindowBlocks
         latencyMs < 0 -> minOf(2, maxWindowBlocks)
@@ -272,13 +284,16 @@ class CachedSource(
      */
     private fun readAheadLocked(i: Long) {
         window = minOf(window, capLocked())
-        if (window <= 1) return
+        if (window <= 1 || readAheads > 0) return     // une lecture anticipée à la fois : elle ne prend pas le débit du bloc attendu
         var b = i + 1
         while (b < blockCount && b <= i + window && cachedOrPending(b)) b++
         val ahead = (b - (i + 1)).toInt()
         if (b >= blockCount || b > i + window || ahead >= window / 2) return
-        scheduleLocked(b, runLocked(b, window - ahead))
+        scheduleLocked(b, runLocked(b, window - ahead), readAhead = true)
     }
+
+    /** Lectures anticipées en cours (au plus une série) ; à la fin de l'une, la suivante part si VLC a avancé. */
+    private var readAheads = 0
 
     private val debug = System.getenv("DBZ_STREAM_DEBUG") != null
     private val t0 = System.nanoTime()
@@ -289,8 +304,17 @@ class CachedSource(
      * Demande les blocs [first]..[first]+[count]-1 en une requête bornée ; chaque bloc est servi dès son arrivée
      * (`readPieces`), sans attendre la fin de la requête : à 10 Mbit/s, 8 Mio mettent ~7 s. Rend l'attente du 1er bloc.
      */
-    private fun scheduleLocked(first: Long, count: Int, isBackground: Boolean = false): CompletableFuture<Unit> {
-        dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}" }
+    private fun scheduleLocked(
+        first: Long, count: Int, isBackground: Boolean = false, readAhead: Boolean = false,
+    ): CompletableFuture<Unit> {
+        // 1er bloc dont le début est déjà reçu (plage du menu) : demandé seul, pour ne demander que sa suite
+        if (count > 1 && (spans[first * BLOCK]?.size ?: BLOCK) < BLOCK) {
+            val f = scheduleLocked(first, 1, isBackground, readAhead)
+            scheduleLocked(first + 1, count - 1, isBackground, readAhead)
+            return f
+        }
+        dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}${if (readAhead) " (avance)" else ""}" }
+        if (readAhead) readAheads++
         val futures = List(count) { CompletableFuture<Unit>() }
         for (k in 0 until count) inflight[first + k] = futures[k]
         if (!isBackground) foreground++
@@ -334,6 +358,7 @@ class CachedSource(
                 synchronized(this) {
                     for (k in 0 until count) if (inflight[first + k] === futures[k]) inflight.remove(first + k)
                     if (isBackground) backgroundBusy = false else foreground--
+                    if (readAhead) { readAheads--; if (lastBlock >= 0) readAheadLocked(lastBlock) }
                     pumpBackgroundLocked()
                 }
             }

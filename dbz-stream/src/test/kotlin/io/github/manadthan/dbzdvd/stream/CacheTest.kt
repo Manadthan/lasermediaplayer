@@ -288,9 +288,29 @@ class CacheTest {
         val slow = FakeSource(64 * mib, delayMs = 1000)
         CachedSource(slow).use { c -> c.block(0); c.block(30) }                // latence 1 s mesurée : fenêtre 4
         assertEquals(30 * mib to 2 * BLOCK, synchronized(slow) { slow.ranges.last() })
+        val slowMenu = FakeSource(64 * mib, delayMs = 1000)                    // même source, saut hors des titres
+        CachedSource(slowMenu, titleBlocks = listOf(20L..29L)).use { c -> c.block(0); c.block(30) }
+        assertEquals(30 * mib to BLOCK, synchronized(slowMenu) { slowMenu.ranges.last() })
         val fast = FakeSource(64 * mib)
         CachedSource(fast).use { c -> c.block(0); c.block(30) }
         assertEquals(30 * mib to BLOCK, synchronized(fast) { fast.ranges.last() })
+        // débit limité (4G : 1 bloc ≈ 0,56 s, attente ≈ 0,1 s) : 1 bloc au saut, le 2e prendrait le débit du suivant
+        val thin = object : ByteSource {
+            val inner = FakeSource(64 * mib)
+            override val size = inner.size
+            override fun read(position: Long, length: Int) = inner.read(position, length)
+            val requests = mutableListOf<Pair<Long, Int>>()
+            override fun readPieces(position: Long, length: Int, piece: Int, sink: (Int, ByteArray) -> Unit) {
+                synchronized(requests) { requests += position to length }
+                Thread.sleep(100); var o = 0
+                while (o < length) { Thread.sleep(600); val n = minOf(piece, length - o); sink(o, read(position + o, n)); o += n }
+            }
+        }
+        CachedSource(thin).use { c ->
+            for (b in 0L until 4) c.block(b)                                   // 1er bloc ≈ 700 ms, puis 600 ms : fenêtre 5
+            c.block(40)
+        }
+        assertEquals(40 * mib to BLOCK, synchronized(thin.requests) { thin.requests.first { it.first == 40 * mib } })
     }
 
     @Test fun `fenetre adaptee a la latence de la source`() {
@@ -329,6 +349,14 @@ class CacheTest {
             Thread.sleep(200)
             assertEquals(0, src.ranges.size)
         }
+    }
+
+    @Test fun `blocs des titres d'un index`() {
+        val idx = DvdIndexer.index(SyntheticDvd().source())
+        val tb = idx.titleBlocks()
+        val vobs = idx.files.filter { it.kind == FileKind.TITLE_VOB }
+        assertTrue(vobs.isNotEmpty())
+        for (f in vobs) assertTrue(tb.any { f.sector * SECTOR / BLOCK in it && (f.sector * SECTOR + f.length - 1) / BLOCK in it })
     }
 
     @Test fun `plages du menu d'un index - IFO et debut des menus`() {

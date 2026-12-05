@@ -48,7 +48,7 @@ internal fun serveMain(args: List<String>) {
     val disk = cache?.let { DiskCache(it, cacheMax * 1024 * 1024) }
     val key = CacheKey.of(remote.size, version, useIdx)
     if (disk != null && key != null && useIdx != null) disk.dropOtherVersions(CacheKey.prefix(remote.size, useIdx), key)
-    val cached = CachedSource(remote, disk, key)
+    val cached = CachedSource(remote, disk, key, titleBlocks = useIdx?.titleBlocks().orEmpty())
     val server = LocalIsoServer(cached, useIdx?.head.orEmpty(), port, useIdx?.menuCritical().orEmpty()).start()
     Runtime.getRuntime().addShutdownHook(Thread {
         val json = cached.statsJson()

@@ -86,6 +86,10 @@ data class DvdIndex(
         return SectorReader.coalesce(r.filter { it.count > 0 }, 0)
     }
 
+    /** FEAT-005 — blocs de [BLOCK] octets occupés par les VOB de titres (lecture continue après un saut). */
+    fun titleBlocks(): List<LongRange> = files.filter { it.kind == FileKind.TITLE_VOB && it.length > 0 }
+        .map { (it.sector * SECTOR) / BLOCK..(it.sector * SECTOR + it.length - 1) / BLOCK }
+
     /** Tous les ensembles de VOB sont-ils déchiffrés ? */
     val decrypted: Boolean get() = css.isNotEmpty() && css.all { it.status == CssStatus.CLEAR }
 
