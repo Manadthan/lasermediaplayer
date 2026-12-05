@@ -437,7 +437,8 @@ class CacheTest {
     @Test fun `chapitres - prefetch apres la tete, 32 Mo au plus, 4 requetes au plus`() {
         val src = FakeSource(4000 * mib, delayMs = 300)                         // limitée par sa latence (Drive)
         val chapters = (0L until 32).map { 100 + 7 * it }
-        CachedSource(src).use { c ->
+        // avec le cache disque de l'appli : la mémoire (32 Mo) ne garde pas tout à côté de la lecture anticipée
+        CachedSource(src, DiskCache(tmp.newFolder()), "k").use { c ->
             c.prefetch(listOf(SectorRange(0, 2L * BLOCK / SECTOR)), chapters = chapters)
             val t0 = System.nanoTime()
             while (c.chapterRequests < 32 && (System.nanoTime() - t0) < 10_000_000_000) Thread.sleep(20)
@@ -553,6 +554,27 @@ class CacheTest {
             assertEquals(9 * mib + 700 * 1024, first.first)                     // secteur de la position
             assertArrayEquals(ByteArray(BLOCK) { FakeSource.byteAt(9 * mib + it) }, c.block(9))   // bloc complet exact
             assertTrue(synchronized(src.requests) { src.requests.any { it.first == 9 * mib && it.second == 700 * 1024 } })
+        }
+    }
+
+    @Test fun `debit limite - une lecture de VLC preempte le fond, repris ensuite`() {
+        val src = thinSource(400 * mib, msPerMib = 600, firstMs = 20)           // 4G
+        CachedSource(src, DiskCache(tmp.newFolder()), "k").use { c ->
+            c.block(0)                                                          // débit mesuré
+            c.prefetch(emptyList(), chapters = listOf(100L, 200L))
+            Thread.sleep(150)                                                   // chapitre 100 en route
+            assertEquals(1, src.current.get())
+            c.chunk(50 * mib)                                                   // VLC attend le bloc 50
+            Thread.sleep(100)
+            assertEquals(1, src.current.get())                                  // le fond a cédé tout le débit
+            val t0 = System.nanoTime()
+            while (c.chapterBytes < 2L * mib + 1 && (System.nanoTime() - t0) < 8_000_000_000) {
+                if (synchronized(src.requests) { src.requests.count { it.first == 200 * mib } } > 0 &&
+                    src.current.get() == 0) break
+                Thread.sleep(50)
+            }
+            assertArrayEquals(ByteArray(10) { FakeSource.byteAt(100 * mib + it) }, c.read(100 * mib, 10))
+            assertTrue(synchronized(src.requests) { src.requests.count { it.first == 100 * mib } } >= 2)   // repris
         }
     }
 }

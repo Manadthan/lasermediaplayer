@@ -75,8 +75,26 @@ class CachedSource(
     private val partial = HashMap<Long, Partial>()
 
     /** Requête de lecture anticipée, annulable : un saut de chapitre ailleurs la rend inutile (FEAT-005b). */
-    private class Ahead(val first: Long, val count: Int) { @Volatile var cancelled = false }
+    private class Ahead(val first: Long, val count: Int, val chapter: Boolean = false) { @Volatile var cancelled = false }
     private val aheads = ArrayList<Ahead>()
+    /** Requêtes de fond en cours (tête, chapitres) : préemptées par une lecture attendue sur une source à débit limité. */
+    private val backs = ArrayList<Ahead>()
+
+    /**
+     * Une lecture attendue par VLC va partir : sur une source limitée par son débit (4G), les requêtes de fond en
+     * cours sont coupées et leurs blocs remis en tête de file — au démarrage d'un titre juste après l'ouverture, la
+     * tête de fond prenait la moitié du débit du 1er bloc du titre (coupures mesurées au banc).
+     */
+    private fun preemptBackgroundLocked() {
+        if (!bandwidthBoundLocked()) return
+        for (a in backs) if (!a.cancelled) {
+            a.cancelled = true; dbg { "préempte fond ${a.first}" }
+            if (a.chapter) chapterQueue.addFirst(a.first) else background.addFirst(a.first)
+        }
+    }
+
+    /** Débit limité : mesuré, ou, avant la 1re mesure d'un bloc, 1er octet rapide (≤ 500 ms : pas Drive). */
+    private fun bandwidthBoundLocked() = !latencyBoundLocked() && (blockMs > 0 || latencyMs in 0.0..500.0)
     /** Requête annulée (lecture anticipée devenue inutile) : le bloc sera redemandé s'il sert encore. */
     private class Cancelled : IOException("lecture anticipée annulée")
 
@@ -431,7 +449,11 @@ class CachedSource(
             return f
         }
         dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}${if (readAhead) " (avance)" else ""}${if (chapter) " (chapitre)" else ""}" }
-        val ahead = if (readAhead) Ahead(first, count).also { readAheads++; aheads += it } else null
+        val ahead = when {
+            readAhead -> Ahead(first, count).also { readAheads++; aheads += it }
+            isBackground -> Ahead(first, count, chapter).also { backs += it }
+            else -> { preemptBackgroundLocked(); null }                  // lecture attendue par VLC
+        }
         val futures = List(count) { CompletableFuture<Unit>() }
         val parts = List(count) { k ->
             val b = first + k
@@ -520,7 +542,8 @@ class CachedSource(
                         if (partial[first + k] === parts[k]) partial.remove(first + k)
                     }
                     if (isBackground) backgroundRunning-- else foreground--
-                    if (ahead != null) { readAheads--; aheads -= ahead; if (lastBlock >= 0) readAheadLocked(lastBlock) }
+                    if (readAhead && ahead != null) { readAheads--; aheads -= ahead; if (lastBlock >= 0) readAheadLocked(lastBlock) }
+                    if (isBackground && ahead != null) backs -= ahead
                     pumpBackgroundLocked()
                 }
             }
