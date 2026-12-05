@@ -21,6 +21,15 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     versionné, préremplissage du cache de clés libdvdcss (supprime le balayage CSS d'un ISO déchiffré lu en flux).
     Tests : `./gradlew :dbz-stream:test` (image synthétique ; `-Pdbz.stream.iso=<ISO>` ajoute le test sur un vrai
     ISO). Outil : `./gradlew :dbz-stream:installDist` puis `dbz-stream/build/install/dbz-stream/bin/dbz-stream <ISO|URL>`.
+    FEAT-005 : `LocalIsoServer` (HTTP sur 127.0.0.1) présente l'ISO distant à VLC à travers `CachedSource` — blocs de
+    1 Mio, plages bornées vers la source (≤ 4 à la fois), cache mémoire 32 Mo + disque 2 Go (LRU, dossier par identité
+    d'index), lecture anticipée séquentielle (une requête à la fois, fenêtre bornée d'après la latence mesurée de la
+    source : 2 Mio en Wi-Fi, ~5 Mio sur Drive, ≤ 8 Mio ; chaque bloc servi dès son arrivée), plages du menu
+    d'abord (`DvdIndex.menuCritical`), reste de la tête en arrière-plan bloc par bloc, erreur en 15 s si la source se
+    tait. Outil : `dbz-stream serve <ISO|URL> --index … --cache …`. **Côté VLC** (FEAT-006) : ouvrir l'URL locale avec
+    l'option `:prefetch-buffer-size=256` (Kio) — le serveur fait la lecture anticipée ; avec le tampon par défaut
+    (16 Mio), le filtre `prefetch` de VLC lit loin devant et retarde les sauts de dvdnav (ouvertures à 2,7 s au lieu de
+    1,5 s sur Drive simulé).
   - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.

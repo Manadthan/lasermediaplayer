@@ -68,6 +68,28 @@ data class DvdIndex(
     fun matches(size: Long, sourceVersion: String?): Boolean =
         size == this.size && (sourceVersion == null || this.sourceVersion == null || sourceVersion == this.sourceVersion)
 
+    /**
+     * FEAT-005 — le strict nécessaire au 1er menu, demandé avant tout le reste à l'ouverture : du début du disque à la
+     * fin de VIDEO_TS.IFO (système de fichiers, IFO du VMG), chaque VTS_nn_0.IFO, et les [MENU_START] premiers secteurs
+     * de chaque VOB de menu (la 1re image du menu).
+     */
+    fun menuCritical(): List<SectorRange> {
+        val r = mutableListOf<SectorRange>()
+        for (f in files) {
+            val n = (f.length + SECTOR - 1) / SECTOR
+            when {
+                f.name == "VIDEO_TS.IFO" -> r += SectorRange(0, f.sector + n)
+                f.kind == FileKind.IFO -> r += SectorRange(f.sector, n)
+                f.kind == FileKind.MENU_VOB -> r += SectorRange(f.sector, minOf(n, MENU_START))
+            }
+        }
+        return SectorReader.coalesce(r.filter { it.count > 0 }, 0)
+    }
+
+    /** FEAT-005 — blocs de [BLOCK] octets occupés par les VOB de titres (lecture continue après un saut). */
+    fun titleBlocks(): List<LongRange> = files.filter { it.kind == FileKind.TITLE_VOB && it.length > 0 }
+        .map { (it.sector * SECTOR) / BLOCK..(it.sector * SECTOR + it.length - 1) / BLOCK }
+
     /** Tous les ensembles de VOB sont-ils déchiffrés ? */
     val decrypted: Boolean get() = css.isNotEmpty() && css.all { it.status == CssStatus.CLEAR }
 
@@ -76,6 +98,8 @@ data class DvdIndex(
     companion object {
         const val FORMAT = "dbz-dvd-index"
         const val VERSION = 1
+        /** Secteurs du début d'un VOB de menu jugés nécessaires à sa 1re image (256 Kio). */
+        const val MENU_START = 128L
         private val json = Json { prettyPrint = true; encodeDefaults = true; ignoreUnknownKeys = true }
 
         /** Relit un index ; refuse un autre format ou une autre version ([IndexFormatException]). */
