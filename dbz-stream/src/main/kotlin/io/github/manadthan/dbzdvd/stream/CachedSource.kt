@@ -187,9 +187,23 @@ class CachedSource(
      * prendraient 40 s à arriver, au lieu des 10 s de S1.
      */
     private fun backgroundLanesLocked(): Int = when {
-        !latencyBoundLocked() -> if (foreground > 0) 0 else 1
+        !latencyBoundLocked() -> if (foreground > 0 || !bufferFullLocked()) 0 else 1
         foreground > 0 -> maxOf(1, maxParallel - 2)        // + lecture anticipée + bloc attendu par VLC = 4
         else -> maxOf(1, maxParallel - 1)
+    }
+
+    /**
+     * Lecture d'un titre en cours avec toute son avance en cache ([capLocked] blocs après [lastBlock]) — ou pas de
+     * lecture de titre (menu). Sur une source limitée par son débit, le fond attend ce moment : au démarrage d'un
+     * titre en 4G, un préchargement de chapitre prenait la moitié du débit (coupure mesurée au banc).
+     */
+    private fun bufferFullLocked(): Boolean {
+        if (lastBlock < 0 || titleBlocks.isEmpty() || !inTitle(lastBlock)) return true
+        val need = capLocked()
+        var n = 0
+        while (n < need && lastBlock + 1 + n < blockCount && (ram.containsKey(lastBlock + 1 + n) ||
+                (disk != null && key != null && disk.contains(key, lastBlock + 1 + n)))) n++
+        return n >= need || lastBlock + 1 + n >= blockCount
     }
 
     private fun pumpBackgroundLocked() {
