@@ -80,7 +80,9 @@ class HttpByteSource(
     private fun fetch(
         position: Long, length: Int, piece: Int = length, sink: ((Int, ByteArray) -> Unit)? = null,
     ): Pair<ByteArray, Long> {
+        if (closed) throw IOException("source fermée")
         val c = URL(url).openConnection() as HttpURLConnection
+        synchronized(open) { open += c }
         var ok = false
         try {
             c.connectTimeout = timeoutMs
@@ -115,8 +117,19 @@ class HttpByteSource(
             return body to total.toLong()
         } finally {
             // succès : la connexion retourne au pool keep-alive (FEAT-005 : une connexion TCP/TLS de moins par requête)
+            synchronized(open) { open -= c }
             if (!ok) c.disconnect()
         }
+    }
+
+    @Volatile private var closed = false
+    private val open = HashSet<HttpURLConnection>()
+
+    /** FEAT-005b S3 : coupe les requêtes en cours (lecture abandonnée) ; plus aucune requête ensuite. */
+    override fun close() {
+        closed = true
+        val all = synchronized(open) { open.toList().also { open.clear() } }
+        all.forEach { runCatching { it.disconnect() } }
     }
 }
 

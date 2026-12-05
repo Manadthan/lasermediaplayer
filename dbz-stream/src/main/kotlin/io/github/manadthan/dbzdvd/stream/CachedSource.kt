@@ -17,7 +17,9 @@ import java.util.concurrent.atomic.AtomicInteger
  *  - lecture séquentielle : une fenêtre de lecture anticipée qui double à chaque bloc suivant (1, 2, 4, 8 Mio,
  *    [maxWindowBlocks]) et revient à 1 sur un saut — à 1,1 s par requête (Drive), 1 Mio à la fois ne suit pas le débit
  *    d'un DVD ; le réglage fin est FEAT-005b ;
- *  - une source muette rend une [IOException] après [timeoutMs] (Q8 : 15 s, S7).
+ *  - une source muette rend une [IOException] après [timeoutMs] (Q8 : 15 s, S7) ;
+ *  - FEAT-005b : un bloc demandé est servi au fil de son arrivée (morceaux de [NET_PIECE]) ; après la tête, les débuts
+ *    de chapitres sont préchargés en fond ([prefetch]) ; [close] annule tout ce qui est en cours (S3).
  */
 class CachedSource(
     private val remote: ByteSource,
@@ -45,6 +47,33 @@ class CachedSource(
     private val inflight = HashMap<Long, CompletableFuture<Unit>>()
     private val pool = Executors.newFixedThreadPool(maxParallel) { r -> Thread(r, "dbz-stream-fetch").apply { isDaemon = true } }
     private val running = AtomicInteger()
+    @Volatile private var closed = false
+
+    /** Bloc en cours de réception : octets [0, filled) déjà là, servis sans attendre la fin du bloc (FEAT-005b). */
+    private class Partial(val buf: ByteArray) {
+        @Volatile var filled = 0
+        @Volatile var error: Throwable? = null
+        @Synchronized fun advance(n: Int) { filled = n; (this as Object).notifyAll() }
+        @Synchronized fun fail(e: Throwable) { error = e; (this as Object).notifyAll() }
+        /** Attend qu'il y ait des octets après [off] ; rend `filled`, ou lève l'erreur de la requête. */
+        @Synchronized fun await(off: Int, timeoutMs: Long): Int {
+            val end = System.nanoTime() + timeoutMs * 1_000_000
+            while (filled <= off && error == null) {
+                val left = (end - System.nanoTime()) / 1_000_000
+                if (left <= 0) throw IOException("source muette depuis ${timeoutMs / 1000} s")
+                (this as Object).wait(left)
+            }
+            if (filled > off) return filled
+            throw error as? IOException ?: IOException("lecture : $error", error)
+        }
+    }
+    private val partial = HashMap<Long, Partial>()
+
+    /** Requête de lecture anticipée, annulable : un saut de chapitre ailleurs la rend inutile (FEAT-005b). */
+    private class Ahead(val first: Long, val count: Int) { @Volatile var cancelled = false }
+    private val aheads = ArrayList<Ahead>()
+    /** Requête annulée (lecture anticipée devenue inutile) : le bloc sera redemandé s'il sert encore. */
+    private class Cancelled : IOException("lecture anticipée annulée")
 
     /** Blocs du disque à l'ouverture : un bloc qui y était ne doit jamais être redemandé (A6). */
     val diskAtOpen: Set<Long> = if (disk != null && key != null) disk.blocks(key) else emptySet()
@@ -57,6 +86,10 @@ class CachedSource(
     var maxConcurrent = 0; private set
     val fetchedBlocks = sortedSetOf<Long>()
     val ranges = mutableListOf<Pair<Long, Long>>()      // plages demandées à la source (octets, début et fin incluse)
+    /** FEAT-005b (A2) : blocs de débuts de chapitres demandés par le préchargement, et octets reçus pour eux. */
+    var chapterRequests = 0; private set
+    var chapterBytes = 0L; private set
+    var maxBackground = 0; private set
 
     private var lastBlock = -2L
     private var window = 1
@@ -74,7 +107,7 @@ class CachedSource(
             cachedLocked(i)?.let { readAheadLocked(i); return it }
             (inflight[i] ?: scheduleLocked(i, runLocked(i, window))).also { readAheadLocked(i) }
         }
-        await(f, i)
+        try { await(f, i) } catch (_: Cancelled) { return null }
         return synchronized(this) { cachedLocked(i) }
     }
 
@@ -100,7 +133,13 @@ class CachedSource(
      * taille exacte, servies dès leur arrivée ([chunk]) ; les blocs entiers de la tête suivent, regroupés, ensuite.
      * Sans [urgent] : le 1er bloc de chaque plage de la tête part d'abord, seul.
      */
-    fun prefetch(ranges: List<SectorRange>, urgent: List<SectorRange> = emptyList()) = synchronized(this) {
+    fun prefetch(
+        ranges: List<SectorRange>,
+        urgent: List<SectorRange> = emptyList(),
+        /** FEAT-005b : blocs des débuts de chapitres (`DvdIndex.chapterBlocks`), demandés après la tête. */
+        chapters: List<Long> = emptyList(),
+    ) = synchronized(this) {
+        chapterQueue.addAll(chapters.filter { it in 0 until blockCount })
         val runs = ranges.sortedBy { it.sector }.map { r ->
             val a = r.sector * SECTOR / BLOCK
             val b = (minOf(size, (r.sector + r.count) * SECTOR) - 1) / BLOCK
@@ -132,17 +171,36 @@ class CachedSource(
      * suivant) derrière des Mio dont il n'a pas encore besoin : ouvertures lentes « bimodales » mesurées au banc.
      */
     private val background = ArrayDeque<Long>()
-    private var backgroundBusy = false
+    private val chapterQueue = ArrayDeque<Long>()
+    private var backgroundRunning = 0
     private var foreground = 0
 
+    /**
+     * Requêtes de fond permises en même temps. Source limitée par son débit (Wi-Fi, 4G) : une seule, et seulement
+     * quand VLC n'attend rien — elle prendrait du débit à la lecture. Source limitée par sa latence (Drive, ~1,1 s par
+     * requête) : jusqu'à [maxParallel] − 1 tant que VLC n'attend rien, une sinon ; sans cela, 32 débuts de chapitres
+     * prendraient 40 s à arriver, au lieu des 10 s de S1.
+     */
+    private fun backgroundLanesLocked(): Int = when {
+        !latencyBoundLocked() -> if (foreground > 0) 0 else 1
+        foreground > 0 -> maxOf(1, maxParallel - 2)        // + lecture anticipée + bloc attendu par VLC = 4
+        else -> maxOf(1, maxParallel - 1)
+    }
+
     private fun pumpBackgroundLocked() {
-        if (backgroundBusy || foreground > 0) return
-        while (background.isNotEmpty()) {
-            val b = background.removeFirst()
+        if (closed) return
+        while (backgroundRunning < backgroundLanesLocked()) {
+            // la tête d'abord (menus), puis les débuts de chapitres
+            val (b, chapter) = when {
+                background.isNotEmpty() -> background.removeFirst() to false
+                chapterQueue.isNotEmpty() && pendingSpans.isEmpty() -> chapterQueue.removeFirst() to true
+                else -> return
+            }
             if (cachedOrPending(b)) continue
-            backgroundBusy = true
-            scheduleLocked(b, 1, isBackground = true)
-            return
+            backgroundRunning++
+            maxBackground = maxOf(maxBackground, backgroundRunning)
+            if (chapter) chapterRequests++
+            scheduleLocked(b, 1, isBackground = true, chapter = chapter)
         }
     }
 
@@ -166,11 +224,16 @@ class CachedSource(
             try {
                 synchronized(this) { maxConcurrent = maxOf(maxConcurrent, now) }
                 val t0 = System.nanoTime()
-                val data = remote.read(pos, len)
-                if (data.size != len) throw IOException("réponse courte : ${data.size}/$len octets")
+                val data = ByteArray(len)
+                var got = 0
+                remote.readPieces(pos, len, NET_PIECE) { o, piece ->
+                    if (closed) throw IOException("source fermée")
+                    if (got == 0) synchronized(this) { measuredLocked((System.nanoTime() - t0) / 1e6, null) }  // 1er octet
+                    System.arraycopy(piece, 0, data, o, piece.size); got += piece.size
+                }
+                if (got != len) throw IOException("réponse courte : $got/$len octets")
                 synchronized(this) {
                     requests++; networkBytes += len; ranges += pos to pos + len - 1; spans[pos] = data
-                    measuredLocked((System.nanoTime() - t0) / 1e6, null)
                 }
                 f.complete(Unit)
             } catch (e: Throwable) {
@@ -185,10 +248,12 @@ class CachedSource(
 
     /**
      * Les octets disponibles à partir de [position] : (tableau, début, longueur). Bloc en cache, sinon plage reçue en
-     * priorité qui couvre [position] (sans attendre le bloc), sinon le bloc, attendu.
+     * priorité qui couvre [position], sinon le bloc demandé (ou déjà en route), servi dès que ses premiers octets après
+     * [position] sont arrivés (FEAT-005b : en 4G, attendre le Mio entier coûtait 0,56 s par lecture de dvdnav).
      */
     fun chunk(position: Long): Triple<ByteArray, Int, Int> {
         val i = position / BLOCK
+        val off = (position % BLOCK).toInt()
         dbg { "chunk $position (bloc $i)" }
         // une plage prioritaire en cours couvre cette position : l'attendre plutôt que redemander le bloc entier
         val pending = synchronized(this) {
@@ -196,30 +261,49 @@ class CachedSource(
             else pendingSpans.floorEntry(position)?.takeIf { position < it.key + it.value.first }?.value?.second
         }
         if (pending != null) try { await(pending, i) } catch (_: IOException) { /* le bloc sera demandé */ }
-        synchronized(this) {
-            val b = ram[i] ?: if (disk == null || key == null || !disk.contains(key, i)) null else cachedLocked(i)
-            if (b != null) {
-                val off = (position % BLOCK).toInt()
-                if (i != lastBlock) { advanceLocked(i); readAheadLocked(i) }   // lecture servie du cache : la fenêtre avance aussi
-                else if (off >= BLOCK / 2 && !midBlock) {                      // mi-bloc atteint en lecture suivie
-                    midBlock = true; window = minOf(window * 2, capLocked()); readAheadLocked(i)
+        var lastError: IOException? = null
+        repeat(3) {
+            if (closed) throw IOException("source fermée")
+            val p = synchronized(this) {
+                val b = ram[i] ?: if (disk == null || key == null || !disk.contains(key, i)) null else cachedLocked(i)
+                if (b != null) {
+                    servedLocked(i, off)
+                    return Triple(b, off, b.size - off)
                 }
-                return Triple(b, off, b.size - off)
-            }
-            spans.floorEntry(position)?.let { (start, data) ->
-                val off = position - start
-                if (off < data.size) {
-                    val end = minOf(start + data.size, (i + 1) * BLOCK)    // ne pas déborder sur le bloc suivant
-                    return Triple(data, off.toInt(), (end - position).toInt())
+                spans.floorEntry(position)?.let { (start, data) ->
+                    val o = position - start
+                    if (o < data.size) {
+                        val end = minOf(start + data.size, (i + 1) * BLOCK)    // ne pas déborder sur le bloc suivant
+                        return Triple(data, o.toInt(), (end - position).toInt())
+                    }
                 }
+                partial[i]?.also { servedLocked(i, off) } ?: run {
+                    advanceLocked(i)
+                    if (!inflight.containsKey(i)) scheduleLocked(i, runLocked(i, window))
+                    readAheadLocked(i)
+                    partial[i]
+                }
+            } ?: return@repeat                                     // arrivé entre-temps : relire le cache
+            try {
+                val filled = p.await(off, timeoutMs)
+                return Triple(p.buf, off, filled - off)
+            } catch (e: IOException) {
+                lastError = e
+                if (p.error == null) throw IOException("${e.message} (bloc $i)", e)   // délai dépassé (S7)
             }
         }
-        val b = block(i)
-        val off = (position % BLOCK).toInt()
-        return Triple(b, off, b.size - off)
+        throw lastError ?: IOException("bloc $i absent après lecture")
     }
 
-    private fun cachedOrPending(i: Long) = ram.containsKey(i) || inflight.containsKey(i) ||
+    /** Octets du bloc [i] servis à VLC : la fenêtre avance (nouveau bloc) ou double à mi-bloc ([midBlock]). */
+    private fun servedLocked(i: Long, off: Int) {
+        if (i != lastBlock) { advanceLocked(i); readAheadLocked(i) }   // lecture servie du cache : la fenêtre avance aussi
+        else if (off >= BLOCK / 2 && !midBlock) {                      // mi-bloc atteint en lecture suivie
+            midBlock = true; window = minOf(window * 2, capLocked()); readAheadLocked(i)
+        }
+    }
+
+    private fun cachedOrPending(i: Long) = ram.containsKey(i) || inflight.containsKey(i) || partial.containsKey(i) ||
         (disk != null && key != null && disk.contains(key, i))
 
     private fun cachedLocked(i: Long): ByteArray? {
@@ -231,6 +315,12 @@ class CachedSource(
     /** Lecture du bloc [i] : la fenêtre double si [i] suit le bloc précédent, repart au minimum sur un saut ([midBlock]). */
     private fun advanceLocked(i: Long) {
         if (i != lastBlock) midBlock = false
+        // saut dans un titre (chapitre) : la lecture anticipée d'ailleurs prendrait le débit du bloc attendu (4G)
+        if (i != lastBlock && i != lastBlock + 1 && titleBlocks.isNotEmpty() && inTitle(i)) {
+            for (a in aheads) if (i !in a.first - 1 until a.first + a.count && !a.cancelled) {
+                a.cancelled = true; dbg { "annule avance ${a.first}+${a.count} (saut $i)" }
+            }
+        }
         window = when (i) {
             lastBlock + 1 -> minOf(window * 2, capLocked())
             lastBlock -> window
@@ -249,25 +339,28 @@ class CachedSource(
      */
     private var midBlock = false
 
-    // latence de la source (ms, moyennes glissantes) : délai jusqu'au 1er bloc d'une requête, puis durée d'un bloc
+    // latence de la source (ms, moyennes glissantes) : délai jusqu'au 1er octet d'une requête (1er morceau reçu), puis
+    // durée de réception d'un bloc de 1 Mio une fois la réponse partie (mesurée au fil des morceaux, même sur une
+    // requête d'un seul bloc : FEAT-005b)
     private var latencyMs = -1.0
     private var blockMs = 0.0
 
     private fun measuredLocked(firstMs: Double?, nextMs: Double?) {
         if (firstMs != null) latencyMs = if (latencyMs < 0) firstMs else 0.7 * latencyMs + 0.3 * firstMs
         if (nextMs != null) blockMs = if (blockMs == 0.0) nextMs else 0.7 * blockMs + 0.3 * nextMs
+        dbg { "mesure ${firstMs?.toInt()} ${nextMs?.toInt()} -> latence ${latencyMs.toInt()} bloc ${blockMs.toInt()}" }
     }
 
     /** Latence encore inconnue (aucune requête finie) : 2 Mio, le minimum ; les plages du menu la mesurent dès l'ouverture. */
     private fun inTitle(i: Long) = titleBlocks.isEmpty() || titleBlocks.any { i in it }
 
-    /** Attente avant le 1er octet (≈ 1er bloc − durée d'un bloc) plus longue que la durée d'un bloc. */
-    private fun latencyBoundLocked() = latencyMs > 0 && latencyMs - blockMs > blockMs
+    /** Attente avant le 1er octet plus longue que la durée d'un bloc (Drive : 1,1 s contre 0,17 s). */
+    private fun latencyBoundLocked() = latencyMs > 0 && blockMs > 0 && latencyMs > blockMs
 
     private fun capLocked(): Int = when {
         !adaptiveWindow -> maxWindowBlocks
         latencyMs < 0 -> minOf(2, maxWindowBlocks)
-        else -> windowCap(latencyMs, blockMs, maxWindowBlocks)
+        else -> windowCap(latencyMs + blockMs, blockMs, maxWindowBlocks)     // 1er bloc entier, puis un bloc
     }
 
     /** Nombre de blocs manquants consécutifs à partir de [i], au plus [max]. */
@@ -301,11 +394,12 @@ class CachedSource(
     private inline fun dbg(msg: () -> String) { if (debug) System.err.println("[%6d ms] %s".format((System.nanoTime() - t0) / 1_000_000, msg())) }
 
     /**
-     * Demande les blocs [first]..[first]+[count]-1 en une requête bornée ; chaque bloc est servi dès son arrivée
-     * (`readPieces`), sans attendre la fin de la requête : à 10 Mbit/s, 8 Mio mettent ~7 s. Rend l'attente du 1er bloc.
+     * Demande les blocs [first]..[first]+[count]-1 en une requête bornée ; chaque bloc est servi au fil de son arrivée
+     * (`readPieces`, morceaux de [NET_PIECE], [Partial]) : à 10 Mbit/s, 8 Mio mettent ~7 s, et 1 Mio 0,56 s en 4G.
+     * Rend l'attente du 1er bloc entier.
      */
     private fun scheduleLocked(
-        first: Long, count: Int, isBackground: Boolean = false, readAhead: Boolean = false,
+        first: Long, count: Int, isBackground: Boolean = false, readAhead: Boolean = false, chapter: Boolean = false,
     ): CompletableFuture<Unit> {
         // 1er bloc dont le début est déjà reçu (plage du menu) : demandé seul, pour ne demander que sa suite
         if (count > 1 && (spans[first * BLOCK]?.size ?: BLOCK) < BLOCK) {
@@ -313,52 +407,75 @@ class CachedSource(
             scheduleLocked(first + 1, count - 1, isBackground, readAhead)
             return f
         }
-        dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}${if (readAhead) " (avance)" else ""}" }
-        if (readAhead) readAheads++
+        dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}${if (readAhead) " (avance)" else ""}${if (chapter) " (chapitre)" else ""}" }
+        val ahead = if (readAhead) Ahead(first, count).also { readAheads++; aheads += it } else null
         val futures = List(count) { CompletableFuture<Unit>() }
-        for (k in 0 until count) inflight[first + k] = futures[k]
+        val parts = List(count) { k ->
+            val b = first + k
+            Partial(ByteArray((minOf(size, (b + 1) * BLOCK) - b * BLOCK).toInt()))
+        }
+        for (k in 0 until count) { inflight[first + k] = futures[k]; partial[first + k] = parts[k] }
         if (!isBackground) foreground++
         val start = first * BLOCK
         val len = (minOf(size, (first + count) * BLOCK) - start).toInt()
+        // bloc seul dont le début est déjà là (plage prioritaire du menu) : ne demander que la suite
+        val prefix = if (count == 1) spans[start]?.takeIf { it.size < len } else null
+        if (prefix != null) { System.arraycopy(prefix, 0, parts[0].buf, 0, prefix.size); parts[0].advance(prefix.size) }
         pool.execute {
             val now = running.incrementAndGet()
             try {
-                // bloc seul dont le début est déjà là (plage prioritaire du menu) : ne demander que la suite
-                val prefix = synchronized(this) {
-                    if (count != 1) null
-                    else spans[start]?.takeIf { it.size < len }
-                }
+                if (closed) throw IOException("source fermée")
                 val from = start + (prefix?.size ?: 0)
                 val n = len - (prefix?.size ?: 0)
                 synchronized(this) { maxConcurrent = maxOf(maxConcurrent, now); requests++; ranges += from to start + len - 1 }
                 val t0 = System.nanoTime()
-                var last = t0
-                remote.readPieces(from, n, if (prefix != null) n else BLOCK) { off0, part ->   // plage bornée
-                    val t = System.nanoTime()
-                    val chunk = if (prefix != null) prefix + part else part
-                    val off = off0 + (prefix?.size ?: 0)
-                    val k = off / BLOCK
+                var firstAt = 0L                                                 // 1er morceau reçu
+                var firstLen = 0
+                var last = t0                                                    // fin du bloc précédent
+                remote.readPieces(from, n, NET_PIECE) { off0, piece ->           // plage bornée
+                    if (closed) throw IOException("source fermée")             // S3 : abandon, la requête est coupée
+                    if (ahead?.cancelled == true) throw Cancelled()
+                    val off = off0 + (prefix?.size ?: 0)                         // dans la plage, depuis le bloc [first]
+                    val k = off / BLOCK                                          // morceaux alignés : un seul bloc
+                    val part = parts[k]
+                    val inBlock = off % BLOCK
+                    System.arraycopy(piece, 0, part.buf, inBlock, piece.size)
+                    val done = inBlock + piece.size == part.buf.size
                     val b = first + k
                     synchronized(this) {
-                        if (k == 0) measuredLocked((t - t0) / 1e6, null) else measuredLocked(null, (t - last) / 1e6)
-                        last = t
-                        networkBytes += part.size
-                        ram[b] = chunk
-                        fetchedBlocks += b
-                        if (disk != null && key != null) disk.put(key, b, chunk)
-                        if (inflight[b] === futures[k]) inflight.remove(b)
+                        val t = System.nanoTime()
+                        if (firstAt == 0L) { firstAt = t; firstLen = piece.size; measuredLocked((t - t0) / 1e6, null) }
+                        networkBytes += piece.size
+                        if (chapter) chapterBytes += piece.size
+                        if (done) {
+                            // durée d'un Mio : après le 1er morceau pour le 1er bloc de la requête, puis bloc à bloc
+                            val got = if (k == 0) part.buf.size - (prefix?.size ?: 0) - firstLen else part.buf.size
+                            val since = if (k == 0) firstAt else last
+                            if (got >= BLOCK / 4) measuredLocked(null, (t - since) / 1e6 * BLOCK / got)
+                            last = t
+                            ram[b] = part.buf
+                            fetchedBlocks += b
+                            if (disk != null && key != null) disk.put(key, b, part.buf)
+                            if (inflight[b] === futures[k]) inflight.remove(b)
+                            if (partial[b] === part) partial.remove(b)
+                        }
                     }
-                    futures[k].complete(Unit)
+                    part.advance(inBlock + piece.size)
+                    if (done) futures[k].complete(Unit)
                 }
                 futures.forEach { it.complete(Unit) }                       // sans effet sur les blocs déjà servis
             } catch (e: Throwable) {
+                parts.forEach { it.fail(e) }
                 futures.forEach { it.completeExceptionally(e) }
             } finally {
                 running.decrementAndGet()
                 synchronized(this) {
-                    for (k in 0 until count) if (inflight[first + k] === futures[k]) inflight.remove(first + k)
-                    if (isBackground) backgroundBusy = false else foreground--
-                    if (readAhead) { readAheads--; if (lastBlock >= 0) readAheadLocked(lastBlock) }
+                    for (k in 0 until count) {
+                        if (inflight[first + k] === futures[k]) inflight.remove(first + k)
+                        if (partial[first + k] === parts[k]) partial.remove(first + k)
+                    }
+                    if (isBackground) backgroundRunning-- else foreground--
+                    if (ahead != null) { readAheads--; aheads -= ahead; if (lastBlock >= 0) readAheadLocked(lastBlock) }
                     pumpBackgroundLocked()
                 }
             }
@@ -381,13 +498,16 @@ class CachedSource(
 
     fun statsJson(): String = synchronized(this) {
         """{"size":$size,"requests":$requests,"network_bytes":$networkBytes,"ram_hits":$ramHits,"disk_hits":$diskHits,""" +
-            """"max_concurrent":$maxConcurrent,"window_cap":${capLocked()},"latency_ms":${latencyMs.toInt()},"fetched_blocks":${fetchedBlocks.size},"disk_blocks_at_open":${diskAtOpen.size},""" +
+            """"max_concurrent":$maxConcurrent,"max_background":$maxBackground,"chapter_requests":$chapterRequests,"chapter_bytes":$chapterBytes,"window_cap":${capLocked()},"latency_ms":${latencyMs.toInt()},"block_ms":${blockMs.toInt()},"fetched_blocks":${fetchedBlocks.size},"disk_blocks_at_open":${diskAtOpen.size},""" +
             """"refetched_from_disk":$refetchedFromDisk,"max_range_bytes":${ranges.maxOfOrNull { it.second - it.first + 1 } ?: 0}}"""
     }
 
     companion object {
         /** Débit maximal d'un DVD-Video (10,08 Mbit/s) en blocs de 1 Mio par seconde. */
         private const val DVD_BLOCKS_PER_S = 1.26
+
+        /** FEAT-005b : granularité de réception d'un bloc (un bloc en cours est servi par morceaux de cette taille). */
+        const val NET_PIECE = 64 * 1024
 
         /**
          * Fenêtre de lecture anticipée nécessaire (blocs) pour une source qui rend le 1er bloc d'une requête en
@@ -401,7 +521,10 @@ class CachedSource(
         }
     }
 
+    /** S3 (FEAT-005b) : abandon de la lecture — files de fond vidées, requêtes en cours coupées, plus aucune requête. */
     override fun close() {
+        closed = true
+        synchronized(this) { background.clear(); chapterQueue.clear(); partial.values.forEach { it.fail(IOException("source fermée")) } }
         pool.shutdownNow()
         remote.close()
     }

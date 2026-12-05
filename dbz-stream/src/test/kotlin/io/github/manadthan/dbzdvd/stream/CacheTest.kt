@@ -178,7 +178,9 @@ class CacheTest {
             override fun read(position: Long, length: Int) = inner.read(position, length)
             override fun readPieces(position: Long, length: Int, piece: Int, sink: (Int, ByteArray) -> Unit) {
                 var o = 0
-                while (o < length) { Thread.sleep(150); val n = minOf(piece, length - o); sink(o, read(position + o, n)); o += n }
+                while (o < length) {                                         // 150 ms par Mio
+                    val n = minOf(piece, length - o); Thread.sleep(150L * n / BLOCK); sink(o, read(position + o, n)); o += n
+                }
             }
         }
         CachedSource(src).use { c ->
@@ -278,8 +280,9 @@ class CacheTest {
             assertEquals(0L to 400 * SECTOR, synchronized(src) { src.ranges.first() })
             Thread.sleep(600)
             // puis les blocs de fond, un à un ; du bloc 0, seule la suite de la plage déjà reçue est demandée
+            // (source limitée par sa latence : les blocs de fond partent en parallèle, l'ordre d'arrivée varie)
             assertEquals(listOf(400L * SECTOR to (BLOCK - 400 * SECTOR).toInt(), mib to BLOCK, 2 * mib to BLOCK),
-                synchronized(src) { src.ranges.drop(1) })
+                synchronized(src) { src.ranges.drop(1).sortedBy { it.first } })
             assertArrayEquals(ByteArray(BLOCK) { FakeSource.byteAt(it.toLong()) }, c.block(0))   // bloc recomposé exact
         }
     }
@@ -323,7 +326,7 @@ class CacheTest {
         assertTrue("max=${src.ranges.maxOf { it.second }}", src.ranges.drop(1).all { it.second <= 2 * BLOCK })
     }
 
-    @Test fun `tete de fond - un bloc a la fois, cede le pas aux lectures de VLC`() {
+    @Test fun `tete de fond - source lente, en parallele sans retarder les lectures de VLC`() {
         val src = FakeSource(200 * mib, delayMs = 200)
         CachedSource(src).use { c ->
             c.prefetch(listOf(SectorRange(0, 40L * BLOCK / SECTOR)))        // 40 blocs de tête, en fond
@@ -332,7 +335,7 @@ class CacheTest {
             c.block(150)                                                       // lecture de VLC ailleurs
             val ms = (System.nanoTime() - t0) / 1_000_000
             assertTrue("attente $ms ms", ms < 400)                             // pas derrière les 40 Mio de fond
-            assertTrue("max=${src.maxConcurrent}", src.maxConcurrent <= 2)    // 1 de fond + 1 demandé
+            assertTrue("max=${src.maxConcurrent}", src.maxConcurrent <= 4)    // ≤ 3 de fond + 1 demandé (Q5)
             assertTrue(synchronized(src) { src.ranges.filter { it.first < 40L * BLOCK } }
                 .all { it.second == BLOCK })
         }
@@ -390,5 +393,151 @@ class CacheTest {
             total = img.size + 2048                                               // ISO remplacé côté source
             try { h.read(10, 10); fail() } catch (_: IOException) {}
         } finally { server.stop(0) }
+    }
+
+    // ---- FEAT-005b : débuts de chapitres, service au fil des octets, abandon ---------------------------------------
+    private fun thinSource(size: Long, msPerMib: Long, firstMs: Long = 0, cut: () -> Boolean = { false }) = object : ByteSource {
+        val inner = FakeSource(size)
+        override val size = size
+        val requests = mutableListOf<Pair<Long, Int>>()
+        val current = AtomicInteger()
+        var maxConcurrent = 0
+        @Volatile var stopped = 0
+        override fun read(position: Long, length: Int) = inner.read(position, length)
+        override fun readPieces(position: Long, length: Int, piece: Int, sink: (Int, ByteArray) -> Unit) {
+            val now = current.incrementAndGet()
+            synchronized(requests) { requests += position to length; maxConcurrent = maxOf(maxConcurrent, now) }
+            try {
+                if (cut()) throw IOException("réseau coupé")
+                Thread.sleep(firstMs); var o = 0
+                while (o < length) {
+                    val n = minOf(piece, length - o); Thread.sleep(maxOf(1L, msPerMib * n / BLOCK))
+                    if (cut()) throw IOException("réseau coupé")
+                    sink(o, read(position + o, n)); o += n
+                }
+            } catch (e: Throwable) { stopped++; throw e } finally { current.decrementAndGet() }
+        }
+    }
+
+    private fun chapterIndex(chapters: List<Long>) = DvdIndex(
+        size = 4000L * mib, discId = "d", volumeId = "V", dvdcssDir = "x", files = emptyList(),
+        titles = listOf(IndexedTitle(2, 1, 2, chapters.drop(2)), IndexedTitle(1, 1, 1, chapters)), css = emptyList(), head = emptyList(),
+    )
+
+    @Test fun `chapitres - un bloc par debut distinct, suivant si peu d'octets apres, budget 32`() {
+        val spm = mib / SECTOR                                                  // secteurs par Mio
+        val idx = chapterIndex(listOf(10 * spm + 5, 10 * spm + 20, 20 * spm + spm - 10, 30 * spm))
+        // 10+5 et 10+20 : même bloc ; 20 + (512-10) : moins de 256 Kio après -> bloc 21 aussi ; titre 1 d'abord
+        assertEquals(listOf(10L, 20L, 21L, 30L), idx.chapterBlocks())
+        val many = chapterIndex((0L until 50).map { (100 + 3 * it) * spm })
+        assertEquals(32, many.chapterBlocks().size)
+        assertEquals(DvdIndex.CHAPTER_BUDGET_BLOCKS, 32)
+    }
+
+    @Test fun `chapitres - prefetch apres la tete, 32 Mo au plus, 4 requetes au plus`() {
+        val src = FakeSource(4000 * mib, delayMs = 300)                         // limitée par sa latence (Drive)
+        val chapters = (0L until 32).map { 100 + 7 * it }
+        CachedSource(src).use { c ->
+            c.prefetch(listOf(SectorRange(0, 2L * BLOCK / SECTOR)), chapters = chapters)
+            val t0 = System.nanoTime()
+            while (c.chapterRequests < 32 && (System.nanoTime() - t0) < 10_000_000_000) Thread.sleep(20)
+            Thread.sleep(400)
+            assertEquals(32, c.chapterRequests)
+            assertEquals(32L * mib, c.chapterBytes)                             // S2 : 32 Mo
+            assertTrue("max=${src.maxConcurrent}", src.maxConcurrent <= 4)      // S2 : 4 requêtes simultanées
+            assertTrue("bg=${c.maxBackground}", c.maxBackground in 2..3)       // en parallèle sur source lente
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("durée $ms ms", ms < 32 * 300 / 2)                       // pas un par un
+            // la tête (blocs 0-1) d'abord
+            val order = synchronized(src) { src.ranges.map { it.first / mib } }
+            assertTrue(order.toString(), order.indexOf(1L) in 0..3)            // la tête part avec le 1er lot de fond
+            // saut de chapitre : servi du cache, sans attendre la source (300 ms par requête)
+            val t1 = System.nanoTime()
+            for (b in chapters) assertEquals(FakeSource.byteAt(b * mib + 3), c.chunk(b * mib + 3).let { it.first[it.second] })
+            assertTrue((System.nanoTime() - t1) / 1_000_000 < 250)
+        }
+    }
+
+    @Test fun `chapitres - source limitee par son debit, un a la fois et jamais pendant une lecture de VLC`() {
+        val src = thinSource(400 * mib, msPerMib = 200, firstMs = 20)           // 4G : 1 Mio ≈ 0,2 s ici
+        CachedSource(src).use { c ->
+            c.block(0)                                                          // latence mesurée : débit limité
+            c.prefetch(emptyList(), chapters = (0L until 10).map { 200 + 5 * it })
+            Thread.sleep(50)
+            c.block(100)                                                        // lecture de VLC pendant le fond
+            Thread.sleep(3000)
+            assertEquals(1, c.maxBackground)
+            assertTrue("max=${src.maxConcurrent}", src.maxConcurrent <= 2)
+        }
+    }
+
+    @Test fun `bloc en cours servi au fil des octets`() {
+        val src = thinSource(64 * mib, msPerMib = 800)                          // 1 Mio en 0,8 s, 64 Kio en 50 ms
+        CachedSource(src).use { c ->
+            val t0 = System.nanoTime()
+            val (data, off, len) = c.chunk(5 * mib + 10)
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("attente $ms ms", ms < 300)                              // pas le Mio entier
+            assertTrue(len in 1 until BLOCK)
+            assertEquals(FakeSource.byteAt(5 * mib + 10), data[off])
+            val all = c.read(5 * mib, BLOCK)                                    // contenu exact une fois complet
+            assertArrayEquals(ByteArray(BLOCK) { FakeSource.byteAt(5 * mib + it) }, all)
+        }
+    }
+
+    @Test fun `S3 abandon - file videe, requetes en cours coupees, plus aucune requete`() {
+        val src = thinSource(4000 * mib, msPerMib = 2000, firstMs = 300)
+        val c = CachedSource(src)
+        c.block(0)
+        c.prefetch(emptyList(), chapters = (0L until 32).map { 100 + 3 * it })
+        Thread.sleep(500)
+        val before = synchronized(src.requests) { src.requests.size }
+        assertTrue(before >= 2)
+        c.close()
+        Thread.sleep(800)
+        assertEquals(before, synchronized(src.requests) { src.requests.size })    // plus aucune requête
+        assertEquals(0, src.current.get())                                        // en cours : coupées
+        assertTrue(c.chapterRequests < 32)
+        try { c.chunk(500 * mib); fail("source fermée") } catch (_: IOException) {}
+    }
+
+    @Test fun `S3 abandon - arret du serveur ferme la source`() {
+        val src = thinSource(400 * mib, msPerMib = 2000)
+        val c = CachedSource(src)
+        LocalIsoServer(c, chapters = (0L until 8).map { 10L * it }).start().use { Thread.sleep(300) }
+        Thread.sleep(500)
+        assertEquals(0, src.current.get())
+    }
+
+    @Test fun `S4 reseau coupe - chapitre precharge lisible, les autres en erreur`() {
+        var cut = false
+        val src = thinSource(400 * mib, msPerMib = 10, cut = { cut })
+        CachedSource(src, timeoutMs = 2000).use { c ->
+            c.prefetch(emptyList(), chapters = listOf(50L, 60L))
+            val t0 = System.nanoTime()
+            while (c.chapterRequests < 2 || synchronized(src.requests) { src.current.get() } > 0) {
+                if ((System.nanoTime() - t0) > 5_000_000_000) fail("préchargement trop long"); Thread.sleep(20)
+            }
+            Thread.sleep(100)
+            cut = true
+            assertEquals(FakeSource.byteAt(60 * mib + 7), c.read(60 * mib + 7, 1)[0])
+            try { c.chunk(70 * mib); fail("réseau coupé") } catch (_: IOException) {}
+        }
+    }
+
+    @Test fun `saut de chapitre - la lecture anticipee d'ailleurs est annulee`() {
+        val src = thinSource(400 * mib, msPerMib = 400, firstMs = 20)           // débit limité (4G)
+        CachedSource(src, titleBlocks = listOf(0L..399L)).use { c ->
+            for (b in 0L until 4) c.block(b)                                    // lecture suivie : avance en route
+            Thread.sleep(50)
+            assertTrue(src.current.get() >= 1)
+            val t0 = System.nanoTime()
+            val (data, off, _) = c.chunk(200 * mib)                              // saut
+            assertEquals(FakeSource.byteAt(200 * mib), data[off])
+            Thread.sleep(150)
+            assertEquals(1, src.current.get())                                  // seul le bloc du saut reste en cours
+            assertTrue((System.nanoTime() - t0) / 1_000_000 < 400)
+            assertArrayEquals(ByteArray(10) { FakeSource.byteAt(5 * mib + it) }, c.read(5 * mib, 10))   // redemandé si besoin
+        }
     }
 }
