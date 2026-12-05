@@ -94,7 +94,7 @@ class CachedSource(
     }
 
     /** Débit limité : mesuré, ou, avant la 1re mesure d'un bloc, 1er octet rapide (≤ 500 ms : pas Drive). */
-    private fun bandwidthBoundLocked() = !latencyBoundLocked() && (blockMs > 0 || latencyMs in 0.0..500.0)
+    private fun bandwidthBoundLocked() = !latencyBoundLocked() && (blockMs > 0 || latencyMs in 0.0..SLOW_FIRST_BYTE_MS)
     /** Requête annulée (lecture anticipée devenue inutile) : le bloc sera redemandé s'il sert encore. */
     private class Cancelled : IOException("lecture anticipée annulée")
 
@@ -395,7 +395,7 @@ class CachedSource(
     private fun inTitle(i: Long) = titleBlocks.isEmpty() || titleBlocks.any { i in it }
 
     /** Attente avant le 1er octet plus longue que la durée d'un bloc (Drive : 1,1 s contre 0,17 s). */
-    private fun latencyBoundLocked() = latencyMs > 0 && blockMs > 0 && latencyMs > blockMs
+    private fun latencyBoundLocked() = latencyMs > 0 && (if (blockMs > 0) latencyMs > blockMs else latencyMs > SLOW_FIRST_BYTE_MS)
 
     private fun capLocked(): Int = when {
         !adaptiveWindow -> maxWindowBlocks
@@ -493,14 +493,17 @@ class CachedSource(
                     val b = first + k
                     synchronized(this) {
                         val t = System.nanoTime()
-                        if (firstAt == 0L) { firstAt = t; firstLen = piece.size; measuredLocked((t - t0) / 1e6, null) }
+                        // mesures seulement d'une requête seule : à plusieurs, le débit partagé gonflait la durée d'un
+                        // bloc (×2-3 en 4G) et la fenêtre montait à 8 Mio (FEAT-005b)
+                        val alone = running.get() == 1
+                        if (firstAt == 0L) { firstAt = t; firstLen = piece.size; if (alone) measuredLocked((t - t0) / 1e6, null) }
                         networkBytes += piece.size
                         if (chapter) chapterBytes += piece.size
                         if (done) {
                             // durée d'un Mio : après le 1er morceau pour le 1er bloc de la requête, puis bloc à bloc
                             val got = if (k == 0) part.buf.size - head - firstLen else part.buf.size
                             val since = if (k == 0) firstAt else last
-                            if (got >= BLOCK / 4) measuredLocked(null, (t - since) / 1e6 * BLOCK / got)
+                            if (got >= BLOCK / 4 && alone) measuredLocked(null, (t - since) / 1e6 * BLOCK / got)
                             last = t
                             ram[b] = part.buf
                             fetchedBlocks += b
@@ -579,6 +582,9 @@ class CachedSource(
 
         /** FEAT-005b : un saut à au moins cette distance du début d'un bloc absent part de sa position. */
         const val SKIP_MIN = 128 * 1024
+
+        /** Avant toute mesure de la durée d'un bloc : 1er octet au-delà de ce délai = source à latence élevée (Drive). */
+        const val SLOW_FIRST_BYTE_MS = 500.0
 
         /**
          * Fenêtre de lecture anticipée nécessaire (blocs) pour une source qui rend le 1er bloc d'une requête en
