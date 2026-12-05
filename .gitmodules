@@ -6,3 +6,7 @@
 	path = external/vlc
 	url = https://code.videolan.org/Pierrebog/vlc.git
 	branch = laser-media-player
+[submodule "external/libaacs"]
+	path = external/libaacs
+	url = https://code.videolan.org/Pierrebog/libaacs.git
+	branch = libaacs-android-port

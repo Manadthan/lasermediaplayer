@@ -2,6 +2,7 @@ package io.github.pierrebog.lasermediaplayer.vlc
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.system.ErrnoException
 import android.system.Os
 import android.util.Log
 import io.github.pierrebog.lasermediaplayer.BuildConfig
@@ -19,7 +20,8 @@ import java.io.File
  */
 object NativeEnvironment {
 
-    /** The libaacs provider was found at start: AACS discs can play. */
+    /** The libaacs provider was found at start, or the app carries libaacs
+     * (BuildConfig.LIBAACS_BUNDLED): AACS discs can play. */
     var libaacsInstalled = false
         private set
 
@@ -28,8 +30,10 @@ object NativeEnvironment {
     private const val LIBAACS_PACKAGE = "org.libaacs.provider"
 
     /** The libaacs provider is installed now - perhaps since the start, and
-     * then only used at the next one. */
-    fun libaacsProviderInstalled(context: Context): Boolean = libaacsApk(context) != null
+     * then only used at the next one. Always true when the app carries
+     * libaacs itself: no provider is needed then. */
+    fun libaacsProviderInstalled(context: Context): Boolean =
+        BuildConfig.LIBAACS_BUNDLED || libaacsApk(context) != null
 
     /** The provider's APK, or null if it is not installed. */
     private fun libaacsApk(context: Context): String? = try {
@@ -92,27 +96,65 @@ object NativeEnvironment {
     }
 
     /**
-     * Points libbluray at the libaacs carried by the provider APK, mapped
-     * straight out of it by the linker ("apk!/lib/<abi>/libaacs", API 23+),
-     * for this process's ABI. libbluray appends ".so.0" itself.
+     * Points libbluray at libaacs - the app's own, when it carries one, else
+     * the provider APK's - and at libaacs's cache and keys.
      */
     private fun configureLibaacs(context: Context) {
-        val apk = libaacsApk(context) ?: run {
-            Log.d(LASER_TAG, "$LIBAACS_PACKAGE not installed, AACS discs will not play")
-            return
-        }
+        val path = (if (BuildConfig.LIBAACS_BUNDLED) bundledLibaacs(context)
+                    else providerLibaacs(context)) ?: return
 
-        val abi = processAbi(context) ?: run {
-            Log.w(LASER_TAG, "cannot pick a libaacs for this ABI")
-            return
-        }
-
-        Os.setenv("LIBAACS_PATH", "$apk!/lib/$abi/libaacs", true)
+        Os.setenv("LIBAACS_PATH", path, true)
         libaacsInstalled = true
         Os.setenv("XDG_CACHE_HOME", context.cacheDir.absolutePath, true)
 
         /* KEYDB.cfg: the copy AacsKeys keeps in the private files. */
         Os.setenv("AACS_HOME", AacsKeys.home(context).absolutePath, true)
+    }
+
+    /**
+     * The libaacs carried by the provider APK, mapped straight out of it by
+     * the linker ("apk!/lib/<abi>/libaacs", API 23+), for this process's
+     * ABI. libbluray appends ".so.0" itself. Null if there is none.
+     */
+    private fun providerLibaacs(context: Context): String? {
+        val apk = libaacsApk(context) ?: run {
+            Log.d(LASER_TAG, "$LIBAACS_PACKAGE not installed, AACS discs will not play")
+            return null
+        }
+
+        val abi = processAbi(context) ?: run {
+            Log.w(LASER_TAG, "cannot pick a libaacs for this ABI")
+            return null
+        }
+        return "$apk!/lib/$abi/libaacs"
+    }
+
+    /**
+     * The app's own libaacs, extracted on install into its native library
+     * directory as libaacs.so: the package manager extracts nothing else
+     * than lib*.so, while libbluray appends ".so.0" to LIBAACS_PATH. A link
+     * of that name, in the app's files, points at it - made again at every
+     * start, as the directory changes with each update. The linker follows
+     * it to the native library directory, where the app's libraries load
+     * from. Null if the library or the link is missing.
+     */
+    private fun bundledLibaacs(context: Context): String? {
+        val lib = File(context.applicationInfo.nativeLibraryDir, "libaacs.so")
+        if (!lib.isFile) {
+            Log.w(LASER_TAG, "no $lib, AACS discs will not play")
+            return null
+        }
+        val dir = File(context.filesDir, "libaacs")
+        val link = File(dir, "libaacs.so.0")
+        return try {
+            dir.mkdirs()
+            link.delete()
+            Os.symlink(lib.absolutePath, link.absolutePath)
+            File(dir, "libaacs").absolutePath
+        } catch (e: ErrnoException) {
+            Log.w(LASER_TAG, "cannot link $link to $lib, AACS discs will not play", e)
+            null
+        }
     }
 
     /**

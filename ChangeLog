@@ -1,5 +1,7 @@
 2026-XX-XX: Version 0.2.2
     - Add file explorer for data discs
+    - Add a -Plibaacs option to include libaacs in the apk
+    - Update liblaser to version 0.4.0
 
 2026-12-01: Version 0.2.1
     - Fix CD-DA fallback to disc CD-Text when no MusicBrainz match is found

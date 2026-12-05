@@ -2,6 +2,7 @@ package io.github.pierrebog.lasermediaplayer.ui.options
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import io.github.pierrebog.lasermediaplayer.BuildConfig
 import io.github.pierrebog.lasermediaplayer.R
 
 /** The licences of the libraries, named in the interface's language. */
@@ -115,9 +116,10 @@ object Credits {
     )
 
     /** The libraries of the app itself, dx, which converts a Blu-ray's BD-J
-     * classes for the app's ART (libbluray's dexer, in the assets), and the
-     * app's fonts. */
-    val inApp = listOf(
+     * classes for the app's ART (libbluray's dexer, in the assets), libaacs
+     * when the APK carries it (its libgcrypt and libgpg-error are credited
+     * with libvlc.so's), and the app's fonts. */
+    val inApp = listOfNotNull(
         Library("AndroidX, Jetpack Compose", "Copyright © The Android Open Source Project",
                 Licence.APACHE2),
         Library("Kotlin", "Copyright © 2010-2026 JetBrains s.r.o. and Kotlin Programming " +
@@ -125,6 +127,8 @@ object Credits {
         Library("kotlinx.coroutines", "Copyright © 2016-2026 JetBrains s.r.o. and contributors",
                 Licence.APACHE2),
         Library("dx", "Copyright © The Android Open Source Project", Licence.APACHE2),
+        Library("libaacs", "Copyright © the libaacs authors", Licence.LGPL21_PLUS)
+            .takeIf { BuildConfig.LIBAACS_BUNDLED },
         Library("Instrument Sans", "Copyright © 2022 The Instrument Sans Project Authors",
                 Licence.OFL),
         Library("Instrument Serif", "Copyright © 2022 The Instrument Serif Project Authors",
