@@ -169,8 +169,14 @@ object NativeEnvironment {
      * libbluray unpacks the disc's JARs and keeps their classes converted to
      * dex.
      *
-     * BD_DEBUG_MASK, in debug builds: libbluray's BD-J and critical messages
-     * (DBG_BDJ | DBG_CRIT).
+     * In debug builds, more of libbluray's messages - its own and the BD-J
+     * stack's, which org.videolan.Logger passes to it, the Xlets' System.out
+     * and System.err included: VLC's bluray module logs them, as debug
+     * messages, while it has a disc open. BD_DEBUG_MASK: BD-J, critical, the
+     * player's own (titles, playlists, registers) and navigation - DBG_BDJ |
+     * DBG_CRIT | DBG_BLURAY | DBG_NAV. Read by libbluray at its first
+     * message; the module's bluray-debug-mask option, left at 0, does not
+     * override it.
      */
     private fun configureBdj(context: Context) {
         if (!BdjRuntime.bundled(context)) return
@@ -185,8 +191,9 @@ object NativeEnvironment {
         Os.setenv("LIBBLURAY_PERSISTENT_ROOT", persistent.absolutePath + "/", true)
         Os.setenv("LIBBLURAY_CACHE_ROOT", cache.absolutePath + "/", true)
 
-        if (BuildConfig.DEBUG)
-            Os.setenv("BD_DEBUG_MASK", "0x2800", true)
+        if (BuildConfig.DEBUG) {
+            Os.setenv("BD_DEBUG_MASK", "0x2940", true)
+        }
     }
 
     /**
