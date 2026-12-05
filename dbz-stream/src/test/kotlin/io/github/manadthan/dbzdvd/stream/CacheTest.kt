@@ -540,4 +540,19 @@ class CacheTest {
             assertArrayEquals(ByteArray(10) { FakeSource.byteAt(5 * mib + it) }, c.read(5 * mib, 10))   // redemandé si besoin
         }
     }
+
+    @Test fun `saut au milieu d'un bloc absent - la requete part de la position, le debut du bloc ensuite`() {
+        val src = thinSource(64 * mib, msPerMib = 800)                          // 4G lente : 0,5 Mio = 0,4 s
+        CachedSource(src).use { c ->
+            val pos = 9 * mib + 700 * 1024 + 100
+            val t0 = System.nanoTime()
+            val (data, off, len) = c.chunk(pos)
+            assertTrue("attente ${(System.nanoTime() - t0) / 1_000_000} ms", (System.nanoTime() - t0) / 1_000_000 < 250)
+            assertEquals(FakeSource.byteAt(pos), data[off]); assertTrue(len > 0)
+            val first = synchronized(src.requests) { src.requests.first() }
+            assertEquals(9 * mib + 700 * 1024, first.first)                     // secteur de la position
+            assertArrayEquals(ByteArray(BLOCK) { FakeSource.byteAt(9 * mib + it) }, c.block(9))   // bloc complet exact
+            assertTrue(synchronized(src.requests) { src.requests.any { it.first == 9 * mib && it.second == 700 * 1024 } })
+        }
+    }
 }

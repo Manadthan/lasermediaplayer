@@ -49,21 +49,26 @@ class CachedSource(
     private val running = AtomicInteger()
     @Volatile private var closed = false
 
-    /** Bloc en cours de réception : octets [0, filled) déjà là, servis sans attendre la fin du bloc (FEAT-005b). */
-    private class Partial(val buf: ByteArray) {
-        @Volatile var filled = 0
+    /**
+     * Bloc en cours de réception : octets [base, filled) déjà là, servis sans attendre la fin du bloc (FEAT-005b).
+     * [base] > 0 : la requête est partie de la position du saut, le début du bloc arrive après ([prefixDone]).
+     */
+    private class Partial(val buf: ByteArray, @Volatile var base: Int = 0) {
+        @Volatile var filled = base
         @Volatile var error: Throwable? = null
         @Synchronized fun advance(n: Int) { filled = n; (this as Object).notifyAll() }
+        @Synchronized fun prefixDone() { base = 0; (this as Object).notifyAll() }
         @Synchronized fun fail(e: Throwable) { error = e; (this as Object).notifyAll() }
+        private fun has(off: Int) = off >= base && filled > off
         /** Attend qu'il y ait des octets après [off] ; rend `filled`, ou lève l'erreur de la requête. */
         @Synchronized fun await(off: Int, timeoutMs: Long): Int {
             val end = System.nanoTime() + timeoutMs * 1_000_000
-            while (filled <= off && error == null) {
+            while (!has(off) && error == null) {
                 val left = (end - System.nanoTime()) / 1_000_000
                 if (left <= 0) throw IOException("source muette depuis ${timeoutMs / 1000} s")
                 (this as Object).wait(left)
             }
-            if (filled > off) return filled
+            if (has(off)) return filled
             throw error as? IOException ?: IOException("lecture : $error", error)
         }
     }
@@ -279,7 +284,10 @@ class CachedSource(
                 }
                 partial[i]?.also { servedLocked(i, off) } ?: run {
                     advanceLocked(i)
-                    if (!inflight.containsKey(i)) scheduleLocked(i, runLocked(i, window))
+                    // saut au milieu d'un bloc absent : la requête part de la position (secteur), le début du bloc
+                    // vient ensuite — en 4G, 0,5 Mio d'avance inutile coûte 0,28 s
+                    val from = if (off >= SKIP_MIN) off / SECTOR * SECTOR else 0
+                    if (!inflight.containsKey(i)) scheduleLocked(i, runLocked(i, window), fromOffset = from)
                     readAheadLocked(i)
                     partial[i]
                 }
@@ -400,10 +408,11 @@ class CachedSource(
      */
     private fun scheduleLocked(
         first: Long, count: Int, isBackground: Boolean = false, readAhead: Boolean = false, chapter: Boolean = false,
+        fromOffset: Int = 0,
     ): CompletableFuture<Unit> {
         // 1er bloc dont le début est déjà reçu (plage du menu) : demandé seul, pour ne demander que sa suite
         if (count > 1 && (spans[first * BLOCK]?.size ?: BLOCK) < BLOCK) {
-            val f = scheduleLocked(first, 1, isBackground, readAhead)
+            val f = scheduleLocked(first, 1, isBackground, readAhead, fromOffset = fromOffset)
             scheduleLocked(first + 1, count - 1, isBackground, readAhead)
             return f
         }
@@ -421,12 +430,16 @@ class CachedSource(
         // bloc seul dont le début est déjà là (plage prioritaire du menu) : ne demander que la suite
         val prefix = if (count == 1) spans[start]?.takeIf { it.size < len } else null
         if (prefix != null) { System.arraycopy(prefix, 0, parts[0].buf, 0, prefix.size); parts[0].advance(prefix.size) }
+        // sinon, départ à la position du saut : le début du bloc [first] est demandé après le reste de la requête
+        val skip = if (prefix == null && fromOffset in 1 until parts[0].buf.size) fromOffset else 0
+        if (skip > 0) { parts[0].base = skip; parts[0].advance(skip) }
         pool.execute {
             val now = running.incrementAndGet()
             try {
                 if (closed) throw IOException("source fermée")
-                val from = start + (prefix?.size ?: 0)
-                val n = len - (prefix?.size ?: 0)
+                val head = prefix?.size ?: skip                                  // octets du bloc [first] non demandés ici
+                val from = start + head
+                val n = len - head
                 synchronized(this) { maxConcurrent = maxOf(maxConcurrent, now); requests++; ranges += from to start + len - 1 }
                 val t0 = System.nanoTime()
                 var firstAt = 0L                                                 // 1er morceau reçu
@@ -435,12 +448,12 @@ class CachedSource(
                 remote.readPieces(from, n, NET_PIECE) { off0, piece ->           // plage bornée
                     if (closed) throw IOException("source fermée")             // S3 : abandon, la requête est coupée
                     if (ahead?.cancelled == true) throw Cancelled()
-                    val off = off0 + (prefix?.size ?: 0)                         // dans la plage, depuis le bloc [first]
+                    val off = off0 + head                                        // dans la plage, depuis le bloc [first]
                     val k = off / BLOCK                                          // morceaux alignés : un seul bloc
                     val part = parts[k]
                     val inBlock = off % BLOCK
                     System.arraycopy(piece, 0, part.buf, inBlock, piece.size)
-                    val done = inBlock + piece.size == part.buf.size
+                    val done = inBlock + piece.size == part.buf.size && (k > 0 || skip == 0)
                     val b = first + k
                     synchronized(this) {
                         val t = System.nanoTime()
@@ -449,7 +462,7 @@ class CachedSource(
                         if (chapter) chapterBytes += piece.size
                         if (done) {
                             // durée d'un Mio : après le 1er morceau pour le 1er bloc de la requête, puis bloc à bloc
-                            val got = if (k == 0) part.buf.size - (prefix?.size ?: 0) - firstLen else part.buf.size
+                            val got = if (k == 0) part.buf.size - head - firstLen else part.buf.size
                             val since = if (k == 0) firstAt else last
                             if (got >= BLOCK / 4) measuredLocked(null, (t - since) / 1e6 * BLOCK / got)
                             last = t
@@ -462,6 +475,24 @@ class CachedSource(
                     }
                     part.advance(inBlock + piece.size)
                     if (done) futures[k].complete(Unit)
+                }
+                if (skip > 0) {                                                 // début du bloc du saut, en dernier
+                    val p0 = parts[0]
+                    synchronized(this) { requests++; ranges += start to start + skip - 1 }
+                    remote.readPieces(start, skip, NET_PIECE) { o, piece ->
+                        if (closed) throw IOException("source fermée")
+                        if (ahead?.cancelled == true) throw Cancelled()
+                        System.arraycopy(piece, 0, p0.buf, o, piece.size)
+                        synchronized(this) { networkBytes += piece.size; if (chapter) chapterBytes += piece.size }
+                    }
+                    synchronized(this) {
+                        ram[first] = p0.buf; fetchedBlocks += first
+                        if (disk != null && key != null) disk.put(key, first, p0.buf)
+                        if (inflight[first] === futures[0]) inflight.remove(first)
+                        if (partial[first] === p0) partial.remove(first)
+                    }
+                    p0.prefixDone()
+                    futures[0].complete(Unit)
                 }
                 futures.forEach { it.complete(Unit) }                       // sans effet sur les blocs déjà servis
             } catch (e: Throwable) {
@@ -508,6 +539,9 @@ class CachedSource(
 
         /** FEAT-005b : granularité de réception d'un bloc (un bloc en cours est servi par morceaux de cette taille). */
         const val NET_PIECE = 64 * 1024
+
+        /** FEAT-005b : un saut à au moins cette distance du début d'un bloc absent part de sa position. */
+        const val SKIP_MIN = 128 * 1024
 
         /**
          * Fenêtre de lecture anticipée nécessaire (blocs) pour une source qui rend le 1er bloc d'une requête en
