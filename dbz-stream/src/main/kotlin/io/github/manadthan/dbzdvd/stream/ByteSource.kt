@@ -46,9 +46,11 @@ class FileByteSource(file: File) : ByteSource {
 class HttpByteSource(
     private val url: String,
     private val headers: Map<String, String> = emptyMap(),
-    private val timeoutMs: Int = 30_000,
+    private val timeoutMs: Int = 15_000,             // FEAT-005 Q8 : source muette → erreur en 15 s
+    /** Taille déjà connue (index FEAT-004) : pas de requête pour la mesurer ; chaque réponse la vérifie. */
+    private val knownSize: Long? = null,
 ) : ByteSource {
-    override val size: Long by lazy { fetch(0, 1).second }
+    override val size: Long by lazy { knownSize ?: fetch(0, 1).second }
 
     override fun read(position: Long, length: Int): ByteArray {
         if (length <= 0 || position >= size) return ByteArray(0)
@@ -58,6 +60,7 @@ class HttpByteSource(
 
     private fun fetch(position: Long, length: Int): Pair<ByteArray, Long> {
         val c = URL(url).openConnection() as HttpURLConnection
+        var ok = false
         try {
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
@@ -70,11 +73,14 @@ class HttpByteSource(
             val m = Regex("""bytes (\d+)-(\d+)/(\d+)""").find(range) ?: throw IOException("Content-Range illisible : $range")
             val (start, _, total) = m.destructured
             if (start.toLong() != position) throw IOException("plage servie $range au lieu de $position")
+            if (knownSize != null && total.toLong() != knownSize) throw IOException("taille ${total} ≠ $knownSize : ISO remplacé ?")
             val body = c.inputStream.use { it.readNBytes(length) }
             if (body.size != length) throw IOException("réponse tronquée : ${body.size}/$length octets")
+            ok = true
             return body to total.toLong()
         } finally {
-            c.disconnect()
+            // succès : la connexion retourne au pool keep-alive (FEAT-005 : une connexion TCP/TLS de moins par requête)
+            if (!ok) c.disconnect()
         }
     }
 }
