@@ -39,6 +39,12 @@ internal fun localCover(context: Context, disc: DiscInfo): File? {
  */
 @Composable
 internal fun DiscCoverHint(disc: DiscInfo, textSize: TextUnit) {
+    CoverHint(disc, textSize)
+    CopyDiscEntry(disc, textSize)   // FEAT-007b : « Copier ce disque dans la bibliothèque », sous le titre du disque
+}
+
+@Composable
+private fun CoverHint(disc: DiscInfo, textSize: TextUnit) {
     if (disc.kind != DiscKind.DVD_VIDEO || !disc.lookupDone || disc.localCover != null) return
     val context = LocalContext.current
     /* Préférences en mémoire (SharedPreferences) : lecture immédiate, à jour au retour des options. */

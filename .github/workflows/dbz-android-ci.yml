@@ -68,6 +68,12 @@ jobs:
             echo "::warning::Secret PLUS_KEYSTORE_B64 absent : APK signé avec la clé jetable du runner, pas de release"
           fi
 
+      # FEAT-007b : bibliothèque native plusdisc de :plus (mêmes versions que plus/build.gradle.kts)
+      - name: NDK et CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.22.1" > /dev/null
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Tests unitaires et APK debug
@@ -78,7 +84,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: plus-sync-tests-${{ github.sha }}
-          path: plus-sync/build/test-results/test/*.xml
+          path: |
+            plus-sync/build/test-results/test/*.xml
+            plus-stream/build/test-results/test/*.xml
           retention-days: 14
 
       - name: Version et signature de l'APK Laser Media Player Plus

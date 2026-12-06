@@ -33,7 +33,19 @@ class FakeS3(
     val ranges = AtomicInteger()
     val failures = AtomicInteger()
 
-    private val signer = SigV4(keyId, secret, region, clock = clock)
+    // FEAT-007b : envois multipart (parties en mémoire)
+    class Upload(val key: String) { val parts = java.util.TreeMap<Int, ByteArray>() }
+    val uploads = java.util.concurrent.ConcurrentHashMap<String, Upload>()
+    val partPuts = AtomicInteger()
+    val aborted = AtomicInteger()
+    /** Coupe la connexion (sans réponse) à l'envoi de la partie n° donné si vrai : simule un réseau perdu. */
+    @Volatile var cutPart: (Int) -> Boolean = { false }
+    /** L'objet est assemblé mais la réponse à CompleteMultipartUpload se perd (FEAT-007b, banc A3). */
+    @Volatile var cutComplete = false
+    /** Le PUT d'un objet simple dont la clé finit ainsi est coupé (réseau perdu). */
+    @Volatile var cutPutSuffix: String? = null
+    private val nextUpload = AtomicInteger()
+
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = java.util.concurrent.Executors.newCachedThreadPool()
         createContext("/") { ex -> runCatching { handle(ex) }.onFailure { ex.close() } }
@@ -66,6 +78,13 @@ class FakeS3(
         }.orEmpty()
         val host = ex.requestHeaders.getFirst("Host")
         val presigned = query.any { it.first == "X-Amz-Signature" }
+        // comme S3 : signature recalculée à la date de la requête (X-Amz-Date), refusée au-delà de 15 min d'écart avec
+        // l'horloge du serveur ; recalculer à l'heure du serveur échouait quand la vérification passait à la seconde
+        // suivante (CI chargée, PR n°14)
+        val date = (if (presigned) query.firstOrNull { it.first == "X-Amz-Date" }?.second else ex.requestHeaders.getFirst("x-amz-date"))
+            ?.let { runCatching { java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'").apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.parse(it).time }.getOrNull() }
+        if (date == null || kotlin.math.abs(date - clock()) > 15 * 60_000L) return error(ex, 403, "RequestTimeTooSkewed")
+        val signer = SigV4(keyId, secret, region, clock = { date })
         val ok = if (presigned) {
             val expires = query.first { it.first == "X-Amz-Expires" }.second.toLong()
             val expected = signer.presign(host, path, expires).substringAfter("X-Amz-Signature=")
@@ -73,7 +92,11 @@ class FakeS3(
                 query.first { it.first == "X-Amz-Credential" }.second.startsWith("$keyId/")
         } else {
             val auth = ex.requestHeaders.getFirst("Authorization") ?: ""
-            val expected = signer.headers("GET", host, path, query)["Authorization"]
+            val hash = ex.requestHeaders.getFirst("x-amz-content-sha256") ?: SigV4.EMPTY_SHA256
+            val signed = Regex("""SignedHeaders=([^,]+)""").find(auth)?.groupValues?.get(1)?.split(";").orEmpty()
+            val extra = signed.filter { it !in setOf("host", "x-amz-date", "x-amz-content-sha256") }
+                .associateWith { ex.requestHeaders.getFirst(it) ?: "" }
+            val expected = signer.headers(ex.requestMethod, host, path, query, extra, hash)["Authorization"]
             auth.contains("Credential=$keyId/") && auth == expected
         }
         if (!ok) {
@@ -85,6 +108,8 @@ class FakeS3(
         if (parts[0] != bucket) return error(ex, 404, "NoSuchBucket")
         if (parts.size == 1 || parts[1].isEmpty()) return list(ex, query.toMap())
         val key = parts[1]
+        val q = query.toMap()
+        if (ex.requestMethod != "GET" || q.containsKey("uploadId")) return write(ex, key, q)
         val obj = objects[key] ?: return error(ex, 404, "NoSuchKey")
         val m = Regex("""bytes=(\d+)-(\d+)""").find(ex.requestHeaders.getFirst("Range") ?: "")
         if (m == null) {
@@ -100,6 +125,81 @@ class FakeS3(
             ex.sendResponseHeaders(206, body.size.toLong()); ex.responseBody.use { it.write(body) }
         }
     }
+
+    /** HEAD, PUT (objet ou partie), POST (début / fin d'envoi), DELETE (abandon), GET ?uploadId (parties). */
+    private fun write(ex: HttpExchange, key: String, q: Map<String, String>) {
+        val body = ex.requestBody.use { it.readBytes() }
+        val hash = ex.requestHeaders.getFirst("x-amz-content-sha256")
+        if (body.isNotEmpty() && hash != SigV4.hex(SigV4.sha256(body))) return error(ex, 400, "XAmzContentSHA256Mismatch")
+        ex.requestHeaders.getFirst("Content-MD5")?.let { md5 ->
+            if (md5 != S3Client.md5b64(body)) return error(ex, 400, "BadDigest")
+        }
+        val uploadId = q["uploadId"]
+        when {
+            ex.requestMethod == "HEAD" -> {
+                val o = objects[key] ?: return error(ex, 404, "NoSuchKey")
+                ex.responseHeaders.add("ETag", o.etag)
+                ex.responseHeaders.add("Content-Length", o.size.toString())
+                ex.sendResponseHeaders(200, -1); ex.close()
+            }
+            ex.requestMethod == "POST" && q.containsKey("uploads") -> {
+                val id = "up-${nextUpload.incrementAndGet()}"
+                uploads[id] = Upload(key)
+                xml(ex, "<InitiateMultipartUploadResult><Bucket>$bucket</Bucket><Key>${esc(key)}</Key><UploadId>$id</UploadId></InitiateMultipartUploadResult>")
+            }
+            ex.requestMethod == "PUT" && uploadId != null -> {
+                val up = uploads[uploadId]?.takeIf { it.key == key } ?: return error(ex, 404, "NoSuchUpload")
+                val n = q["partNumber"]!!.toInt()
+                if (cutPart(n)) { ex.close(); return }
+                partPuts.incrementAndGet()
+                synchronized(up) { up.parts[n] = body }
+                ex.responseHeaders.add("ETag", "\"${md5hex(body)}\"")
+                ex.sendResponseHeaders(200, -1); ex.close()
+            }
+            ex.requestMethod == "PUT" -> {
+                if (cutPutSuffix?.let(key::endsWith) == true) { ex.close(); return }
+                put(key, body, "\"${md5hex(body)}\"")
+                ex.sendResponseHeaders(200, -1); ex.close()
+            }
+            ex.requestMethod == "GET" && uploadId != null -> {
+                val up = uploads[uploadId]?.takeIf { it.key == key } ?: return error(ex, 404, "NoSuchUpload")
+                val list = synchronized(up) { up.parts.entries.toList() }
+                xml(ex, buildString {
+                    append("<ListPartsResult><UploadId>$uploadId</UploadId><IsTruncated>false</IsTruncated>")
+                    list.forEach { (n, b) -> append("<Part><PartNumber>$n</PartNumber><ETag>&quot;${md5hex(b)}&quot;</ETag><Size>${b.size}</Size></Part>") }
+                    append("</ListPartsResult>")
+                })
+            }
+            ex.requestMethod == "POST" && uploadId != null -> {
+                val up = uploads.remove(uploadId)?.takeIf { it.key == key } ?: return error(ex, 404, "NoSuchUpload")
+                val listed = Regex("""<PartNumber>(\d+)</PartNumber><ETag>"([0-9a-f]+)"</ETag>""").findAll(String(body)).map {
+                    it.groupValues[1].toInt() to it.groupValues[2]
+                }.toList()
+                val all = java.io.ByteArrayOutputStream()
+                for ((n, etag) in listed) {
+                    val b = up.parts[n] ?: return error(ex, 400, "InvalidPart")
+                    if (md5hex(b) != etag) return error(ex, 400, "InvalidPart")
+                    all.write(b)
+                }
+                put(key, all.toByteArray(), "\"multi-${listed.size}\"")
+                if (cutComplete) { ex.close(); return }
+                xml(ex, "<CompleteMultipartUploadResult><Key>${esc(key)}</Key></CompleteMultipartUploadResult>")
+            }
+            ex.requestMethod == "DELETE" && uploadId != null -> {
+                uploads.remove(uploadId)
+                aborted.incrementAndGet()
+                ex.sendResponseHeaders(204, -1); ex.close()
+            }
+            else -> error(ex, 405, "MethodNotAllowed")
+        }
+    }
+
+    private fun xml(ex: HttpExchange, body: String) {
+        val b = body.toByteArray()
+        ex.sendResponseHeaders(200, b.size.toLong()); ex.responseBody.use { it.write(b) }
+    }
+
+    private fun md5hex(b: ByteArray) = SigV4.hex(java.security.MessageDigest.getInstance("MD5").digest(b))
 
     private fun list(ex: HttpExchange, q: Map<String, String>) {
         lists.incrementAndGet()
@@ -124,6 +224,7 @@ class FakeS3(
 
     private fun error(ex: HttpExchange, code: Int, s3: String) {
         failures.incrementAndGet()
+        if (ex.requestMethod == "HEAD") { ex.sendResponseHeaders(code, -1); ex.close(); return }
         val xml = "<Error><Code>$s3</Code><Message>x</Message></Error>".toByteArray()
         ex.sendResponseHeaders(code, xml.size.toLong()); ex.responseBody.use { it.write(xml) }
     }
