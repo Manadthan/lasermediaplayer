@@ -44,7 +44,11 @@ base {
 
 android {
     namespace = "io.github.pierrebog.lasermediaplayer"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.pierrebog.lasermediaplayer"
@@ -126,5 +130,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    /* The player's media session: system controls, media keys, headsets. */
+    implementation(libs.androidx.media3.session)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

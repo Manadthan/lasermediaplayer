@@ -584,13 +584,20 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         goTo(next)
     }
 
-    /** Whether "next" has a track to go to: the order's, or the list's
-     * first again with repeat. [ui]: the state shown, for recomposition. */
-    fun hasNext(ui: PlayerUi): Boolean = ui.current >= 0 && order.next(ui.current) != null
+    /** The track "next" goes to: the order's, or the list's first again
+     * with repeat; null if none. [ui]: the state shown, for recomposition. */
+    fun nextIndex(ui: PlayerUi): Int? = if (ui.current >= 0) order.next(ui.current) else null
+
+    /** The track "previous" goes back to at a track's very start: the one
+     * before it in the order; null if none. */
+    fun previousIndex(ui: PlayerUi): Int? = order.previous(ui.current)
+
+    /** Whether "next" has a track to go to. */
+    fun hasNext(ui: PlayerUi): Boolean = nextIndex(ui) != null
 
     /** Whether "previous" has a track to go back to, before the current one
      * in the order. */
-    fun hasPrevious(ui: PlayerUi): Boolean = order.previous(ui.current) != null
+    fun hasPrevious(ui: PlayerUi): Boolean = previousIndex(ui) != null
 
     /** Shuffle on or off, and remembered: on, the tracks after the current
      * one are drawn; off, the disc's order goes on from it. */

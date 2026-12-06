@@ -120,8 +120,10 @@ object Credits {
      * when the APK carries it (its libgcrypt and libgpg-error are credited
      * with libvlc.so's), and the app's fonts. */
     val inApp = listOfNotNull(
-        Library("AndroidX, Jetpack Compose", "Copyright © The Android Open Source Project",
+        Library("AndroidX, Jetpack Compose, Media3", "Copyright © The Android Open Source Project",
                 Licence.APACHE2),
+        /* Media3's own dependency. */
+        Library("Guava", "Copyright © The Guava Authors", Licence.APACHE2),
         Library("Kotlin", "Copyright © 2010-2026 JetBrains s.r.o. and Kotlin Programming " +
                 "Language contributors", Licence.APACHE2),
         Library("kotlinx.coroutines", "Copyright © 2016-2026 JetBrains s.r.o. and contributors",

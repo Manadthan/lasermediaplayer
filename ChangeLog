@@ -1,6 +1,7 @@
 2026-XX-XX: Version 0.2.2
     - Add a file explorer for data discs
     - Add shuffle and repeat audio playback capabilities (issue #4)
+    - Let media buttons, Bluetooth AVRCP, watches and Assistant control playback (issue #1)
     - Add a -Plibaacs option to include libaacs in the apk
     - Add detection of multiple cuts in a Blu-ray and improve it for DVD
     - Fix default track selection in Blu-ray menu being ignored when playback starts
