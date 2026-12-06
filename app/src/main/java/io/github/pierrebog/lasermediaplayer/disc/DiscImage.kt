@@ -49,6 +49,11 @@ object DiscImage {
         null
     }
 
+    /** An image streamed by Plus's local server (FEAT-006a1, `http://127.0.0.1:…`): played as it is, no file to
+     * open; null for a file. */
+    fun streamMrl(uri: Uri): String? =
+        uri.toString().takeIf { uri.scheme == "http" && uri.host == "127.0.0.1" }
+
     /** The MRL of [row] on the opened image. */
     fun mrl(row: DiscRow, image: ParcelFileDescriptor): String = row.mrl + "/proc/self/fd/" + image.fd
 

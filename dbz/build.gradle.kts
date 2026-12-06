@@ -21,10 +21,16 @@ android {
 
 dependencies {
     api(project(":dbz-sync"))
+    api(project(":dbz-stream"))                         // FEAT-006a1 : ISO lus en flux (S3), flavor dbz seulement
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation(libs.androidx.core.ktx)              // FileProvider (export des journaux)
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation(libs.kotlinx.coroutines.android)
     testImplementation("junit:junit:4.13.2")
+}
+
+// FEAT-006a1 A4 : test « médias » sur l'ISO de référence, -Pdbz.stream.iso=<ISO> (sauté sinon)
+tasks.withType<Test>().configureEach {
+    (findProperty("dbz.stream.iso") as String?)?.let { systemProperty("dbz.stream.iso", it) }
 }

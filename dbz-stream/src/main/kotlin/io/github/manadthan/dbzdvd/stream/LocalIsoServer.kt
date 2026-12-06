@@ -34,6 +34,7 @@ class LocalIsoServer(
     private val server = ServerSocket(port, 16, InetAddress.getLoopbackAddress())
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val clients = HashSet<Socket>()
     val servedBytes = AtomicLong()
     val connections = AtomicLong()
 
@@ -50,7 +51,10 @@ class LocalIsoServer(
             while (!closed.get()) {
                 val s = try { server.accept() } catch (_: IOException) { break }
                 connections.incrementAndGet()
-                Thread({ s.use { serve(it) } }, "dbz-stream-http").apply { isDaemon = true }.start()
+                synchronized(clients) { if (closed.get()) { s.close(); break }; clients += s }
+                Thread({
+                    try { s.use { serve(it) } } finally { synchronized(clients) { clients -= s } }
+                }, "dbz-stream-http").apply { isDaemon = true }.start()
             }
         }, "dbz-stream-accept").apply { isDaemon = true }.start()
         return this
@@ -62,7 +66,7 @@ class LocalIsoServer(
         val input = BufferedInputStream(s.getInputStream())
         val out = s.getOutputStream()
         try {
-            while (true) {
+            while (!closed.get()) {
                 val req = readRequest(input) ?: return
                 val keep = handle(req, out)
                 if (!keep || req.headers["connection"]?.equals("close", true) == true) return
@@ -152,7 +156,11 @@ class LocalIsoServer(
 
     /** Arrêt du serveur = fin de la lecture : la source est fermée aussi (FEAT-005b S3, requêtes en cours annulées). */
     override fun close() {
-        if (closed.compareAndSet(false, true)) { server.close(); source.close() }
+        if (!closed.compareAndSet(false, true)) return
+        server.close()
+        // FEAT-006a1 S5 : les connexions gardées ouvertes (keep-alive) de VLC sont coupées, même servies du cache
+        synchronized(clients) { clients.toList().also { clients.clear() } }.forEach { runCatching { it.close() } }
+        source.close()
     }
 
     private companion object { const val PIECE = 128 * 1024 }

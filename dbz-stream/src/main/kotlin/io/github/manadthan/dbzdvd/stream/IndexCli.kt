@@ -10,10 +10,12 @@ private const val USAGE = """usage : dbz-stream <ISO|URL> [--out FICHIER.json] [
   (sortie standard par défaut). --dvdcss-cache : préremplit le cache de clés libdvdcss (DVDCSS_CACHE) si l'ISO
   est déchiffré. Statistiques (requêtes, octets, durée) sur la sortie d'erreur.
   Codes de sortie : 0 ok, 1 usage, 2 pas un DVD-Video, 3 erreur de lecture.
-       dbz-stream serve … : serveur local à cache (FEAT-005), voir dbz-stream serve --help."""
+       dbz-stream serve … : serveur local à cache (FEAT-005), voir dbz-stream serve --help.
+       dbz-stream cloud … : source compatible S3 comme l'appli (FEAT-006a1), voir dbz-stream cloud --help."""
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "serve") return serveMain(args.drop(1))     // FEAT-005
+    if (args.firstOrNull() == "cloud") return cloudMain(args.drop(1))     // FEAT-006a1
     var input: String? = null
     var out: File? = null
     var cache: File? = null

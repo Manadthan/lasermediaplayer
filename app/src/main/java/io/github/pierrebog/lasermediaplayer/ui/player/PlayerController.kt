@@ -299,7 +299,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
         /* A disc image: its file, no drive (DiscImage). */
         val mrl = if (request.image != null) {
-            DiscImage.open(app, request.image)?.let { imageFd = it; DiscImage.mrl(request.row, it) }
+            DiscImage.streamMrl(request.image)
+                ?: DiscImage.open(app, request.image)?.let { imageFd = it; DiscImage.mrl(request.row, it) }
         } else {
         val device = UsbDrives.byName(app, deviceName)
         val connection = device?.let { DriveConnections.open(app, it) }

@@ -34,6 +34,7 @@ modifications du socle.
 | `drive/DriveRepository.kt` | FEAT-002 | `nameFilm` : `localCover(appContext, disc)` du flavor (IO) avant `films.find`, passé dans le `copy` (+1 import, +1 ligne, 1 modifiée) | image du dossier des jaquettes ; `stock` : `null` (`app/src/stock/.../ext/CoverExtensions.kt`) |
 | `ui/home/HomeScreen.kt` | FEAT-002 | `pictures` vrai aussi si `disc.localCover != null` (1 ligne modifiée) ; `DiscCoverHint(disc, …)` sous le titre (+1 import, +1 ligne) | boîte affichée avec une image locale même recherche de films désactivée ; « Jaquette : DBZ_VOL_18.jpg » quand le dossier est choisi et l'image absente (`stock` : rien) |
 | `app/build.gradle.kts` | FEAT-002 | `testImplementation("junit:junit:4.13.2")` (+1 ligne) | premiers tests JVM du module `app` (`app/src/test/`, ajouté) : priorité des images (`DiscCoverTest`) |
+| `ui/player/PlayerController.kt` | FEAT-006a1 | `start()` : une image dont l'URI est une URL du serveur local (`DiscImage.streamMrl`, `http://127.0.0.1:…`) est lue telle quelle, sans ouvrir de fichier (1 ligne ajoutée devant `DiscImage.open`, 1 réindentée) | ISO du cloud lu en flux par le serveur local de `dbz-stream` (S3) ; `stock` n'en crée jamais |
 
 M8 (nom, icône, panneau Avancé) : aucun fichier du socle, seulement `app/src/dbz*/` et le build ci-dessus.
 

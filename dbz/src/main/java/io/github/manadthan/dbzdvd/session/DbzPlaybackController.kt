@@ -593,8 +593,6 @@ class DbzPlaybackController private constructor(
     }
 
     companion object {
-        private val DBZ_LABEL = Regex("""(?i)(dbz|dragon[\s_]*ball)""")
-
         /**
          * La session DBZ d'un DVD, ou null si ce n'est pas un DVD Dragon Ball Z Pony Canyon : disque du
          * catalogue (disc_id puis volume_id), ou label évoquant DBZ dont on lit un n° de volume.
@@ -613,14 +611,14 @@ class DbzPlaybackController private constructor(
                 DbzLog.e(context, "catalogue du dossier DBZ illisible, catalogue embarqué utilisé", e)
                 repo.invalidateCache(); repo.loadCatalog(null)
             }
-            val volume = PonyCanyonLayout.parseVolumeNumber(discLabel)
-            val entry = catalog.findDisc(discId, discLabel)
-                ?: volume?.takeIf { DBZ_LABEL.containsMatchIn(discLabel) }?.let { catalog.findDiscByVolume(it) }
-            if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) {
+            val volume = DbzDiscMatch.labelVolume(discLabel)
+            val match = DbzDiscMatch.find(catalog, discLabel, discId)
+            if (match == null) {
                 DbzLog.i(context, "disque non reconnu comme DBZ : label=$discLabel discId=$discId volume=$volume")
                 DbzLog.saveSummary(context, "Dernier disque non reconnu (Avancé) : « $discLabel » (volume lu : ${volume ?: "aucun"})")
                 return null
             }
+            val entry = match.entry
             DbzLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +
                               "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null} " +
                               "filtreHorloge=${prefs.videoClockFilter}")

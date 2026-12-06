@@ -100,13 +100,13 @@ class HttpByteSource(
             var body = ByteArray(0)
             c.inputStream.use { input ->
                 if (sink == null) {
-                    body = input.readNBytes(length)
+                    body = readUpTo(input, length)
                     if (body.size != length) throw IOException("réponse tronquée : ${body.size}/$length octets")
                 } else {
                     var o = 0
                     while (o < length) {
                         val want = minOf(piece, length - o)
-                        val part = input.readNBytes(want)
+                        val part = readUpTo(input, want)
                         if (part.size != want) throw IOException("réponse tronquée : ${o + part.size}/$length octets")
                         sink(o, part)
                         o += want
@@ -146,4 +146,19 @@ class CountingByteSource(private val inner: ByteSource) : ByteSource by inner {
         bytes += b.size
         return b
     }
+}
+
+/**
+ * Jusqu'à [n] octets de [input], moins seulement à la fin du flux : `InputStream.readNBytes` sans l'API Android 33
+ * (FEAT-006a1, Android 6+).
+ */
+internal fun readUpTo(input: java.io.InputStream, n: Int): ByteArray {
+    val buf = ByteArray(n)
+    var o = 0
+    while (o < n) {
+        val r = input.read(buf, o, n - o)
+        if (r < 0) break
+        o += r
+    }
+    return if (o == n) buf else buf.copyOf(o)
 }

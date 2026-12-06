@@ -2,7 +2,6 @@ package io.github.manadthan.dbzdvd.stream
 
 import java.io.Closeable
 import java.io.IOException
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -44,7 +43,7 @@ class CachedSource(
     private val ram = object : LinkedHashMap<Long, ByteArray>(64, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<Long, ByteArray>?) = size > ramBlocks
     }
-    private val inflight = HashMap<Long, CompletableFuture<Unit>>()
+    private val inflight = HashMap<Long, Completion<Unit>>()
     private val pool = Executors.newFixedThreadPool(maxParallel) { r -> Thread(r, "dbz-stream-fetch").apply { isDaemon = true } }
     private val running = AtomicInteger()
     @Volatile private var closed = false
@@ -168,7 +167,7 @@ class CachedSource(
             val b = (minOf(size, (r.sector + r.count) * SECTOR) - 1) / BLOCK
             (a..b).filter { it in 0 until blockCount }
         }.filter { it.isNotEmpty() }
-        val first: List<CompletableFuture<Unit>>
+        val first: List<Completion<Unit>>
         val rest: List<Long>
         if (urgent.isNotEmpty()) {
             first = urgent.filter { u ->
@@ -183,7 +182,7 @@ class CachedSource(
             first = firstBlocks.map { scheduleLocked(it, 1) }
             rest = (runs.flatten().toSortedSet() - firstBlocks.toSet()).toList()
         }
-        CompletableFuture.allOf(*first.toTypedArray()).whenComplete { _, _ ->
+        Completion.allOf(first).whenComplete { _, _ ->
             synchronized(this) { background.addAll(rest); pumpBackgroundLocked() }
         }
     }
@@ -263,16 +262,16 @@ class CachedSource(
     /** Plages d'octets reçues hors blocs (priorité au menu) : début -> octets. */
     private val spans = java.util.TreeMap<Long, ByteArray>()
     /** Plages prioritaires en cours : début -> (longueur, requête). */
-    private val pendingSpans = java.util.TreeMap<Long, Pair<Int, CompletableFuture<Unit>>>()
+    private val pendingSpans = java.util.TreeMap<Long, Pair<Int, Completion<Unit>>>()
 
     private fun spanCoveredLocked(pos: Long, len: Long): Boolean {
         val e = spans.floorEntry(pos) ?: return false
         return pos + len <= e.key + e.value.size
     }
 
-    private fun scheduleSpanLocked(pos: Long, len: Int): CompletableFuture<Unit> {
+    private fun scheduleSpanLocked(pos: Long, len: Int): Completion<Unit> {
         dbg { "plage $pos+$len" }
-        val f = CompletableFuture<Unit>()
+        val f = Completion<Unit>()
         pendingSpans[pos] = len to f
         foreground++
         pool.execute {
@@ -462,7 +461,7 @@ class CachedSource(
     private fun scheduleLocked(
         first: Long, count: Int, isBackground: Boolean = false, readAhead: Boolean = false, chapter: Boolean = false,
         fromOffset: Int = 0,
-    ): CompletableFuture<Unit> {
+    ): Completion<Unit> {
         // 1er bloc dont le début est déjà reçu (plage du menu) : demandé seul, pour ne demander que sa suite
         if (count > 1 && (spans[first * BLOCK]?.size ?: BLOCK) < BLOCK) {
             val f = scheduleLocked(first, 1, isBackground, readAhead, fromOffset = fromOffset)
@@ -475,7 +474,7 @@ class CachedSource(
             isBackground -> Ahead(first, count, chapter).also { backs += it }
             else -> { preemptBackgroundLocked(); null }                  // lecture attendue par VLC
         }
-        val futures = List(count) { CompletableFuture<Unit>() }
+        val futures = List(count) { Completion<Unit>() }
         val parts = List(count) { k ->
             val b = first + k
             Partial(ByteArray((minOf(size, (b + 1) * BLOCK) - b * BLOCK).toInt()))
@@ -581,7 +580,7 @@ class CachedSource(
         return futures[0]
     }
 
-    private fun await(f: CompletableFuture<Unit>, i: Long) {
+    private fun await(f: Completion<Unit>, i: Long) {
         try {
             f.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
