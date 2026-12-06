@@ -11,11 +11,13 @@ private const val USAGE = """usage : plus-stream <ISO|URL> [--out FICHIER.json] 
   est déchiffré. Statistiques (requêtes, octets, durée) sur la sortie d'erreur.
   Codes de sortie : 0 ok, 1 usage, 2 pas un DVD-Video, 3 erreur de lecture.
        plus-stream serve … : serveur local à cache (FEAT-005), voir plus-stream serve --help.
-       plus-stream cloud … : source compatible S3 comme l'appli (FEAT-006a1), voir plus-stream cloud --help."""
+       plus-stream cloud … : source compatible S3 comme l'appli (FEAT-006a1), voir plus-stream cloud --help.
+       plus-stream copy … : copie déchiffrée d'un disque (FEAT-007a), voir plus-stream copy --help."""
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "serve") return serveMain(args.drop(1))     // FEAT-005
     if (args.firstOrNull() == "cloud") return cloudMain(args.drop(1))     // FEAT-006a1
+    if (args.firstOrNull() == "copy") return copyMain(args.drop(1))       // FEAT-007a
     var input: String? = null
     var out: File? = null
     var cache: File? = null

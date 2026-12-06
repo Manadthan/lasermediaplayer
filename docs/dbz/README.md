@@ -215,6 +215,14 @@ La bibliothèque cloud s'ouvre par un bouton rond (icône nuage) de l'en-tête d
 lecteur branché ou non ; Retour ramène l'accueil avec le focus sur ce bouton. L'entrée de FEAT-006a2 sous « Ouvrir une
 image ISO » est retirée, et avec elle le paramètre `StateMessage(more)` ajouté au socle (`Components.kt` revenu à son
 état amont). Point d'extension : `HeaderExtras(onPlay, buttonSize)` (`ext/CloudLibraryUi.kt` ; stock : rien).
+## Moteur de copie d'un DVD en ISO déchiffré (FEAT-007a, 2026-12-06)
+`plus-stream` copie un DVD chiffré CSS en flux d'ISO **déchiffré**, avec son index FEAT-004 : `DiscCopier` lit le
+disque à travers `DecryptingSource` (VOB déchiffrés par ensemble de VOB avec les clés de `TitleKeys`, relues dans le
+cache libdvdcss), mémoire bornée (blocs de 1 Mio), secteurs illisibles (3 essais, zéros, rapport, arrêt au-delà de
+1 %), annulation, SHA-256 du flux. `CssDescrambler` est le port en Kotlin de `dvdcss_unscramble` (libdvdcss 1.6, GPL v2
+ou ultérieure). Banc : `plus-stream copy <image brute> --keys <dossier de clés> --out <ISO>`. Pas encore d'écran ni
+d'envoi (FEAT-007b) ; sur l'appareil, la lecture des secteurs du lecteur USB demandera une fonction native (aucune ne
+renvoie aujourd'hui les octets à Kotlin). Aucun fichier amont touché.
 ## Compatibilité Android 6 contrôlée (usine, 2026-12-06)
 `minSdk` 23 : aucun test JVM ne voit un appel d'API plus récent (FEAT-006a1 : `CompletableFuture`, `readNBytes`).
 - `:plus-sync:animalsnifferMain`, `:plus-stream:animalsnifferMain` : bytecode principal comparé à la signature Android
