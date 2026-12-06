@@ -281,14 +281,18 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          *
          * Not the audio of a Blu-ray played with its menus: libVLC's track
          * selection switches to a track of the preferred language as soon as
-         * it appears, over the one bluray.c selects for the disc - the film's
-         * audio picked in the menus was dropped for LMP's language. Empty
-         * rather than absent, which would inherit VlcEngine's --audio-language.
-         * The disc then hears of no preferred audio language - libbluray's
+         * it appears, over the one bluray.c selects for the disc - ignoring
+         * that bluray.c makes the others unselectable. Terminator 2's French
+         * menus picked the French track; the first English one to appear
+         * after it, a commentary, replaced it. "any": every language is
+         * preferred alike, and a track only replaces one of a higher
+         * priority, which bluray.c's are not. Not empty, which libVLC drops
+         * as an invalid value: VlcEngine's --audio-language then applied.
+         * The disc hears of no preferred audio language - libbluray's
          * default, English - and its own menus choose. */
         interfaceLocale().language.takeIf { it.isNotEmpty() }?.let { lang ->
             media.addOption(":menu-language=$lang")
-            media.addOption(if (hasDiscMenu && kind == DiscKind.BLURAY) ":audio-language="
+            media.addOption(if (hasDiscMenu && kind == DiscKind.BLURAY) ":audio-language=any"
                             else ":audio-language=$lang")
         }
         /* Hardware decoding, per video codec, from the options: MediaCodec
