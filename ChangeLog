@@ -1,6 +1,7 @@
 2026-XX-XX: Version 0.2.2
     - Add file explorer for data discs
     - Add a -Plibaacs option to include libaacs in the apk
+    - Add detection of multiple cuts in a Blu-ray and improve it for DVD
     - Update liblaser to version 0.4.0
 
 2026-12-01: Version 0.2.1

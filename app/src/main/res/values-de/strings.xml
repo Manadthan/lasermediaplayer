@@ -65,6 +65,7 @@
     <string name="version">Fassung</string>
     <string name="version_short">Kurze Fassung</string>
     <string name="version_long">Lange Fassung</string>
+    <string name="version_theatrical">Kinofassung</string>
     <string name="episode">Folge</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Folge %1$d</string>

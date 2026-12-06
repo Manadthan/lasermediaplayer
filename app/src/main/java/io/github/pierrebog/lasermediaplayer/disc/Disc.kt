@@ -108,11 +108,14 @@ data class AudioTrackInfo(
 data class SubtitleTrackInfo(val id: Int, val language: String, val extension: Int)
 
 /**
- * One version of the film on a DVD - a cut, by seamless branching - as
- * laser.c found it: a title sharing much of the longest one's content.
+ * One version of the film on a DVD or a Blu-ray - a cut, by seamless
+ * branching - as laser.c found it: a title sharing much of the longest
+ * one's content.
  *
- * @param title its number in the disc's title table, from 1, as dvdread
- *              numbers its titles
+ * @param title as the row's "#title" numbers it: on a DVD, its number in the
+ *              disc's title table, from 1, as dvdread numbers its titles; on
+ *              a Blu-ray, the playlist's place among those the bluray
+ *              demuxer lists without menus, from 0 - libVLC's title then
  * @param audioIds the audio tracks its program chain carries, by id; null
  *                 when the disc does not say
  * @param subtitleIds likewise, its subtitle tracks
@@ -138,6 +141,16 @@ data class VersionInfo(
         if (sets.any { it == null }) return null
         return sets.flatMapTo(HashSet()) { it.orEmpty() }
     }
+}
+
+/**
+ * Of [versions], the one whose length fits TMDB's running time [runtimeMs]
+ * - the theatrical cut, as TMDB times films - or null: no running time, or
+ * none fitting, or several, too close to each other to tell.
+ */
+fun theatricalOf(versions: List<VersionInfo>, runtimeMs: Long): VersionInfo? {
+    if (versions.size < 2 || runtimeMs <= 0) return null
+    return versions.filter { Tmdb.gap(runtimeMs, it.lengthMs) != null }.singleOrNull()
 }
 
 /**
@@ -254,9 +267,9 @@ data class DiscInfo(
     /** A DVD the drive's region forbids, from laser.c; null when they agree
      * or nothing could tell. Of this drive: never remembered with the disc. */
     val region: RegionMismatch? = null,
-    /** A DVD's versions of the film, the shortest first: none, or two or
-     * more of different lengths, the user's choice. The main title's length
-     * is the longest's. */
+    /** A DVD's or a Blu-ray's versions of the film, the shortest first:
+     * none, or two or more of different lengths, the user's choice. On a
+     * DVD, the main title's length is the longest's. */
     val versions: List<VersionInfo> = emptyList(),
     /** Without [versions], the titles of the film's one cut localised for
      * several languages, played by the audio track chosen: none, or two or
@@ -300,6 +313,11 @@ data class DiscInfo(
 
     val year: String?
         get() = album?.year ?: film?.year
+
+    /** Of [versions], the theatrical cut: the one TMDB's running time -
+     * the film's first release's - fits, if it fits one only. */
+    val theatrical: VersionInfo?
+        get() = theatricalOf(versions, film?.runtimeMs ?: 0)
 
     /** The kind shown on the disc screen. A universal DVD - an Audio zone and
      * a Video zone - is a DVD-Audio with a video part. */
@@ -416,47 +434,72 @@ object TrackLists {
     const val AUDIO_META = "laser-audio-tracks"
     const val SPU_META = "laser-spu-tracks"
     /* title,length,chapters,audio,spu, one version per line, the shortest
-     * first; audio and spu are hexadecimal masks of the track ids */
+     * first; audio and spu are hexadecimal masks of the track ids, bit 0 for
+     * the id [parseVersions] is given as its base */
     const val VERSIONS_META = "laser-versions"
     /* title,length, one episode per line, by number */
     const val EPISODES_META = "laser-episodes"
-    /* Versions closer in length than this, in percent of the longest, are
-     * one version for the user: one cut, localised. */
+    /* Versions closer in length than this, in percent of the longest, and
+     * carrying different audio tracks are one version for the user: one
+     * cut, localised. With the same tracks, two cuts: Terminator 2's Special
+     * Edition and Extended Special Edition are 2:42 apart, 1.7%. */
     private const val VERSION_SAME_PERCENT = 3
+    /* Titles closer in length than this and carrying the same tracks are
+     * one: copies of a playlist differing in what the disc's menus do with
+     * them, or in nothing the player sees. */
+    private const val VERSION_COPY_MS = 1000L
+
+    /* A Blu-ray's masks: bit 0 for these PIDs, the first of the primary
+     * audio streams and of the presentation graphics. A DVD's are of its
+     * streams' logical numbers, from 0. */
+    const val BLURAY_AUDIO_BASE = 0x1100
+    const val BLURAY_SPU_BASE = 0x1200
 
     /** The versions to choose from: two or more of different lengths, else
      * none. Titles of about one length - within VERSION_SAME_PERCENT of each
-     * other - and different tracks are one cut localised for several
+     * other - and different audio tracks are one cut localised for several
      * languages: one version, the lowest-numbered title, holding them as its
-     * variants. */
-    fun parseVersions(value: String?): List<VersionInfo> {
-        val cuts = parseCuts(value)
+     * variants. Of about one length and the same tracks, they are different
+     * cuts, unless as long as each other: copies, the lowest-numbered kept.
+     * Where the disc does not say what a title carries, length alone tells.
+     * Their masks' bit 0 is track id [audioBase], [spuBase]. */
+    fun parseVersions(value: String?, audioBase: Int = 0, spuBase: Int = 0): List<VersionInfo> {
+        val cuts = parseCuts(value, audioBase, spuBase)
         return if (cuts.size >= 2) cuts else emptyList()
     }
 
     /** With one cut only, its localised titles: two or more, else none. */
-    fun parseVariants(value: String?): List<VersionInfo> =
-        parseCuts(value).singleOrNull()?.variants.orEmpty()
+    fun parseVariants(value: String?, audioBase: Int = 0, spuBase: Int = 0): List<VersionInfo> =
+        parseCuts(value, audioBase, spuBase).singleOrNull()?.variants.orEmpty()
 
-    private fun parseCuts(value: String?): List<VersionInfo> {
+    private fun parseCuts(value: String?, audioBase: Int, spuBase: Int): List<VersionInfo> {
         val titles = value.orEmpty().lineSequence().mapNotNull { line ->
             val f = line.split(',')
             if (f.size < 3) return@mapNotNull null
-            val title = f[0].toIntOrNull()?.takeIf { it >= 1 } ?: return@mapNotNull null
+            /* From 1 on a DVD, from 0 on a Blu-ray. */
+            val title = f[0].toIntOrNull()?.takeIf { it >= 0 } ?: return@mapNotNull null
             val length = f[1].toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
             VersionInfo(title, length, f[2].toIntOrNull() ?: 0,
-                        audioIds = maskIds(f.getOrNull(3)), subtitleIds = maskIds(f.getOrNull(4)))
+                        audioIds = maskIds(f.getOrNull(3), audioBase),
+                        subtitleIds = maskIds(f.getOrNull(4), spuBase))
         }.sortedBy { it.lengthMs }.toList()
         if (titles.size < 2) return emptyList()
         /* By length, the shortest first: a title within the percentage of
-         * its group's shortest is one of its variants. */
+         * its group's shortest is one of its variants, if its audio tracks
+         * are none of theirs. */
         val groups = ArrayList<MutableList<VersionInfo>>()
         for (t in titles) {
             val group = groups.lastOrNull()
             if (group != null &&
-                (t.lengthMs - group.first().lengthMs) * 100 <= t.lengthMs * VERSION_SAME_PERCENT)
-                group += t
-            else
+                (t.lengthMs - group.first().lengthMs) * 100 <= t.lengthMs * VERSION_SAME_PERCENT) {
+                val known = t.audioIds != null && group.all { it.audioIds != null }
+                when {
+                    !known -> group += t
+                    group.any { it.isCopyOf(t) } -> {}
+                    group.none { it.audioIds == t.audioIds } -> group += t
+                    else -> groups += mutableListOf(t)
+                }
+            } else
                 groups += mutableListOf(t)
         }
         return groups.map { group ->
@@ -465,6 +508,12 @@ object TrackLists {
             else first.copy(lengthMs = group.maxOf { it.lengthMs }, variants = group.sortedBy { it.title })
         }
     }
+
+    /* Whether [other] is a copy of this title: as long, the same tracks.
+     * Titles come by length, so this one is never the longer. */
+    private fun VersionInfo.isCopyOf(other: VersionInfo): Boolean =
+        other.lengthMs - lengthMs <= VERSION_COPY_MS &&
+        audioIds == other.audioIds && subtitleIds == other.subtitleIds
 
     /** The episodes laser.c found: two or more, else none. A malformed line
      * is skipped. */
@@ -479,12 +528,12 @@ object TrackLists {
         return if (episodes.size >= 2) episodes else emptyList()
     }
 
-    /* A hexadecimal mask of track ids, bit 0 for id 0; null when absent or
-     * none: the disc does not say. */
-    private fun maskIds(value: String?): Set<Int>? {
+    /* A hexadecimal mask of track ids, bit 0 for id [base]; null when
+     * absent or none: the disc does not say. */
+    private fun maskIds(value: String?, base: Int): Set<Int>? {
         val mask = value?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull(16) ?: return null
         if (mask == 0L) return null
-        return (0 until 32).filterTo(HashSet()) { mask and (1L shl it) != 0L }
+        return (0 until 32).filter { mask and (1L shl it) != 0L }.mapTo(HashSet()) { base + it }
     }
 
     fun parseAudio(value: String?): List<AudioTrackInfo> =

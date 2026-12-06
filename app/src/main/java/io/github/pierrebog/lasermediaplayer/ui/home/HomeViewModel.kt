@@ -399,7 +399,9 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
         /* Without the menus, the version chosen, else the main title:
          * dvdread starts at the disc's first title - a warning, a trailer,
          * or a decoy. Of a cut localised for several languages, the title in
-         * the audio track's language. A resumed point has its own title. */
+         * the audio track's language. A resumed point has its own title. A
+         * Blu-ray without its menus starts at its main title on its own:
+         * the version chosen only, if any. */
         val variant = pickVariant(state.version?.variants ?: disc.variants,
                                   state.tracks.audioId, state.tracks.subtitleId)
         val dvdNoMenus = row.kind == DiscKind.DVD_VIDEO && row.mode == PlayMode.NO_MENUS
@@ -409,6 +411,7 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
         episode?.let { app.resume.saveEpisode(disc, it.title) }
         val startTitle = episode?.title
             ?: ((variant ?: state.version)?.title ?: disc.mainTitle)?.takeIf { resume == null && dvdNoMenus }
+            ?: (variant ?: state.version)?.title?.takeIf { resume == null && bdNoMenus }
         return PlaybackRequest(disc, row, options, resume, state.tracks, startTitle)
     }
 

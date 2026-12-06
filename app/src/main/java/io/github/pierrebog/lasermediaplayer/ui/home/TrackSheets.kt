@@ -101,13 +101,17 @@ fun BoxScope.SubtitleSheet(
     )
 }
 
-/** A version's name: short and long when there are two, else its length. */
+/** A version's name, its length shown beside it: "Theatrical" for the
+ * [theatrical] cut, which TMDB's running time tells; else short or long -
+ * shorter or longer than the theatrical cut, or, if none is known, the
+ * shortest short and the others long. */
 @Composable
-fun versionLabel(version: VersionInfo, versions: List<VersionInfo>): String =
-    if (versions.size == 2)
-        stringResource(if (version == versions.minByOrNull { it.lengthMs }) R.string.version_short
-                       else R.string.version_long)
-    else formatTime(version.lengthMs)
+fun versionLabel(version: VersionInfo, versions: List<VersionInfo>, theatrical: VersionInfo?): String {
+    if (version == theatrical) return stringResource(R.string.version_theatrical)
+    val short = if (theatrical != null) version.lengthMs < theatrical.lengthMs
+                else version == versions.minByOrNull { it.lengthMs }
+    return stringResource(if (short) R.string.version_short else R.string.version_long)
+}
 
 /** The versions of the film, the shortest first, with their lengths. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -117,11 +121,11 @@ fun BoxScope.VersionSheet(
     onPick: (VersionInfo) -> Unit, onDismiss: () -> Unit,
 ) {
     val versions = disc.versions
+    val theatrical = disc.theatrical
     TrackSheet(
         title = stringResource(R.string.version),
         options = versions.map {
-            TrackOption(versionLabel(it, versions),
-                        if (versions.size == 2) formatTime(it.lengthMs) else null)
+            TrackOption(versionLabel(it, versions, theatrical), formatTime(it.lengthMs))
         },
         selected = versions.indexOf(version), form = form,
         onPick = { i -> onPick(versions[i]) },

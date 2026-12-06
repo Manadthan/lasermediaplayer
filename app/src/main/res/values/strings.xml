@@ -66,6 +66,7 @@
     <string name="version">Version</string>
     <string name="version_short">Short version</string>
     <string name="version_long">Long version</string>
+    <string name="version_theatrical">Theatrical cut</string>
     <string name="episode">Episode</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Episode %1$d</string>

@@ -125,14 +125,19 @@ class DiscClassifier(engine: VlcEngine) {
         /* Every row carries the disc's title; the video rows carry the tracks. */
         val first = medias.first()
         val video = medias.firstOrNull { it.getMetaExtra(TrackLists.AUDIO_META) != null }
+        /* A Blu-ray's versions mark their tracks by PID. */
+        val bluray = rows.any { it.kind == DiscKind.BLURAY }
+        val audioBase = if (bluray) TrackLists.BLURAY_AUDIO_BASE else 0
+        val spuBase = if (bluray) TrackLists.BLURAY_SPU_BASE else 0
+        val versions = video?.getMetaExtra(TrackLists.VERSIONS_META)
         return Classification.Disc(DiscInfo(
             deviceName = deviceName,
             title = first.getMeta(IMedia.Meta.Title).orEmpty(),
             rows = rows,
             audioTracks = TrackLists.parseAudio(video?.getMetaExtra(TrackLists.AUDIO_META)),
             subtitleTracks = TrackLists.parseSubtitles(video?.getMetaExtra(TrackLists.SPU_META)),
-            versions = TrackLists.parseVersions(video?.getMetaExtra(TrackLists.VERSIONS_META)),
-            variants = TrackLists.parseVariants(video?.getMetaExtra(TrackLists.VERSIONS_META)),
+            versions = TrackLists.parseVersions(versions, audioBase, spuBase),
+            variants = TrackLists.parseVariants(versions, audioBase, spuBase),
             episodes = TrackLists.parseEpisodes(video?.getMetaExtra(TrackLists.EPISODES_META)),
             discId = medias.firstNotNullOfOrNull { it.getMetaExtra(DISC_ID_META) },
             mainLengthMs = medias.firstNotNullOfOrNull { media ->

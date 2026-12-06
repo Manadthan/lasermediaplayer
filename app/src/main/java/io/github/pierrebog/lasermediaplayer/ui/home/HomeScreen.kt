@@ -472,9 +472,9 @@ private fun DiscPanel(
                                 metrics, onEpisode, Modifier.fillMaxWidth())
                 }
                 state.version?.let { version ->
-                    val text = versionLabel(version, disc.versions).let {
-                        if (disc.versions.size == 2) "$it · ${formatTime(version.lengthMs)}" else it
-                    }
+                    val theatrical = disc.theatrical
+                    val text = "${versionLabel(version, disc.versions, theatrical)} · " +
+                        formatTime(version.lengthMs)
                     TrackButton(R.drawable.ic_versions, text,
                                 stringResource(R.string.version) + ", " + text,
                                 metrics, onVersion, Modifier.fillMaxWidth())

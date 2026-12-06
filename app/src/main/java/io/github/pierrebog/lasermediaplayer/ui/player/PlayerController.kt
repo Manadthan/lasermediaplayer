@@ -195,15 +195,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * version chosen, an episode, the main title, the title resumed - then
      * goes on to the next ones: extras, trailers, a protection's decoys.
      * Playback stops when it leaves that title, once reached. A Blu-ray's
-     * episode, without the menus: see selectEpisode(). Numbered as libVLC
-     * numbers them, from 0; -1 when unknown, and dvdread goes on. */
+     * episode or version, without the menus: see selectEpisode(). Numbered
+     * as libVLC numbers them, from 0; -1 when unknown, and dvdread goes on. */
     private val titleToPlay = when (kind) {
         DiscKind.DVD_VIDEO ->
             if (request.row.mode != PlayMode.NO_MENUS) -1
             else request.resume?.title?.takeIf { it >= 0 } ?: request.startTitle?.let { it - 1 } ?: -1
         DiscKind.BLURAY ->
             if (":no-bluray-menu" !in request.options ||
-                request.disc.seriesEpisodes.none { it.title == request.startTitle }) -1
+                (request.disc.seriesEpisodes.none { it.title == request.startTitle } &&
+                 versionOf(request.startTitle ?: -1) == null)) -1
             else request.resume?.title?.takeIf { it >= 0 } ?: request.startTitle ?: -1
         else -> -1
     }
@@ -1069,14 +1070,19 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     }
 
     /**
-     * The version of the film a libVLC [title] plays, by its number in the
-     * disc's title table; null if it plays none. dvdnav puts its menu first
-     * and numbers the titles from 1, dvdread from 0.
+     * The version of the film a libVLC [title] plays, as laser.c numbers it;
+     * null if it plays none. On a DVD, by its number in the disc's title
+     * table: dvdnav puts its menu first and numbers the titles from 1,
+     * dvdread from 0. On a Blu-ray without its menus, libVLC's title itself;
+     * with them, the menus number the titles otherwise.
      */
     private fun versionOf(title: Int): Int? {
-        if (kind != DiscKind.DVD_VIDEO || title < 0 || request.disc.versions.isEmpty())
-            return null
-        val number = if (request.row.mode == PlayMode.MENUS) title else title + 1
+        if (title < 0 || request.disc.versions.isEmpty()) return null
+        val number = when (kind) {
+            DiscKind.DVD_VIDEO -> if (request.row.mode == PlayMode.MENUS) title else title + 1
+            DiscKind.BLURAY -> if (":no-bluray-menu" in request.options) title else return null
+            else -> return null
+        }
         /* A localised title is its version's */
         return request.disc.versions.firstOrNull { v ->
             v.title == number || v.variants.any { it.title == number }

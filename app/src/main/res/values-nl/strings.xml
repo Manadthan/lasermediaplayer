@@ -65,6 +65,7 @@
     <string name="version">Versie</string>
     <string name="version_short">Korte versie</string>
     <string name="version_long">Lange versie</string>
+    <string name="version_theatrical">Bioscoopversie</string>
     <string name="episode">Aflevering</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Aflevering %1$d</string>

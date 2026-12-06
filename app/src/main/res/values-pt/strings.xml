@@ -66,6 +66,7 @@
     <string name="version">Versão</string>
     <string name="version_short">Versão curta</string>
     <string name="version_long">Versão longa</string>
+    <string name="version_theatrical">Versão de cinema</string>
     <string name="episode">Episódio</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Episódio %1$d</string>
