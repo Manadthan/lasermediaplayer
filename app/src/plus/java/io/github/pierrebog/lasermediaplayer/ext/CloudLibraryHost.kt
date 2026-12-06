@@ -13,6 +13,10 @@ import io.github.manadthan.lmpplus.stream.CancelledException
 import io.github.manadthan.lmpplus.stream.Cancellation
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudOpener
+import io.github.manadthan.lmpplus.stream.DriveClient
+import io.github.manadthan.lmpplus.stream.DriveConfig
+import io.github.manadthan.lmpplus.stream.DriveException
+import io.github.manadthan.lmpplus.stream.RemoteStore
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.S3Config
 import io.github.manadthan.lmpplus.stream.S3Exception
@@ -42,6 +46,7 @@ internal object CloudLibraryHost {
 
     fun get(context: Context): CloudLibrary = library ?: run {
         app = context.applicationContext
+        GoogleAccount.init(app)
         CloudLibrary(Backend, background = { io.execute(it) }, post = { main.post(it) }).also { lib ->
             lib.listener = { screen.value = it }
             library = lib
@@ -55,6 +60,21 @@ internal object CloudLibraryHost {
     /** Ouvreur de l'appli (index, cache, clés libdvdcss) pour la source [config]. */
     fun opener(config: S3Config): CloudOpener = CloudImage.opener(app, clientFor(config))
 
+    private var driveClient: Pair<DriveConfig, DriveClient>? = null
+
+    /** FEAT-006b — le client Drive de [config] (compte Google de l'appareil). */
+    @Synchronized fun driveFor(config: DriveConfig): DriveClient =
+        driveClient?.takeIf { it.first == config }?.second ?: DriveClient(config, GoogleAccount).also { driveClient = config to it }
+
+    /** Le stockage d'un exemplaire de la grille (jaquettes, identité). */
+    fun storeOf(kind: CloudLibrary.SourceKind): RemoteStore? = when (kind) {
+        CloudLibrary.SourceKind.S3 -> library?.currentSource?.let(::clientFor)
+        CloudLibrary.SourceKind.DRIVE -> library?.currentDrive?.let(::driveFor)
+    }
+
+    /** L'ouvreur d'un stockage (index, cache, clés libdvdcss). */
+    fun openerOf(store: RemoteStore): CloudOpener = CloudImage.opener(app, store)
+
     fun coversDir(): File = File(app.cacheDir, "cloud-covers")
 
     /** La source enregistrée (FEAT-007b : sa clé d'écriture sert à la copie d'un disque) ; null si aucune. */
@@ -67,6 +87,11 @@ internal object CloudLibraryHost {
     }
 
     private object Backend : CloudLibrary.Backend {
+        override val drive: CloudLibrary.DriveBackend get() = Drive
+
+        override fun discIdOf(kind: CloudLibrary.SourceKind, iso: CloudIso): String? =
+            storeOf(kind)?.let { openerOf(it).knownIdentity(iso)?.second }
+
         private val store by lazy {
             val prefs = app.getSharedPreferences("cloud_library", Context.MODE_PRIVATE)
             SourceStore(object : SourceStore.KeyValue {
@@ -102,6 +127,42 @@ internal object CloudLibraryHost {
                 throw e
             }
         }
+    }
+
+    /** FEAT-006b — Google Drive : le dossier enregistré (rien de secret : le jeton vient du compte de l'appareil). */
+    private object Drive : CloudLibrary.DriveBackend {
+        private val prefs by lazy { app.getSharedPreferences("cloud_library", Context.MODE_PRIVATE) }
+        private const val KEY = "cloud_drive_v1"
+
+        override fun loadDrive(): DriveConfig? = prefs.getString(KEY, null)?.let { DriveConfig(it) }
+        override fun saveDrive(config: DriveConfig?) {
+            prefs.edit().apply { if (config == null) remove(KEY) else putString(KEY, config.folder) }.apply()
+            if (config == null) GoogleAccount.forget()
+        }
+
+        override fun test(config: DriveConfig) {
+            Log.i(TAG, "FEAT-006b: testing the Drive source")
+            try { driveFor(config).test() } catch (e: Exception) { Log.w(TAG, "FEAT-006b: Drive test failed: ${detail(e)}"); throw e }
+        }
+
+        override fun list(config: DriveConfig): List<CloudIso> =
+            try { driveFor(config).listIsos().also { Log.i(TAG, "FEAT-006b: ${it.size} ISO(s) listed on Drive") } }
+            catch (e: Exception) { Log.w(TAG, "FEAT-006b: Drive listing failed: ${detail(e)}"); throw e }
+
+        override fun open(config: DriveConfig, iso: CloudIso, cancel: Cancellation,
+                          progress: (CloudOpener.Step) -> Unit): CloudLibrary.Opened {
+            val t0 = System.nanoTime()
+            return try {
+                openerOf(driveFor(config)).open(iso, cancel) { step -> Log.i(TAG, "FEAT-006b: opening from Drive, $step"); progress(step) }
+                    .also { Log.i(TAG, "FEAT-006b: opened from Drive in ${(System.nanoTime() - t0) / 1_000_000} ms, encrypted=${it.encrypted}") }
+            } catch (e: Throwable) {
+                if (e !is CancelledException) Log.w(TAG, "FEAT-006b: Drive open failed after ${(System.nanoTime() - t0) / 1_000_000} ms: ${detail(e)}")
+                throw e
+            }
+        }
+
+        private fun detail(e: Throwable) =
+            CloudLibrary.describe(e) + ((e as? DriveException)?.let { " [kind=${it.kind} http=${it.httpCode} reason=${it.reason}]" } ?: "")
     }
 
     /** S8 — AES-GCM d'une clé AES-256 non exportable de l'Android Keystore (API 23+). */

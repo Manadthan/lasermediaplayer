@@ -61,7 +61,22 @@ class HttpByteSource(
     private val timeoutMs: Int = 15_000,             // FEAT-005 Q8 : source muette → erreur en 15 s
     /** Taille déjà connue (index FEAT-004) : pas de requête pour la mesurer ; chaque réponse la vérifie. */
     private val knownSize: Long? = null,
+    /**
+     * FEAT-006b — en-tête `Authorization` (Google Drive) : demandé à chaque requête ; sur 401, renouvelé une fois puis la
+     * requête refaite (A2 : le jeton expire sans couper la lecture). Jamais dans l'URL ni dans un message.
+     */
+    private val auth: Authorizer? = null,
+    /** Réponse d'erreur (code HTTP, corps) → exception typée ; par défaut, celle d'une source S3. */
+    private val failure: (Int, ByteArray?) -> IOException = { code, body -> S3Client.readFailure(code, S3Client.errorCodeOf(body)) },
 ) : ByteSource {
+    /** FEAT-006b — fournit l'en-tête d'autorisation d'une source à jeton (Google). */
+    interface Authorizer {
+        /** Valeur de l'en-tête `Authorization` (ex. `Bearer …`). */
+        fun header(): String
+        /** Le jeton a été refusé (401) : en obtenir un neuf, ou lever l'erreur « reconnecter le compte ». */
+        fun refresh()
+    }
+
     override val size: Long by lazy { knownSize ?: fetch(0, 1).second }
 
     override fun read(position: Long, length: Int): ByteArray {
@@ -79,6 +94,18 @@ class HttpByteSource(
 
     private fun fetch(
         position: Long, length: Int, piece: Int = length, sink: ((Int, ByteArray) -> Unit)? = null,
+    ): Pair<ByteArray, Long> = try {
+        fetchOnce(position, length, piece, sink)
+    } catch (e: Unauthorized) {
+        auth!!.refresh()                                 // FEAT-006b A2 : jeton expiré → renouvelé, requête refaite
+        try { fetchOnce(position, length, piece, sink) } catch (e2: Unauthorized) { throw e2.error }
+    }
+
+    /** 401 d'une source à jeton : à renouveler (une fois) avant d'abandonner. */
+    private class Unauthorized(val error: IOException) : IOException(error.message)
+
+    private fun fetchOnce(
+        position: Long, length: Int, piece: Int, sink: ((Int, ByteArray) -> Unit)?,
     ): Pair<ByteArray, Long> {
         if (closed) throw IOException("source fermée")
         val c = URL(url).openConnection() as HttpURLConnection
@@ -89,13 +116,15 @@ class HttpByteSource(
             c.readTimeout = timeoutMs
             c.instanceFollowRedirects = true
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            auth?.let { c.setRequestProperty("Authorization", it.header()) }
             c.setRequestProperty("Range", "bytes=$position-${position + length - 1}")
             val code = c.responseCode
             val range = c.getHeaderField("Content-Range")
             if (code >= 400) {
                 // refus du stockage (plafond B2 atteint, signature, objet absent) : sa cause, pas une erreur anonyme
                 val err = runCatching { c.errorStream?.use { readUpTo(it, 8192) } }.getOrNull()
-                throw S3Client.readFailure(code, S3Client.errorCodeOf(err))
+                val e = failure(code, err)
+                throw if (code == 401 && auth != null) Unauthorized(e) else e
             }
             if (code != 206 || range == null) throw IOException("HTTP $code sans plage (attendu 206) pour $position+$length")
             val m = Regex("""bytes (\d+)-(\d+)/(\d+)""").find(range) ?: throw IOException("Content-Range illisible : $range")

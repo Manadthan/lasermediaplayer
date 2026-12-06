@@ -73,6 +73,14 @@ import io.github.manadthan.lmpplus.library.Field
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
 import io.github.manadthan.lmpplus.stream.S3Config
+import io.github.manadthan.lmpplus.library.CloudLibrary.SourceKind
+import io.github.manadthan.lmpplus.library.CloudLibrary.Focus
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
@@ -133,6 +141,11 @@ private fun CloudLibraryDialog(library: CloudLibrary, screen: Screen, onPlay: (P
                     Screen.Closed -> {}
                     Screen.Loading -> Centered { DiscSpinner(96.dp); Text(stringResource(R.string.cloud_loading), color = LaserColors.Muted) }
                     is Screen.Setup -> SourceScreen(library, screen)
+                    is Screen.DriveSetup -> DriveSourceScreen(library, screen)      // FEAT-006b
+                    is Screen.ChooseSource -> {                                      // FEAT-006b Q3
+                        GridBehind(library)
+                        ChooseSourceDialog(library, screen)
+                    }
                     is Screen.Grid -> GridScreen(library, screen)
                     is Screen.Failure -> FailureScreen(library, screen)
                     is Screen.Opening -> OpeningScreen(library, screen)
@@ -167,6 +180,7 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Title(stringResource(R.string.cloud_source_title))
+        SourceTabs(library, SourceKind.S3, enabled = !s.testing)
         Text(stringResource(R.string.cloud_source_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
         for (f in Field.entries) {
             if (f == Field.WRITE_KEY_ID)
@@ -210,6 +224,114 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
     }
 }
 
+// ---- FEAT-006b : Google Drive --------------------------------------------------------------------------------------
+
+/** Onglets de l'écran Source : S3 / Backblaze B2, Google Drive. */
+@Composable
+private fun SourceTabs(library: CloudLibrary, current: SourceKind, enabled: Boolean) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        for (k in SourceKind.entries) {
+            PlayButton(stringResource(kindLabel(k)), primary = k == current, metrics = PhoneMetrics,
+                       onClick = { if (enabled && k != current) library.chooseKind(k) },
+                       icon = if (k == SourceKind.DRIVE) R.drawable.ic_download else R.drawable.ic_disc,
+                       modifier = Modifier.width(260.dp))
+        }
+    }
+}
+
+private fun kindLabel(k: SourceKind) = if (k == SourceKind.DRIVE) R.string.cloud_kind_drive else R.string.cloud_kind_s3
+
+private tailrec fun Context.activity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.activity()
+    else -> null
+}
+
+/**
+ * Connexion Google interactive (Q1) : l'écran de Google s'ouvre si besoin ; connecté → [CloudLibrary.googleConnected]
+ * (test du dossier, ou liste relue), sinon → [CloudLibrary.googleSignInFailed] avec le code.
+ */
+@Composable
+private fun rememberGoogleSignIn(library: CloudLibrary): () -> Unit {
+    val context = LocalContext.current
+    val done: (String?) -> Unit = { code -> if (code == null) library.googleConnected() else library.googleSignInFailed(code) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        GoogleAccount.onResult(res.resultCode, res.data, done)
+    }
+    return remember(launcher, library) {
+        {
+            val activity = context.activity()
+            if (activity == null) done("activity")
+            else GoogleAccount.signIn(activity, { launcher.launch(IntentSenderRequest.Builder(it).build()) }, done)
+        }
+    }
+}
+
+/** S1 — onglet Google Drive : connexion au compte de l'appareil et dossier des ISO. */
+@Composable
+private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
+    val submit = remember { FocusRequester() }
+    val signIn = rememberGoogleSignIn(library)
+    LaunchedEffect(s.problem) { runCatching { submit.requestFocus() } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Title(stringResource(R.string.cloud_source_title))
+        SourceTabs(library, SourceKind.DRIVE, enabled = !s.testing)
+        Text(stringResource(R.string.cloud_drive_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
+        OutlinedTextField(
+            value = s.folder,
+            onValueChange = { library.editFolder(it) },
+            label = { Text(stringResource(R.string.cloud_field_drive_folder) + " " + stringResource(R.string.cloud_optional)) },
+            placeholder = { Text(stringResource(R.string.cloud_drive_folder_placeholder), color = LaserColors.Muted) },
+            singleLine = true,
+            enabled = !s.testing,
+            isError = s.problem?.kind == Kind.FOLDER_NOT_FOUND,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { signIn() }),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
+                focusedBorderColor = LaserColors.Accent, unfocusedBorderColor = LaserColors.Border,
+                focusedLabelColor = LaserColors.Accent, unfocusedLabelColor = LaserColors.Muted),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+        )
+        s.problem?.let { Text(problemText(it), color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 16.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (s.testing) DiscSpinner(40.dp)
+            PlayButton(stringResource(when {
+                           s.testing -> R.string.cloud_testing
+                           s.problem?.kind == Kind.GOOGLE_AUTH -> R.string.cloud_reconnect
+                           else -> R.string.cloud_drive_connect
+                       }), primary = true, metrics = PhoneMetrics, onClick = { if (!s.testing) signIn() },
+                       icon = R.drawable.ic_ok, modifier = Modifier.width(360.dp).focusRequester(submit))
+            if (s.saved) PlayButton(stringResource(R.string.cloud_drive_remove), primary = false, metrics = PhoneMetrics,
+                                    onClick = { library.removeDrive() }, icon = R.drawable.ic_settings, modifier = Modifier.width(280.dp))
+            PlayButton(stringResource(R.string.cancel), primary = false, metrics = PhoneMetrics,
+                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(200.dp))
+        }
+    }
+}
+
+/** Q3 — ce DVD est sur S3 et sur Drive : choisir d'où le lire (focus sur la dernière source choisie ; Retour : la grille). */
+@Composable
+private fun ChooseSourceDialog(library: CloudLibrary, c: Screen.ChooseSource) {
+    val first = remember { FocusRequester() }
+    LaunchedEffect(c) { runCatching { first.requestFocus() } }
+    AlertDialog(onDismissRequest = { library.back() },
+                title = { Text(c.item.title) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(stringResource(R.string.cloud_choose_source))
+                        for (copy in c.item.copies) {
+                            PlayButton(stringResource(kindLabel(copy.kind)), primary = copy.kind == c.focusKind, metrics = PhoneMetrics,
+                                       onClick = { library.chooseSource(copy.kind) },
+                                       icon = if (copy.kind == SourceKind.DRIVE) R.drawable.ic_download else R.drawable.ic_disc,
+                                       modifier = Modifier.width(300.dp).then(if (copy.kind == c.focusKind) Modifier.focusRequester(first) else Modifier))
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { TextButton(onClick = { library.back() }) { Text(stringResource(R.string.cancel)) } })
+}
+
 private fun fieldLabel(f: Field) = when (f) {
     Field.ENDPOINT -> R.string.cloud_field_endpoint
     Field.REGION -> R.string.cloud_field_region
@@ -247,13 +369,19 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
                          contentPadding = PaddingValues(8.dp),
                          horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             itemsIndexed(g.items, key = { _, it -> it.iso.key }) { i, item ->
-                CoverCell(item, library.currentSource, Modifier.then(if (i == focusIndex) Modifier.focusRequester(first) else Modifier),
+                CoverCell(item, library.currentSource, library.currentDrive != null && library.currentSource != null, Modifier.then(if (i == focusIndex) Modifier.focusRequester(first) else Modifier),
                           onFocus = { library.focused(i) }, onClick = { library.open(i) })
             }
         }
     }
+    val signIn = rememberGoogleSignIn(library)
     g.notice?.let { p ->
-        AlertDialog(onDismissRequest = { library.dismissNotice() },
+        if (p.kind == Kind.GOOGLE_AUTH)                                   // FEAT-006b S4 : l'autre source reste affichée
+            AlertDialog(onDismissRequest = { library.dismissNotice() },
+                        text = { Text(problemText(p)) },
+                        confirmButton = { FocusedTextButton(stringResource(R.string.cloud_reconnect)) { signIn() } },
+                        dismissButton = { TextButton(onClick = { library.dismissNotice() }) { Text(stringResource(android.R.string.ok)) } })
+        else AlertDialog(onDismissRequest = { library.dismissNotice() },
                     text = { Text(problemText(p)) },
                     confirmButton = { FocusedTextButton(stringResource(android.R.string.ok)) { library.dismissNotice() } })
     }
@@ -261,14 +389,19 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
 
 /** Une jaquette (S3/Q9) : à côté de l'ISO, sinon dossier FEAT-002, sinon générée ; emplacement générique en attendant. */
 @Composable
-private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Boolean, modifier: Modifier,
+                      onFocus: () -> Unit, onClick: () -> Unit) {
     val context = LocalContext.current
-    val cover by produceState<CloudLibrary.Cover<File>?>(null, item.iso.key, item.iso.etag, source) {
+    val cover by produceState<CloudLibrary.Cover<File>?>(null, item, source) {
         value = withContext(Dispatchers.IO) {
             val lib = CloudLibraryHost
-            val known = source?.let { s -> runCatching { lib.opener(s).knownIdentity(item.iso) }.getOrNull() }
-            CloudLibrary.chooseCover(item, known,
-                beside = { iso -> source?.let { lib.clientFor(it).fetchCover(iso, lib.coversDir()) } },
+            // FEAT-006b : la jaquette posée à côté de l'ISO sur l'une de ses sources ; l'identité, sur la 1re qui la connaît
+            val known = item.copies.firstNotNullOfOrNull { c ->
+                lib.storeOf(c.kind)?.let { s -> runCatching { lib.openerOf(s).knownIdentity(c.iso) }.getOrNull() }
+            }
+            val withCover = item.copies.firstOrNull { it.iso.cover != null }
+            CloudLibrary.chooseCover(item.copy(iso = withCover?.iso ?: item.iso), known,
+                beside = { iso -> withCover?.let { c -> lib.storeOf(c.kind)?.fetchCover(iso, lib.coversDir()) } },
                 folder = { label, id -> LocalCoverStore.find(context, label, id) })
         }
     }
@@ -295,6 +428,12 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, modifier: Modi
         FocusColors(focused) {
             Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            if (twoSources) {                                                 // FEAT-006b : d'où vient cet ISO
+                val s3 = stringResource(R.string.cloud_short_s3)
+                val drive = stringResource(R.string.cloud_short_drive)
+                Text(item.copies.joinToString(" + ") { if (it.kind == SourceKind.DRIVE) drive else s3 },
+                     color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp)
+            }
         }
     }
 }
@@ -304,10 +443,15 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, modifier: Modi
 @Composable
 private fun FailureScreen(library: CloudLibrary, f: Screen.Failure) {
     val edit = remember { FocusRequester() }
-    LaunchedEffect(f) { runCatching { edit.requestFocus() } }
+    val reconnect = remember { FocusRequester() }
+    val signIn = rememberGoogleSignIn(library)
+    LaunchedEffect(f) { runCatching { (if (f.focus == Focus.RECONNECT) reconnect else edit).requestFocus() } }
     Centered {
         Text(problemText(f.problem), color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 24.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
+        if (f.problem.kind == Kind.GOOGLE_AUTH)                          // FEAT-006b S4
+            PlayButton(stringResource(R.string.cloud_reconnect), primary = true, metrics = PhoneMetrics,
+                       onClick = signIn, icon = R.drawable.ic_refresh, modifier = Modifier.width(300.dp).focusRequester(reconnect))
         PlayButton(stringResource(R.string.cloud_edit_source), primary = true, metrics = PhoneMetrics,
                    onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(300.dp).focusRequester(edit))
         PlayButton(stringResource(R.string.cloud_retry), primary = false, metrics = PhoneMetrics,
@@ -328,6 +472,13 @@ private fun problemText(p: CloudLibrary.Problem): String = when (p.kind) {
     Kind.NOT_DVD -> stringResource(R.string.cloud_err_not_dvd)
     Kind.NETWORK_LOST -> stringResource(R.string.cloud_err_network_lost)
     Kind.CAP_EXCEEDED -> stringResource(if (p.code == "TransactionCapExceeded") R.string.cloud_err_cap_transactions else R.string.cloud_err_cap_download)
+    Kind.GOOGLE_AUTH -> when (p.code) {
+        "10" -> stringResource(R.string.cloud_err_google_client)            // pas de client OAuth Android pour l'appli
+        null, "401", "403", "resolution", "12501" -> stringResource(R.string.cloud_err_google_auth)
+        else -> stringResource(R.string.cloud_err_google_auth) + " (" + p.code + ")"
+    }
+    Kind.DRIVE_QUOTA -> stringResource(R.string.cloud_err_drive_quota)
+    Kind.FOLDER_NOT_FOUND -> stringResource(R.string.cloud_err_folder)
 }
 
 // ---- S4 : ouverture ---------------------------------------------------------------------------------------------
