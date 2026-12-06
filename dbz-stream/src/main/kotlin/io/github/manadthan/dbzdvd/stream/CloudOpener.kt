@@ -17,6 +17,10 @@ class CloudOpener(
     private val root: File,
     private val cacheMaxBytes: Long = 2_000L * 1024 * 1024,
     private val dvdcssRoot: File? = null,
+    /** Cache par blocs (défaut : `blocks/` sous [root]). */
+    private val blocksDir: File = File(root, "blocks"),
+    /** Port du serveur local (0 : libre, cas de l'appli ; fixe pour le banc du labo). */
+    private val port: Int = 0,
 ) {
     /** Étapes d'une ouverture, pour l'attente affichée par FEAT-006a2 (S6). */
     enum class Step { INDEX_LOCAL, INDEX_DOWNLOAD, INDEXING, PREPARING }
@@ -34,11 +38,11 @@ class CloudOpener(
             val (index, origin) = index(iso, remote, progress)
             progress(Step.PREPARING)
             dvdcssRoot?.let { runCatching { DvdcssCache.write(index, it) } }
-            val disk = DiskCache(File(root, "blocks"), cacheMaxBytes)
+            val disk = DiskCache(blocksDir, cacheMaxBytes)
             val key = CacheKey.of(iso.size, iso.etag, index)
             if (key != null) disk.dropOtherVersions(CacheKey.prefix(iso.size, index), key)
             val cached = CachedSource(remote, disk, key, titleBlocks = index.titleBlocks())
-            val server = LocalIsoServer(cached, index.head, 0, index.menuCritical(), index.chapterBlocks()).start()
+            val server = LocalIsoServer(cached, index.head, port, index.menuCritical(), index.chapterBlocks()).start()
             return CloudPlayback(server, cached, index, origin)
         } catch (e: Throwable) {
             remote.close()
