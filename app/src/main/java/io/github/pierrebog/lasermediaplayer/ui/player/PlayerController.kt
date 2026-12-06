@@ -515,10 +515,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun refreshAspect() {
         val track = player.getSelectedTrack(IMedia.Track.Type.Video) as? IMedia.VideoTrack ?: return
         if (track.width <= 0 || track.height <= 0) return
-        Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen}")
         val sar = if (track.sarNum > 0 && track.sarDen > 0) track.sarNum.toFloat() / track.sarDen else 1f
         val aspect = track.width * sar / track.height
-        if (aspect != _state.value.videoAspect) _state.update { it.copy(videoAspect = aspect) }
+        if (aspect == _state.value.videoAspect) return
+        /* Logged on a change only: a Blu-ray's every stream is an ESAdded. */
+        Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen}")
+        _state.update { it.copy(videoAspect = aspect) }
     }
 
     /* ---- chapters (video screen) ---------------------------------------- */
