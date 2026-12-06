@@ -220,9 +220,28 @@ image ISO » est retirée, et avec elle le paramètre `StateMessage(more)` ajout
 disque à travers `DecryptingSource` (VOB déchiffrés par ensemble de VOB avec les clés de `TitleKeys`, relues dans le
 cache libdvdcss), mémoire bornée (blocs de 1 Mio), secteurs illisibles (3 essais, zéros, rapport, arrêt au-delà de
 1 %), annulation, SHA-256 du flux. `CssDescrambler` est le port en Kotlin de `dvdcss_unscramble` (libdvdcss 1.6, GPL v2
-ou ultérieure). Banc : `plus-stream copy <image brute> --keys <dossier de clés> --out <ISO>`. Pas encore d'écran ni
-d'envoi (FEAT-007b) ; sur l'appareil, la lecture des secteurs du lecteur USB demandera une fonction native (aucune ne
-renvoie aujourd'hui les octets à Kotlin). Aucun fichier amont touché.
+ou ultérieure). Banc : `plus-stream copy <image brute> --keys <dossier de clés> --out <ISO>`. Écrans et envoi :
+FEAT-007b ci-dessous. Aucun fichier amont touché.
+
+## Copier un disque dans la bibliothèque cloud (FEAT-007b, 2026-12-06)
+« Copier ce disque dans la bibliothèque » (sous le titre d'un DVD-Video à l'accueil, quand une source cloud est
+enregistrée) et « Copier le disque du lecteur » (en-tête de la bibliothèque) envoient l'ISO **déchiffré** du disque et
+son index `.idx` dans la source : la bibliothèque l'ouvre ensuite sans indexer ni chercher de clés.
+- **Clé d'écriture** : 2e clé (lecture + écriture) facultative sur l'écran Source, testée à l'enregistrement, chiffrée
+  avec la source (Keystore) ; la clé de lecture reste celle de la lecture.
+- **Lecteur** : bibliothèque native `plusdisc` de `:plus` (NDK 29.0.14206865, CMake 3.22.1 ; arm64-v8a, x86_64) qui
+  trouve par `dlsym` dans le `libvlc.so` de l'AAR `laser_*` et le libdvdcss du fork : `dvdcss_open_stream2` ouvre une
+  session CSS sur le jeton liblaser du lecteur, les secteurs arrivent déchiffrés (`DriveDisc`). Pendant la copie le
+  lecteur est réservé comme pour une lecture (`DriveRepository.startPlayback`/`endPlayback` : tiroir verrouillé).
+- **Envoi** : `CloudCopy` — envoi multipart S3 en parties de 64 Mio (une seule en mémoire), état de reprise par
+  `discId` dans le stockage privé ; relancer la copie du même disque propose « Reprendre la copie » (parties déjà reçues
+  relues par `ListParts`). Annulation, clé CSS introuvable, trop de secteurs illisibles : envoi abandonné, rien de
+  visible. Disque déjà présent (même `discId`) : « Ne rien faire » / « Recopier ». Nom : `<étiquette>.iso`, suffixé de
+  `_<discId8>` si un autre disque l'occupe.
+- Logique des écrans : `DiscCopyFlow` (`plus-stream`, testée sur JVM) ; écrans : `DiscCopyUi.kt` (flavor `plus`).
+- Banc : `plus-stream cloud upload <image brute> --keys <clés> --state <dossier> [--stop-after-mb N]` (source dans
+  `LMP_S3_*`). Aucun fichier amont touché ; la CI installe NDK et CMake.
+
 ## Compatibilité Android 6 contrôlée (usine, 2026-12-06)
 `minSdk` 23 : aucun test JVM ne voit un appel d'API plus récent (FEAT-006a1 : `CompletableFuture`, `readNBytes`).
 - `:plus-sync:animalsnifferMain`, `:plus-stream:animalsnifferMain` : bytecode principal comparé à la signature Android

@@ -44,6 +44,11 @@ FEAT-010 (noms génériques) : `settings.gradle.kts` et `app/build.gradle.kts` s
 
 M8 (nom, icône, panneau Avancé) : aucun fichier du socle, seulement `app/src/plus*/` et le build ci-dessus.
 
+FEAT-007a/FEAT-007b (copie d'un disque vers le cloud) : aucun fichier du socle. L'entrée de l'accueil passe par le
+point d'extension FEAT-002 existant (`DiscCoverHint`, flavor `plus`) ; le lecteur est réservé par les fonctions
+publiques `DriveConnections.fd` et `DriveRepository.startPlayback`/`endPlayback`. Build : `plus/build.gradle.kts`
+(module Plus) gagne NDK + CMake (bibliothèque native `plusdisc`) ; la CI `dbz-android-ci.yml` les installe.
+
 ## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
 Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
 entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à

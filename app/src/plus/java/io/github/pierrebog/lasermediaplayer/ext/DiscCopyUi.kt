@@ -1,0 +1,224 @@
+package io.github.pierrebog.lasermediaplayer.ext
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.os.ConfigurationCompat
+import io.github.manadthan.lmpplus.library.DiscCopyFlow
+import io.github.manadthan.lmpplus.library.DiscCopyFlow.Kind
+import io.github.manadthan.lmpplus.library.DiscCopyFlow.Screen
+import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.R
+import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
+import io.github.pierrebog.lasermediaplayer.disc.DiscKind
+import io.github.pierrebog.lasermediaplayer.drive.DriveConnections
+import io.github.pierrebog.lasermediaplayer.drive.DriveStatus
+import io.github.pierrebog.lasermediaplayer.ui.home.DiscSpinner
+import io.github.pierrebog.lasermediaplayer.ui.home.PhoneMetrics
+import io.github.pierrebog.lasermediaplayer.ui.home.PlayButton
+import io.github.pierrebog.lasermediaplayer.ui.home.formatDuration
+import io.github.pierrebog.lasermediaplayer.ui.theme.BodyFamily
+import io.github.pierrebog.lasermediaplayer.ui.theme.DisplayFamily
+import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+/*
+ * FEAT-007b — écrans « Copier ce disque dans la bibliothèque » (Plus). Toute la logique (écran, focus, messages) est
+ * dans DiscCopyFlow (plus-stream, testée sur JVM) ; ici, seulement l'affichage. Manette : chaque écran donne le focus à
+ * l'élément que la logique désigne ; Retour = DiscCopyFlow.back() (pendant la copie : « Annuler la copie ? », Non).
+ */
+
+/**
+ * Entrée sous le titre du disque de l'accueil (à côté de l'indication de jaquette FEAT-002) : un DVD-Video dans un
+ * lecteur, et une source cloud enregistrée. Sans clé d'écriture, l'écran dit où la saisir.
+ */
+@Composable
+internal fun CopyDiscEntry(disc: DiscInfo, textSize: TextUnit) {
+    if (disc.kind != DiscKind.DVD_VIDEO || DriveConnections.fd(disc.deviceName) == null) return
+    val context = LocalContext.current
+    remember { CloudLibraryHost.get(context) }
+    val hasSource by produceState(false, disc.deviceName) {
+        value = withContext(Dispatchers.IO) { runCatching { CloudLibraryHost.source() != null }.getOrDefault(false) }
+    }
+    if (!hasSource) return
+    val flow = remember { DiscCopyHost.get(context) }
+    TextButton(onClick = { flow.start(disc.deviceName, disc.title) }) {
+        Text(stringResource(R.string.copy_disc), color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = textSize)
+    }
+}
+
+/** Entrée de la bibliothèque (en-tête de la grille) : le 1er lecteur qui contient un DVD-Video. */
+@Composable
+internal fun CopyDriveDiscButton(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val drives by (context.applicationContext as LaserApp).drives.drives.collectAsState()
+    val disc = drives.firstNotNullOfOrNull { d -> ((d.status as? DriveStatus.Ready)?.disc)?.takeIf { it.kind == DiscKind.DVD_VIDEO } }
+        ?: return
+    val flow = remember { DiscCopyHost.get(context) }
+    PlayButton(stringResource(R.string.copy_drive_disc), primary = false, metrics = PhoneMetrics,
+               onClick = { flow.start(disc.deviceName, disc.title) }, icon = R.drawable.ic_download, modifier = modifier)
+}
+
+/** Les écrans de copie, par-dessus l'accueil ou la bibliothèque, tant que la copie n'est pas fermée. */
+@Composable
+internal fun DiscCopyScreens() {
+    val context = LocalContext.current
+    val screen by DiscCopyHost.screen
+    if (screen == Screen.Closed) return
+    val flow = remember { DiscCopyHost.get(context) }
+    Dialog(onDismissRequest = { flow.back() },
+           properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+        Surface(Modifier.fillMaxSize(), color = LaserColors.Background, contentColor = LaserColors.Text) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
+                when (val s = screen) {
+                    Screen.Closed -> {}
+                    is Screen.Preparing -> Centered(s.title) {
+                        DiscSpinner(96.dp)
+                        Muted(stringResource(R.string.copy_preparing))
+                        Button(R.string.cancel, primary = false, focus = true) { flow.back() }
+                    }
+                    is Screen.ResumeOffer -> Centered(s.title) {
+                        Message(stringResource(R.string.copy_resume_text, s.percent))
+                        Button(R.string.copy_resume, primary = true, focus = true) { flow.resume() }
+                        Button(R.string.copy_restart, primary = false) { flow.restart() }
+                        Button(R.string.cancel, primary = false) { flow.back() }
+                    }
+                    is Screen.AlreadyCopied -> Centered(s.title) {
+                        Message(stringResource(R.string.copy_already))
+                        Button(R.string.copy_do_nothing, primary = true, focus = true) { flow.doNothing() }
+                        Button(R.string.copy_recopy, primary = false) { flow.recopy() }
+                    }
+                    is Screen.Copying -> CopyingScreen(flow, s)
+                    is Screen.Done -> Centered(s.title) {
+                        Message(if (s.unreadableSectors > 0) stringResource(R.string.copy_done_unreadable, s.unreadableSectors.toInt())
+                                else stringResource(R.string.copy_done))
+                        Button(R.string.copy_see_library, primary = true, focus = true) {
+                            val key = flow.acknowledge() ?: return@Button
+                            CloudLibraryHost.get(context).apply { copied(key); start() }
+                        }
+                    }
+                    is Screen.Failed -> Centered(s.title) {
+                        Message(problemText(s.problem))
+                        Button(android.R.string.ok, primary = true, focus = true) { flow.acknowledge() }
+                        if (s.problem.kind == Kind.NO_WRITE_KEY || s.problem.kind == Kind.WRITE_DENIED)
+                            Button(R.string.cloud_edit_source, primary = false) {
+                                flow.acknowledge()
+                                CloudLibraryHost.get(context).apply { start(); editSource() }
+                            }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
+    // pas de mise en veille pendant une copie de plusieurs dizaines de minutes
+    val view = LocalView.current
+    DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
+    Centered(stringResource(R.string.copy_title)) {
+        Muted(s.title)
+        Text(stringResource(R.string.copy_progress, s.percent), color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 56.sp)
+        LinearProgressIndicator(progress = { s.percent / 100f }, color = LaserColors.Accent, trackColor = LaserColors.Border,
+                                modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp).height(8.dp))
+        val speed = s.bytesPerSecond
+        val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: Locale.ROOT
+        Muted(when {
+            s.cancelling -> stringResource(R.string.copy_cancelling)
+            speed == null -> stringResource(R.string.copy_measuring)
+            else -> stringResource(R.string.copy_speed, String.format(locale, "%.1f", speed / 1e6),
+                                   formatDuration(s.remainingMs ?: 0))
+        })
+        if (s.unreadable > 0) Muted(stringResource(R.string.copy_unreadable, s.unreadable.toInt()))
+        if (!s.cancelling) Button(R.string.cancel, primary = false, focus = !s.askCancel) { flow.askCancel() }
+    }
+    if (s.askCancel) {
+        val no = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { no.requestFocus() } }
+        AlertDialog(onDismissRequest = { flow.answerCancel(false) },
+                    text = { Text(stringResource(R.string.copy_ask_cancel)) },
+                    confirmButton = { TextButton(onClick = { flow.answerCancel(false) }, modifier = Modifier.focusRequester(no)) {
+                        Text(stringResource(R.string.no)) } },
+                    dismissButton = { TextButton(onClick = { flow.answerCancel(true) }) { Text(stringResource(R.string.yes)) } })
+    }
+}
+
+@Composable
+private fun problemText(p: DiscCopyFlow.Problem): String = when (p.kind) {
+    Kind.NO_WRITE_KEY -> stringResource(R.string.copy_err_no_write_key)
+    Kind.WRITE_DENIED -> stringResource(R.string.copy_err_write_denied)
+    Kind.NO_SPACE -> stringResource(R.string.copy_err_no_space)
+    Kind.CSS_KEY -> stringResource(R.string.copy_err_css_key)
+    Kind.UNREADABLE -> stringResource(R.string.copy_err_unreadable)
+    Kind.DISC_GONE -> stringResource(R.string.copy_err_disc_gone)
+    Kind.NETWORK -> stringResource(R.string.copy_err_network)
+    Kind.NOT_DVD -> stringResource(R.string.copy_err_not_dvd)
+    Kind.OTHER -> stringResource(R.string.copy_err_other, p.code ?: "?")
+}
+
+// ---- commun ---------------------------------------------------------------------------------------------------------
+
+@Composable
+private fun Centered(title: String, content: @Composable () -> Unit) =
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+        Text(title, color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 28.sp, textAlign = TextAlign.Center)
+        content()
+    }
+
+@Composable
+private fun Message(text: String) =
+    Text(text, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 20.sp, textAlign = TextAlign.Center,
+         modifier = Modifier.widthIn(max = 720.dp))
+
+@Composable
+private fun Muted(text: String) = Text(text, color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 16.sp, textAlign = TextAlign.Center)
+
+/** Bouton d'écran ; [focus] : il prend le focus à l'arrivée (manette). */
+@Composable
+private fun Button(text: Int, primary: Boolean, focus: Boolean = false, onClick: () -> Unit) {
+    val r = remember { FocusRequester() }
+    if (focus) LaunchedEffect(Unit) { runCatching { r.requestFocus() } }
+    Row {
+        PlayButton(stringResource(text), primary = primary, metrics = PhoneMetrics, onClick = onClick,
+                   icon = if (primary) R.drawable.ic_ok else R.drawable.ic_chevron_left,
+                   modifier = Modifier.width(340.dp).focusRequester(r))
+    }
+}

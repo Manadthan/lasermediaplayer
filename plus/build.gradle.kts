@@ -12,7 +12,20 @@ plugins {
 android {
     namespace = "io.github.manadthan.lmpplus"
     compileSdk = 37
-    defaultConfig { minSdk = 23 }
+    defaultConfig {
+        minSdk = 23
+        // FEAT-007b : bibliothèque native plusdisc (copie d'un disque), mêmes ABI que l'AAR libVLC
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+    /* FEAT-007b : lecture des secteurs du lecteur USB (liblaser + libdvdcss trouvés dans le libvlc.so de l'AAR à
+     * l'exécution, aucun lien à la compilation) — src/main/cpp. NDK et CMake installés par le labo / la CI. */
+    ndkVersion = "29.0.14206865"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
