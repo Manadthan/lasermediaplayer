@@ -22,7 +22,10 @@ class DiscCopier(
     /** Avancement : secteurs écrits, total, secteurs illisibles jusqu'ici. */
     fun interface Progress { fun update(done: Long, total: Long, unreadable: Long) }
 
-    /** Résultat d'une copie. [sha256] : empreinte de tout le flux écrit (vérification après envoi, FEAT-007b). */
+    /**
+     * Résultat d'une copie. [sha256] : empreinte de tout le flux (null pour une copie reprise en cours de disque :
+     * l'envoi est alors contrôlé partie par partie, FEAT-007b).
+     */
     data class Report(
         val index: DvdIndex,
         /** Masque de régions du VMG (octet 0x23 de VIDEO_TS.IFO, bit à 1 = région interdite), identité du disque. */
@@ -30,12 +33,13 @@ class DiscCopier(
         val sectors: Long,
         val decryptedSectors: Long,
         val unreadable: List<SectorRange>,
-        val sha256: String,
+        val sha256: String?,
     )
 
     /**
      * Indexe puis copie [raw] déchiffré avec [keys] dans [out]. [out] n'est pas fermé. [cancelled] est consulté entre
-     * deux blocs ([CopyCancelledException]).
+     * deux blocs ([CopyCancelledException]). [startSector] (reprise, FEAT-007b) : la copie écrit à partir de ce secteur
+     * (l'index est calculé comme pour une copie entière).
      */
     fun copy(
         raw: ByteSource,
@@ -43,6 +47,7 @@ class DiscCopier(
         out: OutputStream,
         progress: Progress = Progress { _, _, _ -> },
         cancelled: () -> Boolean = { false },
+        startSector: Long = 0,
     ): Report {
         val src = DecryptingSource(raw, keys)
         val total = raw.size / SECTOR
@@ -54,10 +59,11 @@ class DiscCopier(
         val regionMask = vmg?.let { tolerant.read(it.sector * SECTOR, SECTOR).u8(0x23) } ?: 0xFF
         val before = src.decryptedSectors
         val sha = MessageDigest.getInstance("SHA-256")
-        var s = 0L
+        require(startSector in 0..total) { "secteur de reprise hors du disque : $startSector" }
+        var s = startSector
         while (s < total) {
             if (cancelled()) throw CopyCancelledException(s)
-            val n = minOf(chunkSectors.toLong(), total - s).toInt()
+            val n = minOf(chunkSectors.toLong() - s % chunkSectors, total - s).toInt()
             val block = tolerant.read(s * SECTOR, n * SECTOR)
             out.write(block)
             sha.update(block)
@@ -70,7 +76,7 @@ class DiscCopier(
             sectors = total,
             decryptedSectors = src.decryptedSectors - before,
             unreadable = ranges(tolerant.bad.toList()),
-            sha256 = sha.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) },
+            sha256 = if (startSector == 0L) sha.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) } else null,
         )
     }
 

@@ -150,17 +150,40 @@ class S3Client(
         }
     }
 
-    private fun <T> request(path: String, query: List<Pair<String, String>>, body: (HttpURLConnection) -> T): T {
+    private fun <T> request(path: String, query: List<Pair<String, String>>, body: (HttpURLConnection) -> T): T =
+        send("GET", path, query, null, emptyMap(), setOf(200), body)
+
+    /**
+     * Requête signée [method] avec un corps facultatif ([payload], dont l'empreinte SHA-256 est signée) ; [ok] : codes
+     * HTTP de succès. Les erreurs deviennent des [S3Exception] (cause visible).
+     */
+    private fun <T> send(
+        method: String,
+        path: String,
+        query: List<Pair<String, String>>,
+        payload: ByteArray?,
+        extra: Map<String, String>,
+        ok: Set<Int>,
+        body: (HttpURLConnection) -> T,
+    ): T {
         val qs = query.joinToString("&") { "${SigV4.encode(it.first)}=${SigV4.encode(it.second)}" }
         val url = URL("${base.protocol}://$host${SigV4.encodePath(path)}" + if (qs.isEmpty()) "" else "?$qs")
         val c = try { url.openConnection() as HttpURLConnection } catch (e: IOException) { throw network(e) }
         try {
             c.connectTimeout = timeoutMs
-            c.readTimeout = timeoutMs
+            c.readTimeout = if (payload != null && payload.size > 1_000_000) maxOf(timeoutMs, UPLOAD_TIMEOUT_MS) else timeoutMs
             c.instanceFollowRedirects = false
-            signer.headers("GET", host, path, query).forEach { (k, v) -> c.setRequestProperty(k, v) }
+            c.requestMethod = method
+            val hash = payload?.let { SigV4.hex(SigV4.sha256(it)) } ?: SigV4.EMPTY_SHA256
+            signer.headers(method, host, path, query, extra, hash).forEach { (k, v) -> c.setRequestProperty(k, v) }
+            extra.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            if (payload != null) {
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(payload.size)
+                try { c.outputStream.use { it.write(payload) } } catch (e: IOException) { throw network(e) }
+            }
             val code = try { c.responseCode } catch (e: IOException) { throw network(e) }
-            if (code != 200) {
+            if (code !in ok) {
                 val err = runCatching { c.errorStream?.use { it.readBytes() } }.getOrNull()
                 val s3Code = err?.let { runCatching { parse(it).text("Code") }.getOrNull() }
                 throw classify(code, s3Code)
@@ -171,9 +194,96 @@ class S3Client(
         }
     }
 
+    // --- écriture (FEAT-007b : copie d'un disque vers la source ; demande une clé avec droit d'écriture) -----------
+
+    /** Une partie envoyée d'un envoi multipart. [etag] sans guillemets. */
+    data class Part(val number: Int, val etag: String, val size: Long)
+
+    /** L'objet [key] s'il existe (HEAD), sinon null. */
+    fun head(key: String): CloudObject? = try {
+        send("HEAD", "/${config.bucket}/$key", emptyList(), null, emptyMap(), setOf(200)) { c ->
+            CloudObject(key, c.getHeaderField("Content-Length")?.toLongOrNull() ?: 0, c.getHeaderField("ETag")?.trim('"'))
+        }
+    } catch (e: S3Exception) {
+        if (e.httpCode == 404) null else throw e
+    }
+
+    /** Envoie un petit objet en une fois (index `.idx`). */
+    fun put(key: String, data: ByteArray, contentType: String = "application/octet-stream") {
+        send("PUT", "/${config.bucket}/$key", emptyList(), data,
+            mapOf("Content-Type" to contentType, "Content-MD5" to md5b64(data)), setOf(200)) { }
+    }
+
+    /** Commence un envoi multipart de [key] ; renvoie son identifiant. */
+    fun createMultipart(key: String): String =
+        send("POST", "/${config.bucket}/$key", listOf("uploads" to ""), null, emptyMap(), setOf(200)) { c ->
+            parse(c.inputStream.use { it.readBytes() }).text("UploadId")
+                ?: throw S3Exception(S3Exception.Kind.OTHER, 200, null, "UploadId absent")
+        }
+
+    /** Envoie la partie [number] (1-10000) ; contenu contrôlé par le serveur (`Content-MD5`). Renvoie son ETag. */
+    fun uploadPart(key: String, uploadId: String, number: Int, data: ByteArray): String =
+        send("PUT", "/${config.bucket}/$key", listOf("partNumber" to number.toString(), "uploadId" to uploadId), data,
+            mapOf("Content-MD5" to md5b64(data)), setOf(200)) { c ->
+            c.getHeaderField("ETag")?.trim('"') ?: throw S3Exception(S3Exception.Kind.OTHER, 200, null, "ETag absent")
+        }
+
+    /** Parties déjà reçues d'un envoi en cours (reprise), triées ; null si l'envoi n'existe plus. */
+    fun listParts(key: String, uploadId: String): List<Part>? {
+        val out = ArrayList<Part>()
+        var marker: String? = null
+        try {
+            do {
+                val q = buildList {
+                    add("uploadId" to uploadId)
+                    if (marker != null) add("part-number-marker" to marker!!)
+                }
+                marker = send("GET", "/${config.bucket}/$key", q, null, emptyMap(), setOf(200)) { c ->
+                    val root = parse(c.inputStream.use { it.readBytes() })
+                    root.children("Part").forEach { p ->
+                        out += Part(p.text("PartNumber")!!.toInt(), p.text("ETag")!!.trim('"'), p.text("Size")?.toLongOrNull() ?: 0)
+                    }
+                    if (root.text("IsTruncated") == "true") root.text("NextPartNumberMarker") else null
+                }
+            } while (marker != null)
+        } catch (e: S3Exception) {
+            if (e.httpCode == 404) return null else throw e
+        }
+        return out.sortedBy { it.number }
+    }
+
+    /** Termine l'envoi : l'objet [key] devient visible. */
+    fun completeMultipart(key: String, uploadId: String, parts: List<Part>) {
+        val xml = buildString {
+            append("<CompleteMultipartUpload>")
+            parts.sortedBy { it.number }.forEach { append("<Part><PartNumber>${it.number}</PartNumber><ETag>\"${it.etag}\"</ETag></Part>") }
+            append("</CompleteMultipartUpload>")
+        }.toByteArray()
+        send("POST", "/${config.bucket}/$key", listOf("uploadId" to uploadId), xml,
+            mapOf("Content-Type" to "application/xml"), setOf(200)) { c ->
+            // S3 peut répondre 200 avec une erreur dans le corps
+            val root = parse(c.inputStream.use { it.readBytes() })
+            if (root.tagName == "Error") throw S3Exception(S3Exception.Kind.OTHER, 200, root.text("Code"), "envoi non terminé")
+        }
+    }
+
+    /** Abandonne l'envoi : les parties reçues sont effacées, rien n'est visible. */
+    fun abortMultipart(key: String, uploadId: String) {
+        try {
+            send("DELETE", "/${config.bucket}/$key", listOf("uploadId" to uploadId), null, emptyMap(), setOf(204, 200)) { }
+        } catch (e: S3Exception) {
+            if (e.httpCode != 404) throw e
+        }
+    }
+
     companion object {
         const val MAX_COVER_BYTES = 5L * 1024 * 1024
         const val MAX_INDEX_BYTES = 4L * 1024 * 1024
+        /** Délai de lecture de la réponse à l'envoi d'une partie (64 Mo en montant lent). */
+        const val UPLOAD_TIMEOUT_MS = 300_000
+
+        /** `Content-MD5` : MD5 du contenu en Base64 (le serveur refuse un contenu altéré). */
+        fun md5b64(data: ByteArray): String = Base64Compat.encode(java.security.MessageDigest.getInstance("MD5").digest(data))
         private val COVER_EXT = listOf("jpg", "jpeg", "png")
 
         /** Code HTTP + code S3 → cause visible (S1). */
