@@ -124,6 +124,8 @@
     <string name="cancel">Cancel</string>
     <string name="previous_track">Previous track</string>
     <string name="next_track">Next track</string>
+    <string name="shuffle">Shuffle</string>
+    <string name="repeat">Repeat</string>
     <string name="previous_chapter">Previous chapter</string>
     <string name="next_chapter">Next chapter</string>
     <string name="disc_menu">Disc menu</string>

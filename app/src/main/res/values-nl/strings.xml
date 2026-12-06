@@ -121,6 +121,8 @@
     <string name="cancel">Annuleren</string>
     <string name="previous_track">Vorige track</string>
     <string name="next_track">Volgende track</string>
+    <string name="shuffle">Willekeurig afspelen</string>
+    <string name="repeat">Herhalen</string>
     <string name="previous_chapter">Vorig hoofdstuk</string>
     <string name="next_chapter">Volgend hoofdstuk</string>
     <string name="disc_menu">Discmenu</string>

@@ -144,6 +144,24 @@ class AppSettings(context: Context) {
         _checkUpdates.value = on
     }
 
+    /** The audio screen's tracks in a random order, and the list starting
+     * again at its end: as last chosen there (PlayOrder). */
+    private val _shuffle = MutableStateFlow(prefs.getBoolean(KEY_SHUFFLE, false))
+    val shuffle: StateFlow<Boolean> = _shuffle.asStateFlow()
+
+    fun setShuffle(on: Boolean) {
+        prefs.edit { putBoolean(KEY_SHUFFLE, on) }
+        _shuffle.value = on
+    }
+
+    private val _repeat = MutableStateFlow(prefs.getBoolean(KEY_REPEAT, false))
+    val repeat: StateFlow<Boolean> = _repeat.asStateFlow()
+
+    fun setRepeat(on: Boolean) {
+        prefs.edit { putBoolean(KEY_REPEAT, on) }
+        _repeat.value = on
+    }
+
     private val _playback = MutableStateFlow(loadPlayback())
     val playback: StateFlow<PlaybackDefaults> = _playback.asStateFlow()
 
@@ -260,6 +278,8 @@ class AppSettings(context: Context) {
         const val KEY_MENU_ARROWS = "menu_arrows"
         const val KEY_CLOCK = "player_clock"
         const val KEY_LIMIT_SPEED = "limit_speed"
+        const val KEY_SHUFFLE = "audio_shuffle"
+        const val KEY_REPEAT = "audio_repeat"
         const val KEY_ALBUMS = "lookup_albums"
         const val KEY_FILMS = "lookup_films"
         const val KEY_TMDB = "tmdb_key"

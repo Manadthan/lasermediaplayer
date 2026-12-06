@@ -76,6 +76,10 @@ data class PlayerUi(
     val current: Int = -1,
     /** The playlist is the title's chapters (DVD-Audio), not media (CD). */
     val byChapter: Boolean = false,
+    /** The playlist in a random order, and starting again at its end: the
+     * audio screen's buttons, remembered in the options (PlayOrder). */
+    val shuffle: Boolean = false,
+    val repeat: Boolean = false,
     /** The tracks chosen, on the disc screen or during playback. */
     val tracks: TrackChoice = TrackChoice(null, null),
     /** The tracks playing, as the disc lists them: what the controls show.
@@ -141,8 +145,27 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                                                        else request.disc.cdTracks),
                                                    current = if (kind == DiscKind.DATA) request.startIndex
                                                              else -1,
+                                                   shuffle = app.settings.shuffle.value,
+                                                   repeat = app.settings.repeat.value,
                                                    fill = app.resume.fillScreen(request.disc)))
     val state: StateFlow<PlayerUi> = _state.asStateFlow()
+
+    /* The order the audio screen's tracks play in. Its round starts from the
+     * first track played - the one resumed, the file chosen, else the
+     * first - once known ([orderStarted]). */
+    private val order = PlayOrder().apply {
+        val ui = _state.value
+        repeat = ui.repeat
+        setShuffle(ui.shuffle, ui.current)
+        resize(ui.playlist.size, ui.current)
+    }
+    private var orderStarted = _state.value.current >= 0
+    /* A DVD-Audio chapter asked for, not reached yet: the chapter changes
+     * before it are not playback going on. */
+    private var chapterTarget = -1
+    /* A DVD-Audio played to its end, started again: the chapter to go to
+     * once it plays. */
+    private var pendingChapter = -1
 
     /** A VCD: its chapters are its tracks. */
     val isVcd = kind == DiscKind.VIDEO_CD
@@ -523,11 +546,20 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     /* ---- playlist (audio screen) ---------------------------------------- */
 
+    /** A track picked in the list: a new round of the order starts from it. */
     fun playItem(index: Int) {
         if (finished) return
         val ui = _state.value
         if (index !in ui.playlist.indices) return
+        order.startFrom(index)
+        orderStarted = true
+        goTo(index)
+    }
+
+    /* Plays the playlist's track [index], the order left as it is. */
+    private fun goTo(index: Int) {
         if (playlistByChapter) {
+            chapterTarget = index
             player.chapter = index
             _state.update { it.copy(current = index) }
         } else {
@@ -535,20 +567,107 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         }
     }
 
-    /** Back to the start of the track, or to the previous one when at its
-     * very start. */
+    /** Back to the start of the track, or to the one before it in the order
+     * when at its very start. */
     fun previousItem() {
         val ui = _state.value
-        when {
-            ui.itemTimeMs > RESTART_THRESHOLD_MS || ui.current <= 0 ->
-                seekTo(ui.chapters.getOrNull(ui.current)?.takeIf { ui.byChapter }?.startMs ?: 0L)
-            else -> playItem(ui.current - 1)
-        }
+        val previous = order.previous(ui.current)
+        if (ui.itemTimeMs > RESTART_THRESHOLD_MS || previous == null)
+            seekTo(ui.chapters.getOrNull(ui.current)?.takeIf { ui.byChapter }?.startMs ?: 0L)
+        else goTo(previous)
     }
 
     fun nextItem() {
         val ui = _state.value
-        if (ui.current + 1 in ui.playlist.indices) playItem(ui.current + 1)
+        val next = order.next(ui.current) ?: return
+        order.advance(ui.current)
+        goTo(next)
+    }
+
+    /** Whether "next" has a track to go to: the order's, or the list's
+     * first again with repeat. [ui]: the state shown, for recomposition. */
+    fun hasNext(ui: PlayerUi): Boolean = ui.current >= 0 && order.next(ui.current) != null
+
+    /** Whether "previous" has a track to go back to, before the current one
+     * in the order. */
+    fun hasPrevious(ui: PlayerUi): Boolean = order.previous(ui.current) != null
+
+    /** Shuffle on or off, and remembered: on, the tracks after the current
+     * one are drawn; off, the disc's order goes on from it. */
+    fun toggleShuffle() {
+        val ui = _state.value
+        val on = !ui.shuffle
+        order.setShuffle(on, ui.current)
+        orderStarted = ui.current >= 0
+        app.settings.setShuffle(on)
+        _state.update { it.copy(shuffle = on) }
+    }
+
+    /** Repeat on or off, and remembered. */
+    fun toggleRepeat() {
+        val on = !_state.value.repeat
+        order.repeat = on
+        app.settings.setRepeat(on)
+        _state.update { it.copy(repeat = on) }
+    }
+
+    /* The playlist's length changed - a CD's tracks listed, a DVD-Audio's
+     * chapters read: the order follows. */
+    private fun syncOrder() {
+        val ui = _state.value
+        if (order.resize(ui.playlist.size, ui.current)) orderStarted = ui.current >= 0
+    }
+
+    /* The first track playing, once known: the order's round starts from it. */
+    private fun noteStart(index: Int) {
+        if (orderStarted || index < 0) return
+        order.startFrom(index)
+        orderStarted = true
+    }
+
+    /*
+     * A DVD-Audio's chapters play one after the other: when playback goes
+     * on into the next one by itself, and the order wants another, it goes
+     * there - or stops, at the order's end. Not after a chapter LMP asked
+     * for and not yet reached, nor after a seek: a chapter entered more
+     * than a moment after its start.
+     */
+    private fun followOrder(before: Int, timeMs: Long) {
+        val ui = _state.value
+        val now = ui.current
+        if (chapterTarget >= 0) {
+            if (now == chapterTarget) chapterTarget = -1
+            return
+        }
+        noteStart(now)
+        if (before < 0 || now != before + 1 || !ui.playing) return
+        val start = ui.chapters.getOrNull(now)?.startMs ?: return
+        if (timeMs - start > NATURAL_STEP_MS) return
+        val next = order.next(before)
+        if (next == null) {
+            Log.d(LASER_TAG, "track ${before + 1} was the last of the order")
+            player.pause()
+            markEnded()
+            return
+        }
+        order.advance(before)
+        if (next != now) goTo(next)
+    }
+
+    /* A DVD-Audio played to its end: again, from the order's next chapter,
+     * with repeat or shuffle. False when the order ends there too. */
+    private fun restartByChapter(): Boolean {
+        if (!playlistByChapter) return false
+        val current = _state.value.current
+        val next = order.next(current) ?: return false
+        order.advance(current)
+        pendingChapter = next
+        _state.update { it.copy(current = next) }
+        main.post {
+            if (closing || finished) return@post
+            player.play()
+        }
+        return true
     }
 
     /* ---- tracks chosen during playback ------------------------------------ */
@@ -640,6 +759,11 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             MediaPlayer.Event.Playing -> {
                 switching = false
                 playedOnce = true
+                if (pendingChapter >= 0) {
+                    chapterTarget = pendingChapter
+                    player.chapter = pendingChapter
+                    pendingChapter = -1
+                }
                 _state.update { it.copy(playing = true) }
                 selectEpisode()
                 applyResume()
@@ -689,14 +813,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                  * point close() saved must stay. */
                 if (switching || closing) return
                 if (playNextSubItem()) return
-                /* Played to the end: nothing to resume - in the version
-                 * played either. A data disc is never resumed. */
-                if (kind != DiscKind.DATA) {
-                    request.disc.let { app.resume.savePoint(it, ResumePoint(-1, 0, 0)) }
-                    playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
-                }
-                endWait()
-                _state.update { it.copy(playing = false, ended = true) }
+                if (restartByChapter()) return
+                markEnded()
             }
             MediaPlayer.Event.EncounteredError -> {
                 endWait()
@@ -708,6 +826,17 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             }
             MediaPlayer.Event.Stopped -> _state.update { it.copy(playing = false) }
         }
+    }
+
+    /* Played to the end: nothing to resume - in the version played either.
+     * A data disc is never resumed. */
+    private fun markEnded() {
+        if (kind != DiscKind.DATA) {
+            request.disc.let { app.resume.savePoint(it, ResumePoint(-1, 0, 0)) }
+            playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
+        }
+        endWait()
+        _state.update { it.copy(playing = false, ended = true) }
     }
 
     /**
@@ -897,14 +1026,17 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                     playlist = playlist,
                     current = if (playlistByChapter) chapterAt(chapters, ui.timeMs) else ui.current)
         }
+        syncOrder()
     }
 
     private fun onTime(timeMs: Long) {
+        val before = _state.value.current
         _state.update { ui ->
             val chapter = chapterAt(ui.chapters, timeMs)
             ui.copy(timeMs = timeMs, chapter = chapter,
                     current = if (playlistByChapter) chapter else ui.current)
         }
+        if (playlistByChapter) followOrder(before, timeMs)
     }
 
     private fun chapterAt(chapters: List<ChapterMark>, timeMs: Long): Int =
@@ -932,12 +1064,15 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             _state.update { ui ->
                 ui.copy(playlist = namedPlaylist(found.map { it.duration.coerceAtLeast(0) }))
             }
+            syncOrder()
             /* On a CD, a resume point's title is the track index. */
             playSubItem(request.resume?.title?.takeIf { it in found.indices } ?: 0)
             return true
         }
-        val next = _state.value.current + 1
-        if (next !in items.indices) return false
+        /* The order's next track, the list's first again with repeat. */
+        val current = _state.value.current
+        val next = order.next(current)?.takeIf { it in items.indices } ?: return false
+        order.advance(current)
         playSubItem(next)
         return true
     }
@@ -963,6 +1098,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun playSubItem(index: Int) {
         val media = subItems?.getOrNull(index) ?: return
         switching = true
+        noteStart(index)
         _state.update { it.copy(current = index, timeMs = 0, lengthMs = 0) }
         main.post {
             if (closing || finished) return@post
@@ -1259,6 +1395,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     private companion object {
         const val MENU_WATCH_MS = 500L
+        /* A DVD-Audio chapter entered by playback going on, not by a seek:
+         * this soon after its start. */
+        const val NATURAL_STEP_MS = 1_500L
         const val STOP_WAIT_MS = 3_000L
         const val LENGTH_TOLERANCE_MS = 1_000L
         const val WAIT_DELAY_MS = 1_000L

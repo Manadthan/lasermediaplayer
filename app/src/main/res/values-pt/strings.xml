@@ -122,6 +122,8 @@
     <string name="cancel">Cancelar</string>
     <string name="previous_track">Faixa anterior</string>
     <string name="next_track">Próxima faixa</string>
+    <string name="shuffle">Reprodução aleatória</string>
+    <string name="repeat">Repetir</string>
     <string name="previous_chapter">Capítulo anterior</string>
     <string name="next_chapter">Próximo capítulo</string>
     <string name="disc_menu">Menu do disco</string>
