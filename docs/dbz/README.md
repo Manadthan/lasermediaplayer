@@ -37,6 +37,15 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     absent part de sa position (le début du bloc vient ensuite) ; un saut de chapitre annule la lecture anticipée
     devenue inutile. `LocalIsoServer.close()` ferme la source : files vidées, requêtes en cours coupées (fin de
     lecture). Banc : `serve --close-on-stdin`.
+    FEAT-006a1 : source **compatible S3** (S3, Backblaze B2) sans SDK — `SigV4` (en-tête et URL présignée, vérifiée
+    sur les exemples AWS), `S3Client` (test, ListObjectsV2 paginé, erreurs typées identifiants / bucket / réseau /
+    autre, jaquette `<nom>.jpg|.jpeg|.png` et index `<nom>.idx` posés à côté de l'ISO, jaquette en cache par ETag),
+    `CloudOpener` (index local, sinon celui du bucket, sinon indexation ; invalidé si taille ou ETag changent ; cache
+    par blocs ; clés libdvdcss préremplies ; serveur local) → `CloudPlayback` (URL, options VLC, étiquette et
+    `discId`). Compatible Android 6 (`Completion` au lieu de `CompletableFuture`, pas de `readNBytes`). Côté Plus :
+    `app/src/dbz/.../ext/CloudImage.kt` en fait une `PlaybackRequest` (image = URL `http://127.0.0.1`, lue telle
+    quelle par `PlayerController`) et ferme le serveur avec le lecteur. Outil : `dbz-stream cloud list|serve`
+    (source par variables `DBZ_S3_*`, clé secrète jamais en argument ni affichée). Les écrans sont FEAT-006a2.
   - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.
