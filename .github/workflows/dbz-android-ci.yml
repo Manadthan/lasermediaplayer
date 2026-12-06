@@ -71,20 +71,20 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Tests unitaires et APK debug
-        run: ./gradlew :dbz-sync:test :dbz-stream:test testDebugUnitTest assembleDebug --console=plain
+        run: ./gradlew :plus-sync:test :plus-stream:test testDebugUnitTest assembleDebug --console=plain
 
       - name: Résultats des tests du moteur de synchro
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dbz-sync-tests-${{ github.sha }}
-          path: dbz-sync/build/test-results/test/*.xml
+          name: plus-sync-tests-${{ github.sha }}
+          path: plus-sync/build/test-results/test/*.xml
           retention-days: 14
 
       - name: Version et signature de l'APK Laser Media Player Plus
         id: plus
         run: |
-          apk=$(ls app/build/outputs/apk/dbz/debug/LaserMediaPlayerPlus-*.apk)
+          apk=$(ls app/build/outputs/apk/plus/debug/LaserMediaPlayerPlus-*.apk)
           echo "name=$(basename "$apk" .apk)" >> "$GITHUB_OUTPUT"
           sha256sum app/build/outputs/apk/*/debug/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
           # Empreinte (publique) du certificat de la clé stable : seule condition pour publier une release.
@@ -103,7 +103,7 @@ jobs:
 
       - name: Copie de l'APK Plus pour la release
         if: steps.plus.outputs.stable == 'true'
-        run: cp app/build/outputs/apk/dbz/debug/LaserMediaPlayerPlus-*.apk .
+        run: cp app/build/outputs/apk/plus/debug/LaserMediaPlayerPlus-*.apk .
       - uses: actions/upload-artifact@v4
         if: steps.plus.outputs.stable == 'true'
         with:
@@ -136,7 +136,7 @@ jobs:
           apk="$NAME.apk"; ver="${NAME#LaserMediaPlayerPlus-}"; tag="plus-$ver"
           sha=$(sha256sum "$apk" | cut -c1-64)
           sha256sum "$apk" > "$apk.sha256"
-          notes="APK debug Laser Media Player Plus $ver (flavor dbz), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
+          notes="APK debug Laser Media Player Plus $ver (flavor plus), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
           Signé avec la clé de debug stable : s'installe par-dessus les versions précédentes.
           SHA-256 : $sha"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

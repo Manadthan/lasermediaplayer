@@ -9,7 +9,7 @@ plugins {
 
 val appVersion = "0.2.1"
 
-/* Laser Media Player Plus (flavor dbz) : numéro de build et commit, lus dans git (docs/dbz/VERSIONING.md).
+/* Laser Media Player Plus (flavor plus) : numéro de build et commit, lus dans git (docs/dbz/VERSIONING.md).
  * Clone superficiel (CI sans fetch-depth: 0) : décompte impossible, version marquée « -shallow ». */
 fun git(vararg args: String) = providers.exec { commandLine("git", *args); isIgnoreExitValue = true }
     .standardOutput.asText.map { it.trim() }.getOrElse("")
@@ -52,12 +52,12 @@ android {
         }
     }
 
-    /* DBZ (docs/dbz/SOCLE-PATCHES.md) : "stock" = Laser Media Player d'origine, "dbz" = avec la piste
-     * FLAC synchronisée des DVD Dragon Ball Z ; identifiants distincts, installables côte à côte. */
+    /* Plus (docs/dbz/SOCLE-PATCHES.md) : "stock" = Laser Media Player d'origine, "plus" = Laser Media Player Plus (piste
+     * audio externe synchronisée, bibliothèque cloud…) ; identifiants distincts, installables côte à côte. */
     flavorDimensions += "edition"
     productFlavors {
         create("stock") { dimension = "edition" }
-        create("dbz") {
+        create("plus") {
             dimension = "edition"
             applicationId = "io.github.manadthan.dbzlaser"   // inchangé : préférences et dossier conservés
             /* Laser Media Player Plus : chaque build est numéroté (docs/dbz/VERSIONING.md).
@@ -131,13 +131,13 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
-    "dbzImplementation"(project(":dbz"))   // DBZ (docs/dbz/SOCLE-PATCHES.md)
+    "plusImplementation"(project(":plus"))   // Plus (docs/dbz/SOCLE-PATCHES.md)
     testImplementation("junit:junit:4.13.2")   // FEAT-002 : tests JVM du socle (docs/dbz/SOCLE-PATCHES.md)
 }
 
 /* Laser Media Player Plus : APK nommé d'après sa version, LaserMediaPlayerPlus-0.2.1-plus.<n>-<commit>-debug.apk. */
 androidComponents {
-    onVariants(selector().withFlavor("edition" to "dbz")) { variant ->
+    onVariants(selector().withFlavor("edition" to "plus")) { variant ->
         variant.outputs.forEach { out ->
             (out as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set(
                 out.versionName.map { "LaserMediaPlayerPlus-$it.apk" })

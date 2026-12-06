@@ -1,5 +1,9 @@
 # FlacSyncCore — logique FlacSync V2.1 en Kotlin pur (M2b)
 
+> FEAT-010 (2026-12-06) : module `dbz-sync` → `plus-sync`, `:dbz` → `:plus`, package `io.github.manadthan.dbzdvd` →
+> `io.github.manadthan.lmpplus`, tag `DbzDvd/FlacSync` → `LmpPlus/FlacSync`. Logique inchangée ; le diff ci-dessous,
+> établi en M2b, garde les anciens noms.
+
 **Pourquoi.** Décision 6 : pouvoir exécuter le *vrai* moteur de synchro sur JVM (laboratoire), et pas seulement
 `SyncPolicy`. La logique de `FlacSyncEngine` (dbz-dvd-player v4.0.2, FlacSync V2.1) est déplacée **telle quelle** dans
 `dbz-sync/…/audio/FlacSyncCore.kt` ; `dbz/…/audio/FlacSyncEngine.kt` devient une façade Android de même API publique.

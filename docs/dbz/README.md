@@ -1,9 +1,10 @@
 # Branche DBZ de Laser Media Player — édition « Laser Media Player Plus »
 
-Le flavor `dbz` s'appelle **Laser Media Player Plus** dans le lanceur (M8, demande utilisateur du 2026-12-02) ; ses
-boutons et options s'appellent **Avancé** (anciennement « Advanced ») (plus « DBZ » ni « Dragon Ball Z » dans l'interface). Les noms internes
-(flavor `dbz`, module `:dbz`, package `io.github.manadthan.dbzlaser`, `dbz.log`) ne changent pas : préférences et
-dossier choisi sont conservés. Chaque APK est numéroté : [`VERSIONING.md`](VERSIONING.md).
+Le flavor `plus` s'appelle **Laser Media Player Plus** dans le lanceur (M8, demande utilisateur du 2026-12-02) ; ses
+boutons et options s'appellent **Avancé** (anciennement « Advanced ») (plus « DBZ » ni « Dragon Ball Z » dans l'interface). Depuis FEAT-010 (2026-12-06),
+le code porte des noms génériques : flavor `plus`, modules `:plus`, `:plus-sync`, `:plus-stream`, package
+`io.github.manadthan.lmpplus` (voir § Noms génériques). Les identifiants persistés ne changent pas (`applicationId`
+`io.github.manadthan.dbzlaser`, préférences `dbz_*`, `dbz.log`) : préférences et dossier choisi sont conservés. Chaque APK est numéroté : [`VERSIONING.md`](VERSIONING.md).
 
 `dbz/main` = Laser Media Player (amont : https://github.com/liblaser/LaserMediaPlayer) + intégration
 d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Canyon.
@@ -16,17 +17,17 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
 - Version amont intégrée : [`UPSTREAM_VERSION`](../../UPSTREAM_VERSION).
 - Modifications du code amont (`app/`, `external/`, build) : [`SOCLE-PATCHES.md`](SOCLE-PATCHES.md) — à tenir à jour à chaque commit qui en touche.
 - Le code DBZ vit dans des modules séparés pour limiter les conflits :
-  - `dbz-stream/` (FEAT-004) : Kotlin pur — index d'un ISO de DVD-Video local ou distant (S3, Google Drive) lu par
+  - `plus-stream/` (FEAT-004) : Kotlin pur — index d'un ISO de DVD-Video local ou distant (S3, Google Drive) lu par
     plages : UDF / ISO 9660, IFO (titres, chapitres), identité `DVDDiscID` (= `DiscInfo.discId`), état CSS, JSON
     versionné, préremplissage du cache de clés libdvdcss (supprime le balayage CSS d'un ISO déchiffré lu en flux).
-    Tests : `./gradlew :dbz-stream:test` (image synthétique ; `-Pdbz.stream.iso=<ISO>` ajoute le test sur un vrai
-    ISO). Outil : `./gradlew :dbz-stream:installDist` puis `dbz-stream/build/install/dbz-stream/bin/dbz-stream <ISO|URL>`.
+    Tests : `./gradlew :plus-stream:test` (image synthétique ; `-Pplus.stream.iso=<ISO>` ajoute le test sur un vrai
+    ISO). Outil : `./gradlew :plus-stream:installDist` puis `plus-stream/build/install/plus-stream/bin/plus-stream <ISO|URL>`.
     FEAT-005 : `LocalIsoServer` (HTTP sur 127.0.0.1) présente l'ISO distant à VLC à travers `CachedSource` — blocs de
     1 Mio, plages bornées vers la source (≤ 4 à la fois), cache mémoire 32 Mo + disque 2 Go (LRU, dossier par identité
     d'index), lecture anticipée séquentielle (une requête à la fois, fenêtre bornée d'après la latence mesurée de la
     source : 2 Mio en Wi-Fi, ~5 Mio sur Drive, ≤ 8 Mio ; chaque bloc servi dès son arrivée), plages du menu
     d'abord (`DvdIndex.menuCritical`), reste de la tête en arrière-plan bloc par bloc, erreur en 15 s si la source se
-    tait. Outil : `dbz-stream serve <ISO|URL> --index … --cache …`. **Côté VLC** (FEAT-006) : ouvrir l'URL locale avec
+    tait. Outil : `plus-stream serve <ISO|URL> --index … --cache …`. **Côté VLC** (FEAT-006) : ouvrir l'URL locale avec
     l'option `:prefetch-buffer-size=256` (Kio) — le serveur fait la lecture anticipée ; avec le tampon par défaut
     (16 Mio), le filtre `prefetch` de VLC lit loin devant et retarde les sauts de dvdnav (ouvertures à 2,7 s au lieu de
     1,5 s sur Drive simulé).
@@ -43,18 +44,18 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     `CloudOpener` (index local, sinon celui du bucket, sinon indexation ; invalidé si taille ou ETag changent ; cache
     par blocs ; clés libdvdcss préremplies ; serveur local) → `CloudPlayback` (URL, options VLC, étiquette et
     `discId`). Compatible Android 6 (`Completion` au lieu de `CompletableFuture`, pas de `readNBytes`). Côté Plus :
-    `app/src/dbz/.../ext/CloudImage.kt` en fait une `PlaybackRequest` (image = URL `http://127.0.0.1`, lue telle
-    quelle par `PlayerController`) et ferme le serveur avec le lecteur. Outil : `dbz-stream cloud list|serve`
-    (source par variables `DBZ_S3_*`, clé secrète jamais en argument ni affichée). Les écrans sont FEAT-006a2.
-  - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
-    de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
+    `app/src/plus/.../ext/CloudImage.kt` en fait une `PlaybackRequest` (image = URL `http://127.0.0.1`, lue telle
+    quelle par `PlayerController`) et ferme le serveur avec le lecteur. Outil : `plus-stream cloud list|serve`
+    (source par variables `LMP_S3_*`, clé secrète jamais en argument ni affichée). Les écrans sont FEAT-006a2.
+  - `plus-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
+    de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :plus-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.
   - `dbz/` (M2) : partie Android — `FlacSyncEngine` (façade Media3 de `FlacSyncCore`), catalogue SAF, préférences,
-    presets vidéo, et (M3) `session/DbzPlaybackController` : logique DBZ d'une lecture (épisode, piste, son du DVD
+    presets vidéo, et (M3) `session/PlusPlaybackController` : logique DBZ d'une lecture (épisode, piste, son du DVD
     coupé pendant un épisode avec FLAC, offsets), portée de `DvdPlayerController` v4.0.2.
 - Branchement (M3) : interface générique `app/src/main/.../ext/PlaybackExtension.kt` (une lecture observée, sans
-  rien de DBZ — proposable à l'amont) ; chaque flavor fournit `playbackExtensions()` : `stock` aucune, `dbz` la
-  session DBZ (`app/src/dbz/.../ext/Extensions.kt`, avec des contrôles minimaux : dossier FLAC, piste, décalage ±50 ms).
+  rien de DBZ — proposable à l'amont) ; chaque flavor fournit `playbackExtensions()` : `stock` aucune, `plus` la
+  session DBZ (`app/src/plus/.../ext/Extensions.kt`, avec des contrôles minimaux : dossier FLAC, piste, décalage ±50 ms).
 
 ## État des commits DBZ
 ```
@@ -78,7 +79,7 @@ git diff --stat master dbz/main -- app/ external/  # fichiers du socle modifiés
 
 Aucun média (ISO, FLAC) ni journal d'appareil dans ce dépôt public.
 
-## Lire une image ISO sans lecteur (M4, flavor `dbz`)
+## Lire une image ISO sans lecteur (M4, flavor `plus`)
 Depuis l'app Fichiers : « Ouvrir avec » Laser Media Player Plus. Ou par adb (fichier dans le dossier de l'app, lisible
 sans permission) :
 ```
@@ -89,7 +90,7 @@ adb shell am start -a android.intent.action.VIEW -t application/x-iso9660-image 
 L'image est lue avec ses menus (dvdnav, `dvd:///proc/self/fd/<fd>`) ; le nom du fichier sert de titre du disque
 (la session DBZ y reconnaît « DBZ » et le n° de volume).
 
-## Panneau Avancé et sous-titres (M5, M8, flavor `dbz`)
+## Panneau Avancé et sous-titres (M5, M8, flavor `plus`)
 Dans le lecteur, pendant un épisode (commandes affichées), le bouton **« Avancé · VF »** (« Avancé · JP TV », « Avancé · DVD JP », « … · ST » ; « Avancé · dossier » tant que le dossier n'est pas choisi) ouvre le panneau, qui reste ouvert jusqu'à sa fermeture : piste audio
 (DVD original / VF / JP TV), décalage audio (±10/±50 ms), **sous-titres**, décalage des sous-titres (±100/±500 ms),
 dossier DBZ, télémétrie de synchro. Les réglages DBZ restent dans ce panneau (pas dans les options de LMP).
@@ -102,7 +103,7 @@ décalage est mémorisé par disque, épisode et fichier. Masqués dans les menu
 l'épisode seul convient aux titres-épisodes (3..8) ; en « Play All », le début de l'épisode dans le titre (catalogue)
 est ajouté au décalage.
 
-## Vidéo (M6, flavor `dbz`)
+## Vidéo (M6, flavor `plus`)
 Panneau DBZ › Vidéo : par défaut **« Comme Laser Media Player »** — aucune option transmise, image identique à LMP
 (décodage selon ses options, désentrelacement automatique de libVLC). Au choix : **désentrelacement** (aucun, yadif,
 yadif 2×, IVTC) et **décodage MPEG-2 logiciel** (le réglage de dbz-dvd-player v4.0.2 était yadif + logiciel). Transmis à libVLC à l'ouverture du disque (`mediaOptions`) :
@@ -111,16 +112,16 @@ désentrelacement de libVLC ne s'applique pas aux images décodées par MediaCod
 logiciel. Le codec logiciel est ajouté à ceux des options de LMP (Options › Lecture), pas substitué. La vitesse du
 lecteur reste le réglage de LMP. Le préréglage d'image (couleurs, netteté, overscan, CRT) concerne le shader GL (M7).
 
-## Shader d'image GL (M7, flavor `dbz`)
+## Shader d'image GL (M7, flavor `plus`)
 Panneau DBZ › Vidéo › « Shader d'image GL » : **désactivé par défaut** — la surface vidéo de Laser Media Player n'est
 alors pas touchée (image identique à LMP). Activé, pour la **lecture suivante** : l'image passe par
-`GlVideoFilterView` + `dbz_enhance.frag` de v4.0.2 (couleur Dragon Box, netteté CAS, deband, overscan, scanlines CRT),
+`GlVideoFilterView` + `enhance.frag` de v4.0.2 (couleur Dragon Box, netteté CAS, deband, overscan, scanlines CRT),
 le **MPEG-2 logiciel est imposé** (libVLC dessine alors lui-même dans la surface GL, surbrillances des menus et
 sous-titres compris) ; le **préréglage** change à chaud ; dans les menus, réglage sûr (sans overscan ni scanlines,
 pour que les touches tombent juste). Le recadrage « plein écran » de LMP ne s'applique pas à cette sortie (image 4:3
 centrée). Shaders validés hors ligne (glslang, GLSL ES 3.00).
 
-## Dossier DBZ dans les options (flavor `dbz`)
+## Dossier DBZ dans les options (flavor `plus`)
 Options › **Avancé** (onglet dédié en paysage/TV, entre « Affiches » et « À propos » ; en portrait, section avant « À propos ») : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
 logiciel, shader d'image GL, préréglage d'image), « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
 sous-dossier, Android refuse la racine du stockage et de Download) et « Piste audio préférée » (VF, JP TV, DVD
@@ -129,7 +130,7 @@ original). Pris en compte à la prochaine lecture. Le bouton « Dossier DBZ » d
 Depuis le déplacement des réglages vidéo dans les options : le panneau DBZ du lecteur ne garde que le **préréglage
 d'image quand le shader est actif** (appliqué immédiatement).
 
-## Diagnostic (flavor `dbz`)
+## Diagnostic (flavor `plus`)
 - Le bouton Avancé s'affiche dès qu'un DVD DBZ est reconnu (hors menus), « Avancé · ? » si l'épisode n'est pas identifié ;
   le panneau › Diagnostic indique le label du disque, le volume, le titre libVLC → titre DVD, l'épisode, le dossier,
   les FLAC et sous-titres trouvés et la dernière erreur.
@@ -145,9 +146,9 @@ d'image quand le shader est actif** (appliqué immédiatement).
   Constat RP6 (ISO, menus) : le menu japonais peut lancer un épisode **dans Play All**.
 - Title 2 « Marathon » (sans OP/ED) : non pris en charge (le FLAC contient l'OP et l'ED) — bouton « Avancé · ? ».
 
-## M8 — adaptations RP6 / 4:3, nom et icône (flavor `dbz`)
-- Nom **Laser Media Player Plus** (`app/src/dbz/res/values/strings.xml`) ; debug : « Laser Media Player Plus (debug) »
-  (`app/src/dbzDebug/`, le type de build l'emporterait sur le flavor). Icône : celle de LMP + pastille « + »
+## M8 — adaptations RP6 / 4:3, nom et icône (flavor `plus`)
+- Nom **Laser Media Player Plus** (`app/src/plus/res/values/strings.xml`) ; debug : « Laser Media Player Plus (debug) »
+  (`app/src/plusDebug/`, le type de build l'emporterait sur le flavor). Icône : celle de LMP + pastille « + »
   (adaptative, Android 8+ ; avant Android 8, les PNG de LMP), bannière TV idem.
 - Pas de proposition de mise à jour vers les releases de Laser Media Player (`UPDATE_CHECK = false` dans le flavor).
 - Panneau Avancé : lignes au style des feuilles de LMP (focus = ligne pleine, visible à la manette), focus initial
@@ -156,7 +157,7 @@ d'image quand le shader est actif** (appliqué immédiatement).
   synchro, diagnostic), une seule en portrait ; hauteur limitée à l'écran.
 
 ## Filtre de la position vidéo (synchro FLAC, 2026-12-02)
-`dbz-sync/.../audio/VideoClockFilter.kt` (Kotlin pur, 5 tests), appliqué par `DbzPlaybackController.onTime` **avant**
+`plus-sync/.../audio/VideoClockFilter.kt` (Kotlin pur, 5 tests), appliqué par `PlusPlaybackController.onTime` **avant**
 le moteur FlacSync V2.1 (inchangé : `SyncPolicy`, `FlacSyncCore`, garde T0). Il ignore les positions TimeChanged figées
 ou aberrantes (lecteur USB) et ne transmet que l'écart le moins retardé parmi les 9 derniers ; un vrai saut est accepté
 après 4 valeurs cohérentes ; remise à zéro sur seek, pause / reprise, menu. Simulateur (labo, `./lab.sh sim-experiments`,
@@ -166,12 +167,12 @@ défaut, lecture suivante) ; le panneau affiche les positions ignorées ; `dbz.l
 bilan à la fermeture.
 
 ## Journaux et export (2026-12-02)
-`dbz/.../storage/DbzLogs.kt` : `dbz.log` (512 Ko) et `sync.log` (2 Mo) ne sont plus vidés mais tournent en `.1` ;
+`dbz/.../storage/DiagnosticLogs.kt` : `dbz.log` (512 Ko) et `sync.log` (2 Mo) ne sont plus vidés mais tournent en `.1` ;
 une ligne `<elapsedRealtime> SESSION version=… disque=… filtreHorloge=…` marque chaque lecture dans `sync.log` (ignorée
 par le moteur et par logparse ; le labo s'en sert pour analyser chaque lecture séparément). **Exporter les journaux**
 (Options › Avancé, et panneau › Diagnostic) : zip `LMPPlus-journaux-<version>-<date>.zip` (journaux, `.1`, `info.txt` :
 version, appareil, réglages, dernière lecture), copié dans Téléchargements/LaserMediaPlayerPlus (Android 10+) puis
-partagé (FileProvider `<applicationId>.dbzlogs`, déclaré dans le module `:dbz` : absent du flavor `stock`).
+partagé (FileProvider `<applicationId>.dbzlogs`, déclaré dans le module `:plus` : absent du flavor `stock`).
 Analyse : `./lab.sh rp6-report <zip>` dans le labo.
 Trace des positions vidéo (APK 94+) : `sync.log` reçoit `<elapsedRealtime> VS v=<position libVLC> o=<position transmise
 au moteur>` seulement aux ruptures de la position brute (écart ≥ 40 ms à la progression attendue : saut, fin de gel,
@@ -181,3 +182,24 @@ chaque TimeChanged (≈ 450 lignes/s : `sync.log` ne couvrait que ≈ 2,5 min). 
 Pistes FLAC : le nom du catalogue est cherché d'abord ; s'il manque, le fichier du même type trouvé par n° d'épisode est
 utilisé (décalage du catalogue). Classement : « R2J », « jp », « broadcast »… = JP TV (même si « Team Mirolo », l'équipe
 de synchro, figure aussi dans le nom), puis « FR »/« VF »/« dragon box » = VF.
+
+## Noms génériques (FEAT-010, 2026-12-06)
+Les fonctions de Plus valent pour tout DVD : le code ne porte plus « dbz » (1re étape, noms seulement, aucun
+changement de comportement).
+
+| Avant | Depuis FEAT-010 |
+|---|---|
+| modules `:dbz`, `:dbz-stream`, `:dbz-sync` | `:plus`, `:plus-stream`, `:plus-sync` |
+| package `io.github.manadthan.dbzdvd` | `io.github.manadthan.lmpplus` |
+| flavor `dbz` (`app/src/dbz`, `assembleDbzDebug`, `apk/dbz/debug`) | `plus` (`app/src/plus`, `assemblePlusDebug`, `apk/plus/debug`) |
+| `DbzPlaybackController`, `DbzSessionState`, `DbzAudioOption` | `PlusPlaybackController`, `PlusSessionState`, `AudioOption` |
+| `DbzDiscMatch`, `DbzFolder`, `DbzLog`, `DbzLogs` | `CatalogDiscMatch`, `MediaFolder`, `SessionLog`, `DiagnosticLogs` |
+| `DbzVideoRenderer`, `DbzGlOutput`, `DbzExtension`, `DbzSession`, `DbzPanel`, `DbzControls`, `DbzOptionsSection` | `FilterVideoRenderer`, `GlFilterOutput`, `PlusExtension`, `PlusSession`, `PlusPanel`, `PlusControls`, `PlusOptionsSection` |
+| CLI `dbz-stream`, `DBZ_S3_*`, `DBZ_STREAM_DEBUG`, `-Pdbz.stream.*` | `plus-stream`, `LMP_S3_*`, `LMP_STREAM_DEBUG`, `-Pplus.stream.*` |
+| tags logcat `DbzDvd/*`, shader `dbz_enhance.frag` | `LmpPlus/*`, `enhance.frag` |
+
+**Gardés** (persistés ou lus de l'extérieur) : `applicationId` `io.github.manadthan.dbzlaser`, préférences
+`dbz_dvd_prefs`, `dbz_diag`, `dbz_subtitles`, `dbz_video`, fichiers `dbz.log` / `sync.log`, autorité FileProvider
+`.dbzlogs`, format d'index `dbz-dvd-index`, branche `dbz/main`, `docs/dbz/`, `external/dbz-patches/`, noms des
+workflows. **Restent propres à DBZ** (étapes suivantes) : catalogue Pony Canyon, reconnaissance `DBZ_LABEL`.
+`SyncPolicy.kt` / `FlacSyncCore.kt` : package, dossier et tag de log seulement (décision du PE ; garde du labo mise à jour).

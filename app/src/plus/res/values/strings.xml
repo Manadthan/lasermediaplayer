@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Laser Media Player Plus (flavor plus) : nom distinct de Laser Media Player dans le lanceur. -->
+    <string name="app_name" translatable="false">Laser Media Player Plus</string>
+    <!-- Options : onglet des réglages avancés (dossier, piste, vidéo, diagnostic). -->
+    <string name="options_extensions" translatable="false">Avancé</string>
+    <!-- FEAT-001 : accueil sans lecteur, ouvrir une image ISO de DVD. -->
+    <string name="open_iso_image">Open an ISO image</string>
+    <string name="iso_not_readable">This file is not a readable DVD ISO image.</string>
+    <!-- FEAT-002 : jaquettes locales. -->
+    <string name="cover_folder">Covers folder</string>
+    <string name="cover_folder_none">None</string>
+    <string name="cover_folder_inaccessible">Folder not accessible</string>
+    <string name="cover_expected">Cover: %1$s</string>
+    <string name="cover_folder_detail">Pictures named after the DVD\'s volume label (e.g. DBZ_VOL_18.jpg) or its disc ID; .jpg, .jpeg, .png, .webp. Used instead of TMDB\'s poster, from the next disc inserted.</string>
+</resources>
