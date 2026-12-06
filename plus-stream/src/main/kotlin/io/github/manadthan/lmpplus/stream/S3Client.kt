@@ -24,7 +24,15 @@ data class S3Config(
     val prefix: String,
     val keyId: String,
     val secret: String,
+    /** FEAT-007b : 2e clé, lecture + écriture, pour copier un disque dans la source (null : copie impossible). */
+    val writeKeyId: String? = null,
+    val writeSecret: String? = null,
 ) {
+    /** La même source avec la clé d'écriture ; null s'il n'y en a pas. */
+    fun forWriting(): S3Config? =
+        if (writeKeyId.isNullOrBlank() || writeSecret.isNullOrBlank()) null
+        else copy(keyId = writeKeyId, secret = writeSecret, writeKeyId = null, writeSecret = null)
+
     /** Région donnée, sinon `s3.<région>.backblazeb2.com` / `s3.<région>.amazonaws.com`, sinon `us-east-1`. */
     val effectiveRegion: String
         get() = region?.takeIf { it.isNotBlank() }?.trim()
@@ -36,7 +44,7 @@ data class S3Config(
         get() = prefix.trim().trimStart('/').let { if (it.isEmpty() || it.endsWith("/")) it else "$it/" }
 
     /** Jamais la clé secrète, ni l'ID de clé en entier (journaux, messages d'erreur ; FEAT-006a2 S8). */
-    override fun toString() = "S3Config(endpoint=$endpoint, region=$region, bucket=$bucket, prefix=$prefix, keyId=…${keyId.takeLast(4)})"
+    override fun toString() = "S3Config(endpoint=$endpoint, region=$region, bucket=$bucket, prefix=$prefix, keyId=…${keyId.takeLast(4)}, write=${writeKeyId != null})"
 
     private companion object {
         val REGION_IN_HOST = Regex("""^s3[.-]([a-z0-9-]+)\.(?:backblazeb2\.com|amazonaws\.com)$""")
@@ -185,7 +193,7 @@ class S3Client(
             val code = try { c.responseCode } catch (e: IOException) { throw network(e) }
             if (code !in ok) {
                 val err = runCatching { c.errorStream?.use { it.readBytes() } }.getOrNull()
-                val s3Code = err?.let { runCatching { parse(it).text("Code") }.getOrNull() }
+                val s3Code = err?.let { runCatching { parse(it).let { r -> codeOf(r.text("Code"), r.text("Message")) } }.getOrNull() }
                 throw classify(code, s3Code)
             }
             return try { body(c) } catch (e: S3Exception) { throw e } catch (e: IOException) { throw network(e) }
@@ -285,6 +293,12 @@ class S3Client(
         /** `Content-MD5` : MD5 du contenu en Base64 (le serveur refuse un contenu altéré). */
         fun md5b64(data: ByteArray): String = Base64Compat.encode(java.security.MessageDigest.getInstance("MD5").digest(data))
         private val COVER_EXT = listOf("jpg", "jpeg", "png")
+
+        /** Codes S3 d'un stockage plein (FEAT-007b S5) ; B2 répond `AccessDenied` « storage cap exceeded ». */
+        val NO_SPACE_CODES = setOf("StorageCapExceeded", "QuotaExceeded", "InsufficientStorage", "XMinioStorageFull")
+
+        internal fun codeOf(code: String?, message: String?): String? =
+            if (code == "AccessDenied" && message?.contains("cap exceeded", ignoreCase = true) == true) "StorageCapExceeded" else code
 
         /** Code HTTP + code S3 → cause visible (S1). */
         fun classify(code: Int, s3Code: String?): S3Exception {

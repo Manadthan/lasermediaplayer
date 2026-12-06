@@ -35,7 +35,7 @@ class CloudCopy(
         data class AlreadyCopied(override val key: String) : Plan()
     }
 
-    /** Avancement : octets envoyés (parties reçues par le serveur), total, secteurs illisibles. */
+    /** Avancement : octets copiés (lus du disque, envoyés à une partie près), total, secteurs illisibles. */
     fun interface Progress { fun update(sentBytes: Long, totalBytes: Long, unreadable: Long) }
 
     data class Result(val key: String, val report: DiscCopier.Report, val resumed: Boolean, val parts: Int)
@@ -78,9 +78,9 @@ class CloudCopy(
         val parts = ArrayList(done.orEmpty())
         val startByte = parts.sumOf { it.size }
         check(startByte % SECTOR == 0L && parts.all { it.size == st.partSize.toLong() }) { "parties reçues incohérentes" }
-        val out = PartStream(st, parts, total, progress)
+        val out = PartStream(st, parts)
         val report = try {
-            copier.copy(raw, keys, out, progress = { _, _, bad -> out.unreadable = bad }, cancelled = cancelled,
+            copier.copy(raw, keys, out, progress = { done, _, bad -> progress.update(done * SECTOR, total, bad) }, cancelled = cancelled,
                 startSector = startByte / SECTOR)
                 .also { out.finish() }
         } catch (e: CopyCancelledException) {
@@ -114,13 +114,9 @@ class CloudCopy(
     private inner class PartStream(
         private val st: CopyState,
         private val parts: MutableList<S3Client.Part>,
-        private val total: Long,
-        private val progress: Progress,
     ) : OutputStream() {
         private val buf = ByteArray(st.partSize)
         private var fill = 0
-        @Volatile var unreadable = 0L
-        private var sent = parts.sumOf { it.size }
 
         override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
 
@@ -142,9 +138,7 @@ class CloudCopy(
             val number = parts.size + 1
             val etag = client.uploadPart(st.key, st.uploadId, number, data)
             parts += S3Client.Part(number, etag, fill.toLong())
-            sent += fill
             fill = 0
-            progress.update(sent, total, unreadable)
         }
     }
 

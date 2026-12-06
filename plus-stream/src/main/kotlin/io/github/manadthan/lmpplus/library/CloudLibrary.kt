@@ -53,6 +53,8 @@ class CloudLibrary(
             /** Champ obligatoire vide / point d'accès ou bucket mal formé (écran Source, avant tout test). */
             MISSING_FIELD, INVALID_FIELD,
             CREDENTIALS, BUCKET_NOT_FOUND, NETWORK, OTHER,
+            /** FEAT-007b : la clé d'écriture est refusée (la clé de lecture, elle, passe). */
+            WRITE_CREDENTIALS,
             /** Bucket sans `.iso` (S6). */
             EMPTY,
             /** L'ISO choisi n'est pas un DVD-Video : message, retour à la liste (S6). */
@@ -114,6 +116,14 @@ class CloudLibrary(
     val lastGrid: Screen.Grid? get() = grid
     private var generation = 0
     private var cancel: Cancellation? = null
+    /** FEAT-007b : l'ISO à mettre au focus à la prochaine liste (disque copié). */
+    private var focusKey: String? = null
+
+    /** FEAT-007b S1 — un disque vient d'être copié sous [key] : la grille sera relue, focus sur lui. */
+    fun copied(key: String) {
+        focusKey = key
+        grid = null
+    }
 
     /** Entrée « Bibliothèque cloud » (S1) : la source enregistrée, sinon l'écran « Source » (S2). */
     fun start() {
@@ -141,7 +151,15 @@ class CloudLibrary(
         screen = s.copy(testing = true, problem = null)
         val gen = ++generation
         background {
-            val r = runCatching { backend.test(config); backend.saveSource(config); backend.list(config) }
+            val r = runCatching {
+                backend.test(config)
+                config.forWriting()?.let { w ->
+                    try { backend.test(w) } catch (e: S3Exception) {
+                        throw if (e.kind == S3Exception.Kind.CREDENTIALS) WriteKeyRefused(e) else e
+                    }
+                }
+                backend.saveSource(config); backend.list(config)
+            }
             post {
                 if (gen != generation) return@post
                 r.fold(
@@ -274,7 +292,8 @@ class CloudLibrary(
     private fun showList(isos: List<CloudIso>) {
         val items = itemsOf(isos)
         if (items.isEmpty()) { grid = null; screen = Screen.Failure(Problem(Problem.Kind.EMPTY)); return }
-        val keep = grid?.let { g -> g.items.getOrNull(g.focusIndex)?.iso?.key }
+        val keep = focusKey ?: grid?.let { g -> g.items.getOrNull(g.focusIndex)?.iso?.key }
+        focusKey = null
         val focus = items.indexOfFirst { it.iso.key == keep }.coerceAtLeast(0)
         grid = Screen.Grid(items, focus)
         screen = grid!!
@@ -301,6 +320,7 @@ class CloudLibrary(
                 S3Exception.Kind.OTHER -> Problem(Problem.Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.s3Code).joinToString(" ").ifEmpty { null })
             }
             is NotDvdVideoException -> Problem(Problem.Kind.NOT_DVD)
+            is WriteKeyRefused -> Problem(Problem.Kind.WRITE_CREDENTIALS, e.cause.httpCode?.toString())
             is UnknownHostException, is SocketTimeoutException, is SocketException -> Problem(Problem.Kind.NETWORK)
             is IOException -> if (e.cause is UnknownHostException || e.cause is SocketException || e.cause is SocketTimeoutException ||
                 e.message?.contains("muette") == true) Problem(Problem.Kind.NETWORK) else Problem(Problem.Kind.OTHER, e.javaClass.simpleName)
@@ -310,6 +330,7 @@ class CloudLibrary(
         /** Le champ à corriger après un test refusé (focus de l'écran Source). */
         fun fieldOf(p: Problem): Field? = when (p.kind) {
             Problem.Kind.CREDENTIALS -> Field.KEY_ID
+            Problem.Kind.WRITE_CREDENTIALS -> Field.WRITE_KEY_ID
             Problem.Kind.BUCKET_NOT_FOUND -> Field.BUCKET
             Problem.Kind.NETWORK, Problem.Kind.OTHER -> Field.ENDPOINT
             else -> p.field
@@ -332,6 +353,9 @@ class CloudLibrary(
             return Cover(CoverSource.GENERATED, null)
         }
     }
+
+    /** La clé d'écriture saisie est refusée au test de la source. */
+    private class WriteKeyRefused(override val cause: S3Exception) : Exception(cause)
 
     enum class CoverSource { BESIDE, FOLDER_NAME, FOLDER_DISC, GENERATED }
     data class Cover<T>(val source: CoverSource, val image: T?)

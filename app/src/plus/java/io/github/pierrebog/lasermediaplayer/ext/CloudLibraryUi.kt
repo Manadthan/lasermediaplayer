@@ -116,6 +116,7 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
         CircleIconButton(R.drawable.ic_cloud, stringResource(R.string.cloud_library), buttonSize) { library.start() }
     }
     if (screen != Screen.Closed) CloudLibraryDialog(library, screen, onPlay)
+    DiscCopyScreens()                  // FEAT-007b : par-dessus l'accueil ou la bibliothèque
     LaunchedEffect(screen == Screen.Closed) {
         if (screen != Screen.Closed) wasOpen = true
         else if (wasOpen) { wasOpen = false; runCatching { focus.requestFocus() } }
@@ -168,6 +169,8 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
         Title(stringResource(R.string.cloud_source_title))
         Text(stringResource(R.string.cloud_source_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
         for (f in Field.entries) {
+            if (f == Field.WRITE_KEY_ID)
+                Text(stringResource(R.string.cloud_write_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
             val label = stringResource(fieldLabel(f)) + if (f.required) "" else " " + stringResource(R.string.cloud_optional)
             val placeholder = when (f) {
                 Field.ENDPOINT -> "https://s3.<region>.backblazeb2.com"
@@ -182,11 +185,11 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
                 singleLine = true,
                 enabled = !s.testing,
                 isError = s.problem?.let { CloudLibrary.fieldOf(it) == f } == true,
-                visualTransformation = if (f == Field.SECRET) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                visualTransformation = if (f.secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = when (f) { Field.ENDPOINT -> KeyboardType.Uri; Field.SECRET -> KeyboardType.Password; else -> KeyboardType.Ascii },
+                    keyboardType = when { f == Field.ENDPOINT -> KeyboardType.Uri; f.secret -> KeyboardType.Password; else -> KeyboardType.Ascii },
                     autoCorrectEnabled = false,
-                    imeAction = if (f == Field.SECRET) ImeAction.Done else ImeAction.Next),
+                    imeAction = if (f == Field.entries.last()) ImeAction.Done else ImeAction.Next),
                 keyboardActions = KeyboardActions(onDone = { library.submit() }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
@@ -214,6 +217,8 @@ private fun fieldLabel(f: Field) = when (f) {
     Field.PREFIX -> R.string.cloud_field_prefix
     Field.KEY_ID -> R.string.cloud_field_key_id
     Field.SECRET -> R.string.cloud_field_secret
+    Field.WRITE_KEY_ID -> R.string.cloud_field_write_key_id
+    Field.WRITE_SECRET -> R.string.cloud_field_write_secret
 }
 
 // ---- S3 : grille de jaquettes ------------------------------------------------------------------------------------
@@ -231,6 +236,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Title(stringResource(R.string.cloud_library), Modifier.weight(1f))
+            CopyDriveDiscButton(Modifier.width(340.dp))   // FEAT-007b
             PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
                        onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(260.dp))
         }
@@ -311,6 +317,7 @@ private fun problemText(p: CloudLibrary.Problem): String = when (p.kind) {
     Kind.MISSING_FIELD -> stringResource(R.string.cloud_err_missing, stringResource(fieldLabel(p.field ?: Field.ENDPOINT)))
     Kind.INVALID_FIELD -> stringResource(R.string.cloud_err_invalid, stringResource(fieldLabel(p.field ?: Field.ENDPOINT)))
     Kind.CREDENTIALS -> stringResource(R.string.cloud_err_credentials)
+    Kind.WRITE_CREDENTIALS -> stringResource(R.string.cloud_err_write_credentials)
     Kind.BUCKET_NOT_FOUND -> stringResource(R.string.cloud_err_bucket)
     Kind.NETWORK -> stringResource(R.string.cloud_err_network)
     Kind.OTHER -> stringResource(R.string.cloud_err_other, p.code ?: "?")

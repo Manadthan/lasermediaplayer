@@ -6,7 +6,7 @@ import kotlinx.serialization.json.Json
 
 /**
  * FEAT-006a2 S8 — la source enregistrée, **chiffrée au repos** : toute la configuration (point d'accès, bucket,
- * préfixe, ID de clé, clé secrète) est sérialisée puis chiffrée par [cipher] (Android Keystore dans l'appli) avant
+ * préfixe, ID de clé, clé secrète, et la clé d'écriture FEAT-007b) est sérialisée puis chiffrée par [cipher] (Android Keystore dans l'appli) avant
  * d'être écrite dans [storage]. Rien n'est jamais journalisé ici.
  */
 class SourceStore(private val storage: KeyValue, private val cipher: SecretCipher) {
@@ -28,6 +28,8 @@ class SourceStore(private val storage: KeyValue, private val cipher: SecretCiphe
     private data class Stored(
         val endpoint: String, val region: String? = null, val bucket: String,
         val prefix: String = "", val keyId: String, val secret: String,
+        /** FEAT-007b : absents des sources enregistrées avant. */
+        val writeKeyId: String? = null, val writeSecret: String? = null,
     )
 
     /** La source enregistrée ; null si aucune, ou illisible (clé du Keystore perdue : à ressaisir). */
@@ -35,12 +37,12 @@ class SourceStore(private val storage: KeyValue, private val cipher: SecretCiphe
         val sealed = storage.get(KEY) ?: return null
         return runCatching {
             val s = JSON.decodeFromString(Stored.serializer(), String(cipher.decrypt(unhex(sealed)), Charsets.UTF_8))
-            S3Config(s.endpoint, s.region, s.bucket, s.prefix, s.keyId, s.secret)
+            S3Config(s.endpoint, s.region, s.bucket, s.prefix, s.keyId, s.secret, s.writeKeyId, s.writeSecret)
         }.getOrNull()
     }
 
     fun save(c: S3Config) {
-        val plain = JSON.encodeToString(Stored.serializer(), Stored(c.endpoint, c.region, c.bucket, c.prefix, c.keyId, c.secret))
+        val plain = JSON.encodeToString(Stored.serializer(), Stored(c.endpoint, c.region, c.bucket, c.prefix, c.keyId, c.secret, c.writeKeyId, c.writeSecret))
         storage.put(KEY, hex(cipher.encrypt(plain.toByteArray(Charsets.UTF_8))))
     }
 

@@ -55,6 +55,9 @@ internal object CloudLibraryHost {
 
     fun coversDir(): File = File(app.cacheDir, "cloud-covers")
 
+    /** La source enregistrée (FEAT-007b : sa clé d'écriture sert à la copie d'un disque) ; null si aucune. */
+    fun source(): S3Config? = Backend.loadSource()
+
     /** Fin d'une lecture du cloud (S7). Fil principal. */
     fun playbackEnded(networkLost: Boolean) {
         if (networkLost) Log.w(TAG, "FEAT-006a2: network lost during playback, back to the library")
