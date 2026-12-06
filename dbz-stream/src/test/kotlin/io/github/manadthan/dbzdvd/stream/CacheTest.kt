@@ -577,4 +577,17 @@ class CacheTest {
             assertTrue(synchronized(src.requests) { src.requests.count { it.first == 100 * mib } } >= 2)   // repris
         }
     }
+
+    @Test fun `saut au milieu d'un bloc sur source lente - requete de plusieurs blocs non alignee, contenu exact`() {
+        val src = thinSource(64 * mib, msPerMib = 50, firstMs = 1500)           // latence élevée (Drive) : saut = 2 blocs et plus
+        CachedSource(src).use { c ->
+            c.block(0)
+            val pos = 30 * mib + 700 * 1024 + 2048 + 5
+            val (data, off, _) = c.chunk(pos)
+            assertEquals(FakeSource.byteAt(pos), data[off])
+            val req = synchronized(src.requests) { src.requests.first { it.first == 30 * mib + 702 * 1024 } }
+            assertTrue("requête $req", req.second > BLOCK)                      // au-delà du bloc 30 : morceaux à cheval
+            assertArrayEquals(ByteArray(3 * BLOCK) { FakeSource.byteAt(30 * mib + it) }, c.read(30 * mib, 3 * BLOCK))
+        }
+    }
 }

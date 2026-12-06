@@ -81,7 +81,7 @@ class CachedSource(
     private val backs = ArrayList<Ahead>()
 
     /**
-     * Une lecture attendue par VLC va partir : sur une source limitée par son débit (4G), les requêtes de fond en
+     * Une lecture attendue par VLC ou une lecture anticipée va partir : sur une source limitée par son débit (4G), les requêtes de fond en
      * cours sont coupées et leurs blocs remis en tête de file — au démarrage d'un titre juste après l'ouverture, la
      * tête de fond prenait la moitié du débit du 1er bloc du titre (coupures mesurées au banc).
      */
@@ -211,13 +211,13 @@ class CachedSource(
     }
 
     /**
-     * Lecture d'un titre en cours avec toute son avance en cache ([capLocked] blocs après [lastBlock]) — ou pas de
+     * Lecture d'un titre en cours avec assez d'avance en cache (une demi-fenêtre après [lastBlock]) — ou pas de
      * lecture de titre (menu). Sur une source limitée par son débit, le fond attend ce moment : au démarrage d'un
      * titre en 4G, un préchargement de chapitre prenait la moitié du débit (coupure mesurée au banc).
      */
     private fun bufferFullLocked(): Boolean {
         if (lastBlock < 0 || titleBlocks.isEmpty() || !inTitle(lastBlock)) return true
-        val need = capLocked()
+        val need = maxOf(2, capLocked() / 2)        // au-dessus du seuil où la lecture anticipée repart
         var n = 0
         while (n < need && lastBlock + 1 + n < blockCount && (ram.containsKey(lastBlock + 1 + n) ||
                 (disk != null && key != null && disk.contains(key, lastBlock + 1 + n)))) n++
@@ -450,7 +450,7 @@ class CachedSource(
         }
         dbg { "blocs $first+$count${if (isBackground) " (fond)" else ""}${if (readAhead) " (avance)" else ""}${if (chapter) " (chapitre)" else ""}" }
         val ahead = when {
-            readAhead -> Ahead(first, count).also { readAheads++; aheads += it }
+            readAhead -> { preemptBackgroundLocked(); Ahead(first, count).also { readAheads++; aheads += it } }
             isBackground -> Ahead(first, count, chapter).also { backs += it }
             else -> { preemptBackgroundLocked(); null }                  // lecture attendue par VLC
         }
@@ -484,36 +484,42 @@ class CachedSource(
                 remote.readPieces(from, n, NET_PIECE) { off0, piece ->           // plage bornée
                     if (closed) throw IOException("source fermée")             // S3 : abandon, la requête est coupée
                     if (ahead?.cancelled == true) throw Cancelled()
-                    val off = off0 + head                                        // dans la plage, depuis le bloc [first]
-                    val k = off / BLOCK                                          // morceaux alignés : un seul bloc
-                    val part = parts[k]
-                    val inBlock = off % BLOCK
-                    System.arraycopy(piece, 0, part.buf, inBlock, piece.size)
-                    val done = inBlock + piece.size == part.buf.size && (k > 0 || skip == 0)
-                    val b = first + k
-                    synchronized(this) {
-                        val t = System.nanoTime()
-                        // mesures seulement d'une requête seule : à plusieurs, le débit partagé gonflait la durée d'un
-                        // bloc (×2-3 en 4G) et la fenêtre montait à 8 Mio (FEAT-005b)
-                        val alone = running.get() == 1
-                        if (firstAt == 0L) { firstAt = t; firstLen = piece.size; if (alone) measuredLocked((t - t0) / 1e6, null) }
-                        networkBytes += piece.size
-                        if (chapter) chapterBytes += piece.size
-                        if (done) {
-                            // durée d'un Mio : après le 1er morceau pour le 1er bloc de la requête, puis bloc à bloc
-                            val got = if (k == 0) part.buf.size - head - firstLen else part.buf.size
-                            val since = if (k == 0) firstAt else last
-                            if (got >= BLOCK / 4 && alone) measuredLocked(null, (t - since) / 1e6 * BLOCK / got)
-                            last = t
-                            ram[b] = part.buf
-                            fetchedBlocks += b
-                            if (disk != null && key != null) disk.put(key, b, part.buf)
-                            if (inflight[b] === futures[k]) inflight.remove(b)
-                            if (partial[b] === part) partial.remove(b)
+                    var pOff = 0
+                    while (pOff < piece.size) {
+                        val off = off0 + head + pOff                                 // dans la plage, depuis le bloc [first]
+                        val k = off / BLOCK
+                        val part = parts[k]
+                        val inBlock = off % BLOCK
+                        // départ à la position d'un saut : un morceau peut chevaucher deux blocs
+                        val n = minOf(piece.size - pOff, part.buf.size - inBlock)
+                        System.arraycopy(piece, pOff, part.buf, inBlock, n)
+                        val done = inBlock + n == part.buf.size && (k > 0 || skip == 0)
+                        val b = first + k
+                        synchronized(this) {
+                            val t = System.nanoTime()
+                            // mesures seulement d'une requête seule : à plusieurs, le débit partagé gonflait la durée d'un
+                            // bloc (×2-3 en 4G) et la fenêtre montait à 8 Mio (FEAT-005b)
+                            val alone = running.get() == 1
+                            if (firstAt == 0L) { firstAt = t; firstLen = piece.size; if (alone) measuredLocked((t - t0) / 1e6, null) }
+                            networkBytes += n
+                            if (chapter) chapterBytes += n
+                            if (done) {
+                                // durée d'un Mio : après le 1er morceau pour le 1er bloc de la requête, puis bloc à bloc
+                                val got = if (k == 0) part.buf.size - head - firstLen else part.buf.size
+                                val since = if (k == 0) firstAt else last
+                                if (got >= BLOCK / 4 && alone) measuredLocked(null, (t - since) / 1e6 * BLOCK / got)
+                                last = t
+                                ram[b] = part.buf
+                                fetchedBlocks += b
+                                if (disk != null && key != null) disk.put(key, b, part.buf)
+                                if (inflight[b] === futures[k]) inflight.remove(b)
+                                if (partial[b] === part) partial.remove(b)
+                            }
                         }
+                        part.advance(inBlock + n)
+                        if (done) futures[k].complete(Unit)
+                        pOff += n
                     }
-                    part.advance(inBlock + piece.size)
-                    if (done) futures[k].complete(Unit)
                 }
                 if (skip > 0) {                                                 // début du bloc du saut, en dernier
                     val p0 = parts[0]
