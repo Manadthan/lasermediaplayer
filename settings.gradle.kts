@@ -16,6 +16,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "LaserMediaPlayer"
 include(":app")
-include(":dbz-sync")   // DBZ (docs/dbz/SOCLE-PATCHES.md)
-include(":dbz")        // DBZ (docs/dbz/SOCLE-PATCHES.md)
-include(":dbz-stream") // DBZ FEAT-004 (docs/dbz/SOCLE-PATCHES.md)
+include(":plus-sync")   // Plus (docs/dbz/SOCLE-PATCHES.md)
+include(":plus")        // Plus (docs/dbz/SOCLE-PATCHES.md)
+include(":plus-stream") // Plus FEAT-004 (docs/dbz/SOCLE-PATCHES.md)

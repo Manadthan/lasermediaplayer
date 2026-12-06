@@ -1,4 +1,4 @@
-# Versions des APK Laser Media Player Plus (flavor `dbz`)
+# Versions des APK Laser Media Player Plus (flavor `plus`)
 
 Chaque génération d'APK porte un numéro unique, lu dans git au moment du build (`app/build.gradle.kts`) :
 

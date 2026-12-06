@@ -8,7 +8,7 @@ name: DBZ Emulator Tests
 on:
   push:
     branches: [ "dbz/main" ]
-    paths: [ "app/**", "dbz/**", "dbz-sync/**", ".github/dbz-emulator/**", ".github/workflows/dbz-emulator.yml" ]
+    paths: [ "app/**", "plus/**", "plus-sync/**", "plus-stream/**", ".github/dbz-emulator/**", ".github/workflows/dbz-emulator.yml" ]
   workflow_dispatch:
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: APK Laser Media Player Plus (debug, x86_64)
-        run: ./gradlew :app:assembleDbzDebug --console=plain
+        run: ./gradlew :app:assemblePlusDebug --console=plain
 
       - name: Médias synthétiques
         run: |
@@ -62,7 +62,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
-          script: .github/dbz-emulator/run-tests.sh "$(ls app/build/outputs/apk/dbz/debug/*.apk)" "$RUNNER_TEMP/media" "$RUNNER_TEMP/t3"
+          script: .github/dbz-emulator/run-tests.sh "$(ls app/build/outputs/apk/plus/debug/*.apk)" "$RUNNER_TEMP/media" "$RUNNER_TEMP/t3"
 
       - name: Résumé
         if: always()
