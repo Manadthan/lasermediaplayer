@@ -32,22 +32,41 @@ class CloudOpener(
      * Ouvre [iso] : rend la lecture prête (serveur démarré, tête préchargée). Erreurs : [S3Exception] (source),
      * [NotDvdVideoException] (pas un DVD-Video, S7), [IOException].
      */
-    fun open(iso: CloudIso, progress: (Step) -> Unit = {}): CloudPlayback {
+    fun open(iso: CloudIso, cancel: Cancellation? = null, progress: (Step) -> Unit = {}): CloudPlayback {
         val remote = HttpByteSource(client.presignedUrl(iso.key), knownSize = iso.size)
+        cancel?.onCancel(remote)                                  // FEAT-006a2 S4 : Retour → plus aucune requête
         try {
+            cancel?.check()
             val (index, origin) = index(iso, remote, progress)
+            cancel?.check()
             progress(Step.PREPARING)
             dvdcssRoot?.let { runCatching { DvdcssCache.write(index, it) } }
             val disk = DiskCache(blocksDir, cacheMaxBytes)
             val key = CacheKey.of(iso.size, iso.etag, index)
             if (key != null) disk.dropOtherVersions(CacheKey.prefix(iso.size, index), key)
             val cached = CachedSource(remote, disk, key, titleBlocks = index.titleBlocks())
-            val server = LocalIsoServer(cached, index.head, port, index.menuCritical(), index.chapterBlocks()).start()
-            return CloudPlayback(server, cached, index, origin)
+            val link = LinkWatch()
+            val server = LocalIsoServer(cached, index.head, port, index.menuCritical(), index.chapterBlocks(), link)
+            val playback = CloudPlayback(server, cached, index, origin, link)
+            cancel?.onCancel(playback)
+            cancel?.check()
+            server.start()
+            return playback
         } catch (e: Throwable) {
             remote.close()
-            throw e
+            throw if (cancel?.cancelled == true && e !is CancelledException) CancelledException() else e
         }
+    }
+
+    /**
+     * FEAT-006a2 S3 : l'étiquette et le `discId` de [iso] s'il a déjà été indexé sur l'appareil (jaquette du dossier
+     * FEAT-002) ; null sinon. Ne fait aucune requête.
+     */
+    fun knownIdentity(iso: CloudIso): Pair<String, String>? {
+        val file = indexFile(iso)
+        if (!file.isFile) return null
+        val idx = runCatching { DvdIndex.fromJson(file.readText()) }.getOrNull() ?: return null
+        return if (idx.matches(iso.size, iso.etag)) idx.volumeId to idx.discId else null
     }
 
     /** Fichier de l'index local de [iso] (un par objet : bucket + clé). */
@@ -94,13 +113,15 @@ class CloudPlayback internal constructor(
     private val cached: CachedSource,
     val index: DvdIndex,
     val indexOrigin: CloudOpener.IndexOrigin,
-) : Closeable {
+    /** FEAT-006a2 S7 : état du réseau pendant la lecture. */
+    val link: LinkWatch = LinkWatch(),
+) : Closeable, io.github.manadthan.lmpplus.library.CloudLibrary.Opened {
     val url: String get() = server.url
     val options: List<String> get() = MEDIA_OPTIONS
     val label: String get() = index.volumeId
     val discId: String get() = index.discId
     /** ISO encore chiffré (CSS) : 1re ouverture longue, libdvdcss cherche les clés (Q8, FEAT-009). */
-    val encrypted: Boolean get() = !index.decrypted
+    override val encrypted: Boolean get() = !index.decrypted
 
     fun statsJson(): String = cached.statsJson()
 

@@ -30,6 +30,8 @@ class LocalIsoServer(
     private val urgent: List<SectorRange> = emptyList(),
     /** FEAT-005b : blocs des débuts de chapitres (`DvdIndex.chapterBlocks`), préchargés après la tête. */
     private val chapters: List<Long> = emptyList(),
+    /** FEAT-006a2 S7 : réseau perdu → lectures refaites pendant 30 s ([LinkWatch]) ; null : erreur tout de suite. */
+    private val link: LinkWatch? = null,
 ) : Closeable {
     private val server = ServerSocket(port, 16, InetAddress.getLoopbackAddress())
     private val started = AtomicBoolean(false)
@@ -133,7 +135,9 @@ class LocalIsoServer(
         if (req.method == "HEAD") { out.flush(); return true }
         var p = start
         while (p <= end) {
-            val (b, off, avail) = source.chunk(p)           // IOException (source muette) : connexion coupée
+            val at = p
+            // IOException (source muette) : connexion coupée, après les réessais de [link] (FEAT-006a2 S7)
+            val (b, off, avail) = link?.guard({ closed.get() }) { source.chunk(at) } ?: source.chunk(at)
             // par morceaux de 128 Kio : le cache suit la progression de VLC dans le bloc (fenêtre doublée à mi-bloc)
             val n = minOf(avail.toLong(), end - p + 1, PIECE.toLong()).toInt()
             out.write(b, off, n)

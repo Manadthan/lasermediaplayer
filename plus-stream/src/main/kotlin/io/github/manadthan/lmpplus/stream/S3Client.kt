@@ -35,8 +35,8 @@ data class S3Config(
     val folder: String
         get() = prefix.trim().trimStart('/').let { if (it.isEmpty() || it.endsWith("/")) it else "$it/" }
 
-    /** Jamais la clé secrète (journaux, messages d'erreur). */
-    override fun toString() = "S3Config(endpoint=$endpoint, region=$region, bucket=$bucket, prefix=$prefix, keyId=$keyId)"
+    /** Jamais la clé secrète, ni l'ID de clé en entier (journaux, messages d'erreur ; FEAT-006a2 S8). */
+    override fun toString() = "S3Config(endpoint=$endpoint, region=$region, bucket=$bucket, prefix=$prefix, keyId=…${keyId.takeLast(4)})"
 
     private companion object {
         val REGION_IN_HOST = Regex("""^s3[.-]([a-z0-9-]+)\.(?:backblazeb2\.com|amazonaws\.com)$""")

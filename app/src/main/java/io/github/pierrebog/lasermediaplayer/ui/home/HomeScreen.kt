@@ -68,6 +68,7 @@ import io.github.pierrebog.lasermediaplayer.disc.withTracksOf
 import io.github.pierrebog.lasermediaplayer.drive.Drive
 import io.github.pierrebog.lasermediaplayer.drive.DriveStatus
 import io.github.pierrebog.lasermediaplayer.ext.DiscCoverHint
+import io.github.pierrebog.lasermediaplayer.ext.NoDriveMore
 import io.github.pierrebog.lasermediaplayer.ext.rememberNoDriveAction
 import io.github.pierrebog.lasermediaplayer.resume.TrackChoice
 import io.github.pierrebog.lasermediaplayer.storage.AacsKeys
@@ -173,7 +174,8 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
                             val extra = rememberNoDriveAction(onPlay)
                             StateMessage(stringResource(R.string.state_no_drive),
                                          stringResource(R.string.state_no_drive_hint),
-                                         extra?.label, extra?.run ?: {}, actionIcon = extra?.icon ?: R.drawable.ic_refresh)
+                                         extra?.label, extra?.run ?: {}, actionIcon = extra?.icon ?: R.drawable.ic_refresh,
+                                         more = { NoDriveMore(onPlay) })
                         }
                     DriveStatus.Identifying ->
                         StateMessage(stringResource(R.string.state_identifying),

@@ -38,6 +38,9 @@ interface PlayerAccess {
     fun hideSubtitles()
     /** The subtitles' delay, in ms: positive, later. */
     var subtitleDelayMs: Long
+    /** Leaves the player, as at the end of playback, the resume point saved
+     * (FEAT-006a2: the network did not come back). Main thread. */
+    fun exit() {}
 }
 
 interface PlaybackSession {
