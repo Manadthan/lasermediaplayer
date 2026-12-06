@@ -209,3 +209,12 @@ changement de comportement).
 `.dbzlogs`, format d'index `dbz-dvd-index`, branche `dbz/main`, `docs/dbz/`, `external/dbz-patches/`, noms des
 workflows. **Restent propres à DBZ** (étapes suivantes) : catalogue Pony Canyon, reconnaissance `DBZ_LABEL`.
 `SyncPolicy.kt` / `FlacSyncCore.kt` : package, dossier et tag de log seulement (décision du PE ; garde du labo mise à jour).
+
+## Compatibilité Android 6 contrôlée (usine, 2026-12-06)
+`minSdk` 23 : aucun test JVM ne voit un appel d'API plus récent (FEAT-006a1 : `CompletableFuture`, `readNBytes`).
+- `:plus-sync:animalsnifferMain`, `:plus-stream:animalsnifferMain` : bytecode principal comparé à la signature Android
+  API 23 (`com.toasttab.android:gummy-bears-api-23`) ;
+- `:plus:lintDebug` : lint Android, règle `NewApi` seule, en erreur.
+Lancés par la CI du fork et par `./lab.sh test all`. Première passe : `ByteArrayOutputStream.toString(Charset)` (API 33)
+dans le serveur local (`LocalIsoServer`, plantage à chaque requête sur Android 6 à 12) et ponts Kotlin d'une sous-classe
+de `LinkedHashMap` (`CachedSource`) corrigés.
