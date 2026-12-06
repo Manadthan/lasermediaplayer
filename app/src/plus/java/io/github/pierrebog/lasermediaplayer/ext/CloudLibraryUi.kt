@@ -212,7 +212,8 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
     val focusIndex by rememberUpdatedState(g.focusIndex)
     LaunchedEffect(g.items) {
         state.scrollToItem(focusIndex)
-        runCatching { first.requestFocus() }
+        // la jaquette n'est composée qu'après le défilement : quelques essais, une image d'écart
+        repeat(10) { if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect; delay(32) }
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
