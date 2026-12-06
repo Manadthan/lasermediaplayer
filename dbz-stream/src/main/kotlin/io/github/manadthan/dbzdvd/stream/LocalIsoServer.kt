@@ -67,8 +67,9 @@ class LocalIsoServer(
                 val keep = handle(req, out)
                 if (!keep || req.headers["connection"]?.equals("close", true) == true) return
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
             // VLC a fermé la connexion (saut) ou la source est muette (S7) : la réponse s'arrête, VLC voit l'erreur
+            if (System.getenv("DBZ_STREAM_DEBUG") != null) System.err.println("connexion terminée : ${e.message}")
         }
     }
 
