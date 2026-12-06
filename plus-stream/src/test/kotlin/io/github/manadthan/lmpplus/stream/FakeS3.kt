@@ -46,7 +46,6 @@ class FakeS3(
     @Volatile var cutPutSuffix: String? = null
     private val nextUpload = AtomicInteger()
 
-    private val signer = SigV4(keyId, secret, region, clock = clock)
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = java.util.concurrent.Executors.newCachedThreadPool()
         createContext("/") { ex -> runCatching { handle(ex) }.onFailure { ex.close() } }
@@ -79,6 +78,13 @@ class FakeS3(
         }.orEmpty()
         val host = ex.requestHeaders.getFirst("Host")
         val presigned = query.any { it.first == "X-Amz-Signature" }
+        // comme S3 : signature recalculée à la date de la requête (X-Amz-Date), refusée au-delà de 15 min d'écart avec
+        // l'horloge du serveur ; recalculer à l'heure du serveur échouait quand la vérification passait à la seconde
+        // suivante (CI chargée, PR n°14)
+        val date = (if (presigned) query.firstOrNull { it.first == "X-Amz-Date" }?.second else ex.requestHeaders.getFirst("x-amz-date"))
+            ?.let { runCatching { java.text.SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'").apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.parse(it).time }.getOrNull() }
+        if (date == null || kotlin.math.abs(date - clock()) > 15 * 60_000L) return error(ex, 403, "RequestTimeTooSkewed")
+        val signer = SigV4(keyId, secret, region, clock = { date })
         val ok = if (presigned) {
             val expires = query.first { it.first == "X-Amz-Expires" }.second.toLong()
             val expected = signer.presign(host, path, expires).substringAfter("X-Amz-Signature=")

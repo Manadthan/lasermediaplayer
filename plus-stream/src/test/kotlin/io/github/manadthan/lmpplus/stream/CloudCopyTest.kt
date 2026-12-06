@@ -105,6 +105,16 @@ class CloudCopyTest {
         assertTrue(stateDir.listFiles().isNullOrEmpty())
     }
 
+    @Test fun `faux S3 - signature verifiee a la date de la requete, pas a l'heure du serveur`() {
+        // le client signe 1,5 s « avant » le serveur : la vérification tombe sur une autre seconde (cas de la CI)
+        val late = FakeS3(clock = { System.currentTimeMillis() + 1_500 })
+        try {
+            val c = S3Client(late.config("Films"))
+            c.put("Films/a.idx", "x".toByteArray(), "application/json")
+            assertEquals(1L, c.head("Films/a.idx")?.size)
+        } finally { late.close() }
+    }
+
     @Test fun `S5 - annulation - envoi abandonne, rien de visible, pas de reprise`() {
         val idx = index(bigDvd.source())
         val c = copy()
