@@ -217,6 +217,7 @@ class CachedSource(
      */
     private fun bufferFullLocked(): Boolean {
         if (lastBlock < 0 || titleBlocks.isEmpty() || !inTitle(lastBlock)) return true
+        if (System.nanoTime() - lastServedNs > IDLE_NS) return true    // VLC ne lit plus (menu fixe, pause)
         val need = maxOf(2, capLocked() / 2)        // au-dessus du seuil où la lecture anticipée repart
         var n = 0
         while (n < need && lastBlock + 1 + n < blockCount && (ram.containsKey(lastBlock + 1 + n) ||
@@ -224,20 +225,38 @@ class CachedSource(
         return n >= need || lastBlock + 1 + n >= blockCount
     }
 
+    /** Dernière lecture servie à VLC (horloge `nanoTime`). */
+    @Volatile private var lastServedNs = 0L
+    private var repumpScheduled = false
+    private val timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "dbz-stream-timer").apply { isDaemon = true }
+    }
+
     private fun pumpBackgroundLocked() {
         if (closed) return
-        while (backgroundRunning < backgroundLanesLocked()) {
+        // en attente d'avance de lecture : revoir dans 0,5 s (VLC peut s'arrêter de lire sans autre événement)
+        if ((background.isNotEmpty() || chapterQueue.isNotEmpty()) && !repumpScheduled && !closed) {
+            repumpScheduled = true
+            timer.schedule({ synchronized(this) { repumpScheduled = false; pumpBackgroundLocked() } }, 500,
+                java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        // bloc déjà demandé par ailleurs (lecture anticipée) : gardé en fin de file, il peut être annulé par un saut
+        val deferred = ArrayList<Pair<Long, Boolean>>()
+        try { while (backgroundRunning < backgroundLanesLocked()) {
             // la tête d'abord (menus), puis les débuts de chapitres
             val (b, chapter) = when {
                 background.isNotEmpty() -> background.removeFirst() to false
                 chapterQueue.isNotEmpty() && pendingSpans.isEmpty() -> chapterQueue.removeFirst() to true
                 else -> return
             }
-            if (cachedOrPending(b)) continue
+            if (ram.containsKey(b) || (disk != null && key != null && disk.contains(key, b))) continue
+            if (inflight.containsKey(b) || partial.containsKey(b)) { deferred += b to chapter; continue }
             backgroundRunning++
             maxBackground = maxOf(maxBackground, backgroundRunning)
             if (chapter) chapterRequests++
             scheduleLocked(b, 1, isBackground = true, chapter = chapter)
+        } } finally {
+            for ((b, chapter) in deferred) if (chapter) chapterQueue.addLast(b) else background.addLast(b)
         }
     }
 
@@ -315,6 +334,7 @@ class CachedSource(
                     }
                 }
                 partial[i]?.also { servedLocked(i, off) } ?: run {
+                    lastServedNs = System.nanoTime()
                     advanceLocked(i)
                     // saut au milieu d'un bloc absent : la requête part de la position (secteur), le début du bloc
                     // vient ensuite — en 4G, 0,5 Mio d'avance inutile coûte 0,28 s
@@ -337,6 +357,7 @@ class CachedSource(
 
     /** Octets du bloc [i] servis à VLC : la fenêtre avance (nouveau bloc) ou double à mi-bloc ([midBlock]). */
     private fun servedLocked(i: Long, off: Int) {
+        lastServedNs = System.nanoTime()
         if (i != lastBlock) { advanceLocked(i); readAheadLocked(i) }   // lecture servie du cache : la fenêtre avance aussi
         else if (off >= BLOCK / 2 && !midBlock) {                      // mi-bloc atteint en lecture suivie
             midBlock = true; window = minOf(window * 2, capLocked()); readAheadLocked(i)
@@ -592,6 +613,9 @@ class CachedSource(
         /** Avant toute mesure de la durée d'un bloc : 1er octet au-delà de ce délai = source à latence élevée (Drive). */
         const val SLOW_FIRST_BYTE_MS = 500.0
 
+        /** Sans lecture de VLC depuis ce délai, la source est libre pour le préchargement (menu fixe, pause). */
+        private const val IDLE_NS = 1_500_000_000L
+
         /**
          * Fenêtre de lecture anticipée nécessaire (blocs) pour une source qui rend le 1er bloc d'une requête en
          * [latencyMs] puis un bloc toutes les [blockMs] : la lecture anticipée repart à mi-fenêtre, donc une
@@ -609,6 +633,7 @@ class CachedSource(
         closed = true
         synchronized(this) { background.clear(); chapterQueue.clear(); partial.values.forEach { it.fail(IOException("source fermée")) } }
         pool.shutdownNow()
+        timer.shutdownNow()
         remote.close()
     }
 }

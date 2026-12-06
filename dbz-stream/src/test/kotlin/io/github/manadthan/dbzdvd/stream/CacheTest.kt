@@ -590,4 +590,28 @@ class CacheTest {
             assertArrayEquals(ByteArray(3 * BLOCK) { FakeSource.byteAt(30 * mib + it) }, c.read(30 * mib, 3 * BLOCK))
         }
     }
+
+    @Test fun `debit limite - VLC a l'arret (menu fixe), le prechargement reprend`() {
+        val src = thinSource(400 * mib, msPerMib = 100, firstMs = 20)
+        CachedSource(src, titleBlocks = listOf(0L..399L)).use { c ->
+            c.chunk(10 * mib)                                                   // lecture d'un titre, sans avance pleine
+            c.prefetch(emptyList(), chapters = listOf(100L, 200L))
+            val t0 = System.nanoTime()
+            while (c.chapterRequests < 2 && (System.nanoTime() - t0) < 6_000_000_000) Thread.sleep(50)
+            assertEquals(2, c.chapterRequests)                                  // VLC ne lit plus : le fond repart
+        }
+    }
+
+    @Test fun `chapitre deja demande par une lecture anticipee annulee - precharge quand meme`() {
+        val src = thinSource(400 * mib, msPerMib = 300, firstMs = 20)
+        CachedSource(src, DiskCache(tmp.newFolder()), "k", titleBlocks = listOf(0L..399L)).use { c ->
+            for (b in 0L until 4) c.block(b)                                    // avance en route sur les blocs suivants
+            val ahead = synchronized(src.requests) { src.requests.last().let { (it.first + it.second - 1) / mib } }   // dernier bloc
+            c.prefetch(emptyList(), chapters = listOf(ahead))                   // chapitre = bloc de cette avance
+            c.chunk(200 * mib)                                                  // saut : l'avance est annulée
+            val t0 = System.nanoTime()
+            while (c.chapterRequests < 1 && (System.nanoTime() - t0) < 8_000_000_000) Thread.sleep(50)
+            assertEquals(1, c.chapterRequests)
+        }
+    }
 }
