@@ -159,7 +159,7 @@ class S3Client(
     }
 
     private fun <T> request(path: String, query: List<Pair<String, String>>, body: (HttpURLConnection) -> T): T =
-        send("GET", path, query, null, emptyMap(), setOf(200), body)
+        send("GET", path, query, null, emptyMap(), setOf(200), body = body)
 
     /**
      * Requête signée [method] avec un corps facultatif ([payload], dont l'empreinte SHA-256 est signée) ; [ok] : codes
@@ -172,6 +172,7 @@ class S3Client(
         payload: ByteArray?,
         extra: Map<String, String>,
         ok: Set<Int>,
+        longWait: Boolean = false,
         body: (HttpURLConnection) -> T,
     ): T {
         val qs = query.joinToString("&") { "${SigV4.encode(it.first)}=${SigV4.encode(it.second)}" }
@@ -179,7 +180,7 @@ class S3Client(
         val c = try { url.openConnection() as HttpURLConnection } catch (e: IOException) { throw network(e) }
         try {
             c.connectTimeout = timeoutMs
-            c.readTimeout = if (payload != null && payload.size > 1_000_000) maxOf(timeoutMs, UPLOAD_TIMEOUT_MS) else timeoutMs
+            c.readTimeout = if (longWait || payload != null && payload.size > 1_000_000) maxOf(timeoutMs, UPLOAD_TIMEOUT_MS) else timeoutMs
             c.instanceFollowRedirects = false
             c.requestMethod = method
             val hash = payload?.let { SigV4.hex(SigV4.sha256(it)) } ?: SigV4.EMPTY_SHA256
@@ -268,7 +269,8 @@ class S3Client(
             append("</CompleteMultipartUpload>")
         }.toByteArray()
         send("POST", "/${config.bucket}/$key", listOf("uploadId" to uploadId), xml,
-            mapOf("Content-Type" to "application/xml"), setOf(200)) { c ->
+            // l'assemblage d'un objet de plusieurs Go peut durer : attente longue (banc A3 : > 10 s)
+            mapOf("Content-Type" to "application/xml"), setOf(200), longWait = true) { c ->
             // S3 peut répondre 200 avec une erreur dans le corps
             val root = parse(c.inputStream.use { it.readBytes() })
             if (root.tagName == "Error") throw S3Exception(S3Exception.Kind.OTHER, 200, root.text("Code"), "envoi non terminé")

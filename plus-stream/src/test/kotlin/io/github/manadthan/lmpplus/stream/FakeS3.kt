@@ -40,6 +40,10 @@ class FakeS3(
     val aborted = AtomicInteger()
     /** Coupe la connexion (sans réponse) à l'envoi de la partie n° donné si vrai : simule un réseau perdu. */
     @Volatile var cutPart: (Int) -> Boolean = { false }
+    /** L'objet est assemblé mais la réponse à CompleteMultipartUpload se perd (FEAT-007b, banc A3). */
+    @Volatile var cutComplete = false
+    /** Le PUT d'un objet simple dont la clé finit ainsi est coupé (réseau perdu). */
+    @Volatile var cutPutSuffix: String? = null
     private val nextUpload = AtomicInteger()
 
     private val signer = SigV4(keyId, secret, region, clock = clock)
@@ -147,6 +151,7 @@ class FakeS3(
                 ex.sendResponseHeaders(200, -1); ex.close()
             }
             ex.requestMethod == "PUT" -> {
+                if (cutPutSuffix?.let(key::endsWith) == true) { ex.close(); return }
                 put(key, body, "\"${md5hex(body)}\"")
                 ex.sendResponseHeaders(200, -1); ex.close()
             }
@@ -171,6 +176,7 @@ class FakeS3(
                     all.write(b)
                 }
                 put(key, all.toByteArray(), "\"multi-${listed.size}\"")
+                if (cutComplete) { ex.close(); return }
                 xml(ex, "<CompleteMultipartUploadResult><Key>${esc(key)}</Key></CompleteMultipartUploadResult>")
             }
             ex.requestMethod == "DELETE" && uploadId != null -> {

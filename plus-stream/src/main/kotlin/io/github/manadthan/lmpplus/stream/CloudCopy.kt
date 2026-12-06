@@ -48,6 +48,13 @@ class CloudCopy(
         state(index.discId)?.let { st ->
             val parts = client.listParts(st.key, st.uploadId)
             if (parts != null) return Plan.Resume(st.key, contiguous(parts).sumOf { it.size }, st.totalBytes)
+            // envoi terminé côté serveur sans que la réponse soit arrivée (coupure pendant l'assemblage) : l'ISO est
+            // complet, seul l'index manque → le poser, le disque est copié
+            if (client.head(st.key)?.size == st.totalBytes) {
+                client.put(indexKey(st.key), index.toJson().toByteArray(), "application/json")
+                clearState(index.discId)
+                return Plan.AlreadyCopied(st.key)
+            }
             clearState(index.discId)                               // envoi expiré ou abandonné côté serveur
         }
         val key = keyFor(index, taken = { k -> client.head(k) != null && !sameDisc(k, index) })
@@ -92,7 +99,12 @@ class CloudCopy(
         } catch (e: NotDvdVideoException) {
             abort(index.discId, st); throw e
         }
-        client.completeMultipart(st.key, st.uploadId, parts)
+        try {
+            client.completeMultipart(st.key, st.uploadId, parts)
+        } catch (e: S3Exception) {
+            // réponse perdue : l'objet peut être assemblé quand même ; sinon l'état reste pour la reprise
+            if (e.kind != S3Exception.Kind.NETWORK || runCatching { client.head(st.key)?.size }.getOrNull() != total) throw e
+        }
         val written = client.head(st.key)?.size
         if (written != total) throw IOException("objet envoyé incomplet : $written / $total octets")
         client.put(indexKey(st.key), report.index.toJson().toByteArray(), "application/json")

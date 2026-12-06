@@ -83,6 +83,28 @@ class CloudCopyTest {
         assertTrue(s3.uploads.isEmpty())
     }
 
+    @Test fun `reponse a l'assemblage perdue - objet complet reconnu, index pose`() {
+        val idx = index(bigDvd.source())
+        s3.cutComplete = true
+        val c = copy()
+        val r = c.run(bigDvd.source(), noKeys, idx, c.plan(idx))
+        assertArrayEquals(bigDvd.image, s3.objects.getValue(r.key).read(0, bigDvd.image.size))
+        assertTrue(s3.objects.containsKey("Films/TEST_DVD_01.idx"))
+        assertTrue(stateDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test fun `objet assemble mais index non pose - a la relance, index pose et disque copie`() {
+        val idx = index(bigDvd.source())
+        s3.cutPutSuffix = ".idx"
+        val c = copy()
+        try { c.run(bigDvd.source(), noKeys, idx, c.plan(idx)); fail("coupure non vue") } catch (e: IOException) { }
+        assertFalse(s3.objects.containsKey("Films/TEST_DVD_01.idx"))
+        s3.cutPutSuffix = null
+        assertEquals(CloudCopy.Plan.AlreadyCopied("Films/TEST_DVD_01.iso"), copy().plan(idx))
+        assertEquals(idx, DvdIndex.fromJson(String(s3.objects.getValue("Films/TEST_DVD_01.idx").let { it.read(0, it.size.toInt()) })))
+        assertTrue(stateDir.listFiles().isNullOrEmpty())
+    }
+
     @Test fun `S5 - annulation - envoi abandonne, rien de visible, pas de reprise`() {
         val idx = index(bigDvd.source())
         val c = copy()
