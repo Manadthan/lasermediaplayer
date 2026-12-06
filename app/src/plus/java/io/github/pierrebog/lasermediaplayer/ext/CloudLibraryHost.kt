@@ -9,11 +9,13 @@ import android.util.Log
 import androidx.compose.runtime.mutableStateOf
 import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.SourceStore
+import io.github.manadthan.lmpplus.stream.CancelledException
 import io.github.manadthan.lmpplus.stream.Cancellation
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.S3Config
+import io.github.manadthan.lmpplus.stream.S3Exception
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.Executors
@@ -84,13 +86,21 @@ internal object CloudLibraryHost {
         }
 
         override fun list(config: S3Config): List<CloudIso> =
-            clientFor(config).listIsos().also { Log.i(TAG, "FEAT-006a2: ${it.size} ISO(s) listed") }
+            try { clientFor(config).listIsos().also { Log.i(TAG, "FEAT-006a2: ${it.size} ISO(s) listed") } }
+            catch (e: Exception) { Log.w(TAG, "FEAT-006a2: listing failed: ${CloudLibrary.describe(e)}"); throw e }
 
         override fun open(config: S3Config, iso: CloudIso, cancel: Cancellation,
                           progress: (CloudOpener.Step) -> Unit): CloudLibrary.Opened {
             val t0 = System.nanoTime()
-            return opener(config).open(iso, cancel) { step -> Log.i(TAG, "FEAT-006a2: opening, $step"); progress(step) }
-                .also { Log.i(TAG, "FEAT-006a2: opened in ${(System.nanoTime() - t0) / 1_000_000} ms, encrypted=${it.encrypted}") }
+            return try {
+                opener(config).open(iso, cancel) { step -> Log.i(TAG, "FEAT-006a2: opening, $step"); progress(step) }
+                    .also { Log.i(TAG, "FEAT-006a2: opened in ${(System.nanoTime() - t0) / 1_000_000} ms, encrypted=${it.encrypted}") }
+            } catch (e: Throwable) {
+                // la cause dans le journal (sans URL ni clé) : « IOException » seul ne permettait aucun diagnostic
+                if (e !is CancelledException) Log.w(TAG, "FEAT-006a2: open failed after ${(System.nanoTime() - t0) / 1_000_000} ms: " +
+                    CloudLibrary.describe(e) + ((e as? S3Exception)?.let { " [http=${it.httpCode} s3=${it.s3Code}]" } ?: ""))
+                throw e
+            }
         }
     }
 

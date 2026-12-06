@@ -35,6 +35,8 @@
     <string name="cloud_err_empty">Aucune image ISO dans ce stockage.</string>
     <string name="cloud_err_not_dvd">Cette image ISO n\'est pas un DVD-Video.</string>
     <string name="cloud_err_network_lost">Connexion perdue : la lecture s\'est arrêtée.</string>
+    <string name="cloud_err_cap_download">Le stockage refuse les lectures : plafond de téléchargement du compte atteint. Relevez-le dans les réglages du compte (Backblaze : Caps &amp; Alerts) ou réessayez après sa remise à zéro quotidienne.</string>
+    <string name="cloud_err_cap_transactions">Le stockage refuse les requêtes : plafond de transactions du compte atteint. Relevez-le dans les réglages du compte (Backblaze : Caps &amp; Alerts) ou réessayez après sa remise à zéro quotidienne.</string>
     <string name="cloud_step_indexing">Indexation du disque…</string>
     <string name="cloud_step_index_download">Récupération de l\'index du disque…</string>
     <string name="cloud_step_preparing">Préparation…</string>

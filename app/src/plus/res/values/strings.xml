@@ -39,6 +39,8 @@
     <string name="cloud_err_empty">No ISO image in this storage.</string>
     <string name="cloud_err_not_dvd">This ISO image is not a DVD-Video.</string>
     <string name="cloud_err_network_lost">Connection lost: playback stopped.</string>
+    <string name="cloud_err_cap_download">The storage refuses reads: the account\'s download cap is reached. Raise it in the account settings (Backblaze: Caps &amp; Alerts) or try again after its daily reset.</string>
+    <string name="cloud_err_cap_transactions">The storage refuses requests: the account\'s transaction cap is reached. Raise it in the account settings (Backblaze: Caps &amp; Alerts) or try again after its daily reset.</string>
     <string name="cloud_step_indexing">Indexing the disc…</string>
     <string name="cloud_step_index_download">Getting the disc\'s index…</string>
     <string name="cloud_step_preparing">Preparing…</string>

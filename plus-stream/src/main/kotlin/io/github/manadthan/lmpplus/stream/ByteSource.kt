@@ -92,6 +92,11 @@ class HttpByteSource(
             c.setRequestProperty("Range", "bytes=$position-${position + length - 1}")
             val code = c.responseCode
             val range = c.getHeaderField("Content-Range")
+            if (code >= 400) {
+                // refus du stockage (plafond B2 atteint, signature, objet absent) : sa cause, pas une erreur anonyme
+                val err = runCatching { c.errorStream?.use { readUpTo(it, 8192) } }.getOrNull()
+                throw S3Client.readFailure(code, S3Client.errorCodeOf(err))
+            }
             if (code != 206 || range == null) throw IOException("HTTP $code sans plage (attendu 206) pour $position+$length")
             val m = Regex("""bytes (\d+)-(\d+)/(\d+)""").find(range) ?: throw IOException("Content-Range illisible : $range")
             val (start, _, total) = m.destructured

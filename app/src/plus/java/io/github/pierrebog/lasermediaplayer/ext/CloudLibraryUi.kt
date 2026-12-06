@@ -235,6 +235,9 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // retour à l'accueil à l'écran (tactile) : avant, seulement Retour de la manette ou du système (retour RP6)
+            PlayButton(stringResource(R.string.back), primary = false, metrics = PhoneMetrics,
+                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(180.dp))
             Title(stringResource(R.string.cloud_library), Modifier.weight(1f))
             CopyDriveDiscButton(Modifier.width(340.dp))   // FEAT-007b
             PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
@@ -324,6 +327,7 @@ private fun problemText(p: CloudLibrary.Problem): String = when (p.kind) {
     Kind.EMPTY -> stringResource(R.string.cloud_err_empty)
     Kind.NOT_DVD -> stringResource(R.string.cloud_err_not_dvd)
     Kind.NETWORK_LOST -> stringResource(R.string.cloud_err_network_lost)
+    Kind.CAP_EXCEEDED -> stringResource(if (p.code == "TransactionCapExceeded") R.string.cloud_err_cap_transactions else R.string.cloud_err_cap_download)
 }
 
 // ---- S4 : ouverture ---------------------------------------------------------------------------------------------

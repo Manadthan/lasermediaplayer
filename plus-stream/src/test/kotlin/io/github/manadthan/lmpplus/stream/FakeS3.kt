@@ -28,6 +28,8 @@ class FakeS3(
     val objects = linkedMapOf<String, Obj>()
     /** Réponse forcée (code, code S3) pour toutes les requêtes. */
     @Volatile var force: Pair<Int, String>? = null
+    /** `<Message>` des réponses d'erreur (B2 y précise le plafond dépassé). */
+    @Volatile var errorMessage = "x"
     val lists = AtomicInteger()
     val gets = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
     val ranges = AtomicInteger()
@@ -225,7 +227,7 @@ class FakeS3(
     private fun error(ex: HttpExchange, code: Int, s3: String) {
         failures.incrementAndGet()
         if (ex.requestMethod == "HEAD") { ex.sendResponseHeaders(code, -1); ex.close(); return }
-        val xml = "<Error><Code>$s3</Code><Message>x</Message></Error>".toByteArray()
+        val xml = "<Error><Code>$s3</Code><Message>${esc(errorMessage)}</Message></Error>".toByteArray()
         ex.sendResponseHeaders(code, xml.size.toLong()); ex.responseBody.use { it.write(xml) }
     }
 

@@ -131,4 +131,35 @@ class S3ClientTest {
             assertFalse(m, m.contains(secret)); assertFalse(m, m.contains("X-Amz-Signature")); assertFalse(m, m.contains(url))
         }
     }
+
+    @Test fun `plafonds B2 - lecture et liste refusées par 403 reconnues, pas des identifiants`() {
+        // retour RP6 (APK 139) : B2 répondait 403 « download … cap exceeded », affiché « erreur (IOException) »
+        val data = bytes(8192)
+        s3.put("iso/Z.iso", data)
+        val c = client()
+        val iso = c.listIsos().single()
+        s3.force = 403 to "AccessDenied"
+        s3.errorMessage = "Cannot download file, download bandwidth or transaction (Class B) cap exceeded. See the Caps & Alerts page to increase your cap."
+        val e = expectError(S3Exception.Kind.CAP_EXCEEDED) { HttpByteSource(c.presignedUrl(iso.key), knownSize = iso.size).read(0, 2048) }
+        assertEquals("DownloadCapExceeded", e.s3Code); assertEquals(403, e.httpCode)
+        s3.errorMessage = "Transaction cap exceeded. See the Caps & Alerts page to increase your cap."
+        assertEquals("TransactionCapExceeded", expectError(S3Exception.Kind.CAP_EXCEEDED) { c.listIsos() }.s3Code)
+        // une signature refusée reste un problème d'identifiants, en lecture comme en liste
+        s3.errorMessage = "x"; s3.force = 403 to "SignatureDoesNotMatch"
+        expectError(S3Exception.Kind.CREDENTIALS) { HttpByteSource(c.presignedUrl(iso.key), knownSize = iso.size).read(0, 10) }
+        // API native de B2 (JSON) et plafond de stockage (copie FEAT-007b : « plus de place »)
+        assertEquals("DownloadCapExceeded", S3Client.errorCodeOf(
+            "{\"code\": \"download_cap_exceeded\", \"message\": \"Cannot download file, download bandwidth or transaction (Class B) cap exceeded.\", \"status\": 403}".toByteArray()))
+        assertEquals("StorageCapExceeded", S3Client.codeOf("AccessDenied", "Cannot upload files, storage cap exceeded."))
+        assertEquals("AccessDenied", S3Client.codeOf("AccessDenied", "Access Denied"))
+    }
+
+    @Test fun `ISO disparu - lecture refusée par 404, objet absent et non bucket introuvable`() {
+        s3.put("iso/Z.iso", bytes(100))
+        val c = client()
+        val iso = c.listIsos().single()
+        s3.objects.clear()
+        val e = expectError(S3Exception.Kind.OTHER) { HttpByteSource(c.presignedUrl(iso.key), knownSize = iso.size).read(0, 10) }
+        assertEquals("NoSuchKey", e.s3Code)
+    }
 }

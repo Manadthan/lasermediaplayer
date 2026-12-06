@@ -294,8 +294,8 @@ class DiscCopyFlow(
             }
             is UnknownHostException, is SocketTimeoutException, is SocketException -> Problem(Kind.NETWORK)
             is IOException -> if (e.cause is UnknownHostException || e.cause is SocketException || e.cause is SocketTimeoutException)
-                Problem(Kind.NETWORK) else Problem(Kind.OTHER, e.javaClass.simpleName)
-            else -> Problem(Kind.OTHER, e.javaClass.simpleName)
+                Problem(Kind.NETWORK) else Problem(Kind.OTHER, CloudLibrary.describe(e))
+            else -> Problem(Kind.OTHER, CloudLibrary.describe(e))
         }
     }
 }
