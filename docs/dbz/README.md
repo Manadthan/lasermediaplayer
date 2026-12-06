@@ -215,3 +215,11 @@ La bibliothèque cloud s'ouvre par un bouton rond (icône nuage) de l'en-tête d
 lecteur branché ou non ; Retour ramène l'accueil avec le focus sur ce bouton. L'entrée de FEAT-006a2 sous « Ouvrir une
 image ISO » est retirée, et avec elle le paramètre `StateMessage(more)` ajouté au socle (`Components.kt` revenu à son
 état amont). Point d'extension : `HeaderExtras(onPlay, buttonSize)` (`ext/CloudLibraryUi.kt` ; stock : rien).
+## Compatibilité Android 6 contrôlée (usine, 2026-12-06)
+`minSdk` 23 : aucun test JVM ne voit un appel d'API plus récent (FEAT-006a1 : `CompletableFuture`, `readNBytes`).
+- `:plus-sync:animalsnifferMain`, `:plus-stream:animalsnifferMain` : bytecode principal comparé à la signature Android
+  API 23 (`com.toasttab.android:gummy-bears-api-23`) ;
+- `:plus:lintDebug` : lint Android, règle `NewApi` seule, en erreur.
+Lancés par la CI du fork et par `./lab.sh test all`. Première passe : `ByteArrayOutputStream.toString(Charset)` (API 33)
+dans le serveur local (`LocalIsoServer`, plantage à chaque requête sur Android 6 à 12) et ponts Kotlin d'une sous-classe
+de `LinkedHashMap` (`CachedSource`) corrigés.

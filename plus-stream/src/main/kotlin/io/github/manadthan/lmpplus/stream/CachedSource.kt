@@ -40,9 +40,7 @@ class CachedSource(
     val size: Long = remote.size
     val blockCount: Long = (size + BLOCK - 1) / BLOCK
     private val ramBlocks = (ramBytes / BLOCK).toInt().coerceAtLeast(2)
-    private val ram = object : LinkedHashMap<Long, ByteArray>(64, 0.75f, true) {
-        override fun removeEldestEntry(e: MutableMap.MutableEntry<Long, ByteArray>?) = size > ramBlocks
-    }
+    private val ram = RamLru(ramBlocks)
     private val inflight = HashMap<Long, Completion<Unit>>()
     private val pool = Executors.newFixedThreadPool(maxParallel) { r -> Thread(r, "plus-stream-fetch").apply { isDaemon = true } }
     private val running = AtomicInteger()
@@ -634,5 +632,19 @@ class CachedSource(
         pool.shutdownNow()
         timer.shutdownNow()
         remote.close()
+    }
+}
+
+/**
+ * Blocs en RAM, les moins récemment lus évincés au-delà de [max]. Pas de sous-classe de LinkedHashMap : Kotlin y génère
+ * des ponts vers `getOrDefault` / `remove(k, v)`, absents d'Android 6 (contrôle Animal Sniffer, API 23).
+ */
+private class RamLru(private val max: Int) {
+    private val map = LinkedHashMap<Long, ByteArray>(64, 0.75f, true)
+    fun containsKey(k: Long) = map.containsKey(k)
+    operator fun get(k: Long): ByteArray? = map[k]
+    operator fun set(k: Long, v: ByteArray) {
+        map[k] = v
+        if (map.size > max) map.entries.iterator().run { next(); remove() }
     }
 }

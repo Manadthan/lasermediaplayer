@@ -92,7 +92,7 @@ class LocalIsoServer(
             if (last4 == 0x0D0A0D0A) break
             if (buf.size() > 16 * 1024) throw IOException("en-têtes trop longs")
         }
-        val lines = buf.toString(Charsets.ISO_8859_1).split("\r\n").filter { it.isNotEmpty() }
+        val lines = String(buf.toByteArray(), Charsets.ISO_8859_1).split("\r\n").filter { it.isNotEmpty() }
         val parts = lines.firstOrNull()?.split(" ") ?: return null
         if (parts.size < 2) return null
         val headers = lines.drop(1).mapNotNull { l ->
