@@ -17,6 +17,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    /* Usine : appels d'API absents d'Android 6 (minSdk 23) dans ce module : ./gradlew :plus:lintDebug, règle NewApi
+     * seule, en erreur. Les modules JVM plus-sync / plus-stream sont contrôlés par Animal Sniffer (signature API 23). */
+    lint {
+        checkOnly += "NewApi"
+        error += "NewApi"
+        abortOnError = true
+    }
 }
 
 dependencies {

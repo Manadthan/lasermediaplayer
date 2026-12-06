@@ -71,7 +71,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Tests unitaires et APK debug
-        run: ./gradlew :plus-sync:test :plus-stream:test testDebugUnitTest assembleDebug --console=plain
+        run: ./gradlew :plus-sync:test :plus-stream:test :plus-sync:animalsnifferMain :plus-stream:animalsnifferMain :plus:lintDebug testDebugUnitTest assembleDebug --console=plain   # API Android 23 : Animal Sniffer + lint NewApi
 
       - name: Résultats des tests du moteur de synchro
         if: always()
