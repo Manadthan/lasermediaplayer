@@ -300,6 +300,7 @@ class S3Client(
         /** Codes S3 d'un stockage plein (FEAT-007b S5) ; B2 répond `AccessDenied` « storage cap exceeded ». */
         val NO_SPACE_CODES = setOf("StorageCapExceeded", "QuotaExceeded", "InsufficientStorage", "XMinioStorageFull")
 
+<<<<<<< HEAD
         /**
          * Plafonds de B2 dépassés en lecture (« Caps & Alerts » du compte) : B2 refuse alors toute lecture par 403, ce que
          * l'appli affichait comme une erreur inconnue (retour RP6, APK 139).
@@ -335,6 +336,10 @@ class S3Client(
         fun readFailure(code: Int, s3Code: String?): S3Exception =
             if (code == 404 && s3Code != "NoSuchBucket") S3Exception(S3Exception.Kind.OTHER, code, s3Code ?: "NoSuchKey", "HTTP 404 (${s3Code ?: "NoSuchKey"})")
             else classify(code, s3Code)
+=======
+        internal fun codeOf(code: String?, message: String?): String? =
+            if (code == "AccessDenied" && message?.contains("cap exceeded", ignoreCase = true) == true) "StorageCapExceeded" else code
+>>>>>>> 6ed67cc
 
         /** Code HTTP + code S3 → cause visible (S1). */
         fun classify(code: Int, s3Code: String?): S3Exception {
