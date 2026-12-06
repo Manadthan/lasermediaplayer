@@ -1,5 +1,6 @@
 2026-XX-XX: Version 0.2.2
-    - Add a file explorer for data discs
+    - Add a file explorer for data discs (experimental)
+    - Add support for the "Menu" remote key (inspired by Samfox84's fork)
     - Add shuffle and repeat audio playback capabilities (issue #4)
     - Let media buttons, Bluetooth AVRCP, watches and Assistant control playback (issue #1)
     - Add a -Plibaacs option to include libaacs in the apk
