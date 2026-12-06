@@ -4,7 +4,14 @@ import android.content.Context
 import android.net.Uri
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
+import io.github.manadthan.lmpplus.stream.LinkWatch
 import io.github.manadthan.lmpplus.stream.S3Client
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.DiscRow
@@ -26,29 +33,54 @@ object CloudImage {
     fun opener(context: Context, client: S3Client): CloudOpener =
         CloudOpener(client, File(context.filesDir, "cloud"), dvdcssRoot = File(context.cacheDir, "dvdcss"))
 
-    /** La lecture de [playback] ; [playback] est fermé avec le lecteur qui l'ouvre. */
-    fun request(playback: CloudPlayback): PlaybackRequest {
+    private val row = DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)
+
+    /** Le disque de [playback], reconnu comme le disque physique (même `discId` : même reprise, FEAT-006a2 S5). */
+    fun disc(playback: CloudPlayback) = DiscInfo(
+        deviceName = "",
+        title = playback.label,
+        rows = listOf(row),
+        audioTracks = emptyList(),
+        subtitleTracks = emptyList(),
+        discId = playback.discId,
+    )
+
+    /** Le point de reprise de [playback] (menus du DVD, comme un disque lu avec ses menus) ; null s'il n'y en a pas. */
+    fun resumePoint(context: Context, playback: CloudPlayback): ResumePoint? =
+        (context.applicationContext as LaserApp).resume.resumePoint(disc(playback))?.takeIf { it.mode == PlayMode.MENUS && it.title >= 0 }
+
+    /** La lecture de [playback] ([resume] : reprise choisie, S5) ; [playback] est fermé avec le lecteur qui l'ouvre. */
+    fun request(playback: CloudPlayback, resume: ResumePoint? = null): PlaybackRequest {
         synchronized(playbacks) { playbacks[playback.url] = playback }
-        val row = DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)
-        val disc = DiscInfo(
-            deviceName = "",
-            title = playback.label,
-            rows = listOf(row),
-            audioTracks = emptyList(),
-            subtitleTracks = emptyList(),
-            discId = playback.discId,
-        )
-        return PlaybackRequest(disc, row, playback.options, resume = null,
+        return PlaybackRequest(disc(playback), row, playback.options, resume = resume,
                                tracks = TrackChoice(audioId = null, subtitleId = null), image = Uri.parse(playback.url))
     }
 
-    /** Ferme le serveur quand le lecteur se ferme (FEAT-006a1 S5). */
+    /**
+     * Ferme le serveur quand le lecteur se ferme (FEAT-006a1 S5). FEAT-006a2 S7 : réseau perdu → « Connexion perdue,
+     * nouvel essai… » par-dessus le lecteur ; pas revenu en 30 s → le lecteur se ferme, la grille affiche le message.
+     */
     object Extension : PlaybackExtension {
         override fun open(request: PlaybackRequest, player: PlayerAccess): PlaybackSession? {
             val url = request.image?.toString() ?: return null
             val playback = synchronized(playbacks) { playbacks.remove(url) } ?: return null
+            val main = Handler(Looper.getMainLooper())
+            val link = mutableStateOf(playback.link.state)
+            val listener: (LinkWatch.State) -> Unit = { s ->
+                main.post {
+                    link.value = s
+                    if (s == LinkWatch.State.LOST) player.exit()
+                }
+            }
+            playback.link.listen(listener)
             return object : PlaybackSession {
-                override fun close() = playback.close()
+                override val screen: (@Composable () -> Unit) = { if (link.value == LinkWatch.State.RETRYING) RetryBanner() }
+                override fun close() {
+                    playback.link.unlisten(listener)
+                    val lost = playback.link.state == LinkWatch.State.LOST
+                    playback.close()
+                    CloudLibraryHost.playbackEnded(lost)
+                }
             }
         }
     }

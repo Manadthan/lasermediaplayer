@@ -46,7 +46,13 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     `discId`). Compatible Android 6 (`Completion` au lieu de `CompletableFuture`, pas de `readNBytes`). Côté Plus :
     `app/src/plus/.../ext/CloudImage.kt` en fait une `PlaybackRequest` (image = URL `http://127.0.0.1`, lue telle
     quelle par `PlayerController`) et ferme le serveur avec le lecteur. Outil : `plus-stream cloud list|serve`
-    (source par variables `LMP_S3_*`, clé secrète jamais en argument ni affichée). Les écrans sont FEAT-006a2.
+    (source par variables `LMP_S3_*`, clé secrète jamais en argument ni affichée).     FEAT-006a2 (écrans) : logique hors Compose dans `plus-stream/.../library/` — `CloudLibrary` (écran, focus et
+    message de chaque état : Source, grille de jaquettes, erreurs, attente > 1 s, annulation, ISO chiffré, retour du
+    lecteur), `SourceForm` (champs, 1er champ vide, région déduite), `SourceStore` (source chiffrée au repos) ;
+    `LinkWatch` : réseau perdu pendant la lecture → le serveur local réessaie 30 s, sinon la lecture s'arrête ;
+    `Cancellation` (Retour pendant l'ouverture). Côté Plus : `ext/CloudLibraryUi.kt` (entrée « Bibliothèque cloud »
+    sous « Ouvrir une image ISO », écrans plein écran), `ext/CloudLibraryHost.kt` (S3, Android Keystore AES-GCM,
+    une bibliothèque par processus), `ext/CloudImage.kt` (reprise par `discId`, bandeau « Connexion perdue »).
   - `plus-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :plus-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.

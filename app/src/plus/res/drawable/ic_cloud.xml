@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FEAT-006a2 : entrée « Bibliothèque cloud » (même trait que les icônes de Laser Media Player). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M7,18h10.5a4,4 0,0 0,0.6 -7.95a6,6 0,0 0,-11.6 1.2a3.4,3.4 0,0 0,0.5 6.75z" />
+</vector>

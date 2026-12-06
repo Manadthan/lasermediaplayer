@@ -1,0 +1,393 @@
+package io.github.pierrebog.lasermediaplayer.ext
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.manadthan.lmpplus.cover.LocalCoverStore
+import io.github.manadthan.lmpplus.library.CloudLibrary
+import io.github.manadthan.lmpplus.library.CloudLibrary.Problem.Kind
+import io.github.manadthan.lmpplus.library.CloudLibrary.Screen
+import io.github.manadthan.lmpplus.library.Field
+import io.github.manadthan.lmpplus.stream.CloudOpener
+import io.github.manadthan.lmpplus.stream.CloudPlayback
+import io.github.manadthan.lmpplus.stream.S3Config
+import io.github.pierrebog.lasermediaplayer.R
+import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
+import io.github.pierrebog.lasermediaplayer.disc.DiscKind
+import io.github.pierrebog.lasermediaplayer.disc.DiscRow
+import io.github.pierrebog.lasermediaplayer.disc.PlayMode
+import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
+import io.github.pierrebog.lasermediaplayer.ui.home.DiscCase
+import io.github.pierrebog.lasermediaplayer.ui.home.DiscSpinner
+import io.github.pierrebog.lasermediaplayer.ui.home.PhoneMetrics
+import io.github.pierrebog.lasermediaplayer.ui.home.PlayButton
+import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
+import io.github.pierrebog.lasermediaplayer.ui.home.formatDuration
+import io.github.pierrebog.lasermediaplayer.ui.theme.BodyFamily
+import io.github.pierrebog.lasermediaplayer.ui.theme.DisplayFamily
+import io.github.pierrebog.lasermediaplayer.ui.theme.FocusColors
+import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/*
+ * FEAT-006a2 — écrans de la bibliothèque cloud (Plus). Toute la logique (écran, focus, messages) est dans
+ * CloudLibrary (plus-stream, testée sur JVM) ; ici, seulement l'affichage. Manette : chaque écran donne le focus à
+ * l'élément que la logique désigne, Retour = CloudLibrary.back().
+ */
+
+/** S1 — sous « Ouvrir une image ISO » : l'entrée « Bibliothèque cloud », et ses écrans quand ils sont ouverts. */
+@Composable
+internal fun NoDriveMore(onPlay: (PlaybackRequest) -> Unit) {
+    val context = LocalContext.current
+    val library = remember { CloudLibraryHost.get(context) }
+    val screen by CloudLibraryHost.screen
+    PlayButton(stringResource(R.string.cloud_library), primary = false, metrics = PhoneMetrics,
+               onClick = { library.start() }, icon = R.drawable.ic_cloud, modifier = Modifier.width(280.dp))
+    if (screen != Screen.Closed) CloudLibraryDialog(library, screen, onPlay)
+}
+
+@Composable
+private fun CloudLibraryDialog(library: CloudLibrary, screen: Screen, onPlay: (PlaybackRequest) -> Unit) {
+    Dialog(onDismissRequest = { library.back() },
+           properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+        Surface(Modifier.fillMaxSize(), color = LaserColors.Background, contentColor = LaserColors.Text) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
+                when (screen) {
+                    Screen.Closed -> {}
+                    Screen.Loading -> Centered { DiscSpinner(96.dp); Text(stringResource(R.string.cloud_loading), color = LaserColors.Muted) }
+                    is Screen.Setup -> SourceScreen(library, screen)
+                    is Screen.Grid -> GridScreen(library, screen)
+                    is Screen.Failure -> FailureScreen(library, screen)
+                    is Screen.Opening -> OpeningScreen(library, screen)
+                    is Screen.EncryptedNotice -> {
+                        GridBehind(library)
+                        EncryptedDialog(library)
+                    }
+                    is Screen.Ready -> {
+                        GridBehind(library)
+                        ReadyStep(library, screen, onPlay)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** La grille reste visible sous un message (chiffré, reprise). */
+@Composable
+private fun GridBehind(library: CloudLibrary) {
+    library.lastGrid?.let { GridScreen(library, it.copy(notice = null)) }
+}
+
+// ---- S2 : écran « Source » --------------------------------------------------------------------------------------
+
+@Composable
+private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
+    val requesters = remember { Field.entries.associateWith { FocusRequester() } }
+    val submit = remember { FocusRequester() }
+    LaunchedEffect(s.focusField, s.problem) {
+        runCatching { (s.focusField?.let(requesters::getValue) ?: submit).requestFocus() }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Title(stringResource(R.string.cloud_source_title))
+        Text(stringResource(R.string.cloud_source_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
+        for (f in Field.entries) {
+            val label = stringResource(fieldLabel(f)) + if (f.required) "" else " " + stringResource(R.string.cloud_optional)
+            val placeholder = when (f) {
+                Field.ENDPOINT -> "https://s3.<region>.backblazeb2.com"
+                Field.REGION -> s.form.deducedRegion() ?: stringResource(R.string.cloud_region_auto)
+                else -> null
+            }
+            OutlinedTextField(
+                value = s.form.value(f),
+                onValueChange = { library.edit(f, it) },
+                label = { Text(label) },
+                placeholder = placeholder?.let { p -> { Text(p, color = LaserColors.Muted) } },
+                singleLine = true,
+                enabled = !s.testing,
+                isError = s.problem?.let { CloudLibrary.fieldOf(it) == f } == true,
+                visualTransformation = if (f == Field.SECRET) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = when (f) { Field.ENDPOINT -> KeyboardType.Uri; Field.SECRET -> KeyboardType.Password; else -> KeyboardType.Ascii },
+                    autoCorrectEnabled = false,
+                    imeAction = if (f == Field.SECRET) ImeAction.Done else ImeAction.Next),
+                keyboardActions = KeyboardActions(onDone = { library.submit() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
+                    focusedBorderColor = LaserColors.Accent, unfocusedBorderColor = LaserColors.Border,
+                    focusedLabelColor = LaserColors.Accent, unfocusedLabelColor = LaserColors.Muted),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp).focusRequester(requesters.getValue(f)),
+            )
+        }
+        s.problem?.let { Text(problemText(it), color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 16.sp) }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (s.testing) DiscSpinner(40.dp)
+            PlayButton(stringResource(if (s.testing) R.string.cloud_testing else R.string.cloud_test_save), primary = true,
+                       metrics = PhoneMetrics, onClick = { library.submit() }, icon = R.drawable.ic_ok,
+                       modifier = Modifier.width(320.dp).focusRequester(submit))
+            PlayButton(stringResource(R.string.cancel), primary = false, metrics = PhoneMetrics,
+                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(200.dp))
+        }
+    }
+}
+
+private fun fieldLabel(f: Field) = when (f) {
+    Field.ENDPOINT -> R.string.cloud_field_endpoint
+    Field.REGION -> R.string.cloud_field_region
+    Field.BUCKET -> R.string.cloud_field_bucket
+    Field.PREFIX -> R.string.cloud_field_prefix
+    Field.KEY_ID -> R.string.cloud_field_key_id
+    Field.SECRET -> R.string.cloud_field_secret
+}
+
+// ---- S3 : grille de jaquettes ------------------------------------------------------------------------------------
+
+@Composable
+private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
+    val state = rememberLazyGridState(initialFirstVisibleItemIndex = g.focusIndex)
+    val first = remember { FocusRequester() }
+    val focusIndex by rememberUpdatedState(g.focusIndex)
+    LaunchedEffect(g.items) {
+        state.scrollToItem(focusIndex)
+        runCatching { first.requestFocus() }
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Title(stringResource(R.string.cloud_library), Modifier.weight(1f))
+            PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
+                       onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(260.dp))
+        }
+        LazyVerticalGrid(GridCells.Adaptive(168.dp), state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
+                         contentPadding = PaddingValues(8.dp),
+                         horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            itemsIndexed(g.items, key = { _, it -> it.iso.key }) { i, item ->
+                CoverCell(item, library.currentSource, Modifier.then(if (i == focusIndex) Modifier.focusRequester(first) else Modifier),
+                          onFocus = { library.focused(i) }, onClick = { library.open(i) })
+            }
+        }
+    }
+    g.notice?.let { p ->
+        AlertDialog(onDismissRequest = { library.dismissNotice() },
+                    text = { Text(problemText(p)) },
+                    confirmButton = { FocusedTextButton(stringResource(android.R.string.ok)) { library.dismissNotice() } })
+    }
+}
+
+/** Une jaquette (S3/Q9) : à côté de l'ISO, sinon dossier FEAT-002, sinon générée ; emplacement générique en attendant. */
+@Composable
+private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, modifier: Modifier, onFocus: () -> Unit, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val cover by produceState<CloudLibrary.Cover<File>?>(null, item.iso.key, item.iso.etag, source) {
+        value = withContext(Dispatchers.IO) {
+            val lib = CloudLibraryHost
+            val known = source?.let { s -> runCatching { lib.opener(s).knownIdentity(item.iso) }.getOrNull() }
+            CloudLibrary.chooseCover(item, known,
+                beside = { iso -> source?.let { lib.clientFor(it).fetchCover(iso, lib.coversDir()) } },
+                folder = { label, id -> LocalCoverStore.find(context, label, id) })
+        }
+    }
+    val disc = remember(item, cover) {
+        DiscInfo(deviceName = "", title = item.title, rows = listOf(DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)),
+                 audioTracks = emptyList(), subtitleTracks = emptyList(),
+                 lookupDone = cover != null, localCover = cover?.image)
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier
+            .clip(shape)
+            .background(if (focused) LaserColors.Text else Color.Transparent)
+            .border(2.dp, if (focused) LaserColors.Accent else Color.Transparent, shape)
+            .onFocusChanged { if (it.isFocused) onFocus() }
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DiscCase(disc, 152.dp)
+        FocusColors(focused) {
+            Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
+                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+// ---- S6 : erreurs --------------------------------------------------------------------------------------------------
+
+@Composable
+private fun FailureScreen(library: CloudLibrary, f: Screen.Failure) {
+    val edit = remember { FocusRequester() }
+    LaunchedEffect(f) { runCatching { edit.requestFocus() } }
+    Centered {
+        Text(problemText(f.problem), color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 24.sp, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        PlayButton(stringResource(R.string.cloud_edit_source), primary = true, metrics = PhoneMetrics,
+                   onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(300.dp).focusRequester(edit))
+        PlayButton(stringResource(R.string.cloud_retry), primary = false, metrics = PhoneMetrics,
+                   onClick = { library.retry() }, icon = R.drawable.ic_refresh, modifier = Modifier.width(300.dp))
+    }
+}
+
+@Composable
+private fun problemText(p: CloudLibrary.Problem): String = when (p.kind) {
+    Kind.MISSING_FIELD -> stringResource(R.string.cloud_err_missing, stringResource(fieldLabel(p.field ?: Field.ENDPOINT)))
+    Kind.INVALID_FIELD -> stringResource(R.string.cloud_err_invalid, stringResource(fieldLabel(p.field ?: Field.ENDPOINT)))
+    Kind.CREDENTIALS -> stringResource(R.string.cloud_err_credentials)
+    Kind.BUCKET_NOT_FOUND -> stringResource(R.string.cloud_err_bucket)
+    Kind.NETWORK -> stringResource(R.string.cloud_err_network)
+    Kind.OTHER -> stringResource(R.string.cloud_err_other, p.code ?: "?")
+    Kind.EMPTY -> stringResource(R.string.cloud_err_empty)
+    Kind.NOT_DVD -> stringResource(R.string.cloud_err_not_dvd)
+    Kind.NETWORK_LOST -> stringResource(R.string.cloud_err_network_lost)
+}
+
+// ---- S4 : ouverture ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun OpeningScreen(library: CloudLibrary, o: Screen.Opening) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(o.sinceMs) { while (true) { now = System.currentTimeMillis(); delay(100) } }
+    if (!o.waitShown(now)) return                    // < 1 s : pas d'attente affichée (Retour annule quand même)
+    val cancel = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+    Centered {
+        DiscSpinner(112.dp)
+        Text(o.item.title, color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 26.sp)
+        Text(stringResource(when (o.step) {
+            CloudOpener.Step.INDEXING -> R.string.cloud_step_indexing
+            CloudOpener.Step.INDEX_DOWNLOAD -> R.string.cloud_step_index_download
+            else -> R.string.cloud_step_preparing
+        }), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 16.sp)
+        PlayButton(stringResource(R.string.cancel), primary = false, metrics = PhoneMetrics,
+                   onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(240.dp).focusRequester(cancel))
+    }
+}
+
+/** Q8 — ISO chiffré : 1re ouverture longue (libdvdcss cherche les clés), « Continuer » a le focus. */
+@Composable
+private fun EncryptedDialog(library: CloudLibrary) {
+    AlertDialog(onDismissRequest = { library.back() },
+                text = { Text(stringResource(R.string.cloud_encrypted)) },
+                confirmButton = { FocusedTextButton(stringResource(R.string.cloud_continue)) { library.confirmEncrypted() } },
+                dismissButton = { TextButton(onClick = { library.back() }) { Text(stringResource(R.string.cancel)) } })
+}
+
+/** S5 — une reprise existe pour ce disque (même `discId` que le disque physique) : la proposer, sinon lire. */
+@Composable
+private fun ReadyStep(library: CloudLibrary, r: Screen.Ready, onPlay: (PlaybackRequest) -> Unit) {
+    val context = LocalContext.current
+    val playback = r.opened as CloudPlayback
+    val point: ResumePoint? = remember(playback) { CloudImage.resumePoint(context, playback) }
+    val play by rememberUpdatedState(onPlay)
+    fun go(resume: ResumePoint?) {
+        val request = CloudImage.request(playback, resume)
+        library.handedOff()
+        play(request)
+    }
+    if (point == null) { LaunchedEffect(playback) { go(null) }; return }
+    var asked by remember { mutableStateOf(true) }
+    if (asked) AlertDialog(
+        onDismissRequest = { asked = false; runCatching { playback.close() }; library.handedOff() },
+        title = { Text(r.item.title) },
+        text = { Text(stringResource(R.string.cloud_resume_text, formatDuration(point.timeMs))) },
+        confirmButton = { FocusedTextButton(stringResource(R.string.cloud_resume)) { asked = false; go(point) } },
+        dismissButton = { TextButton(onClick = { asked = false; go(null) }) { Text(stringResource(R.string.cloud_from_start)) } },
+    )
+}
+
+// ---- S7 : réseau perdu pendant la lecture ---------------------------------------------------------------------------
+
+/** « Connexion perdue, nouvel essai… » en haut du lecteur, tant que le réseau ne répond pas. */
+@Composable
+internal fun RetryBanner() {
+    Box(Modifier.fillMaxSize().padding(top = 32.dp), contentAlignment = Alignment.TopCenter) {
+        Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xE0101418)).padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DiscSpinner(28.dp)
+            Text(stringResource(R.string.cloud_retrying), color = Color.White, fontFamily = BodyFamily, fontSize = 16.sp)
+        }
+    }
+}
+
+// ---- commun ---------------------------------------------------------------------------------------------------------
+
+@Composable
+private fun Title(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier, color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 30.sp, fontWeight = FontWeight.Normal)
+
+@Composable
+private fun Centered(content: @Composable () -> Unit) =
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) { content() }
+
+/** Bouton de dialogue qui prend le focus à l'arrivée (manette). */
+@Composable
+private fun FocusedTextButton(text: String, onClick: () -> Unit) {
+    val r = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { r.requestFocus() } }
+    TextButton(onClick = onClick, modifier = Modifier.focusRequester(r)) { Text(text) }
+}
