@@ -30,6 +30,13 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     l'option `:prefetch-buffer-size=256` (Kio) — le serveur fait la lecture anticipée ; avec le tampon par défaut
     (16 Mio), le filtre `prefetch` de VLC lit loin devant et retarde les sauts de dvdnav (ouvertures à 2,7 s au lieu de
     1,5 s sur Drive simulé).
+    FEAT-005b : après la tête, les débuts de chapitres (`DvdIndex.chapterBlocks`, 1 bloc par début, ≤ 32 Mo) sont
+    préchargés en fond (sur une source à latence élevée comme Drive : jusqu'à 3 requêtes en parallèle, ≤ 4 au total ;
+    à débit limité comme la 4G : une seule, quand l'avance de lecture est pleine, et préemptée par toute lecture
+    attendue par VLC). Un bloc en cours de réception est servi par morceaux de 64 Kio ; un saut au milieu d'un bloc
+    absent part de sa position (le début du bloc vient ensuite) ; un saut de chapitre annule la lecture anticipée
+    devenue inutile. `LocalIsoServer.close()` ferme la source : files vidées, requêtes en cours coupées (fin de
+    lecture). Banc : `serve --close-on-stdin`.
   - `dbz-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :dbz-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.

@@ -90,6 +90,24 @@ data class DvdIndex(
     fun titleBlocks(): List<LongRange> = files.filter { it.kind == FileKind.TITLE_VOB && it.length > 0 }
         .map { (it.sector * SECTOR) / BLOCK..(it.sector * SECTOR + it.length - 1) / BLOCK }
 
+    /**
+     * FEAT-005b — blocs à précharger pour qu'un saut de chapitre (ou le démarrage d'un titre) trouve ses premiers
+     * octets en cache : le bloc de chaque début distinct de chapitre, titres dans l'ordre, plus le bloc suivant quand
+     * il reste moins de [CHAPTER_MIN_AFTER] octets après le début ; au plus [maxBlocks] (S2 : 32 Mo).
+     */
+    fun chapterBlocks(maxBlocks: Int = CHAPTER_BUDGET_BLOCKS): List<Long> {
+        val last = (size - 1) / BLOCK
+        val out = LinkedHashSet<Long>()
+        val starts = titles.sortedBy { it.number }.flatMap { it.chapters }.distinct()
+        for (s in starts) {
+            val pos = s * SECTOR
+            if (pos >= size) continue
+            out += pos / BLOCK
+            if (BLOCK - pos % BLOCK < CHAPTER_MIN_AFTER && pos / BLOCK < last) out += pos / BLOCK + 1
+        }
+        return out.take(maxBlocks)
+    }
+
     /** Tous les ensembles de VOB sont-ils déchiffrés ? */
     val decrypted: Boolean get() = css.isNotEmpty() && css.all { it.status == CssStatus.CLEAR }
 
@@ -100,6 +118,10 @@ data class DvdIndex(
         const val VERSION = 1
         /** Secteurs du début d'un VOB de menu jugés nécessaires à sa 1re image (256 Kio). */
         const val MENU_START = 128L
+        /** FEAT-005b S2 : budget du préchargement des débuts de chapitres (blocs de 1 Mio). */
+        const val CHAPTER_BUDGET_BLOCKS = 32
+        /** Octets voulus après un début de chapitre (1re image du chapitre) avant d'ajouter le bloc suivant. */
+        const val CHAPTER_MIN_AFTER = 256 * 1024
         private val json = Json { prettyPrint = true; encodeDefaults = true; ignoreUnknownKeys = true }
 
         /** Relit un index ; refuse un autre format ou une autre version ([IndexFormatException]). */

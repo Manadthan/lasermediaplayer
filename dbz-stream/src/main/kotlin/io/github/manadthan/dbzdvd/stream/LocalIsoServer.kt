@@ -28,6 +28,8 @@ class LocalIsoServer(
     port: Int = 0,
     /** Plages prioritaires du 1er menu (`DvdIndex.menuCritical`). */
     private val urgent: List<SectorRange> = emptyList(),
+    /** FEAT-005b : blocs des débuts de chapitres (`DvdIndex.chapterBlocks`), préchargés après la tête. */
+    private val chapters: List<Long> = emptyList(),
 ) : Closeable {
     private val server = ServerSocket(port, 16, InetAddress.getLoopbackAddress())
     private val started = AtomicBoolean(false)
@@ -43,7 +45,7 @@ class LocalIsoServer(
      * l'utilisateur ouvre l'ISO, VLC arrive quelques centaines de ms plus tard (S1).
      */
     fun start(): LocalIsoServer {
-        if (started.compareAndSet(false, true) && head.isNotEmpty()) source.prefetch(head, urgent)
+        if (started.compareAndSet(false, true) && (head.isNotEmpty() || chapters.isNotEmpty())) source.prefetch(head, urgent, chapters)
         Thread({
             while (!closed.get()) {
                 val s = try { server.accept() } catch (_: IOException) { break }
@@ -65,8 +67,9 @@ class LocalIsoServer(
                 val keep = handle(req, out)
                 if (!keep || req.headers["connection"]?.equals("close", true) == true) return
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
             // VLC a fermé la connexion (saut) ou la source est muette (S7) : la réponse s'arrête, VLC voit l'erreur
+            if (System.getenv("DBZ_STREAM_DEBUG") != null) System.err.println("connexion terminée : ${e.message}")
         }
     }
 
@@ -147,8 +150,9 @@ class LocalIsoServer(
         out.flush()
     }
 
+    /** Arrêt du serveur = fin de la lecture : la source est fermée aussi (FEAT-005b S3, requêtes en cours annulées). */
     override fun close() {
-        if (closed.compareAndSet(false, true)) server.close()
+        if (closed.compareAndSet(false, true)) { server.close(); source.close() }
     }
 
     private companion object { const val PIECE = 128 * 1024 }
