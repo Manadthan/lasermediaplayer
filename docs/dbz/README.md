@@ -50,8 +50,8 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     message de chaque état : Source, grille de jaquettes, erreurs, attente > 1 s, annulation, ISO chiffré, retour du
     lecteur), `SourceForm` (champs, 1er champ vide, région déduite), `SourceStore` (source chiffrée au repos) ;
     `LinkWatch` : réseau perdu pendant la lecture → le serveur local réessaie 30 s, sinon la lecture s'arrête ;
-    `Cancellation` (Retour pendant l'ouverture). Côté Plus : `ext/CloudLibraryUi.kt` (entrée « Bibliothèque cloud »
-    sous « Ouvrir une image ISO », écrans plein écran), `ext/CloudLibraryHost.kt` (S3, Android Keystore AES-GCM,
+    `Cancellation` (Retour pendant l'ouverture). Côté Plus : `ext/CloudLibraryUi.kt` (bouton « Bibliothèque cloud » de l'en-tête depuis FEAT-012,
+    écrans plein écran), `ext/CloudLibraryHost.kt` (S3, Android Keystore AES-GCM,
     une bibliothèque par processus), `ext/CloudImage.kt` (reprise par `discId`, bandeau « Connexion perdue »).
   - `plus-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :plus-sync:test`, sans SDK Android). Ne pas modifier
