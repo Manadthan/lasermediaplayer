@@ -299,6 +299,7 @@ private fun handleKey(key: Key, ui: PlayerUi, controller: PlayerController,
         Key.MediaPrevious -> { controller.previousChapter(); return true }
         Key.MediaFastForward -> { controller.seekBy(SEEK_STEP_MS); showControls(); return true }
         Key.MediaRewind -> { controller.seekBy(-SEEK_STEP_MS); showControls(); return true }
+        Key.Menu -> if (controller.hasDiscMenu && !ui.inMenu) { controller.openDiscMenu(); return true }
     }
     if (ui.inMenu) {
         val action = when (key) {
