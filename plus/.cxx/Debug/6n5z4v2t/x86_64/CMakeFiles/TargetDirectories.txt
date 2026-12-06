@@ -1,0 +1,3 @@
+/home/user/lasermediaplayer/plus/.cxx/Debug/6n5z4v2t/x86_64/CMakeFiles/plusdisc.dir
+/home/user/lasermediaplayer/plus/.cxx/Debug/6n5z4v2t/x86_64/CMakeFiles/edit_cache.dir
+/home/user/lasermediaplayer/plus/.cxx/Debug/6n5z4v2t/x86_64/CMakeFiles/rebuild_cache.dir

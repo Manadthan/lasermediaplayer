@@ -1,0 +1,7 @@
+[
+{
+  "directory": "/home/user/lasermediaplayer/plus/.cxx/Debug/6n5z4v2t/arm64-v8a",
+  "command": "/opt/android-sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=aarch64-none-linux-android23 --sysroot=/opt/android-sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/sysroot -Dplusdisc_EXPORTS -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -fno-limit-debug-info  -fPIC -Wall -Wextra -Werror -O2 -o CMakeFiles/plusdisc.dir/plusdisc.c.o -c /home/user/lasermediaplayer/plus/src/main/cpp/plusdisc.c",
+  "file": "/home/user/lasermediaplayer/plus/src/main/cpp/plusdisc.c"
+}
+]
