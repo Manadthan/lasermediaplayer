@@ -68,7 +68,7 @@ import io.github.pierrebog.lasermediaplayer.disc.withTracksOf
 import io.github.pierrebog.lasermediaplayer.drive.Drive
 import io.github.pierrebog.lasermediaplayer.drive.DriveStatus
 import io.github.pierrebog.lasermediaplayer.ext.DiscCoverHint
-import io.github.pierrebog.lasermediaplayer.ext.NoDriveMore
+import io.github.pierrebog.lasermediaplayer.ext.HeaderExtras
 import io.github.pierrebog.lasermediaplayer.ext.rememberNoDriveAction
 import io.github.pierrebog.lasermediaplayer.resume.TrackChoice
 import io.github.pierrebog.lasermediaplayer.storage.AacsKeys
@@ -158,7 +158,7 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
             /* The drive's name in the header with one drive only: with
              * several, the chips below name each. */
             Header(state.selected.takeIf { state.drives.size <= 1 }, state.update, form,
-                   onRefresh = { vm.refresh(explicit = true) }, onOptions)
+                   onRefresh = { vm.refresh(explicit = true) }, onOptions, onPlay)
             if (state.drives.size > 1)
                 DriveChips(state.drives, state.selected, onSelect = vm::select)
 
@@ -174,8 +174,7 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
                             val extra = rememberNoDriveAction(onPlay)
                             StateMessage(stringResource(R.string.state_no_drive),
                                          stringResource(R.string.state_no_drive_hint),
-                                         extra?.label, extra?.run ?: {}, actionIcon = extra?.icon ?: R.drawable.ic_refresh,
-                                         more = { NoDriveMore(onPlay) })
+                                         extra?.label, extra?.run ?: {}, actionIcon = extra?.icon ?: R.drawable.ic_refresh)
                         }
                     DriveStatus.Identifying ->
                         StateMessage(stringResource(R.string.state_identifying),
@@ -264,7 +263,7 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
 
 @Composable
 private fun Header(selected: Drive?, update: AppUpdate?, form: FormFactor, onRefresh: () -> Unit,
-                   onOptions: () -> Unit) {
+                   onOptions: () -> Unit, onPlay: (PlaybackRequest) -> Unit) {   // onPlay : Plus FEAT-012
     val tv = form == FormFactor.TV
     val buttonSize = if (tv) 56.dp else 44.dp
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -281,6 +280,7 @@ private fun Header(selected: Drive?, update: AppUpdate?, form: FormFactor, onRef
                                              full = form != FormFactor.PORTRAIT)
             CircleIconButton(R.drawable.ic_refresh, stringResource(R.string.refresh),
                              buttonSize, onRefresh)
+            HeaderExtras(onPlay, buttonSize)   // Plus FEAT-012 : boutons du flavor (docs/dbz/SOCLE-PATCHES.md)
             CircleIconButton(R.drawable.ic_settings, stringResource(R.string.settings),
                              buttonSize, onOptions)
         }

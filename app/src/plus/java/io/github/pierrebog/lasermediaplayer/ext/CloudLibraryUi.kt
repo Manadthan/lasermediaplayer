@@ -58,6 +58,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import io.github.pierrebog.lasermediaplayer.ui.home.CircleIconButton
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,15 +100,26 @@ import java.io.File
  * l'élément que la logique désigne, Retour = CloudLibrary.back().
  */
 
-/** S1 — sous « Ouvrir une image ISO » : l'entrée « Bibliothèque cloud », et ses écrans quand ils sont ouverts. */
+/**
+ * FEAT-012 — bouton rond « Bibliothèque cloud » de l'en-tête de l'accueil, entre Rafraîchir et Options, lecteur branché
+ * ou non (avant : seulement sous « Ouvrir une image ISO », sans lecteur — FEAT-006a2 S1). Il ouvre les écrans de la
+ * bibliothèque ; Retour ramène l'accueil avec le focus sur ce bouton (S3).
+ */
 @Composable
-internal fun NoDriveMore(onPlay: (PlaybackRequest) -> Unit) {
+internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     val context = LocalContext.current
     val library = remember { CloudLibraryHost.get(context) }
     val screen by CloudLibraryHost.screen
-    PlayButton(stringResource(R.string.cloud_library), primary = false, metrics = PhoneMetrics,
-               onClick = { library.start() }, icon = R.drawable.ic_cloud, modifier = Modifier.width(280.dp))
+    val focus = remember { FocusRequester() }
+    var wasOpen by remember { mutableStateOf(false) }
+    Box(Modifier.focusRequester(focus)) {
+        CircleIconButton(R.drawable.ic_cloud, stringResource(R.string.cloud_library), buttonSize) { library.start() }
+    }
     if (screen != Screen.Closed) CloudLibraryDialog(library, screen, onPlay)
+    LaunchedEffect(screen == Screen.Closed) {
+        if (screen != Screen.Closed) wasOpen = true
+        else if (wasOpen) { wasOpen = false; runCatching { focus.requestFocus() } }
+    }
 }
 
 @Composable

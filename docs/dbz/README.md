@@ -209,3 +209,9 @@ changement de comportement).
 `.dbzlogs`, format d'index `dbz-dvd-index`, branche `dbz/main`, `docs/dbz/`, `external/dbz-patches/`, noms des
 workflows. **Restent propres à DBZ** (étapes suivantes) : catalogue Pony Canyon, reconnaissance `DBZ_LABEL`.
 `SyncPolicy.kt` / `FlacSyncCore.kt` : package, dossier et tag de log seulement (décision du PE ; garde du labo mise à jour).
+
+## Bouton Bibliothèque de l'en-tête (FEAT-012, 2026-12-06)
+La bibliothèque cloud s'ouvre par un bouton rond (icône nuage) de l'en-tête de l'accueil, entre Rafraîchir et Options,
+lecteur branché ou non ; Retour ramène l'accueil avec le focus sur ce bouton. L'entrée de FEAT-006a2 sous « Ouvrir une
+image ISO » est retirée, et avec elle le paramètre `StateMessage(more)` ajouté au socle (`Components.kt` revenu à son
+état amont). Point d'extension : `HeaderExtras(onPlay, buttonSize)` (`ext/CloudLibraryUi.kt` ; stock : rien).
