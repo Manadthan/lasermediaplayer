@@ -73,7 +73,8 @@ class SourceStoreTest {
         val logCall = Regex("""\b(Log\.[a-z]+|println|System\.err\.print\w*|logger\.\w+)\s*\(""")
         val forbidden = Regex("""(?i)\b(secret|keyId|key_id|config|S3Config|form|presign\w*|signedUrl)\b""")
         val bad = files.flatMap { f ->
-            f.readLines().withIndex().filter { (_, l) -> logCall.containsMatchIn(l) && forbidden.containsMatchIn(l.substringAfter("(")) }
+            // seulement le texte de l'appel de journal et de ses arguments (pas ce qui le précède sur la ligne)
+            f.readLines().withIndex().filter { (_, l) -> logCall.find(l)?.let { m -> forbidden.containsMatchIn(l.substring(m.range.first)) } == true }
                 .map { (i, l) -> "${f.relativeTo(root)}:${i + 1}: ${l.trim()}" }
         }
         assertTrue("appels de journal suspects :\n" + bad.joinToString("\n"), bad.isEmpty())
