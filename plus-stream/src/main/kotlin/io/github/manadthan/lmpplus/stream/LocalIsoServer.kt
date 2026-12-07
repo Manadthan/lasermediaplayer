@@ -33,7 +33,9 @@ class LocalIsoServer(
     /** FEAT-006a2 S7 : réseau perdu → lectures refaites pendant 30 s ([LinkWatch]) ; null : erreur tout de suite. */
     private val link: LinkWatch? = null,
 ) : Closeable {
-    private val server = ServerSocket(port, 16, InetAddress.getLoopbackAddress())
+    // IPv4 127.0.0.1 explicite : sur Android (libcore), InetAddress.getLoopbackAddress() rend ::1 (IPv6),
+    // alors que [url] donne http://127.0.0.1:<port>/disc.iso à libVLC (ECONNREFUSED immédiat).
+    private val server = ServerSocket(port, 16, LOOPBACK_V4)
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val clients = HashSet<Socket>()
@@ -41,6 +43,7 @@ class LocalIsoServer(
     val connections = AtomicLong()
 
     val port: Int get() = server.localPort
+    internal val bindAddress: InetAddress get() = server.inetAddress
     val url: String get() = "http://127.0.0.1:$port/disc.iso"
 
     /**
@@ -167,5 +170,8 @@ class LocalIsoServer(
         source.close()
     }
 
-    private companion object { const val PIECE = 128 * 1024 }
+    private companion object {
+        const val PIECE = 128 * 1024
+        val LOOPBACK_V4: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    }
 }
