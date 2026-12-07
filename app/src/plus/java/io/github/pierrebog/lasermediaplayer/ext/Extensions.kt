@@ -73,9 +73,11 @@ import io.github.manadthan.lmpplus.session.PlusPlaybackController
 import io.github.manadthan.lmpplus.session.DiscPlayer
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
 import io.github.manadthan.lmpplus.video.GlVideoFilterView
+import io.github.manadthan.lmpplus.video.VideoFilterConfig
+import io.github.manadthan.lmpplus.video.VideoFilterPreset
+import io.github.manadthan.lmpplus.video.VideoFilterToggles
 import io.github.manadthan.lmpplus.video.VideoPrefs
 import kotlin.math.roundToInt
-import io.github.manadthan.lmpplus.video.VideoFilterPreset
 import io.github.pierrebog.lasermediaplayer.LaserApp
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
@@ -109,7 +111,7 @@ private fun advancedInfo(context: Context): String = buildString {
     val prefs = UserPrefsStore(context); val video = VideoPrefs(context)
     appendLine("filtre de position vidéo : ${if (prefs.videoClockFilter) "activé" else "désactivé"}")
     appendLine("vidéo : ${if (video.lmpDefaults) "comme Laser Media Player" else "désentrelacement ${video.deinterlace}, MPEG-2 logiciel ${video.softwareMpeg2}"}" +
-               " · shader GL ${video.glShader} · préréglage ${prefs.videoPreset}")
+               " · shader GL ${video.glShader} · DBZ ${prefs.videoPreset} · autres DVD ${video.genericPreset} · filtres ${video.toggles}")
     appendLine("piste préférée : ${prefs.preferredTrackId} · dossier : ${prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) } ?: "aucun"}")
     appendLine("dernière lecture : ${SessionLog.summary(context) ?: "aucune"}")
 }
@@ -146,9 +148,12 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var soft by remember { mutableStateOf(video.softwareMpeg2) }
     var gl by remember { mutableStateOf(video.glShader) }
     var preset by remember { mutableStateOf(prefs.videoPreset) }
+    var genericPreset by remember { mutableStateOf(video.genericPreset) }
+    var toggles by remember { mutableStateOf(video.toggles) }
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
     val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
+    val updateToggles: (VideoFilterToggles) -> Unit = { next -> toggles = next; video.toggles = next }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -179,7 +184,7 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                      "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
         Rows(
             { ValueRow("Désentrelacement", deintLabel, metrics,
-                       detail = "Vidéo NTSC 480i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
+                       detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
                        onClick = {
                            val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
                            deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
@@ -189,15 +194,52 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                        metrics, detail = "Nécessaire au désentrelacement de libVLC ; imposé par le shader",
                        onClick = { soft = !soft; video.softwareMpeg2 = soft; video.lmpDefaults = false; deint = video.deinterlace }) },
             { ValueRow("Shader d'image GL", if (gl) "Activé" else "Désactivé", metrics,
-                       detail = "Couleurs Dragon Box, netteté, deband, overscan, CRT. Désactivé : image de Laser Media Player",
+                       detail = "Filtres GPU (FSR, Anime4K, Bicubic AR, CAS, deband, deblock, 3D LUT, gamut, CRT) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
                        onClick = { gl = !gl; video.glShader = gl }) },
-            { ValueRow("Préréglage d'image", preset.displayName, metrics,
-                       detail = "Pour le shader ; modifiable aussi pendant la lecture (bouton Avancé)",
+            { ValueRow("Préréglage d'image (DBZ)", preset.displayName, metrics,
+                       detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture",
                        onClick = {
                            val all = VideoFilterPreset.entries
                            preset = all[(all.indexOf(preset) + 1) % all.size]
                            prefs.videoPreset = preset
                        }) },
+            { ValueRow("Préréglage d'image (autres DVD)", genericPreset.displayName, metrics,
+                       detail = "Utilisé pour tout autre DVD (ex. Spin City, films, séries) ; modifiable à chaud pendant la lecture",
+                       onClick = {
+                           val all = VideoFilterPreset.entries
+                           genericPreset = all[(all.indexOf(genericPreset) + 1) % all.size]
+                           video.genericPreset = genericPreset
+                       }) },
+            { ValueRow("Filtre · Upscaling (FSR / Anime4K / Bicubic)", if (toggles.upscale) "Activé" else "Désactivé", metrics,
+                       detail = "Désactivé : repli en bilinéaire natif",
+                       onClick = { updateToggles(toggles.copy(upscale = !toggles.upscale)) }) },
+            { ValueRow("Filtre · Anti-Ringing (Bicubic)", if (toggles.antiRinging) "Activé" else "Désactivé", metrics,
+                       detail = "Supprime les halos clairs autour des contours contrastés",
+                       onClick = { updateToggles(toggles.copy(antiRinging = !toggles.antiRinging)) }) },
+            { ValueRow("Filtre · Netteté CAS / RCAS", if (toggles.cas) "Activé" else "Désactivé", metrics,
+                       detail = "Netteté adaptative sans amplifier le grain",
+                       onClick = { updateToggles(toggles.copy(cas = !toggles.cas)) }) },
+            { ValueRow("Filtre · Debanding spatial + dithering", if (toggles.deband) "Activé" else "Désactivé", metrics,
+                       detail = "Lisse les marches de couleur MPEG-2 dans les ciels, auras et scènes sombres",
+                       onClick = { updateToggles(toggles.copy(deband = !toggles.deband)) }) },
+            { ValueRow("Filtre · Deblocking MPEG-2 (8×8)", if (toggles.deblock) "Activé" else "Désactivé", metrics,
+                       detail = "Atténue les macroblocs de compression des DVD chargés (séries TV, sitcoms)",
+                       onClick = { updateToggles(toggles.copy(deblock = !toggles.deblock)) }) },
+            { ValueRow("Filtre · Netteté Chroma 4:2:0", if (toggles.chromaSharpen) "Activé" else "Désactivé", metrics,
+                       detail = "Réduit le débordement des couleurs (rouges/bleus) sur les contours",
+                       onClick = { updateToggles(toggles.copy(chromaSharpen = !toggles.chromaSharpen)) }) },
+            { ValueRow("Filtre · Table couleur 3D LUT", if (toggles.colorLut) "Activé" else "Désactivé", metrics,
+                       detail = "Correction Dragon Box Neutral / Broadcast ou profil Cinéma D65",
+                       onClick = { updateToggles(toggles.copy(colorLut = !toggles.colorLut)) }) },
+            { ValueRow("Filtre · Conversion Gamut (SD → sRGB)", if (toggles.gamut) "Activé" else "Désactivé", metrics,
+                       detail = "Corrige les primaires NTSC (SMPTE-C) et PAL (EBU) sur dalle AMOLED",
+                       onClick = { updateToggles(toggles.copy(gamut = !toggles.gamut)) }) },
+            { ValueRow("Filtre · Recadrage Overscan (H/V)", if (toggles.overscan) "Activé" else "Désactivé", metrics,
+                       detail = "Masque les bords vidéo sales (toujours désactivé dans les menus DVD)",
+                       onClick = { updateToggles(toggles.copy(overscan = !toggles.overscan)) }) },
+            { ValueRow("Filtre · Effets CRT", if (toggles.crt) "Activé" else "Désactivé", metrics,
+                       detail = "Scanlines, masque Aperture Grille et halation (preset CRT 90s)",
+                       onClick = { updateToggles(toggles.copy(crt = !toggles.crt)) }) },
             { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
             { ValueRow(stringResource(R.string.cover_folder), coverFolderName, metrics,
                        detail = stringResource(R.string.cover_folder_detail),
@@ -247,8 +289,14 @@ private class PlusExtension(private val app: LaserApp) : PlaybackExtension {
             SessionLog.e(app, "ouverture de la session DBZ (${request.disc.title})", e)
             SessionLog.saveSummary(app, "Erreur à l'ouverture de la session Avancé : ${e.javaClass.simpleName}: ${e.message}")
             null
-        } ?: return null
-        return PlusSession(controller)
+        }
+        if (controller != null) return PlusSession(controller)
+
+        // Tout autre DVD (ex. Spin City, films, séries) : actif uniquement si le shader GL ou un réglage
+        // vidéo personnalisé est activé ; sinon chemin 100 % stock de Laser Media Player.
+        val videoPrefs = VideoPrefs(app)
+        if (videoPrefs.lmpDefaults && !videoPrefs.glShader) return null
+        return GenericDvdVideoSession(videoPrefs, request.disc.title)
     }
 }
 
@@ -263,7 +311,10 @@ private class PlusSession(private val c: PlusPlaybackController) : PlaybackSessi
     override fun close() = c.close()
     override val mediaOptions get() = c.mediaOptions
     /* Shader GL activé pour cette lecture ; sinon la surface vidéo de Laser Media Player, intacte. */
-    override val videoOutput: VideoOutput? = if (c.glShaderActive) GlFilterOutput(c) else null
+    override val videoOutput: VideoOutput? = if (c.glShaderActive) GlFilterOutput(
+        onAttachSink = { sink -> c.filterSink = sink },
+        onDetachSink = { c.filterSink = null },
+    ) else null
 
     /* Le panneau est ouvert par le bouton, mais affiché hors de la barre de commandes (qui se masque seule). */
     /* Le sélecteur de dossier aussi : enregistré dans la barre, son résultat était perdu si elle se masquait pendant
@@ -286,10 +337,86 @@ private class PlusSession(private val c: PlusPlaybackController) : PlaybackSessi
 }
 
 /**
- * Sortie vidéo GL (M7) : GlVideoFilterView de v4.0.2 (SurfaceTexture 720x480 + shader enhance.frag). Les touches
- * dans les menus sont rapportées à l'image 720x480, comme DvdPlayerController.tapMenu de v4.0.2.
+ * Session vidéo générique pour tout DVD hors DBZ (ex. Spin City, films, séries PAL/NTSC) :
+ * applique les options libVLC (désentrelacement, MPEG-2 logiciel) et le shader GLES 3.0 multi-passes
+ * avec préréglage neutre et interrupteurs individuels modifiables à chaud.
  */
-private class GlFilterOutput(private val c: PlusPlaybackController) : VideoOutput {
+private class GenericDvdVideoSession(
+    private val videoPrefs: VideoPrefs,
+    private val discLabel: String,
+) : PlaybackSession {
+    private val glActive: Boolean = videoPrefs.glShader
+    private val presetState = mutableStateOf(videoPrefs.genericPreset)
+    private val togglesState = mutableStateOf(videoPrefs.toggles)
+    private val inMenuState = mutableStateOf(true)
+    private val panelOpen = mutableStateOf(false)
+    private var filterSink: ((VideoFilterConfig) -> Unit)? = null
+
+    override val mediaOptions: List<String> = run {
+        val cfg = videoPrefs.buildConfig(presetState.value)
+        val base = if (videoPrefs.lmpDefaults) emptyList() else cfg.toVlcMediaOptions(limitDriveSpeed2x = false)
+        if (glActive && base.none { it.startsWith(":mediacodec-exclude=") && "mpgv" in it }) base + ":mediacodec-exclude=mpgv" else base
+    }
+
+    override val videoOutput: VideoOutput? = if (glActive) GlFilterOutput(
+        onAttachSink = { sink -> filterSink = sink; pushConfig() },
+        onDetachSink = { filterSink = null },
+    ) else null
+
+    private fun pushConfig() {
+        val cfg = videoPrefs.buildConfig(presetState.value)
+        filterSink?.invoke(if (inMenuState.value) cfg.forDvdMenu() else cfg)
+    }
+
+    override fun onTitle(title: Int, inMenu: Boolean) {
+        if (inMenuState.value != inMenu) {
+            inMenuState.value = inMenu
+            pushConfig()
+        }
+    }
+
+    override val controls: (@Composable (Dp, TextUnit) -> Unit)? = if (glActive) { height, fontSize ->
+        if (!inMenuState.value) {
+            val active = presetState.value != VideoFilterPreset.PURIST
+            PillButton(
+                R.drawable.ic_audio, "Image", "Filtres vidéo ($discLabel)",
+                height, fontSize, onClick = { panelOpen.value = true }, translucent = true, selected = active,
+            )
+        }
+    } else null
+
+    override val screen: (@Composable () -> Unit)? = if (glActive) {
+        {
+            if (panelOpen.value) {
+                GenericVideoPanel(
+                    discLabel = discLabel,
+                    preset = presetState.value,
+                    toggles = togglesState.value,
+                    onSelectPreset = { p ->
+                        presetState.value = p
+                        videoPrefs.genericPreset = p
+                        pushConfig()
+                    },
+                    onUpdateToggles = { t ->
+                        togglesState.value = t
+                        videoPrefs.toggles = t
+                        pushConfig()
+                    },
+                    onDismiss = { panelOpen.value = false },
+                )
+            }
+        }
+    } else null
+}
+
+/**
+ * Sortie vidéo GL (M7 + v2) : GlVideoFilterView (SurfaceTexture dynamique PAL/NTSC + pipeline GLES 3.0 multi-passes).
+ * Les touches dans les menus sont rapportées aux dimensions réelles de la source vidéo.
+ */
+private class GlFilterOutput(
+    private val onAttachSink: ((VideoFilterConfig) -> Unit) -> Unit,
+    private val onDetachSink: () -> Unit,
+) : VideoOutput {
     private var view: GlVideoFilterView? = null
     private var surface: Surface? = null
 
@@ -302,14 +429,18 @@ private class GlFilterOutput(private val c: PlusPlaybackController) : VideoOutpu
         )
         gl.updateSourceSize(720, 480, 4f / 3f)
         view = gl
-        c.filterSink = { cfg -> view?.updateFilterConfig(cfg) }
+        onAttachSink { cfg -> view?.updateFilterConfig(cfg) }
         return gl
     }
 
     override fun releaseView(view: View) {
-        c.filterSink = null
+        onDetachSink()
         (view as? GlVideoFilterView)?.releaseSurface()
         this.view = null
+    }
+
+    override fun onVideoSize(width: Int, height: Int, aspectRatio: Float) {
+        view?.updateSourceSize(width, height, aspectRatio)
     }
 
     override fun menuPoint(windowX: Float, windowY: Float): Pair<Int, Int>? {
@@ -319,8 +450,9 @@ private class GlFilterOutput(private val c: PlusPlaybackController) : VideoOutpu
         val y = (windowY - at[1]).roundToInt()
         val rect = v.currentVideoRect()
         if (rect.width() <= 0 || rect.height() <= 0 || !rect.contains(x, y)) return null
-        return ((x - rect.left).toFloat() / rect.width() * 720f).roundToInt().coerceIn(0, 719) to
-            ((y - rect.top).toFloat() / rect.height() * 480f).roundToInt().coerceIn(0, 479)
+        val (srcW, srcH) = v.currentSourceSize()
+        return ((x - rect.left).toFloat() / rect.width() * srcW.toFloat()).roundToInt().coerceIn(0, (srcW - 1).coerceAtLeast(0)) to
+            ((y - rect.top).toFloat() / rect.height() * srcH.toFloat()).roundToInt().coerceIn(0, (srcH - 1).coerceAtLeast(0))
     }
 }
 
@@ -401,6 +533,8 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
         if (state.glShaderActive) {
             Header("Préréglage d'image (shader, immédiat)")
             VideoFilterPreset.entries.forEach { p -> PanelRow(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
+            Header("Filtres individuels (désactivables)")
+            FilterTogglesList(state.filterToggles) { c.setFilterToggles(it) }
         }
         // Autres réglages vidéo : Options › Avancé (appliqués à la lecture suivante).
 
@@ -508,5 +642,93 @@ private fun Nudges(title: String, valueMs: Long, steps: List<Long>, onNudge: (Lo
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             steps.forEach { step -> PanelButton(if (step > 0) "+$step" else "$step") { onNudge(step) } }
         }
+    }
+}
+
+/**
+ * Panneau d'image à chaud pour tout DVD hors DBZ (ex. Spin City, films, séries) :
+ * choix du préréglage + activation/désactivation individuelle de chaque filtre.
+ */
+@Composable
+private fun GenericVideoPanel(
+    discLabel: String,
+    preset: VideoFilterPreset,
+    toggles: VideoFilterToggles,
+    onSelectPreset: (VideoFilterPreset) -> Unit,
+    onUpdateToggles: (VideoFilterToggles) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+
+    val presetColumn: @Composable () -> Unit = {
+        Header("Préréglage d'image (immédiat)")
+        val focusIndex = VideoFilterPreset.entries.indexOf(preset).coerceAtLeast(0)
+        VideoFilterPreset.entries.forEachIndexed { i, p ->
+            PanelRow(
+                p.displayName, preset == p,
+                modifier = if (i == focusIndex) Modifier.focusRequester(firstFocus) else Modifier,
+            ) { onSelectPreset(p) }
+        }
+    }
+    val togglesColumn: @Composable () -> Unit = {
+        Header("Filtres individuels (désactivables)")
+        FilterTogglesList(toggles, onUpdateToggles)
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val screen = LocalConfiguration.current
+        val wide = screen.screenWidthDp >= 600 && screen.screenWidthDp > screen.screenHeightDp
+        M3Surface(
+            Modifier.padding(16.dp).widthIn(max = if (wide) 960.dp else 560.dp)
+                .heightIn(max = (screen.screenHeightDp - 32).coerceAtLeast(200).dp),
+            shape = RoundedCornerShape(20.dp), color = LaserColors.Surface, contentColor = LaserColors.Text,
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Image — $discLabel", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    PanelButton("Fermer", onClick = onDismiss)
+                }
+                if (wide) Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    PanelColumn(Modifier.weight(1f), presetColumn)
+                    PanelColumn(Modifier.weight(1f), togglesColumn)
+                } else PanelColumn(Modifier.weight(1f, fill = false)) { presetColumn(); togglesColumn() }
+            }
+        }
+    }
+}
+
+/** Liste d'interrupteurs individuels (chacun désactivable à chaud, focalisable à la manette). */
+@Composable
+private fun FilterTogglesList(toggles: VideoFilterToggles, onChange: (VideoFilterToggles) -> Unit) {
+    PanelRow("Upscaling (FSR / Anime4K / Bicubic)", toggles.upscale) {
+        onChange(toggles.copy(upscale = !toggles.upscale))
+    }
+    PanelRow("Anti-Ringing (Bicubic)", toggles.antiRinging) {
+        onChange(toggles.copy(antiRinging = !toggles.antiRinging))
+    }
+    PanelRow("Netteté adaptative (CAS / RCAS)", toggles.cas) {
+        onChange(toggles.copy(cas = !toggles.cas))
+    }
+    PanelRow("Debanding spatial + dithering", toggles.deband) {
+        onChange(toggles.copy(deband = !toggles.deband))
+    }
+    PanelRow("Deblocking MPEG-2 (grille 8×8)", toggles.deblock) {
+        onChange(toggles.copy(deblock = !toggles.deblock))
+    }
+    PanelRow("Netteté Chroma 4:2:0", toggles.chromaSharpen) {
+        onChange(toggles.copy(chromaSharpen = !toggles.chromaSharpen))
+    }
+    PanelRow("Table couleur 3D LUT", toggles.colorLut) {
+        onChange(toggles.copy(colorLut = !toggles.colorLut))
+    }
+    PanelRow("Conversion Gamut (SD → sRGB)", toggles.gamut) {
+        onChange(toggles.copy(gamut = !toggles.gamut))
+    }
+    PanelRow("Recadrage Overscan (H/V)", toggles.overscan) {
+        onChange(toggles.copy(overscan = !toggles.overscan))
+    }
+    PanelRow("Effets CRT (scanlines, masque, halation)", toggles.crt) {
+        onChange(toggles.copy(crt = !toggles.crt))
     }
 }

@@ -569,6 +569,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen}")
         val sar = if (track.sarNum > 0 && track.sarDen > 0) track.sarNum.toFloat() / track.sarDen else 1f
         val aspect = track.width * sar / track.height
+        extensionVideo?.onVideoSize(track.width, track.height, aspect)
         if (aspect != _state.value.videoAspect) _state.update { it.copy(videoAspect = aspect) }
     }
 
