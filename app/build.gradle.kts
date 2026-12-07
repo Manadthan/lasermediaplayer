@@ -14,7 +14,9 @@ val appVersion = "0.2.1"
 fun git(vararg args: String) = providers.exec { commandLine("git", *args); isIgnoreExitValue = true }
     .standardOutput.asText.map { it.trim() }.getOrElse("")
 val plusShallow = git("rev-parse", "--is-shallow-repository") == "true"
-val plusBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { plusShallow } ?: 1
+/* Décalage de continuité après fusion en squash des PR #14-#16 (APK 151 déjà installé sur RP6). */
+val plusBuildOffset = 4
+val plusBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { plusShallow }?.plus(plusBuildOffset) ?: 1
 val plusCommit = git("rev-parse", "--short=7", "HEAD").ifEmpty { "local" } + if (plusShallow) "-shallow" else ""
 
 /* F-Droid's build, asked for with -Pfdroid: F-Droid updates the app, which

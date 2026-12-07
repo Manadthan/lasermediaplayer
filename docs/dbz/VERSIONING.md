@@ -4,7 +4,7 @@ Chaque génération d'APK porte un numéro unique, lu dans git au moment du buil
 
 | Champ | Valeur | Exemple |
 |---|---|---|
-| `versionCode` | nombre de commits de `HEAD` (`git rev-list --count HEAD`) | `75` |
+| `versionCode` | nombre de commits de `HEAD` (`git rev-list --count HEAD`) + décalage (`plusBuildOffset = 4`) | `152` |
 | `versionName` | `0.2.1` (version amont) + `-plus.<versionCode>-<commit 7>` (+ `-debug`) | `0.2.1-plus.75-f1d279d-debug` |
 | Fichier | `LaserMediaPlayerPlus-<versionName>.apk` | `LaserMediaPlayerPlus-0.2.1-plus.75-f1d279d-debug.apk` |
 
