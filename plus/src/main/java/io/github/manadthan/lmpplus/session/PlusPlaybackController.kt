@@ -19,6 +19,7 @@ import io.github.manadthan.lmpplus.storage.MediaFolder
 import io.github.manadthan.lmpplus.storage.SessionLog
 import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.subtitles.ExternalSubtitle
+import io.github.manadthan.lmpplus.video.CustomVideoProfile
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
 import io.github.manadthan.lmpplus.video.VideoFilterConfig
 import io.github.manadthan.lmpplus.video.VideoFilterPreset
@@ -73,7 +74,7 @@ data class PlusSessionState(
     val selectedSubtitleId: String? = null,
     val subtitleOffsetMs: Long = 0L,
     /** Vidéo (M6) : réglages actuels, et ceux de la lecture en cours (appliqués à l'ouverture du média). */
-    val videoPreset: VideoFilterPreset = VideoFilterPreset.DRAGON_BOX_BALANCED,
+    val videoPreset: VideoFilterPreset = VideoFilterPreset.ANIME_90S_SOFT,
     val deinterlace: DeinterlaceMode = DeinterlaceMode.YADIF,
     val softwareMpeg2: Boolean = true,
     /** Aucune option vidéo : image identique à Laser Media Player (défaut). */
@@ -82,6 +83,7 @@ data class PlusSessionState(
     val glShader: Boolean = false,
     val glShaderActive: Boolean = false,
     val filterToggles: VideoFilterToggles = VideoFilterToggles.ALL_ON,
+    val customProfile: CustomVideoProfile = CustomVideoProfile(),
     /** Diagnostic : ce que la session voit (affiché dans le panneau). */
     val discLabel: String = "",
     val inCatalog: Boolean = false,
@@ -226,6 +228,7 @@ class PlusPlaybackController private constructor(
             glShader = videoPrefs.glShader,
             glShaderActive = videoPrefs.glShader,
             filterToggles = videoPrefs.toggles,
+            customProfile = videoPrefs.customProfile,
             discLabel = discLabel,
             inCatalog = discEntry != null,
             menusNumbering = menusNumbering,
@@ -446,6 +449,7 @@ class PlusPlaybackController private constructor(
 
     fun setVideoPreset(preset: VideoFilterPreset) { prefs.videoPreset = preset; refreshVideoState() }
     fun setFilterToggles(toggles: VideoFilterToggles) { videoPrefs.toggles = toggles; refreshVideoState() }
+    fun setCustomProfile(profile: CustomVideoProfile) { videoPrefs.customProfile = profile; refreshVideoState() }
     fun setDeinterlace(mode: DeinterlaceMode) { videoPrefs.deinterlace = mode; videoPrefs.lmpDefaults = false; refreshVideoState() }
     fun setSoftwareMpeg2(on: Boolean) { videoPrefs.softwareMpeg2 = on; videoPrefs.lmpDefaults = false; refreshVideoState() }
     /** Revient à l'image de Laser Media Player : aucune option vidéo DBZ. */
@@ -457,11 +461,11 @@ class PlusPlaybackController private constructor(
         _state.update {
             it.copy(videoPreset = v.preset, deinterlace = v.deinterlace, softwareMpeg2 = v.softwareMpeg2,
                     lmpVideo = videoPrefs.lmpDefaults, glShader = videoPrefs.glShader,
-                    filterToggles = videoPrefs.toggles,
+                    filterToggles = videoPrefs.toggles, customProfile = videoPrefs.customProfile,
                     videoChangedSinceStart = mediaOptionsOf(v, videoPrefs.lmpDefaults, videoPrefs.glShader) != mediaOptions ||
                         videoPrefs.glShader != glShaderActive)
         }
-        // Préréglage et interrupteurs : appliqués à chaud par le shader s'il est actif.
+        // Préréglage, profil personnalisé et interrupteurs : appliqués à chaud par le shader s'il est actif.
         pushFilterConfig()
     }
 

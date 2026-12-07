@@ -37,9 +37,9 @@ class UserPrefsStore(context: Context) {
 
     var videoPreset: VideoFilterPreset
         get() {
-            val raw = prefs.getString(KEY_VIDEO_PRESET, VideoFilterPreset.DRAGON_BOX_BALANCED.name)
-            return VideoFilterPreset.entries.firstOrNull { it.name == raw }
-                ?: VideoFilterPreset.DRAGON_BOX_BALANCED
+            val raw = prefs.getString(KEY_VIDEO_PRESET, VideoFilterPreset.ANIME_90S_SOFT.name)
+            return VideoFilterPreset.fromStorageName(raw)
+                ?: VideoFilterPreset.ANIME_90S_SOFT
         }
         set(value) {
             prefs.edit().putString(KEY_VIDEO_PRESET, value.name).apply()

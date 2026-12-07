@@ -12,7 +12,7 @@ class MediaOptionsTest {
     @Test
     fun defaultsAreSoftwareMpeg2AndYadif() {
         assertEquals(listOf(":mediacodec-exclude=mpgv", ":deinterlace=1", ":deinterlace-mode=yadif"),
-                     options(VideoFilterPreset.DRAGON_BOX_BALANCED, VideoFilterConfig().deinterlace, VideoFilterConfig().softwareMpeg2))
+                     options(VideoFilterPreset.ANIME_90S_SOFT, VideoFilterConfig().deinterlace, VideoFilterConfig().softwareMpeg2))
     }
 
     @Test

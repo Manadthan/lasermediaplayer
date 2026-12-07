@@ -72,8 +72,12 @@ import io.github.pierrebog.lasermediaplayer.ui.options.ValueRow
 import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import io.github.manadthan.lmpplus.session.PlusPlaybackController
 import io.github.manadthan.lmpplus.session.DiscPlayer
+import io.github.manadthan.lmpplus.video.ColorLutMode
+import io.github.manadthan.lmpplus.video.CustomVideoProfile
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
+import io.github.manadthan.lmpplus.video.GamutMode
 import io.github.manadthan.lmpplus.video.GlVideoFilterView
+import io.github.manadthan.lmpplus.video.UpscaleMode
 import io.github.manadthan.lmpplus.video.VideoFilterConfig
 import io.github.manadthan.lmpplus.video.VideoFilterPreset
 import io.github.manadthan.lmpplus.video.VideoFilterToggles
@@ -150,6 +154,7 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var gl by remember { mutableStateOf(video.glShader) }
     var preset by remember { mutableStateOf(prefs.videoPreset) }
     var genericPreset by remember { mutableStateOf(video.genericPreset) }
+    var custom by remember { mutableStateOf(video.customProfile) }
     var toggles by remember { mutableStateOf(video.toggles) }
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
     /* FEAT-015 : copie automatique des DVD dans le cloud pendant la lecture. */
@@ -197,6 +202,7 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
     val updateToggles: (VideoFilterToggles) -> Unit = { next -> toggles = next; video.toggles = next }
+    val updateCustom: (CustomVideoProfile) -> Unit = { next -> custom = next; video.customProfile = next }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -237,22 +243,43 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                        metrics, detail = "Nécessaire au désentrelacement de libVLC ; imposé par le shader",
                        onClick = { soft = !soft; video.softwareMpeg2 = soft; video.lmpDefaults = false; deint = video.deinterlace }) },
             { ValueRow("Shader d'image GL", if (gl) "Activé" else "Désactivé", metrics,
-                       detail = "Filtres GPU (FSR, Anime4K, Bicubic AR, CAS, deband, deblock, 3D LUT, gamut, CRT) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
+                       detail = "Filtres GPU (Anime 90s Soft/Upscale, TV Series, Personnalisé) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
                        onClick = { gl = !gl; video.glShader = gl }) },
-            { ValueRow("Préréglage d'image (DBZ)", preset.displayName, metrics,
+            { ValueRow("Profil vidéo (DBZ)", preset.displayName, metrics,
                        detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture",
                        onClick = {
                            val all = VideoFilterPreset.entries
                            preset = all[(all.indexOf(preset) + 1) % all.size]
                            prefs.videoPreset = preset
                        }) },
-            { ValueRow("Préréglage d'image (autres DVD)", genericPreset.displayName, metrics,
+            { ValueRow("Profil vidéo (autres DVD)", genericPreset.displayName, metrics,
                        detail = "Utilisé pour tout autre DVD (ex. Spin City, films, séries) ; modifiable à chaud pendant la lecture",
                        onClick = {
                            val all = VideoFilterPreset.entries
                            genericPreset = all[(all.indexOf(genericPreset) + 1) % all.size]
                            video.genericPreset = genericPreset
                        }) },
+            { ValueRow("Personnalisé · Upscaling", custom.upscaleMode.displayName, metrics,
+                       detail = "Utilisé quand le profil « Personnalisé » est choisi",
+                       onClick = {
+                           val all = UpscaleMode.entries
+                           updateCustom(custom.copy(upscaleMode = all[(all.indexOf(custom.upscaleMode) + 1) % all.size]))
+                       }) },
+            { ValueRow("Personnalisé · Table 3D LUT", custom.colorLut.displayName, metrics,
+                       detail = "Correction couleur du profil « Personnalisé »",
+                       onClick = {
+                           val all = ColorLutMode.entries
+                           updateCustom(custom.copy(colorLut = all[(all.indexOf(custom.colorLut) + 1) % all.size]))
+                       }) },
+            { ValueRow("Personnalisé · Gamut", custom.gamut.displayName, metrics,
+                       detail = "Conversion des primaires SD → sRGB du profil « Personnalisé »",
+                       onClick = {
+                           val all = GamutMode.entries
+                           updateCustom(custom.copy(gamut = all[(all.indexOf(custom.gamut) + 1) % all.size]))
+                       }) },
+            { ValueRow("Personnalisé · Effet CRT 90s", if (custom.crtEnabled) "Activé" else "Désactivé", metrics,
+                       detail = "Scanlines, masque Aperture Grille et halation dans le profil « Personnalisé »",
+                       onClick = { updateCustom(custom.copy(crtEnabled = !custom.crtEnabled)) }) },
             { ValueRow("Filtre · Upscaling (FSR / Anime4K / Bicubic)", if (toggles.upscale) "Activé" else "Désactivé", metrics,
                        detail = "Désactivé : repli en bilinéaire natif",
                        onClick = { updateToggles(toggles.copy(upscale = !toggles.upscale)) }) },
@@ -505,6 +532,7 @@ private class GenericDvdVideoSession(
 ) : PlaybackSession {
     private val glActive: Boolean = videoPrefs.glShader
     private val presetState = mutableStateOf(videoPrefs.genericPreset)
+    private val customState = mutableStateOf(videoPrefs.customProfile)
     private val togglesState = mutableStateOf(videoPrefs.toggles)
     private val inMenuState = mutableStateOf(true)
     private val panelOpen = mutableStateOf(false)
@@ -549,10 +577,16 @@ private class GenericDvdVideoSession(
                 GenericVideoPanel(
                     discLabel = discLabel,
                     preset = presetState.value,
+                    custom = customState.value,
                     toggles = togglesState.value,
                     onSelectPreset = { p ->
                         presetState.value = p
                         videoPrefs.genericPreset = p
+                        pushConfig()
+                    },
+                    onUpdateCustom = { cp ->
+                        customState.value = cp
+                        videoPrefs.customProfile = cp
                         pushConfig()
                     },
                     onUpdateToggles = { t ->
@@ -690,8 +724,12 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
     }
     val infoColumn: @Composable () -> Unit = {
         if (state.glShaderActive) {
-            Header("Préréglage d'image (shader, immédiat)")
+            Header("Profil vidéo (shader, immédiat)")
             VideoFilterPreset.entries.forEach { p -> PanelRow(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
+            if (state.videoPreset == VideoFilterPreset.CUSTOM) {
+                Header("Réglages du profil Personnalisé")
+                CustomProfileControls(state.customProfile) { c.setCustomProfile(it) }
+            }
             Header("Filtres individuels (désactivables)")
             FilterTogglesList(state.filterToggles) { c.setFilterToggles(it) }
         }
@@ -821,8 +859,10 @@ private fun Nudges(title: String, valueMs: Long, steps: List<Long>, onNudge: (Lo
 private fun GenericVideoPanel(
     discLabel: String,
     preset: VideoFilterPreset,
+    custom: CustomVideoProfile,
     toggles: VideoFilterToggles,
     onSelectPreset: (VideoFilterPreset) -> Unit,
+    onUpdateCustom: (CustomVideoProfile) -> Unit,
     onUpdateToggles: (VideoFilterToggles) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -830,13 +870,17 @@ private fun GenericVideoPanel(
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
 
     val presetColumn: @Composable () -> Unit = {
-        Header("Préréglage d'image (immédiat)")
+        Header("Profil vidéo (immédiat)")
         val focusIndex = VideoFilterPreset.entries.indexOf(preset).coerceAtLeast(0)
         VideoFilterPreset.entries.forEachIndexed { i, p ->
             PanelRow(
                 p.displayName, preset == p,
                 modifier = if (i == focusIndex) Modifier.focusRequester(firstFocus) else Modifier,
             ) { onSelectPreset(p) }
+        }
+        if (preset == VideoFilterPreset.CUSTOM) {
+            Header("Réglages du profil Personnalisé")
+            CustomProfileControls(custom, onUpdateCustom)
         }
     }
     val togglesColumn: @Composable () -> Unit = {
@@ -863,6 +907,26 @@ private fun GenericVideoPanel(
                 } else PanelColumn(Modifier.weight(1f, fill = false)) { presetColumn(); togglesColumn() }
             }
         }
+    }
+}
+
+/** Réglages à chaud du profil Personnalisé (cycle en 1 clic, focalisable à la manette). */
+@Composable
+private fun CustomProfileControls(custom: CustomVideoProfile, onChange: (CustomVideoProfile) -> Unit) {
+    PanelRow("Upscaling : ${custom.upscaleMode.displayName}", custom.upscaleMode != UpscaleMode.BILINEAR) {
+        val all = UpscaleMode.entries
+        onChange(custom.copy(upscaleMode = all[(all.indexOf(custom.upscaleMode) + 1) % all.size]))
+    }
+    PanelRow("Table 3D LUT : ${custom.colorLut.displayName}", custom.colorLut != ColorLutMode.OFF) {
+        val all = ColorLutMode.entries
+        onChange(custom.copy(colorLut = all[(all.indexOf(custom.colorLut) + 1) % all.size]))
+    }
+    PanelRow("Gamut : ${custom.gamut.displayName}", custom.gamut != GamutMode.OFF) {
+        val all = GamutMode.entries
+        onChange(custom.copy(gamut = all[(all.indexOf(custom.gamut) + 1) % all.size]))
+    }
+    PanelRow("Effet CRT 90s (scanlines, masque, halation)", custom.crtEnabled) {
+        onChange(custom.copy(crtEnabled = !custom.crtEnabled))
     }
 }
 
