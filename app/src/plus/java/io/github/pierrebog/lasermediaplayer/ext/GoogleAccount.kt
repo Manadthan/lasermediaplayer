@@ -57,12 +57,22 @@ internal object GoogleAccount : GoogleToken {
         val r = try {
             Tasks.await(Identity.getAuthorizationClient(app).authorize(request(write)), 30, TimeUnit.SECONDS)
         } catch (e: Exception) {
-            val code = ((e.cause as? ApiException) ?: (e as? ApiException))?.statusCode
-            Log.w(TAG, "FEAT-006b: Google authorization failed (write=$write, ${code ?: e.javaClass.simpleName})")
-            throw DriveException(DriveException.Kind.AUTH, null, code?.toString(), "connexion Google impossible")
+            val code = errorCode(e)
+            Log.w(TAG, "FEAT-006b: Google authorization failed (write=$write, $code)")
+            io.github.manadthan.lmpplus.storage.SessionLog.i(app, "Google Drive : échec autorisation ($code)")
+            throw DriveException(DriveException.Kind.AUTH, null, code, "connexion Google impossible")
         }
         if (r.hasResolution()) throw DriveException(DriveException.Kind.AUTH, null, "resolution", "connexion Google à refaire")
         return accept(r, write)
+    }
+
+    private fun errorCode(e: Exception): String {
+        val api = (e.cause as? ApiException) ?: (e as? ApiException)
+        if (api != null) {
+            if (api.statusCode == 10) return "10"
+            return api.message?.trim()?.takeIf { it.isNotEmpty() } ?: api.statusCode.toString()
+        }
+        return e.javaClass.simpleName
     }
 
     private fun accept(r: AuthorizationResult, write: Boolean): String {
@@ -84,8 +94,9 @@ internal object GoogleAccount : GoogleToken {
                 else done(runCatching { accept(r, write); null }.getOrElse { "token" })
             }
             .addOnFailureListener { e ->
-                val code = (e as? ApiException)?.statusCode?.toString() ?: e.javaClass.simpleName
+                val code = errorCode(e)
                 Log.w(TAG, "FEAT-006b: Google sign-in failed (write=$write, $code)")
+                io.github.manadthan.lmpplus.storage.SessionLog.i(app, "Google Drive : échec connexion ($code)")
                 done(code)
             }
     }
@@ -95,7 +106,7 @@ internal object GoogleAccount : GoogleToken {
         if (resultCode != Activity.RESULT_OK) { done("12501"); return }
         val r = runCatching { Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(data) }
         r.fold(onSuccess = { done(runCatching { accept(it, write); null }.getOrElse { "token" }) },
-               onFailure = { e -> done((e as? ApiException)?.statusCode?.toString() ?: e.javaClass.simpleName) })
+               onFailure = { e -> done(errorCode(e as? Exception ?: RuntimeException(e))) })
     }
 
     /** « Retirer Google Drive » : les jetons (lecture et écriture) sont oubliés. */

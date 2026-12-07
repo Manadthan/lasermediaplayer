@@ -252,9 +252,13 @@ private tailrec fun Context.activity(): Activity? = when (this) {
  * (test du dossier, ou liste relue), sinon → [CloudLibrary.googleSignInFailed] avec le code.
  */
 @Composable
-private fun rememberGoogleSignIn(library: CloudLibrary): () -> Unit {
+private fun rememberGoogleSignIn(library: CloudLibrary, onDone: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
-    val done: (String?) -> Unit = { code -> if (code == null) library.googleConnected() else library.googleSignInFailed(code) }
+    val finished by rememberUpdatedState(onDone)
+    val done: (String?) -> Unit = { code ->
+        finished()
+        if (code == null) library.googleConnected() else library.googleSignInFailed(code)
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         GoogleAccount.onResult(res.resultCode, res.data, done)
     }
@@ -271,11 +275,14 @@ private fun rememberGoogleSignIn(library: CloudLibrary): () -> Unit {
 @Composable
 private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
     val submit = remember { FocusRequester() }
-    val signIn = rememberGoogleSignIn(library)
+    var signingIn by remember { mutableStateOf(false) }
+    val busy = s.testing || signingIn
+    val signIn = rememberGoogleSignIn(library) { signingIn = false }
+    val triggerSignIn = { if (!busy) { signingIn = true; signIn() } }
     LaunchedEffect(s.problem) { runCatching { submit.requestFocus() } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Title(stringResource(R.string.cloud_source_title))
-        SourceTabs(library, SourceKind.DRIVE, enabled = !s.testing)
+        SourceTabs(library, SourceKind.DRIVE, enabled = !busy)
         Text(stringResource(R.string.cloud_drive_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
         OutlinedTextField(
             value = s.folder,
@@ -283,10 +290,10 @@ private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
             label = { Text(stringResource(R.string.cloud_field_drive_folder) + " " + stringResource(R.string.cloud_optional)) },
             placeholder = { Text(stringResource(R.string.cloud_drive_folder_placeholder), color = LaserColors.Muted) },
             singleLine = true,
-            enabled = !s.testing,
+            enabled = !busy,
             isError = s.problem?.kind == Kind.FOLDER_NOT_FOUND,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { signIn() }),
+            keyboardActions = KeyboardActions(onDone = { triggerSignIn() }),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
                 focusedBorderColor = LaserColors.Accent, unfocusedBorderColor = LaserColors.Border,
@@ -295,12 +302,12 @@ private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
         )
         s.problem?.let { Text(problemText(it), color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 16.sp) }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (s.testing) DiscSpinner(40.dp)
+            if (busy) DiscSpinner(40.dp)
             PlayButton(stringResource(when {
-                           s.testing -> R.string.cloud_testing
+                           busy -> R.string.cloud_testing
                            s.problem?.kind == Kind.GOOGLE_AUTH -> R.string.cloud_reconnect
                            else -> R.string.cloud_drive_connect
-                       }), primary = true, metrics = PhoneMetrics, onClick = { if (!s.testing) signIn() },
+                       }), primary = true, metrics = PhoneMetrics, onClick = triggerSignIn,
                        icon = R.drawable.ic_ok, modifier = Modifier.width(360.dp).focusRequester(submit))
             if (s.saved) PlayButton(stringResource(R.string.cloud_drive_remove), primary = false, metrics = PhoneMetrics,
                                     onClick = { library.removeDrive() }, icon = R.drawable.ic_settings, modifier = Modifier.width(280.dp))
