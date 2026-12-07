@@ -55,19 +55,6 @@ jobs:
           fi
           ls -lh app/libs/
 
-      # Clé de debug stable du laboratoire (secret base64 du keystore PKCS12 androiddebugkey/android) : sans elle,
-      # le runner signe avec une clé jetable et l'APK ne s'installe pas par-dessus les précédents (pas de release).
-      - name: Clé de signature stable
-        env:
-          PLUS_KEYSTORE_B64: ${{ secrets.PLUS_KEYSTORE_B64 }}
-        run: |
-          if [ -n "$PLUS_KEYSTORE_B64" ]; then
-            mkdir -p ~/.android && echo "$PLUS_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
-            echo "Clé de debug stable installée"
-          else
-            echo "::warning::Secret PLUS_KEYSTORE_B64 absent : APK signé avec la clé jetable du runner, pas de release"
-          fi
-
       # FEAT-007b : bibliothèque native plusdisc de :plus (mêmes versions que plus/build.gradle.kts)
       - name: NDK et CMake
         run: |
@@ -75,6 +62,22 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.22.1" > /dev/null
 
       - uses: gradle/actions/setup-gradle@v4
+
+      # Clé de debug stable du laboratoire (secret base64 du keystore PKCS12 androiddebugkey/android) : installée juste
+      # avant Gradle (après sdkmanager / setup-gradle) avec ANDROID_USER_HOME explicite pour éviter toute clé jetable.
+      - name: Clé de signature stable
+        env:
+          PLUS_KEYSTORE_B64: ${{ secrets.PLUS_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$PLUS_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$PLUS_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+            echo "Clé de debug stable installée ($(stat -c%s "$HOME/.android/debug.keystore") o)"
+            keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android 2>/dev/null | grep -i SHA256 || true
+          else
+            echo "::warning::Secret PLUS_KEYSTORE_B64 absent : APK signé avec la clé jetable du runner, pas de release"
+          fi
 
       - name: Tests unitaires et APK debug
         run: ./gradlew :plus-sync:test :plus-stream:test :plus-sync:animalsnifferMain :plus-stream:animalsnifferMain :plus:lintDebug testDebugUnitTest assembleDebug --console=plain   # API Android 23 : Animal Sniffer + lint NewApi
