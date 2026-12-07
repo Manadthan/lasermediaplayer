@@ -89,6 +89,9 @@ data class PlayerUi(
     /** The picture's shape, width over height, its pixels' aspect included;
      * 0 until the video is known. */
     val videoAspect: Float = 0f,
+    /** The video's frame rate, in frames per second; 0 until known. The
+     * screen asks the display for a refresh rate it divides (DisplayRate). */
+    val frameRate: Float = 0f,
     /** The picture fills the screen, cropped, rather than fitting in it:
      * chosen for the disc, and remembered. */
     val fill: Boolean = false,
@@ -517,10 +520,15 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (track.width <= 0 || track.height <= 0) return
         val sar = if (track.sarNum > 0 && track.sarDen > 0) track.sarNum.toFloat() / track.sarDen else 1f
         val aspect = track.width * sar / track.height
-        if (aspect == _state.value.videoAspect) return
+        val state = _state.value
+        /* A rate libVLC does not know keeps the last one known. */
+        val rate = if (track.frameRateNum > 0 && track.frameRateDen > 0)
+            track.frameRateNum.toFloat() / track.frameRateDen else state.frameRate
+        if (aspect == state.videoAspect && rate == state.frameRate) return
         /* Logged on a change only: a Blu-ray's every stream is an ESAdded. */
-        Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen}")
-        _state.update { it.copy(videoAspect = aspect) }
+        Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen} " +
+              "fps ${track.frameRateNum}/${track.frameRateDen}")
+        _state.update { it.copy(videoAspect = aspect, frameRate = rate) }
     }
 
     /* ---- chapters (video screen) ---------------------------------------- */

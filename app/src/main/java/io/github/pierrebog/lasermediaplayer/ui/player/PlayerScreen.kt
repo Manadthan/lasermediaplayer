@@ -65,6 +65,9 @@ fun PlayerScreen(request: PlaybackRequest, app: LaserApp, onExit: () -> Unit) {
                     pictures = request.row.kind != DiscKind.DATA && lookups.showsPicture(request.row.kind),
                     onBack = exit)
     } else {
+        /* The display at a refresh rate the film's frame rate divides: no
+         * judder of a 24p film on a 60 Hz output. */
+        MatchDisplayRate(ui.frameRate)
         /* Always dark, whatever the theme: the picture comes first. */
         LaserTheme(DarkPalette) {
             VideoPlayer(request, ui, controller, form, driveLabel, exit)

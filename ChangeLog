@@ -1,4 +1,5 @@
 2026-XX-XX: Version 0.2.2
+    - Try to match the display's refresh rate to the video's frame rate
     - Add a file explorer for data discs (experimental)
     - Add support for the "Menu" remote key (inspired by Samfox84's fork)
     - Add shuffle and repeat audio playback capabilities (issue #4)
