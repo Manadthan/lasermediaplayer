@@ -9,6 +9,7 @@ import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudObject
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.NotDvdVideoException
+import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.S3Config
 import io.github.manadthan.lmpplus.stream.S3Exception
 import org.junit.Assert.assertEquals
@@ -322,6 +323,20 @@ class CloudLibraryTest {
         assertEquals(Kind.NETWORK, CloudLibrary.problemOf(IOException("source muette depuis 15 s (bloc 3)")).kind)
         assertEquals(Kind.OTHER, CloudLibrary.problemOf(IOException("taille 1 ≠ 2 : ISO remplacé ?")).kind)
         assertEquals(Kind.OTHER, CloudLibrary.problemOf(CancelledException()).kind)
+    }
+
+    @Test fun `erreur de lecture - plafond B2 nomme, autre cause visible sans URL ni signature`() {
+        configured(iso("A.iso"))
+        fake.openError = S3Client.readFailure(403, S3Client.codeOf("AccessDenied", "download bandwidth or transaction (Class B) cap exceeded"))
+        lib.open(0); runAll()
+        val p = (lib.screen as Screen.Failure).problem
+        assertEquals(Kind.CAP_EXCEEDED, p.kind); assertEquals("DownloadCapExceeded", p.code)
+        // avant : « IOException » seul ; la cause est maintenant affichée…
+        assertEquals("IOException: taille 1 ≠ 2 : ISO remplacé ?", CloudLibrary.problemOf(IOException("taille 1 ≠ 2 : ISO remplacé ?")).code)
+        // …sauf un message qui porte une URL présignée (FileNotFoundException de HttpURLConnection)
+        val url = "https://s3.example/b/iso/A.iso?X-Amz-Credential=K%2F1&X-Amz-Signature=abc"
+        assertEquals("FileNotFoundException", CloudLibrary.problemOf(java.io.FileNotFoundException(url)).code)
+        assertEquals("IOException", CloudLibrary.describe(IOException("")))
     }
 
     @Test fun `S7 reseau perdu pendant la lecture - retour a la grille avec le message reseau`() {

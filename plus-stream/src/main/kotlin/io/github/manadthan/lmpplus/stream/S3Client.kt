@@ -67,7 +67,8 @@ data class CloudIso(val obj: CloudObject, val name: String, val cover: CloudObje
 /** Erreur de la source, par cause visible pour l'utilisateur (FEAT-006a S8). */
 class S3Exception(val kind: Kind, val httpCode: Int? = null, val s3Code: String? = null, message: String, cause: Throwable? = null) :
     IOException(message, cause) {
-    enum class Kind { CREDENTIALS, BUCKET_NOT_FOUND, NETWORK, OTHER }
+    /** [CAP_EXCEEDED] : plafond du compte atteint (B2 « Caps & Alerts » : téléchargement ou transactions). */
+    enum class Kind { CREDENTIALS, BUCKET_NOT_FOUND, NETWORK, OTHER, CAP_EXCEEDED }
 }
 
 /**
@@ -299,12 +300,46 @@ class S3Client(
         /** Codes S3 d'un stockage plein (FEAT-007b S5) ; B2 répond `AccessDenied` « storage cap exceeded ». */
         val NO_SPACE_CODES = setOf("StorageCapExceeded", "QuotaExceeded", "InsufficientStorage", "XMinioStorageFull")
 
-        internal fun codeOf(code: String?, message: String?): String? =
-            if (code == "AccessDenied" && message?.contains("cap exceeded", ignoreCase = true) == true) "StorageCapExceeded" else code
+        /**
+         * Plafonds de B2 dépassés en lecture (« Caps & Alerts » du compte) : B2 refuse alors toute lecture par 403, ce que
+         * l'appli affichait comme une erreur inconnue (retour RP6, APK 139).
+         */
+        val CAP_CODES = setOf("DownloadCapExceeded", "TransactionCapExceeded")
+
+        /**
+         * Code S3 précisé par le message : B2 répond `AccessDenied` (API S3) ou `download_cap_exceeded`… (API native)
+         * avec « storage cap exceeded », « download bandwidth or transaction (Class B) cap exceeded », « transaction cap
+         * exceeded ».
+         */
+        internal fun codeOf(code: String?, message: String?): String? {
+            val capped = message?.contains("cap exceeded", ignoreCase = true) == true || code?.endsWith("_cap_exceeded") == true
+            if (!capped || (code != "AccessDenied" && code?.endsWith("_cap_exceeded") != true)) return code
+            val text = "$code $message"
+            return when {
+                text.contains("storage", ignoreCase = true) -> "StorageCapExceeded"
+                text.contains("download", ignoreCase = true) -> "DownloadCapExceeded"
+                else -> "TransactionCapExceeded"
+            }
+        }
+
+        /** Code d'une réponse d'erreur : XML S3 (`<Code>`, `<Message>`) ou JSON (`"code"`, `"message"`, B2 natif). */
+        internal fun errorCodeOf(body: ByteArray?): String? {
+            val text = body?.toString(Charsets.UTF_8) ?: return null
+            fun xml(tag: String) = Regex("<$tag>([^<]*)</$tag>").find(text)?.groupValues?.get(1)
+            fun json(name: String) = Regex("\"$name\"\\s*:\\s*\"([^\"]*)\"").find(text)?.groupValues?.get(1)
+            val code = xml("Code") ?: json("code") ?: return null
+            return codeOf(code, xml("Message") ?: json("message"))
+        }
+
+        /** Refus d'une lecture par plage (URL présignée) : comme [classify], mais un objet absent n'est pas un bucket absent. */
+        fun readFailure(code: Int, s3Code: String?): S3Exception =
+            if (code == 404 && s3Code != "NoSuchBucket") S3Exception(S3Exception.Kind.OTHER, code, s3Code ?: "NoSuchKey", "HTTP 404 (${s3Code ?: "NoSuchKey"})")
+            else classify(code, s3Code)
 
         /** Code HTTP + code S3 → cause visible (S1). */
         fun classify(code: Int, s3Code: String?): S3Exception {
             val kind = when {
+                s3Code in CAP_CODES -> S3Exception.Kind.CAP_EXCEEDED
                 code == 404 || s3Code == "NoSuchBucket" -> S3Exception.Kind.BUCKET_NOT_FOUND
                 code == 401 || code == 403 -> S3Exception.Kind.CREDENTIALS
                 else -> S3Exception.Kind.OTHER

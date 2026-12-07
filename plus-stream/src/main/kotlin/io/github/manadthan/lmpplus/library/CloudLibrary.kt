@@ -61,6 +61,8 @@ class CloudLibrary(
             NOT_DVD,
             /** S7 : réseau perdu pendant la lecture, revenu à la liste. */
             NETWORK_LOST,
+            /** Plafond du compte atteint (B2 « Caps & Alerts ») : le stockage refuse les lectures ; [code] = lequel. */
+            CAP_EXCEEDED,
         }
     }
 
@@ -318,13 +320,27 @@ class CloudLibrary(
                 S3Exception.Kind.BUCKET_NOT_FOUND -> Problem(Problem.Kind.BUCKET_NOT_FOUND)
                 S3Exception.Kind.NETWORK -> Problem(Problem.Kind.NETWORK)
                 S3Exception.Kind.OTHER -> Problem(Problem.Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.s3Code).joinToString(" ").ifEmpty { null })
+                S3Exception.Kind.CAP_EXCEEDED -> Problem(Problem.Kind.CAP_EXCEEDED, e.s3Code)
             }
             is NotDvdVideoException -> Problem(Problem.Kind.NOT_DVD)
             is WriteKeyRefused -> Problem(Problem.Kind.WRITE_CREDENTIALS, e.cause.httpCode?.toString())
             is UnknownHostException, is SocketTimeoutException, is SocketException -> Problem(Problem.Kind.NETWORK)
             is IOException -> if (e.cause is UnknownHostException || e.cause is SocketException || e.cause is SocketTimeoutException ||
-                e.message?.contains("muette") == true) Problem(Problem.Kind.NETWORK) else Problem(Problem.Kind.OTHER, e.javaClass.simpleName)
-            else -> Problem(Problem.Kind.OTHER, e.javaClass.simpleName)
+                e.message?.contains("muette") == true) Problem(Problem.Kind.NETWORK) else Problem(Problem.Kind.OTHER, describe(e))
+            else -> Problem(Problem.Kind.OTHER, describe(e))
+        }
+
+        /**
+         * Une erreur, à afficher ou journaliser : sa classe et son message, sauf un message qui pourrait porter une URL
+         * présignée ou une signature (`FileNotFoundException` de HttpURLConnection : l'URL entière). Avant : la classe seule,
+         * sans la cause (« IOException », retour RP6).
+         */
+        fun describe(e: Throwable): String {
+            val m = e.message?.trim()?.takeIf {
+                it.isNotEmpty() && !it.contains("://") && !it.contains("amz", ignoreCase = true) &&
+                    !it.contains("signature", ignoreCase = true) && !it.contains("credential", ignoreCase = true)
+            }
+            return if (m == null) e.javaClass.simpleName else "${e.javaClass.simpleName}: ${m.take(120)}"
         }
 
         /** Le champ à corriger après un test refusé (focus de l'écran Source). */
