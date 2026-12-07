@@ -42,6 +42,8 @@ android {
 dependencies {
     api(project(":plus-sync"))
     api(project(":plus-stream"))                         // FEAT-006a1 : ISO lus en flux (S3), flavor plus seulement
+    // FEAT-006b : connexion Google d'Android (AuthorizationClient, portée drive.readonly), flavor plus seulement
+    api("com.google.android.gms:play-services-auth:21.3.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation(libs.androidx.core.ktx)              // FileProvider (export des journaux)

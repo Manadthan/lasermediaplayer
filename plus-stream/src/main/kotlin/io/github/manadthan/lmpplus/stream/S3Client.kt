@@ -51,6 +51,42 @@ data class S3Config(
     }
 }
 
+/**
+ * FEAT-006b — un stockage d'ISO lu par le moteur ([CloudOpener]) : S3 ([S3Client]) ou Google Drive ([DriveClient]).
+ * Les objets y sont désignés par leur [CloudObject.key] (clé S3, identifiant de fichier Drive).
+ */
+interface RemoteStore {
+    /** Identifie le stockage (bucket, compte) : avec la clé, nomme l'index local d'un ISO. */
+    val storeId: String
+    /** Les octets de [iso] par plages. */
+    fun rangeSource(iso: CloudIso): HttpByteSource
+    /** Un petit objet entier (index `.idx`, jaquette) d'au plus [maxBytes] octets. */
+    fun get(key: String, maxBytes: Long): ByteArray
+
+    /** Préfixe des noms de jaquettes en cache (le bucket pour S3, inchangé depuis FEAT-006a2). */
+    val coverScope: String get() = storeId
+
+    /**
+     * La jaquette de [iso] dans [dir] (cache : un fichier par objet et par ETag), téléchargée au 1er appel ; null s'il
+     * n'y en a pas. Au plus [S3Client.MAX_COVER_BYTES].
+     */
+    fun fetchCover(iso: CloudIso, dir: File): File? {
+        val cover = iso.cover ?: return null
+        val id = SigV4.hex(SigV4.sha256("$coverScope/${cover.key}".toByteArray())).take(24)
+        val ver = SigV4.hex(SigV4.sha256((cover.etag ?: cover.size.toString()).toByteArray())).take(12)
+        // S3 : extension de la clé ; Drive (clé = identifiant) : celle du nom, dans le chemin de l'ISO voisin
+        val ext = cover.key.substringAfterLast('.', "img").lowercase(Locale.ROOT).takeIf { it.length in 2..4 } ?: "img"
+        val file = File(dir, "$id-$ver.$ext")
+        if (file.isFile && file.length() > 0) return file
+        dir.mkdirs()
+        dir.listFiles { f -> f.name.startsWith("$id-") }?.forEach { it.delete() }   // ancienne version de l'image
+        val tmp = File(dir, "$id-$ver.tmp")
+        tmp.writeBytes(get(cover.key, S3Client.MAX_COVER_BYTES))
+        if (!tmp.renameTo(file)) { tmp.delete(); throw IOException("jaquette non enregistrée") }
+        return file
+    }
+}
+
 /** Un objet du bucket. [etag] sans guillemets. */
 data class CloudObject(val key: String, val size: Long, val etag: String?)
 
@@ -80,7 +116,12 @@ class S3Client(
     val config: S3Config,
     private val timeoutMs: Int = 10_000,             // FEAT-006a1 S1 : « réseau » au-delà de 10 s
     clock: () -> Long = System::currentTimeMillis,
-) {
+) : RemoteStore {
+    /** Même valeur qu'avant FEAT-006b : les index locaux déjà construits restent valables. */
+    override val storeId: String get() = "${config.endpoint}|${config.bucket}"
+
+    override fun rangeSource(iso: CloudIso): HttpByteSource = HttpByteSource(presignedUrl(iso.key), knownSize = iso.size)
+
     private val base = URL(config.endpoint.trim().trimEnd('/'))
     private val host = if (base.port == -1 || base.port == base.defaultPort) base.host else "${base.host}:${base.port}"
     private val signer = SigV4(config.keyId.trim(), config.secret.trim(), config.effectiveRegion, clock = clock)
@@ -103,7 +144,7 @@ class S3Client(
     }
 
     /** Un objet entier (index `.idx`, jaquette), au plus [maxBytes] octets. */
-    fun get(key: String, maxBytes: Long): ByteArray {
+    override fun get(key: String, maxBytes: Long): ByteArray {
         val path = "/${config.bucket}/$key"
         return request(path, emptyList()) { c ->
             val len = c.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L   // contentLengthLong : API 24
@@ -120,24 +161,7 @@ class S3Client(
         return "${base.protocol}://$host${SigV4.encodePath(path)}?" + signer.presign(host, path, expiresS)
     }
 
-    /**
-     * La jaquette de [iso] dans [dir] (cache : un fichier par objet et par ETag), téléchargée au 1er appel ; null s'il
-     * n'y en a pas. Au plus [MAX_COVER_BYTES].
-     */
-    fun fetchCover(iso: CloudIso, dir: File): File? {
-        val cover = iso.cover ?: return null
-        val id = SigV4.hex(SigV4.sha256("${config.bucket}/${cover.key}".toByteArray())).take(24)
-        val ver = SigV4.hex(SigV4.sha256((cover.etag ?: cover.size.toString()).toByteArray())).take(12)
-        val ext = cover.key.substringAfterLast('.').lowercase(Locale.ROOT)
-        val file = File(dir, "$id-$ver.$ext")
-        if (file.isFile && file.length() > 0) return file
-        dir.mkdirs()
-        dir.listFiles { f -> f.name.startsWith("$id-") }?.forEach { it.delete() }   // ancienne version de l'image
-        val tmp = File(dir, "$id-$ver.tmp")
-        tmp.writeBytes(get(cover.key, MAX_COVER_BYTES))
-        if (!tmp.renameTo(file)) { tmp.delete(); throw IOException("jaquette non enregistrée") }
-        return file
-    }
+    override val coverScope: String get() = config.bucket
 
     private class Page(val objects: List<CloudObject>, val next: String?)
 

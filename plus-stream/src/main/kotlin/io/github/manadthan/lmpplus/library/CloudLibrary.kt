@@ -4,6 +4,8 @@ import io.github.manadthan.lmpplus.stream.Cancellation
 import io.github.manadthan.lmpplus.stream.CancelledException
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudOpener
+import io.github.manadthan.lmpplus.stream.DriveConfig
+import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.NotDvdVideoException
 import io.github.manadthan.lmpplus.stream.S3Config
 import io.github.manadthan.lmpplus.stream.S3Exception
@@ -37,7 +39,32 @@ class CloudLibrary(
         fun list(config: S3Config): List<CloudIso>
         /** Ouvre [iso] ; lève [S3Exception], [NotDvdVideoException], [IOException], [CancelledException]. */
         fun open(config: S3Config, iso: CloudIso, cancel: Cancellation, progress: (CloudOpener.Step) -> Unit): Opened
+
+        /** FEAT-006b — la source Google Drive ; null : pas de Drive (ancienne appli, tests S3). */
+        val drive: DriveBackend? get() = null
+
+        /** FEAT-006b Q3 — le `discId` de [iso] s'il a déjà été indexé sur l'appareil (dédoublonnage) ; null sinon. */
+        fun discIdOf(kind: SourceKind, iso: CloudIso): String? = null
     }
+
+    /**
+     * FEAT-006b — Google Drive. Le jeton vient du compte Google de l'appareil (connexion faite par l'interface avant
+     * [submitDrive] / [googleConnected]) ; une méthode réseau lève [DriveException] (AUTH : se reconnecter).
+     */
+    interface DriveBackend {
+        fun loadDrive(): DriveConfig?
+        /** null : oublier la source Drive. */
+        fun saveDrive(config: DriveConfig?)
+        fun test(config: DriveConfig)
+        fun list(config: DriveConfig): List<CloudIso>
+        fun open(config: DriveConfig, iso: CloudIso, cancel: Cancellation, progress: (CloudOpener.Step) -> Unit): Opened
+    }
+
+    /** FEAT-006b — d'où vient un ISO. */
+    enum class SourceKind { S3, DRIVE }
+
+    /** Un exemplaire d'un ISO sur une source. */
+    data class Copy(val kind: SourceKind, val iso: CloudIso)
 
     /** Une lecture ouverte, prête pour le lecteur ([io.github.manadthan.lmpplus.stream.CloudPlayback]). */
     interface Opened : Closeable {
@@ -45,8 +72,13 @@ class CloudLibrary(
         val encrypted: Boolean
     }
 
-    /** Un ISO de la grille : [title] = nom du fichier sans dossier ni extension (S3). */
-    data class Item(val iso: CloudIso, val title: String)
+    /**
+     * Un ISO de la grille : [title] = nom du fichier sans dossier ni extension (S3). FEAT-006b Q3 : un même DVD présent
+     * sur S3 et sur Drive = une seule jaquette, avec ses [copies] (la source est choisie au lancement) ; [iso] = le 1er.
+     */
+    data class Item(val iso: CloudIso, val title: String, val copies: List<Copy> = listOf(Copy(SourceKind.S3, iso))) {
+        val kind: SourceKind get() = copies.first().kind
+    }
 
     data class Problem(val kind: Kind, val code: String? = null, val field: Field? = null) {
         enum class Kind {
@@ -63,11 +95,17 @@ class CloudLibrary(
             NETWORK_LOST,
             /** Plafond du compte atteint (B2 « Caps & Alerts ») : le stockage refuse les lectures ; [code] = lequel. */
             CAP_EXCEEDED,
+            /** FEAT-006b S4 — accès Google expiré ou retiré : « Se reconnecter » a le focus. */
+            GOOGLE_AUTH,
+            /** FEAT-006b S5 — quota de Google Drive (débit, téléchargement). */
+            DRIVE_QUOTA,
+            /** FEAT-006b — dossier Drive introuvable (écran Source). */
+            FOLDER_NOT_FOUND,
         }
     }
 
     /** Ce qui a le focus à l'arrivée sur un écran (manette). */
-    enum class Focus { FIELD, SUBMIT, FIRST_COVER, COVER, EDIT_SOURCE, CANCEL, CONTINUE }
+    enum class Focus { FIELD, SUBMIT, FIRST_COVER, COVER, EDIT_SOURCE, CANCEL, CONTINUE, RECONNECT, SOURCE_S3, SOURCE_DRIVE }
 
     sealed interface Screen {
         /** Écran fermé : retour à l'accueil. */
@@ -88,9 +126,27 @@ class CloudLibrary(
         data class Grid(val items: List<Item>, val focusIndex: Int = 0, val notice: Problem? = null) : Screen {
             val focus get() = if (focusIndex == 0) Focus.FIRST_COVER else Focus.COVER
         }
-        /** S6 — la liste n'a pas pu être lue (ou est vide) : message, « Modifier la source » a le focus. */
+        /** S6 — la liste n'a pas pu être lue (ou est vide) : message, « Modifier la source » a le focus (S4 : « Se reconnecter »). */
         data class Failure(val problem: Problem) : Screen {
-            val focus get() = Focus.EDIT_SOURCE
+            val focus get() = if (problem.kind == Problem.Kind.GOOGLE_AUTH) Focus.RECONNECT else Focus.EDIT_SOURCE
+        }
+        /**
+         * FEAT-006b S1 — écran Source, onglet Google Drive : [folder] = dossier saisi (vide : tout « Mon Drive ») ;
+         * [testing] : connexion / test en cours.
+         */
+        data class DriveSetup(
+            val folder: String,
+            val problem: Problem? = null,
+            val testing: Boolean = false,
+            val fromLibrary: Boolean = false,
+            /** Une source Drive est déjà enregistrée : « Retirer Google Drive » possible. */
+            val saved: Boolean = false,
+        ) : Screen {
+            val focus get() = if (problem?.kind == Problem.Kind.GOOGLE_AUTH) Focus.RECONNECT else Focus.SUBMIT
+        }
+        /** FEAT-006b Q3 — ISO présent sur S3 et sur Drive : choisir la source ; [focus] = la dernière choisie (S3 d'abord). */
+        data class ChooseSource(val item: Item, val focusKind: SourceKind) : Screen {
+            val focus get() = if (focusKind == SourceKind.DRIVE) Focus.SOURCE_DRIVE else Focus.SOURCE_S3
         }
         /** S4 — ouverture en cours : l'attente ne s'affiche qu'après [WAIT_DELAY_MS] ([waitShown]). */
         data class Opening(val item: Item, val step: CloudOpener.Step?, val sinceMs: Long) : Screen {
@@ -110,10 +166,16 @@ class CloudLibrary(
     var listener: (Screen) -> Unit = {}
 
     private var source: S3Config? = null
+    private var drive: DriveConfig? = null
     private var grid: Screen.Grid? = null
+    /** Q3 : la source choisie la dernière fois pour un ISO présent sur les deux (focus du choix suivant). */
+    private var lastKind = SourceKind.S3
 
     /** La source en service (jaquettes posées à côté des ISO). */
     val currentSource: S3Config? get() = source
+    /** FEAT-006b — la source Drive en service. */
+    val currentDrive: DriveConfig? get() = drive
+    private val hasSource get() = source != null || drive != null
     /** La dernière grille, affichée sous un message (ISO chiffré, reprise). */
     val lastGrid: Screen.Grid? get() = grid
     private var generation = 0
@@ -131,10 +193,10 @@ class CloudLibrary(
     fun start() {
         generation++
         source = backend.loadSource()
-        val s = source
-        if (s == null) screen = setup(SourceForm(), fromLibrary = false)
+        drive = backend.drive?.loadDrive()
+        if (!hasSource) screen = setup(SourceForm(), fromLibrary = false)
         else if (grid != null) screen = grid!!.copy(notice = null)
-        else load(s)
+        else load()
     }
 
     fun edit(field: Field, value: String) {
@@ -160,7 +222,7 @@ class CloudLibrary(
                         throw if (e.kind == S3Exception.Kind.CREDENTIALS) WriteKeyRefused(e) else e
                     }
                 }
-                backend.saveSource(config); backend.list(config)
+                backend.saveSource(config); listAll(config, drive)
             }
             post {
                 if (gen != generation) return@post
@@ -178,12 +240,88 @@ class CloudLibrary(
     /** « Modifier la source » (S3, S6) : l'écran Source rempli avec la source enregistrée. */
     fun editSource() {
         generation++
+        if (source == null && drive != null) { screen = driveSetup(); return }
         val form = source?.let(SourceForm::of) ?: SourceForm()
-        screen = setup(form, fromLibrary = source != null)
+        screen = setup(form, fromLibrary = hasSource)
     }
 
     /** « Réessayer » sur l'écran d'erreur. */
-    fun retry() { source?.let(::load) ?: editSource() }
+    fun retry() { if (hasSource) load() else editSource() }
+
+    // --- FEAT-006b : Google Drive -------------------------------------------------------------------------------
+
+    /** Onglet de l'écran Source : S3 (formulaire) ou Google Drive (connexion + dossier). */
+    fun chooseKind(kind: SourceKind) {
+        val from = when (val s = screen) { is Screen.Setup -> s.fromLibrary; is Screen.DriveSetup -> s.fromLibrary; else -> return }
+        if (backend.drive == null && kind == SourceKind.DRIVE) return
+        generation++
+        screen = if (kind == SourceKind.DRIVE) driveSetup().copy(fromLibrary = from)
+                 else setup(source?.let(SourceForm::of) ?: SourceForm(), fromLibrary = from)
+    }
+
+    fun editFolder(value: String) {
+        val s = screen as? Screen.DriveSetup ?: return
+        if (!s.testing) screen = s.copy(folder = value, problem = null)
+    }
+
+    /**
+     * « Se connecter et enregistrer » (S1), appelé par l'interface une fois le compte Google connecté : teste le
+     * dossier, l'enregistre et affiche la grille réunie ; rien n'est enregistré si le test échoue.
+     */
+    fun submitDrive() {
+        val s = screen as? Screen.DriveSetup ?: return
+        val db = backend.drive ?: return
+        if (s.testing) return
+        val config = DriveConfig(s.folder.trim())
+        screen = s.copy(testing = true, problem = null)
+        val gen = ++generation
+        background {
+            val r = runCatching { db.test(config); db.saveDrive(config); listAll(source, config) }
+            post {
+                if (gen != generation) return@post
+                r.fold(onSuccess = { drive = config; showList(it) },
+                       onFailure = { screen = s.copy(testing = false, problem = problemOf(it)) })
+            }
+        }
+    }
+
+    /** « Retirer Google Drive » : la source S3 reste. */
+    fun removeDrive() {
+        val s = screen as? Screen.DriveSetup ?: return
+        if (s.testing) return
+        generation++
+        backend.drive?.saveDrive(null)
+        drive = null
+        grid = null
+        if (source != null) load() else screen = setup(SourceForm(), fromLibrary = false)
+    }
+
+    /** La connexion Google demandée par l'interface a échoué ou a été annulée ([code] : raison, sans secret). */
+    fun googleSignInFailed(code: String?) {
+        val p = Problem(Problem.Kind.GOOGLE_AUTH, code)
+        when (val s = screen) {
+            is Screen.DriveSetup -> screen = s.copy(testing = false, problem = p)
+            is Screen.Failure -> if (s.problem.kind == Problem.Kind.GOOGLE_AUTH) screen = Screen.Failure(p)
+            is Screen.Grid -> if (s.notice?.kind == Problem.Kind.GOOGLE_AUTH) { grid = s.copy(notice = p); screen = grid!! }
+            else -> {}
+        }
+    }
+
+    /** « Se reconnecter » (S4) a réussi : écran Source Drive → test ; ailleurs, la liste est relue. */
+    fun googleConnected() {
+        when (screen) {
+            is Screen.DriveSetup -> submitDrive()
+            else -> if (hasSource) { grid = grid?.copy(notice = null); load() }
+        }
+    }
+
+    /** Q3 — la source choisie pour un ISO présent sur les deux. */
+    fun chooseSource(kind: SourceKind) {
+        val c = screen as? Screen.ChooseSource ?: return
+        val copy = c.item.copies.firstOrNull { it.kind == kind } ?: return
+        lastKind = kind
+        openCopy(c.item, copy)
+    }
 
     /** La jaquette [index] a reçu le focus : il y revient au retour du lecteur. */
     fun focused(index: Int) {
@@ -196,19 +334,33 @@ class CloudLibrary(
         if (g.notice != null) { grid = g.copy(notice = null); screen = grid!! }
     }
 
-    /** A / toucher sur une jaquette (S4). */
+    /** A / toucher sur une jaquette (S4) ; FEAT-006b Q3 : présent sur les deux sources → choix de la source. */
     fun open(index: Int) {
         val g = screen as? Screen.Grid ?: return
         val item = g.items.getOrNull(index) ?: return
-        val config = source ?: return
         grid = g.copy(focusIndex = index, notice = null)
+        if (item.copies.size > 1) {
+            screen = Screen.ChooseSource(item, if (item.copies.any { it.kind == lastKind }) lastKind else item.kind)
+            return
+        }
+        openCopy(item, item.copies.first())
+    }
+
+    private fun openCopy(item: Item, copy: Copy) {
+        val s3 = source
+        val dc = drive
+        val db = backend.drive
         val gen = ++generation
         val c = Cancellation().also { cancel = it }
         screen = Screen.Opening(item, null, clock())
         background {
             val r = runCatching {
-                backend.open(config, item.iso, c) { step ->
+                val progress: (CloudOpener.Step) -> Unit = { step ->
                     post { (screen as? Screen.Opening)?.takeIf { gen == generation }?.let { screen = it.copy(step = step) } }
+                }
+                when (copy.kind) {
+                    SourceKind.S3 -> backend.open(s3 ?: throw IOException("source S3 absente"), copy.iso, c, progress)
+                    SourceKind.DRIVE -> db!!.open(dc ?: throw IOException("source Drive absente"), copy.iso, c, progress)
                 }
             }
             post {
@@ -253,11 +405,10 @@ class CloudLibrary(
             is Screen.Setup -> {
                 generation++
                 val g = grid
-                val saved = source
                 when {
-                    !s.fromLibrary || saved == null -> screen = close()
+                    !s.fromLibrary || !hasSource -> screen = close()
                     g != null -> screen = g
-                    else -> load(saved)
+                    else -> load()
                 }
             }
             is Screen.Opening -> {                       // S4 : annule, aucune requête ensuite
@@ -269,6 +420,15 @@ class CloudLibrary(
                 runCatching { s.opened.close() }
                 screen = grid ?: close()
             }
+            is Screen.DriveSetup -> {
+                generation++
+                when {
+                    !s.fromLibrary || !hasSource -> screen = close()
+                    grid != null -> screen = grid!!
+                    else -> load()
+                }
+            }
+            is Screen.ChooseSource -> screen = grid ?: close()
             is Screen.Grid -> if (s.notice != null) dismissNotice() else screen = close()
             else -> screen = close()
         }
@@ -279,11 +439,31 @@ class CloudLibrary(
     private fun setup(form: SourceForm, fromLibrary: Boolean) =
         Screen.Setup(form, focusField = form.firstEmpty(), fromLibrary = fromLibrary)
 
-    private fun load(config: S3Config) {
+    private fun driveSetup() = Screen.DriveSetup(drive?.folder.orEmpty(), fromLibrary = hasSource, saved = drive != null)
+
+    /** Les sources lues ensemble (FEAT-006b) : ce qui a été listé, et l'erreur d'une source qui a échoué. */
+    private class Listed(val items: List<Item>, val failure: Throwable?)
+
+    /** Liste S3 et Drive (hors fil principal) ; une source en erreur n'empêche pas l'autre (S4). */
+    private fun listAll(s3: S3Config?, dc: DriveConfig?): Listed {
+        var failure: Throwable? = null
+        val a = s3?.let { c -> runCatching { backend.list(c) }.onFailure { failure = it }.getOrNull() }.orEmpty()
+        val db = backend.drive
+        val b = if (dc != null && db != null) runCatching { db.list(dc) }.onFailure { failure = failure ?: it }.getOrNull().orEmpty() else emptyList()
+        // la clé S3 d'abord : si les deux ont échoué, l'erreur S3 est montrée (sauf Google à reconnecter)
+        if (a.isEmpty() && b.isEmpty() && failure != null) throw failure!!
+        val ids = HashMap<CloudIso, String?>()
+        fun id(kind: SourceKind, iso: CloudIso) = ids.getOrPut(iso) { runCatching { backend.discIdOf(kind, iso) }.getOrNull() }
+        return Listed(merge(itemsOf(a), itemsOf(b, SourceKind.DRIVE), ::id), failure)
+    }
+
+    private fun load() {
         screen = Screen.Loading
+        val s3 = source
+        val dc = drive
         val gen = ++generation
         background {
-            val r = runCatching { backend.list(config) }
+            val r = runCatching { listAll(s3, dc) }
             post {
                 if (gen != generation) return@post
                 r.fold(onSuccess = ::showList, onFailure = { screen = Screen.Failure(problemOf(it)) })
@@ -291,13 +471,18 @@ class CloudLibrary(
         }
     }
 
-    private fun showList(isos: List<CloudIso>) {
-        val items = itemsOf(isos)
-        if (items.isEmpty()) { grid = null; screen = Screen.Failure(Problem(Problem.Kind.EMPTY)); return }
+    private fun showList(listed: Listed) {
+        val items = listed.items
+        if (items.isEmpty()) {
+            grid = null
+            screen = Screen.Failure(listed.failure?.let(::problemOf) ?: Problem(Problem.Kind.EMPTY))
+            return
+        }
         val keep = focusKey ?: grid?.let { g -> g.items.getOrNull(g.focusIndex)?.iso?.key }
         focusKey = null
-        val focus = items.indexOfFirst { it.iso.key == keep }.coerceAtLeast(0)
-        grid = Screen.Grid(items, focus)
+        val focus = items.indexOfFirst { it -> it.copies.any { c -> c.iso.key == keep } }.coerceAtLeast(0)
+        // S4 : une source en erreur (Google à reconnecter, quota) n'empêche pas d'afficher l'autre
+        grid = Screen.Grid(items, focus, notice = listed.failure?.let(::problemOf))
         screen = grid!!
     }
 
@@ -306,9 +491,35 @@ class CloudLibrary(
         const val WAIT_DELAY_MS = 1_000L
 
         /** Les ISO en jaquettes : titre = nom sans dossier ni `.iso`, triés par titre (S3). */
-        fun itemsOf(isos: List<CloudIso>): List<Item> =
-            isos.map { Item(it, titleOf(it.name)) }
+        fun itemsOf(isos: List<CloudIso>, kind: SourceKind = SourceKind.S3): List<Item> =
+            isos.map { Item(it, titleOf(it.name), listOf(Copy(kind, it))) }
                 .sortedWith(compareBy<Item, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.iso.key })
+
+        /**
+         * FEAT-006b Q3 — réunit les ISO de S3 ([s3]) et de Drive ([drive]) : un même DVD = une jaquette avec ses deux
+         * exemplaires. Même DVD : même `discId` s'il est connu des deux côtés ([discId]), sinon même taille et même
+         * titre aux espaces, tirets et majuscules près. Trié par titre.
+         */
+        fun merge(s3: List<Item>, drive: List<Item>, discId: (SourceKind, CloudIso) -> String? = { _, _ -> null }): List<Item> {
+            val out = s3.toMutableList()
+            val used = HashSet<Int>()
+            for (d in drive) {
+                val dId = discId(SourceKind.DRIVE, d.iso)
+                val i = out.indices.firstOrNull { i ->
+                    val s = out[i]
+                    i !in used && s.copies.size == 1 && s.kind == SourceKind.S3 && run {
+                        val sId = dId?.let { discId(SourceKind.S3, s.iso) }
+                        if (dId != null && sId != null) dId == sId else s.iso.size == d.iso.size && sameTitle(s.title, d.title)
+                    }
+                }
+                if (i == null) out += d
+                else { used += i; out[i] = out[i].copy(copies = out[i].copies + d.copies) }
+            }
+            return out.sortedWith(compareBy<Item, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.iso.key })
+        }
+
+        private fun sameTitle(a: String, b: String) =
+            a.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() } == b.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
         fun titleOf(name: String): String =
             name.substringAfterLast('/').let { if (it.lowercase(Locale.ROOT).endsWith(".iso")) it.dropLast(4) else it }
@@ -321,6 +532,13 @@ class CloudLibrary(
                 S3Exception.Kind.NETWORK -> Problem(Problem.Kind.NETWORK)
                 S3Exception.Kind.OTHER -> Problem(Problem.Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.s3Code).joinToString(" ").ifEmpty { null })
                 S3Exception.Kind.CAP_EXCEEDED -> Problem(Problem.Kind.CAP_EXCEEDED, e.s3Code)
+            }
+            is DriveException -> when (e.kind) {
+                DriveException.Kind.AUTH -> Problem(Problem.Kind.GOOGLE_AUTH, e.httpCode?.toString())
+                DriveException.Kind.QUOTA -> Problem(Problem.Kind.DRIVE_QUOTA, e.reason)
+                DriveException.Kind.NOT_FOUND -> Problem(Problem.Kind.FOLDER_NOT_FOUND)
+                DriveException.Kind.NETWORK -> Problem(Problem.Kind.NETWORK)
+                DriveException.Kind.OTHER -> Problem(Problem.Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.reason).joinToString(" ").ifEmpty { null })
             }
             is NotDvdVideoException -> Problem(Problem.Kind.NOT_DVD)
             is WriteKeyRefused -> Problem(Problem.Kind.WRITE_CREDENTIALS, e.cause.httpCode?.toString())

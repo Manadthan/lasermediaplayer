@@ -85,4 +85,20 @@
     <string name="copy_err_network">Network lost: copy the disc again to resume where it stopped.</string>
     <string name="copy_err_not_dvd">This disc is not a DVD-Video.</string>
     <string name="copy_err_other">The copy failed (%1$s).</string>
+    <!-- FEAT-006b : Google Drive -->
+    <string name="cloud_kind_s3">S3 / Backblaze B2</string>
+    <string name="cloud_kind_drive">Google Drive</string>
+    <string name="cloud_short_s3">S3</string>
+    <string name="cloud_short_drive">Drive</string>
+    <string name="cloud_drive_hint">Sign in with the device\'s Google account, read-only. Folder: its link, its ID or its path from \"My Drive\" (e.g. Movies/DVD); empty: all of \"My Drive\". Subfolders are read too.</string>
+    <string name="cloud_field_drive_folder">Drive folder</string>
+    <string name="cloud_drive_folder_placeholder">My Drive</string>
+    <string name="cloud_drive_connect">Sign in and save</string>
+    <string name="cloud_drive_remove">Remove Google Drive</string>
+    <string name="cloud_reconnect">Sign in again</string>
+    <string name="cloud_choose_source">This DVD is on both sources. Play it from:</string>
+    <string name="cloud_err_google_auth">Sign in to your Google account again.</string>
+    <string name="cloud_err_google_client">Google sign-in impossible: the app is not registered with Google (missing Android OAuth client, code 10).</string>
+    <string name="cloud_err_drive_quota">Google Drive is limiting downloads right now (quota). Try again later.</string>
+    <string name="cloud_err_folder">Drive folder not found: check its link or path.</string>
 </resources>

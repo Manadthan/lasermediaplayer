@@ -13,7 +13,8 @@ import java.io.IOException
  * déchiffrés (FEAT-004) ; null : rien n'y est écrit.
  */
 class CloudOpener(
-    private val client: S3Client,
+    /** S3 ou Google Drive (FEAT-006b). */
+    private val client: RemoteStore,
     private val root: File,
     private val cacheMaxBytes: Long = 2_000L * 1024 * 1024,
     private val dvdcssRoot: File? = null,
@@ -33,7 +34,7 @@ class CloudOpener(
      * [NotDvdVideoException] (pas un DVD-Video, S7), [IOException].
      */
     fun open(iso: CloudIso, cancel: Cancellation? = null, progress: (Step) -> Unit = {}): CloudPlayback {
-        val remote = HttpByteSource(client.presignedUrl(iso.key), knownSize = iso.size)
+        val remote = client.rangeSource(iso)
         cancel?.onCancel(remote)                                  // FEAT-006a2 S4 : Retour → plus aucune requête
         try {
             cancel?.check()
@@ -71,7 +72,7 @@ class CloudOpener(
 
     /** Fichier de l'index local de [iso] (un par objet : bucket + clé). */
     fun indexFile(iso: CloudIso): File {
-        val id = SigV4.hex(SigV4.sha256("${client.config.endpoint}|${client.config.bucket}/${iso.key}".toByteArray())).take(32)
+        val id = SigV4.hex(SigV4.sha256("${client.storeId}/${iso.key}".toByteArray())).take(32)
         return File(File(root, "index"), "$id.json")
     }
 

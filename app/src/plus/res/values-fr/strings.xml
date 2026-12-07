@@ -81,4 +81,20 @@
     <string name="copy_err_network">Réseau perdu : relancez la copie pour la reprendre là où elle s\'est arrêtée.</string>
     <string name="copy_err_not_dvd">Ce disque n\'est pas un DVD-Video.</string>
     <string name="copy_err_other">La copie a échoué (%1$s).</string>
+    <!-- FEAT-006b : Google Drive -->
+    <string name="cloud_kind_s3">S3 / Backblaze B2</string>
+    <string name="cloud_kind_drive">Google Drive</string>
+    <string name="cloud_short_s3">S3</string>
+    <string name="cloud_short_drive">Drive</string>
+    <string name="cloud_drive_hint">Connexion avec le compte Google de l\'appareil, en lecture seule. Dossier : son lien, son identifiant ou son chemin depuis « Mon Drive » (ex. Films/DVD) ; vide : tout « Mon Drive ». Les sous-dossiers sont lus aussi.</string>
+    <string name="cloud_field_drive_folder">Dossier Drive</string>
+    <string name="cloud_drive_folder_placeholder">Mon Drive</string>
+    <string name="cloud_drive_connect">Se connecter et enregistrer</string>
+    <string name="cloud_drive_remove">Retirer Google Drive</string>
+    <string name="cloud_reconnect">Se reconnecter</string>
+    <string name="cloud_choose_source">Ce DVD est sur les deux sources. Le lire depuis :</string>
+    <string name="cloud_err_google_auth">Reconnecte ton compte Google.</string>
+    <string name="cloud_err_google_client">Connexion Google impossible : l\'appli n\'est pas enregistrée chez Google (client OAuth Android manquant, code 10).</string>
+    <string name="cloud_err_drive_quota">Google Drive limite les téléchargements pour le moment (quota). Réessayez plus tard.</string>
+    <string name="cloud_err_folder">Dossier Drive introuvable : vérifiez son lien ou son chemin.</string>
 </resources>

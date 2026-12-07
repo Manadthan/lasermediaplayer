@@ -44,6 +44,9 @@ FEAT-010 (noms génériques) : `settings.gradle.kts` et `app/build.gradle.kts` s
 
 M8 (nom, icône, panneau Avancé) : aucun fichier du socle, seulement `app/src/plus*/` et le build ci-dessus.
 
+FEAT-006b (Google Drive dans la bibliothèque cloud) : aucun fichier du socle ; dépendance Play services (`play-services-auth`)
+dans `plus/build.gradle.kts`, donc dans le flavor `plus` seulement.
+
 FEAT-007a/FEAT-007b (copie d'un disque vers le cloud) : aucun fichier du socle. L'entrée de l'accueil passe par le
 point d'extension FEAT-002 existant (`DiscCoverHint`, flavor `plus`) ; le lecteur est réservé par les fonctions
 publiques `DriveConnections.fd` et `DriveRepository.startPlayback`/`endPlayback`. Build : `plus/build.gradle.kts`

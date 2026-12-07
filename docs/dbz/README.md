@@ -242,6 +242,27 @@ son index `.idx` dans la source : la bibliothèque l'ouvre ensuite sans indexer 
 - Banc : `plus-stream cloud upload <image brute> --keys <clés> --state <dossier> [--stop-after-mb N]` (source dans
   `LMP_S3_*`). Aucun fichier amont touché ; la CI installe NDK et CMake.
 
+## Google Drive dans la bibliothèque cloud (FEAT-006b, 2026-12-06)
+- **Source** : onglet « Google Drive » de l'écran Source, à côté de « S3 / Backblaze B2 ». Connexion par le compte Google
+  de l'appareil (Play services, `AuthorizationClient`, portée `drive.readonly`) ; dossier = lien, identifiant ou chemin
+  depuis « Mon Drive » (vide : tout « Mon Drive », au plus 500 dossiers sur 8 niveaux). Seul le dossier est enregistré ;
+  le jeton d'accès (1 h) reste en mémoire, renouvelé sans interface, jamais journalisé ni mis dans une URL.
+- **Moteur** (`plus-stream`) : `DriveClient` (Drive API v3, liste paginée et récursive, `alt=media` par plages avec
+  `Authorization: Bearer`, 401 → jeton renouvelé et requête refaite) ; `RemoteStore` commun à `S3Client` et
+  `DriveClient`, lu par `CloudOpener` (index, cache, serveur local inchangés).
+- **Deux sources** : la grille réunit S3 et Drive. Un même DVD (même `discId` s'il est déjà indexé des deux côtés, sinon
+  même taille et même titre aux espaces/tirets/majuscules près) = **une jaquette** ; à son lancement, l'appli **demande
+  la source** (focus sur la dernière choisie, S3 d'abord). Sous chaque jaquette : « S3 », « Drive » ou « S3 + Drive ».
+- **Erreurs** : accès Google expiré ou retiré → « Reconnecte ton compte Google » + « Se reconnecter » (l'autre source
+  reste affichée) ; quota Drive → message distinct du réseau ; dossier introuvable sur l'écran Source.
+- **Prérequis Google Cloud** (une fois, par le propriétaire du compte) : projet Google Cloud → activer « Google Drive
+  API » → écran de consentement OAuth en mode **test**, avec son compte comme utilisateur test et la portée
+  `.../auth/drive.readonly` → identifiants → **ID client OAuth « Android »** avec le nom de paquet de l'APK
+  (`io.github.manadthan.dbzlaser.debug` pour les APK debug) et l'empreinte **SHA-1** de sa clé de signature
+  (`keytool -list -v -keystore <keystore>`). Sans ce client, la connexion échoue avec le code 10, affiché à l'écran.
+  En mode test, Google peut redemander la connexion au bout de 7 jours.
+- Build : dépendance `com.google.android.gms:play-services-auth` dans `plus/build.gradle.kts` (flavor `plus` seulement).
+
 ## Compatibilité Android 6 contrôlée (usine, 2026-12-06)
 `minSdk` 23 : aucun test JVM ne voit un appel d'API plus récent (FEAT-006a1 : `CompletableFuture`, `readNBytes`).
 - `:plus-sync:animalsnifferMain`, `:plus-stream:animalsnifferMain` : bytecode principal comparé à la signature Android

@@ -5,7 +5,7 @@ import android.net.Uri
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
 import io.github.manadthan.lmpplus.stream.LinkWatch
-import io.github.manadthan.lmpplus.stream.S3Client
+import io.github.manadthan.lmpplus.stream.RemoteStore
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.Composable
@@ -30,7 +30,7 @@ object CloudImage {
     private val playbacks = HashMap<String, CloudPlayback>()
 
     /** L'ouvreur de l'appli : index et blocs dans son stockage privé, clés libdvdcss dans `DVDCSS_CACHE`. */
-    fun opener(context: Context, client: S3Client): CloudOpener =
+    fun opener(context: Context, client: RemoteStore): CloudOpener =
         CloudOpener(client, File(context.filesDir, "cloud"), dvdcssRoot = File(context.cacheDir, "dvdcss"))
 
     private val row = DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)
