@@ -37,7 +37,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.os.ConfigurationCompat
+import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.DiscCopyFlow
 import io.github.manadthan.lmpplus.library.DiscCopyFlow.Kind
 import io.github.manadthan.lmpplus.library.DiscCopyFlow.Screen
@@ -66,7 +73,7 @@ import java.util.Locale
 
 /**
  * Entrée sous le titre du disque de l'accueil (à côté de l'indication de jaquette FEAT-002) : un DVD-Video dans un
- * lecteur, et une source cloud enregistrée. Sans clé d'écriture, l'écran dit où la saisir.
+ * lecteur, et une source cloud (S3 ou Google Drive) enregistrée.
  */
 @Composable
 internal fun CopyDiscEntry(disc: DiscInfo, textSize: TextUnit) {
@@ -74,7 +81,7 @@ internal fun CopyDiscEntry(disc: DiscInfo, textSize: TextUnit) {
     val context = LocalContext.current
     remember { CloudLibraryHost.get(context) }
     val hasSource by produceState(false, disc.deviceName) {
-        value = withContext(Dispatchers.IO) { runCatching { CloudLibraryHost.source() != null }.getOrDefault(false) }
+        value = withContext(Dispatchers.IO) { runCatching { CloudLibraryHost.hasAnySource() }.getOrDefault(false) }
     }
     if (!hasSource) return
     val flow = remember { DiscCopyHost.get(context) }
@@ -95,6 +102,29 @@ internal fun CopyDriveDiscButton(modifier: Modifier = Modifier) {
                onClick = { flow.start(disc.deviceName, disc.title) }, icon = R.drawable.ic_download, modifier = modifier)
 }
 
+private tailrec fun Context.copyActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.copyActivity()
+    else -> null
+}
+
+/** Autorisation interactive Google Drive en écriture (`drive`) pour la copie d'un disque. */
+@Composable
+private fun rememberGoogleWriteSignIn(flow: DiscCopyFlow): () -> Unit {
+    val context = LocalContext.current
+    val done: (String?) -> Unit = { code -> if (code == null) flow.googleAuthorized() else flow.googleAuthFailed(code) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        GoogleAccount.onResult(res.resultCode, res.data, done, write = true)
+    }
+    return remember(launcher, flow) {
+        {
+            val activity = context.copyActivity()
+            if (activity == null) done("activity")
+            else GoogleAccount.signIn(activity, { launcher.launch(IntentSenderRequest.Builder(it).build()) }, done, write = true)
+        }
+    }
+}
+
 /** Les écrans de copie, par-dessus l'accueil ou la bibliothèque, tant que la copie n'est pas fermée. */
 @Composable
 internal fun DiscCopyScreens() {
@@ -102,12 +132,21 @@ internal fun DiscCopyScreens() {
     val screen by DiscCopyHost.screen
     if (screen == Screen.Closed) return
     val flow = remember { DiscCopyHost.get(context) }
+    val authorizeDrive = rememberGoogleWriteSignIn(flow)
     Dialog(onDismissRequest = { flow.back() },
            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize(), color = LaserColors.Background, contentColor = LaserColors.Text) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
                 when (val s = screen) {
                     Screen.Closed -> {}
+                    is Screen.ChooseDestination -> Centered(s.title) {
+                        Message(stringResource(R.string.copy_choose_destination))
+                        for (dest in s.destinations) {
+                            val label = if (dest == CloudLibrary.SourceKind.DRIVE) R.string.cloud_kind_drive else R.string.cloud_kind_s3
+                            Button(label, primary = dest == s.focusKind, focus = dest == s.focusKind) { flow.chooseDestination(dest) }
+                        }
+                        Button(R.string.cancel, primary = false) { flow.back() }
+                    }
                     is Screen.Preparing -> Centered(s.title) {
                         DiscSpinner(96.dp)
                         Muted(stringResource(R.string.copy_preparing))
@@ -135,12 +174,17 @@ internal fun DiscCopyScreens() {
                     }
                     is Screen.Failed -> Centered(s.title) {
                         Message(problemText(s.problem))
-                        Button(android.R.string.ok, primary = true, focus = true) { flow.acknowledge() }
-                        if (s.problem.kind == Kind.NO_WRITE_KEY || s.problem.kind == Kind.WRITE_DENIED)
-                            Button(R.string.cloud_edit_source, primary = false) {
-                                flow.acknowledge()
-                                CloudLibraryHost.get(context).apply { start(); editSource() }
-                            }
+                        if (s.problem.kind == Kind.GOOGLE_AUTH) {
+                            Button(R.string.copy_google_authorize, primary = true, focus = true) { authorizeDrive() }
+                            Button(android.R.string.ok, primary = false) { flow.acknowledge() }
+                        } else {
+                            Button(android.R.string.ok, primary = true, focus = true) { flow.acknowledge() }
+                            if (s.problem.kind == Kind.NO_WRITE_KEY || s.problem.kind == Kind.WRITE_DENIED || s.problem.kind == Kind.FOLDER_NOT_FOUND)
+                                Button(R.string.cloud_edit_source, primary = false) {
+                                    flow.acknowledge()
+                                    CloudLibraryHost.get(context).apply { start(); editSource() }
+                                }
+                        }
                     }
                 }
             }
@@ -184,6 +228,9 @@ private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
 private fun problemText(p: DiscCopyFlow.Problem): String = when (p.kind) {
     Kind.NO_WRITE_KEY -> stringResource(R.string.copy_err_no_write_key)
     Kind.WRITE_DENIED -> stringResource(R.string.copy_err_write_denied)
+    Kind.GOOGLE_AUTH -> if (p.code == "10") stringResource(R.string.cloud_err_google_client) else stringResource(R.string.copy_err_google_auth)
+    Kind.DRIVE_QUOTA -> stringResource(R.string.copy_err_drive_quota)
+    Kind.FOLDER_NOT_FOUND -> stringResource(R.string.cloud_err_folder)
     Kind.NO_SPACE -> stringResource(R.string.copy_err_no_space)
     Kind.CSS_KEY -> stringResource(R.string.copy_err_css_key)
     Kind.UNREADABLE -> stringResource(R.string.copy_err_unreadable)

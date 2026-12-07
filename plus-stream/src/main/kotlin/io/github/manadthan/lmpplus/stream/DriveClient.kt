@@ -31,6 +31,8 @@ class DriveException(val kind: Kind, val httpCode: Int? = null, val reason: Stri
         AUTH,
         /** S5 — quota de Drive (débit ou téléchargement) : réessayer plus tard. */
         QUOTA,
+        /** Espace de stockage Google Drive insuffisant (`storageQuotaExceeded`). */
+        NO_SPACE,
         /** Dossier ou fichier introuvable. */
         NOT_FOUND,
         NETWORK, OTHER,
@@ -108,6 +110,139 @@ class DriveClient(
         }
     }
 
+    // --- envoi reprenable (Drive API v3 uploadType=resumable) ------------------------------------------------
+
+    /** État d'une session d'envoi reprenable Google Drive. */
+    sealed class UploadStatus {
+        /** Envoi en cours : [receivedBytes] octets déjà reçus par Google (HTTP 308). */
+        data class Incomplete(val receivedBytes: Long) : UploadStatus()
+        /** Envoi terminé : fichier créé ou remplacé (HTTP 200/201). */
+        data class Complete(val file: CloudObject) : UploadStatus()
+        /** Session expirée ou abandonnée (HTTP 404/410) : repartir à zéro. */
+        data object Gone : UploadStatus()
+    }
+
+    /** Cherche un fichier (non dossier, non supprimé) par nom exact directement dans [folderId]. */
+    fun findInFolder(folderId: String, name: String): CloudObject? {
+        val q = "'$folderId' in parents and name = '${escapeQuery(name)}' and mimeType != '$FOLDER' and trashed = false"
+        val f = files(q, null).first.firstOrNull() ?: return null
+        val id = f.str("id") ?: return null
+        val size = f.str("size")?.toLongOrNull() ?: 0L
+        return CloudObject(id, size, f.str("md5Checksum") ?: f.str("modifiedTime"))
+    }
+
+    /**
+     * Démarre une session d'envoi reprenable (création dans [folderId], ou remplacement de [existingFileId] via
+     * `X-HTTP-Method-Override: PATCH` pour compatibilité JVM / Android 6). Renvoie l'URI de session (`Location`).
+     */
+    fun startResumableUpload(
+        folderId: String,
+        name: String,
+        totalBytes: Long,
+        contentType: String = "application/octet-stream",
+        existingFileId: String? = null,
+    ): String {
+        val fields = enc("id,name,size,md5Checksum,modifiedTime")
+        val url = if (existingFileId == null) "$api/upload/drive/v3/files?uploadType=resumable&fields=$fields"
+                  else "$api/upload/drive/v3/files/${enc(existingFileId)}?uploadType=resumable&fields=$fields"
+        val meta = if (existingFileId == null) """{"name":${jsonStr(name)},"parents":[${jsonStr(folderId)}]}"""
+                   else """{"name":${jsonStr(name)}}"""
+        val body = meta.toByteArray(Charsets.UTF_8)
+        return withAuthRetry { bearer ->
+            val c = open(url, bearer, "POST", readTimeout = timeoutMs)
+            try {
+                if (existingFileId != null) c.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+                c.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                c.setRequestProperty("X-Upload-Content-Type", contentType)
+                c.setRequestProperty("X-Upload-Content-Length", totalBytes.toString())
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(body.size)
+                try { c.outputStream.use { it.write(body) } } catch (e: IOException) { throw network(e) }
+                val code = responseCode(c)
+                if (code !in 200..299) throw failure(code, errorBody(c))
+                c.getHeaderField("Location")
+                    ?: throw DriveException(DriveException.Kind.OTHER, code, null, "Location absente")
+            } finally { c.disconnect() }
+        }
+    }
+
+    /**
+     * Envoie un bloc [[startByte], [startByte] + [data].size - 1] sur [totalBytes] vers [sessionUri].
+     * Taille recommandée : multiple de 256 Kio (sauf le dernier bloc).
+     */
+    fun uploadChunk(sessionUri: String, startByte: Long, data: ByteArray, totalBytes: Long): UploadStatus {
+        val endByte = startByte + data.size - 1
+        val rt = if (data.size > 1_000_000) maxOf(timeoutMs, UPLOAD_TIMEOUT_MS) else timeoutMs
+        return withAuthRetry { bearer ->
+            val c = open(sessionUri, bearer, "PUT", readTimeout = rt)
+            try {
+                c.instanceFollowRedirects = false
+                c.setRequestProperty("Content-Range", "bytes $startByte-$endByte/$totalBytes")
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(data.size)
+                try { c.outputStream.use { it.write(data) } } catch (e: IOException) { throw network(e) }
+                parseUploadResponse(c, fallbackReceived = endByte + 1)
+            } finally { c.disconnect() }
+        }
+    }
+
+    /** Interroge l'avancement d'une session d'envoi reprenable (reprise après coupure). */
+    fun queryUploadStatus(sessionUri: String, totalBytes: Long): UploadStatus = withAuthRetry { bearer ->
+        val c = open(sessionUri, bearer, "PUT", readTimeout = timeoutMs)
+        try {
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("Content-Range", "bytes */$totalBytes")
+            c.doOutput = true
+            c.setFixedLengthStreamingMode(0)
+            try { c.outputStream.close() } catch (e: IOException) { throw network(e) }
+            parseUploadResponse(c, fallbackReceived = 0L)
+        } finally { c.disconnect() }
+    }
+
+    /** Abandonne une session d'envoi reprenable (annulation ou erreur définitive : aucun fichier visible). */
+    fun abortResumableUpload(sessionUri: String) {
+        withAuthRetry { bearer ->
+            val c = open(sessionUri, bearer, "DELETE", readTimeout = timeoutMs)
+            try {
+                val code = responseCode(c)
+                if (code !in 200..299 && code != 404 && code != 410 && code != 499) throw failure(code, errorBody(c))
+            } finally { c.disconnect() }
+        }
+    }
+
+    /** Envoie un petit fichier (ex. `.idx`) en une seule passe reprenable ; remplace [existingFileId] s'il existe. */
+    fun uploadSmall(
+        folderId: String,
+        name: String,
+        data: ByteArray,
+        contentType: String,
+        existingFileId: String? = null,
+    ): CloudObject {
+        val uri = startResumableUpload(folderId, name, data.size.toLong(), contentType, existingFileId)
+        val status = uploadChunk(uri, 0L, data, data.size.toLong())
+        return (status as? UploadStatus.Complete)?.file
+            ?: throw DriveException(DriveException.Kind.OTHER, null, null, "envoi incomplet")
+    }
+
+    private fun parseUploadResponse(c: HttpURLConnection, fallbackReceived: Long): UploadStatus {
+        val code = responseCode(c)
+        return when (code) {
+            200, 201 -> {
+                val o = try { json(c) } catch (e: IOException) { throw network(e) }
+                val id = o.str("id") ?: throw DriveException(DriveException.Kind.OTHER, code, null, "id absent")
+                val size = o.str("size")?.toLongOrNull() ?: 0L
+                UploadStatus.Complete(CloudObject(id, size, o.str("md5Checksum") ?: o.str("modifiedTime")))
+            }
+            308 -> {
+                val range = c.getHeaderField("Range")
+                val received = range?.let { RANGE_END.find(it)?.groupValues?.get(1)?.toLongOrNull()?.plus(1) } ?: fallbackReceived
+                UploadStatus.Incomplete(received)
+            }
+            404, 410 -> UploadStatus.Gone
+            else -> throw failure(code, errorBody(c))
+        }
+    }
+
     // --- dossier ---------------------------------------------------------------------------------------------
 
     @Volatile private var resolved: Pair<String, String>? = null
@@ -121,7 +256,7 @@ class DriveClient(
             FOLDER_LINK.find(f) != null -> FOLDER_LINK.find(f)!!.groupValues[1]
             ID.matches(f) -> f
             else -> f.trim('/').split('/').filter { it.isNotBlank() }.fold("root") { parent, name ->
-                val q = "'$parent' in parents and name = '${name.replace("\\", "\\\\").replace("'", "\\'")}' " +
+                val q = "'$parent' in parents and name = '${escapeQuery(name)}' " +
                     "and mimeType = '$FOLDER' and trashed = false"
                 files(q, null).first.firstOrNull()?.str("id")
                     ?: throw DriveException(DriveException.Kind.NOT_FOUND, 404, "notFound", "dossier introuvable")
@@ -159,23 +294,33 @@ class DriveClient(
 
     private fun mediaUrl(id: String) = "$api/drive/v3/files/${enc(id)}?alt=media"
 
-    /** Une requête GET authentifiée ; 401 → jeton renouvelé une fois. */
-    private fun <T> request(url: String, body: (HttpURLConnection) -> T): T = try {
-        requestOnce(url, token.get(), body)
+    private fun <T> withAuthRetry(call: (String) -> T): T = try {
+        call(token.get())
     } catch (e: DriveException) {
         if (e.httpCode != 401) throw e
-        requestOnce(url, token.refresh(), body)
+        call(token.refresh())
     }
 
-    private fun <T> requestOnce(url: String, bearer: String, body: (HttpURLConnection) -> T): T {
+    private fun open(url: String, bearer: String, method: String, readTimeout: Int): HttpURLConnection {
         val c = try { URL(url).openConnection() as HttpURLConnection } catch (e: IOException) { throw network(e) }
+        c.requestMethod = method
+        c.connectTimeout = timeoutMs
+        c.readTimeout = readTimeout
+        c.setRequestProperty("Authorization", "Bearer $bearer")
+        return c
+    }
+
+    private fun responseCode(c: HttpURLConnection): Int = try { c.responseCode } catch (e: IOException) { throw network(e) }
+
+    private fun errorBody(c: HttpURLConnection): ByteArray? = runCatching { c.errorStream?.use { readUpTo(it, 8192) } }.getOrNull()
+
+    /** Une requête GET authentifiée ; 401 → jeton renouvelé une fois. */
+    private fun <T> request(url: String, body: (HttpURLConnection) -> T): T = withAuthRetry { bearer ->
+        val c = open(url, bearer, "GET", readTimeout = timeoutMs)
         try {
-            c.connectTimeout = timeoutMs
-            c.readTimeout = timeoutMs
-            c.setRequestProperty("Authorization", "Bearer $bearer")
-            val code = try { c.responseCode } catch (e: IOException) { throw network(e) }
-            if (code !in 200..299) throw failure(code, runCatching { c.errorStream?.use { readUpTo(it, 8192) } }.getOrNull())
-            return try { body(c) } catch (e: DriveException) { throw e } catch (e: IOException) { throw network(e) }
+            val code = responseCode(c)
+            if (code !in 200..299) throw failure(code, errorBody(c))
+            try { body(c) } catch (e: DriveException) { throw e } catch (e: IOException) { throw network(e) }
         } finally {
             c.disconnect()
         }
@@ -188,19 +333,27 @@ class DriveClient(
         const val FOLDER = "application/vnd.google-apps.folder"
         /** Portée OAuth demandée par l'appli : lecture seule de tout le Drive (les ISO existants). */
         const val SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+        /** Portée OAuth en écriture : copie d'un DVD vers le dossier Drive configuré. */
+        const val SCOPE_WRITE = "https://www.googleapis.com/auth/drive"
+        private const val UPLOAD_TIMEOUT_MS = 120_000
         private const val PAGE_SIZE = 1000
         /** Garde-fous d'un « Mon Drive » entier : au plus tant de dossiers parcourus, à cette profondeur. */
         const val MAX_FOLDERS = 500
         const val MAX_DEPTH = 8
         private val FOLDER_LINK = Regex("""/folders/([A-Za-z0-9_-]{10,})""")
         private val ID = Regex("""^[A-Za-z0-9_-]{25,}$""")
+        private val RANGE_END = Regex("""bytes=\d+-(\d+)""")
         private val JSON = Json { ignoreUnknownKeys = true }
 
         /** Raisons 403/429 de Drive qui sont des quotas (S5) ; les autres 403 : droits du compte (S4). */
         val QUOTA_REASONS = setOf("userRateLimitExceeded", "rateLimitExceeded", "downloadQuotaExceeded", "quotaExceeded",
                                   "dailyLimitExceeded", "sharingRateLimitExceeded", "dailyLimitExceededUnreg")
+        /** Raisons 403 de Drive indiquant un espace de stockage plein. */
+        val NO_SPACE_REASONS = setOf("storageQuotaExceeded")
 
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+        private fun escapeQuery(s: String) = s.replace("\\", "\\\\").replace("'", "\\'")
+        private fun jsonStr(s: String) = kotlinx.serialization.json.JsonPrimitive(s).toString()
 
         private fun JsonObject.str(k: String) = (this[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
 
@@ -215,6 +368,7 @@ class DriveClient(
         fun failure(code: Int, body: ByteArray?): DriveException {
             val reason = reasonOf(body)
             val kind = when {
+                code == 507 || reason in NO_SPACE_REASONS -> DriveException.Kind.NO_SPACE
                 code == 429 || reason in QUOTA_REASONS -> DriveException.Kind.QUOTA
                 code == 401 || code == 403 -> DriveException.Kind.AUTH
                 code == 404 -> DriveException.Kind.NOT_FOUND

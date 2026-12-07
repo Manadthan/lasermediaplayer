@@ -535,7 +535,7 @@ class CloudLibrary(
             }
             is DriveException -> when (e.kind) {
                 DriveException.Kind.AUTH -> Problem(Problem.Kind.GOOGLE_AUTH, e.httpCode?.toString())
-                DriveException.Kind.QUOTA -> Problem(Problem.Kind.DRIVE_QUOTA, e.reason)
+                DriveException.Kind.QUOTA, DriveException.Kind.NO_SPACE -> Problem(Problem.Kind.DRIVE_QUOTA, e.reason)
                 DriveException.Kind.NOT_FOUND -> Problem(Problem.Kind.FOLDER_NOT_FOUND)
                 DriveException.Kind.NETWORK -> Problem(Problem.Kind.NETWORK)
                 DriveException.Kind.OTHER -> Problem(Problem.Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.reason).joinToString(" ").ifEmpty { null })
