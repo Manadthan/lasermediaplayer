@@ -269,6 +269,16 @@ class CacheTest {
         }
     }
 
+    @Test fun `serveur - ecoute explicitement sur IPv4 127_0_0_1`() {
+        CachedSource(FakeSource(2 * mib)).use { c ->
+            LocalIsoServer(c).start().use { s ->
+                assertTrue("attendu Inet4Address, reçu ${s.bindAddress}", s.bindAddress is java.net.Inet4Address)
+                assertEquals("127.0.0.1", s.bindAddress.hostAddress)
+                assertEquals("http://127.0.0.1:${s.port}/disc.iso", s.url)
+            }
+        }
+    }
+
     // ---- S1 : priorité au menu ------------------------------------------------------------------------------------
     @Test fun `S1 tete - plages du menu d'abord, servies sans attendre les blocs`() {
         val src = FakeSource(50 * mib, delayMs = 150)
