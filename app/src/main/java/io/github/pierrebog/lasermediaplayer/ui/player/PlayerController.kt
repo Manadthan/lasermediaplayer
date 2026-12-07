@@ -297,6 +297,21 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         Log.d(LASER_TAG, "playing $mrl ${request.options}")
     }
 
+    /*
+     * Without the menus, the language of the audio track chosen for the
+     * disc, if any: libVLC starts on a track of it, rather than on one of
+     * LMP's language that applyTracks() then replaces - each switch
+     * restarting the decoder, twice at Terminator 2's start. Not with the
+     * menus, where the disc's choice of tracks holds outside the title the
+     * choice was made in.
+     */
+    private fun chosenAudioLanguage(): String? {
+        if (menusPlay) return null
+        val id = request.tracks.audioId ?: return null
+        return request.disc.audioTracks.firstOrNull { it.id == id }?.language
+            ?.takeIf { it.isNotBlank() && it != "und" }
+    }
+
     /** The options of a playback's [media]. */
     private fun addOptions(media: Media) {
         request.options.forEach { media.addOption(it) }
@@ -319,7 +334,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         interfaceLocale().language.takeIf { it.isNotEmpty() }?.let { lang ->
             media.addOption(":menu-language=$lang")
             media.addOption(if (hasDiscMenu && kind == DiscKind.BLURAY) ":audio-language=any"
-                            else ":audio-language=$lang")
+                            else ":audio-language=${chosenAudioLanguage() ?: lang}")
         }
         /* Hardware decoding, per video codec, from the options: MediaCodec
          * first - not forced, the software decoder after it - and the codecs
