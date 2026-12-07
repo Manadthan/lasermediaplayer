@@ -7,6 +7,7 @@ import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.CopyCancelledException
 import io.github.manadthan.lmpplus.stream.DiscCopier
 import io.github.manadthan.lmpplus.stream.DiscGoneException
+import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.DriveReadException
 import io.github.manadthan.lmpplus.stream.DvdIndex
 import io.github.manadthan.lmpplus.stream.MissingTitleKeyException
@@ -229,5 +230,78 @@ class DiscCopyFlowTest {
         assertEquals(CloudLibrary.Problem.Kind.WRITE_CREDENTIALS, s.problem?.kind)
         assertEquals(Field.WRITE_KEY_ID, s.focusField)
         assertTrue(saved.isEmpty())
+    }
+
+    @Test fun `Google Drive seul - copie directe vers Drive sans ecran de choix`() {
+        val chosen = mutableListOf<CloudLibrary.SourceKind>()
+        val multi = object : DiscCopyFlow.Backend {
+            override fun destinations() = listOf(CloudLibrary.SourceKind.DRIVE)
+            override fun prepare(drive: String, destination: CloudLibrary.SourceKind): DiscCopyFlow.Job {
+                chosen += destination
+                return Job(CloudCopy.Plan.Fresh("drive_id_1"))
+            }
+        }
+        val f = DiscCopyFlow(multi, background = { pending += it }, post = { posted += it }, clock = { now })
+        f.start("d", "Disque"); runAll()
+        assertEquals(listOf(CloudLibrary.SourceKind.DRIVE), chosen)
+        assertEquals("drive_id_1", (f.screen as Screen.Done).key)
+    }
+
+    @Test fun `S3 et Google Drive disponibles - choix de destination, memoire du dernier choix`() {
+        val chosen = mutableListOf<CloudLibrary.SourceKind>()
+        val multi = object : DiscCopyFlow.Backend {
+            override fun destinations() = listOf(CloudLibrary.SourceKind.S3, CloudLibrary.SourceKind.DRIVE)
+            override fun prepare(drive: String, destination: CloudLibrary.SourceKind): DiscCopyFlow.Job {
+                chosen += destination
+                return Job(CloudCopy.Plan.Fresh(if (destination == CloudLibrary.SourceKind.DRIVE) "drive_id_1" else "s3/DISC.iso"))
+            }
+        }
+        val f = DiscCopyFlow(multi, background = { pending += it }, post = { posted += it }, clock = { now })
+        f.start("d", "Disque")
+        val c1 = f.screen as Screen.ChooseDestination
+        assertEquals(Focus.DEST_S3, c1.focus)
+        f.chooseDestination(CloudLibrary.SourceKind.DRIVE); runAll()
+        assertEquals(listOf(CloudLibrary.SourceKind.DRIVE), chosen)
+        assertEquals("drive_id_1", f.acknowledge())
+
+        // 2e copie : le focus revient sur Drive (dernier choix)
+        f.start("d", "Disque 2")
+        val c2 = f.screen as Screen.ChooseDestination
+        assertEquals(Focus.DEST_DRIVE, c2.focus)
+        f.back()
+        assertEquals(Screen.Closed, f.screen)
+    }
+
+    @Test fun `erreurs Google Drive - autorisation ecriture avec relance, quota, espace, dossier`() {
+        var authGranted = false
+        val multi = object : DiscCopyFlow.Backend {
+            override fun destinations() = listOf(CloudLibrary.SourceKind.DRIVE)
+            override fun prepare(drive: String, destination: CloudLibrary.SourceKind): DiscCopyFlow.Job {
+                if (!authGranted) throw DriveException(DriveException.Kind.AUTH, null, "resolution", "auth")
+                return Job(CloudCopy.Plan.Fresh("drive_id_1"))
+            }
+        }
+        val f = DiscCopyFlow(multi, background = { pending += it }, post = { posted += it }, clock = { now })
+        f.start("d", "Disque"); runAll()
+        val failed = f.screen as Screen.Failed
+        assertEquals(Kind.GOOGLE_AUTH, failed.problem.kind)
+        assertEquals(Focus.RECONNECT, failed.focus)
+        assertTrue(failed.problem.resumable)
+
+        // échec code 10 (client OAuth absent)
+        f.googleAuthFailed("10")
+        assertEquals("10", (f.screen as Screen.Failed).problem.code)
+
+        // autorisation réussie → relance automatique vers Drive
+        authGranted = true
+        f.googleAuthorized(); runAll()
+        assertTrue(f.screen is Screen.Done)
+        f.acknowledge()
+
+        // autres erreurs Drive
+        assertEquals(Kind.DRIVE_QUOTA, DiscCopyFlow.problemOf(DriveException(DriveException.Kind.QUOTA, 403, "userRateLimitExceeded", "x")).kind)
+        assertTrue(DiscCopyFlow.problemOf(DriveException(DriveException.Kind.QUOTA, 403, "userRateLimitExceeded", "x")).resumable)
+        assertEquals(Kind.NO_SPACE, DiscCopyFlow.problemOf(DriveException(DriveException.Kind.NO_SPACE, 403, "storageQuotaExceeded", "x")).kind)
+        assertEquals(Kind.FOLDER_NOT_FOUND, DiscCopyFlow.problemOf(DriveException(DriveException.Kind.NOT_FOUND, 404, "notFound", "x")).kind)
     }
 }

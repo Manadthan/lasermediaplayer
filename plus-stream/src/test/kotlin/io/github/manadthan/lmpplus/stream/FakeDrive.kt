@@ -13,18 +13,38 @@ import java.util.concurrent.atomic.AtomicInteger
  * plages, jetons Bearer qui expirent ([expireTokens]) ou sont révoqués, réponse forcée ([force]).
  */
 class FakeDrive(private val pageSize: Int = 2) : Closeable {
-    class Node(val id: String, val name: String, val parent: String, val folder: Boolean, val bytes: ByteArray?, val google: Boolean = false)
+    class Node(val id: String, val name: String, val parent: String, val folder: Boolean, var bytes: ByteArray?, val google: Boolean = false)
+
+    class UploadSession(
+        val id: String,
+        val folderId: String,
+        val name: String,
+        val totalBytes: Long,
+        val existingFileId: String?,
+        val data: ByteArray = ByteArray(totalBytes.toInt()),
+        var received: Int = 0,
+        var completedNode: Node? = null,
+    )
 
     val nodes = linkedMapOf<String, Node>()
+    val sessions = java.util.concurrent.ConcurrentHashMap<String, UploadSession>()
     private val nextId = AtomicInteger()
     /** Jetons acceptés. */
     val valid = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Réponse forcée (code, raison Google) pour toutes les requêtes. */
     @Volatile var force: Pair<Int, String>? = null
+    /** Coupe la connexion sur le n-ième PUT de bloc (1-indexed) pour simuler une coupure réseau. */
+    @Volatile var cutChunk: (Int) -> Boolean = { false }
+    /** Finalise le dernier bloc côté serveur mais ferme la connexion avant de répondre. */
+    @Volatile var cutFinalResponse: Boolean = false
+    /** Coupe l'initiation d'envoi si le nom se termine par ce suffixe (ex. `.idx`). */
+    @Volatile var cutUploadSuffix: String? = null
     /** URL et en-têtes reçus (A4 : jamais de jeton dans une URL). */
     val urls = CopyOnWriteArrayList<String>()
     val ranges = AtomicInteger()
     val unauthorized = AtomicInteger()
+    val chunkPuts = AtomicInteger()
+    val aborted = AtomicInteger()
 
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = java.util.concurrent.Executors.newCachedThreadPool()
@@ -58,6 +78,8 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
             val (k, v) = (it.split("=", limit = 2) + "").let { p -> p[0] to p[1] }
             URLDecoder.decode(k, "UTF-8") to URLDecoder.decode(v, "UTF-8")
         }
+        if (path.startsWith("/upload/drive/v3/files")) return startUpload(ex, path, q)
+        if (path.startsWith("/upload/session/")) return handleSession(ex, path.removePrefix("/upload/session/"))
         if (path == "/drive/v3/files") return list(ex, q)
         val id = path.removePrefix("/drive/v3/files/")
         val n = nodes[id] ?: if (id == "root") Node("root", "Mon Drive", "", true, null) else return error(ex, 404, "notFound")
@@ -76,20 +98,90 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
         }
     }
 
+    private fun startUpload(ex: HttpExchange, path: String, q: Map<String, String>) {
+        if (q["uploadType"] != "resumable") return error(ex, 400, "invalidUploadType")
+        val body = ex.requestBody.use { it.readBytes() }.toString(Charsets.UTF_8)
+        val name = Regex(""""name"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(body)?.groupValues?.get(1)
+            ?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: return error(ex, 400, "missingName")
+        val suffix = cutUploadSuffix
+        if (suffix != null && name.endsWith(suffix)) { ex.close(); return }
+        val total = ex.requestHeaders.getFirst("X-Upload-Content-Length")?.toLongOrNull() ?: return error(ex, 400, "missingLength")
+        val existingId = path.removePrefix("/upload/drive/v3/files").removePrefix("/").ifEmpty { null }
+        val folderId = if (existingId != null) {
+            nodes[existingId]?.parent ?: return error(ex, 404, "notFound")
+        } else {
+            Regex(""""parents"\s*:\s*\[\s*"([^"]+)"\s*]""").find(body)?.groupValues?.get(1) ?: "root"
+        }
+        val sid = "sess_${nextId.incrementAndGet()}"
+        sessions[sid] = UploadSession(sid, folderId, name, total, existingId)
+        ex.responseHeaders.add("Location", "$api/upload/session/$sid")
+        ex.sendResponseHeaders(200, -1)
+        ex.close()
+    }
+
+    private fun handleSession(ex: HttpExchange, sid: String) {
+        val s = sessions[sid] ?: return error(ex, 404, "notFound")
+        if (ex.requestMethod == "DELETE") {
+            sessions.remove(sid)
+            aborted.incrementAndGet()
+            ex.sendResponseHeaders(499, -1)
+            ex.close()
+            return
+        }
+        val range = ex.requestHeaders.getFirst("Content-Range") ?: ""
+        if (range.startsWith("bytes */")) {
+            ex.requestBody.use { it.readBytes() }
+            s.completedNode?.let { return json(ex, nodeJson(it)) }
+            if (s.received > 0) ex.responseHeaders.add("Range", "bytes=0-${s.received - 1}")
+            ex.sendResponseHeaders(308, -1)
+            ex.close()
+            return
+        }
+        val m = Regex("""bytes (\d+)-(\d+)/(\d+)""").find(range) ?: return error(ex, 400, "badRange")
+        val start = m.groupValues[1].toInt()
+        val end = m.groupValues[2].toInt()
+        val total = m.groupValues[3].toInt()
+        val body = ex.requestBody.use { it.readBytes() }
+        val n = chunkPuts.incrementAndGet()
+        if (cutChunk(n)) { ex.close(); return }
+        if (body.size != end - start + 1 || total != s.totalBytes.toInt()) return error(ex, 400, "badLength")
+        System.arraycopy(body, 0, s.data, start, body.size)
+        if (end + 1 > s.received) s.received = end + 1
+        if (s.received >= total) {
+            val node = if (s.existingFileId != null) {
+                nodes.getValue(s.existingFileId).apply { bytes = s.data.copyOf() }
+            } else {
+                val id = add(s.name, s.folderId, false, s.data.copyOf())
+                nodes.getValue(id)
+            }
+            s.completedNode = node
+            if (cutFinalResponse) { cutFinalResponse = false; ex.close(); return }
+            return json(ex, nodeJson(node))
+        }
+        ex.responseHeaders.add("Range", "bytes=0-${s.received - 1}")
+        ex.sendResponseHeaders(308, -1)
+        ex.close()
+    }
+
+    private fun nodeJson(n: Node): String {
+        val mime = when { n.folder -> DriveClient.FOLDER; n.google -> "application/vnd.google-apps.document"; else -> "application/octet-stream" }
+        val size = n.bytes?.let { ""","size":"${it.size}","md5Checksum":"md5-${it.size}"""" } ?: ""
+        return """{"id":"${n.id}","name":"${n.name}","mimeType":"$mime"$size,"modifiedTime":"2026-12-06T00:00:00.000Z"}"""
+    }
+
     private fun list(ex: HttpExchange, q: Map<String, String>) {
         val query = q["q"] ?: ""
         val parent = Regex("""'([^']+)' in parents""").find(query)?.groupValues?.get(1)
         val name = Regex("""name = '((?:[^'\\]|\\.)*)'""").find(query)?.groupValues?.get(1)?.replace("\\'", "'")?.replace("\\\\", "\\")
         val onlyFolders = query.contains("mimeType = '${DriveClient.FOLDER}'")
-        val all = nodes.values.filter { it.parent == parent && (name == null || it.name == name) && (!onlyFolders || it.folder) }
+        val excludeFolders = query.contains("mimeType != '${DriveClient.FOLDER}'")
+        val all = nodes.values.filter {
+            it.parent == parent && (name == null || it.name == name) && (!onlyFolders || it.folder) && (!excludeFolders || !it.folder)
+        }
         val start = q["pageToken"]?.toInt() ?: 0
         val page = all.drop(start).take(pageSize)
         val next = if (start + pageSize < all.size) "\"nextPageToken\":\"${start + pageSize}\"," else ""
-        val files = page.joinToString(",") { n ->
-            val mime = when { n.folder -> DriveClient.FOLDER; n.google -> "application/vnd.google-apps.document"; else -> "application/octet-stream" }
-            val size = n.bytes?.let { ""","size":"${it.size}","md5Checksum":"md5-${it.size}"""" } ?: ""
-            """{"id":"${n.id}","name":"${n.name}","mimeType":"$mime"$size,"modifiedTime":"2026-12-06T00:00:00.000Z"}"""
-        }
+        val files = page.joinToString(",") { nodeJson(it) }
         json(ex, """{$next"files":[$files]}""")
     }
 

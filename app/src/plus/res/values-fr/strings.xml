@@ -97,4 +97,9 @@
     <string name="cloud_err_google_client">Connexion Google impossible : l\'appli n\'est pas enregistrée chez Google (client OAuth Android manquant, code 10).</string>
     <string name="cloud_err_drive_quota">Google Drive limite les téléchargements pour le moment (quota). Réessayez plus tard.</string>
     <string name="cloud_err_folder">Dossier Drive introuvable : vérifiez son lien ou son chemin.</string>
+    <!-- Copie vers Google Drive -->
+    <string name="copy_choose_destination">Choisissez où copier ce disque :</string>
+    <string name="copy_google_authorize">Autoriser Google Drive</string>
+    <string name="copy_err_google_auth">Autorisez l\'accès en écriture à Google Drive (ou reconnectez votre compte Google) pour copier ce disque.</string>
+    <string name="copy_err_drive_quota">Google Drive limite les envois pour le moment (quota). Relancez la copie plus tard pour la reprendre.</string>
 </resources>

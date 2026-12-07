@@ -3,6 +3,7 @@ package io.github.manadthan.lmpplus.library
 import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.CopyCancelledException
 import io.github.manadthan.lmpplus.stream.DiscGoneException
+import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.DriveReadException
 import io.github.manadthan.lmpplus.stream.MissingTitleKeyException
 import io.github.manadthan.lmpplus.stream.NotDvdVideoException
@@ -20,9 +21,9 @@ import java.net.UnknownHostException
  * écran, quel focus, quel message ; même découpage que [CloudLibrary] ([background] pour le travail, [post] pour les
  * résultats, un résultat arrivé après un Retour est ignoré).
  *
- * Écrans : préparation (lecture de l'index du disque, état de la source) → « Reprendre la copie » (S3) ou « déjà
- * copié » (S4) ou copie directe → copie (pourcentage, débit, temps restant ; Retour = « Annuler ? », Non par défaut)
- * → fini (S1) ou message d'erreur distinct (S5).
+ * Écrans : choix de la destination (si S3 et Drive sont disponibles) → préparation (lecture de l'index du disque, état
+ * de la source) → « Reprendre la copie » (S3) ou « déjà copié » (S4) ou copie directe → copie (pourcentage, débit,
+ * temps restant ; Retour = « Annuler ? », Non par défaut) → fini (S1) ou message d'erreur distinct (S5).
  */
 class DiscCopyFlow(
     private val backend: Backend,
@@ -32,10 +33,15 @@ class DiscCopyFlow(
 ) {
     /** Ce que la logique demande à l'appli ; [prepare] et les méthodes de [Job] sont appelées hors du fil principal. */
     interface Backend {
-        /** Une clé d'écriture est enregistrée dans la source (FEAT-007b §5). */
-        fun canWrite(): Boolean
-        /** Ouvre le disque du lecteur [drive] et lit son index ; lève [DiscGoneException], [IOException]… */
-        fun prepare(drive: String): Job
+        /** Destinations prêtes à recevoir une copie (S3 avec clé d'écriture, Google Drive). */
+        fun destinations(): List<CloudLibrary.SourceKind> =
+            if (canWrite()) listOf(CloudLibrary.SourceKind.S3) else emptyList()
+        /** Une clé d'écriture est enregistrée dans la source S3 (compatibilité tests S3). */
+        fun canWrite(): Boolean = false
+        /** Ouvre le disque du lecteur [drive] et lit son index pour [destination] ; lève [DiscGoneException], [IOException]… */
+        fun prepare(drive: String, destination: CloudLibrary.SourceKind): Job = prepare(drive)
+        /** Compatibilité : préparation S3 par défaut. */
+        fun prepare(drive: String): Job = throw UnsupportedOperationException()
     }
 
     /** Un disque ouvert pour la copie (lecteur réservé jusqu'à [close]). */
@@ -51,6 +57,12 @@ class DiscCopyFlow(
         NO_WRITE_KEY,
         /** La source refuse l'écriture (clé sans droit d'écriture). */
         WRITE_DENIED,
+        /** Accès Google Drive en écriture à autoriser ou compte Google à reconnecter. */
+        GOOGLE_AUTH,
+        /** Quota Google Drive atteint : la copie pourra reprendre plus tard. */
+        DRIVE_QUOTA,
+        /** Dossier Google Drive configuré introuvable. */
+        FOLDER_NOT_FOUND,
         /** Espace de stockage insuffisant (plafond du compte atteint). */
         NO_SPACE,
         /** Clé CSS d'un titre introuvable : rien n'est copié chiffré. */
@@ -67,13 +79,21 @@ class DiscCopyFlow(
 
     data class Problem(val kind: Kind, val code: String? = null) {
         /** L'envoi est gardé : « Reprendre la copie » à la prochaine copie de ce disque (S3). */
-        val resumable get() = kind == Kind.NETWORK || kind == Kind.DISC_GONE
+        val resumable get() = kind == Kind.NETWORK || kind == Kind.DISC_GONE || kind == Kind.DRIVE_QUOTA || kind == Kind.GOOGLE_AUTH
     }
 
-    enum class Focus { CANCEL, NO, RESUME, DO_NOTHING, OK }
+    enum class Focus { CANCEL, NO, RESUME, DO_NOTHING, OK, DEST_S3, DEST_DRIVE, RECONNECT }
 
     sealed interface Screen {
         data object Closed : Screen
+        /** Plusieurs destinations disponibles (S3 et Google Drive) : choisir où copier ; focus sur la dernière choisie. */
+        data class ChooseDestination(
+            val title: String,
+            val destinations: List<CloudLibrary.SourceKind>,
+            val focusKind: CloudLibrary.SourceKind,
+        ) : Screen {
+            val focus get() = if (focusKind == CloudLibrary.SourceKind.DRIVE) Focus.DEST_DRIVE else Focus.DEST_S3
+        }
         /** Lecture de l'index du disque et de la source ; Annuler (focus). */
         data class Preparing(val title: String) : Screen { val focus get() = Focus.CANCEL }
         /** S3 — une copie de ce disque a été interrompue : « Reprendre la copie » (focus) ou « Recommencer ». */
@@ -105,8 +125,10 @@ class DiscCopyFlow(
         data class Done(val title: String, val key: String, val unreadableSectors: Long, val resumed: Boolean) : Screen {
             val focus get() = Focus.OK
         }
-        /** S5 — un message par cause ; OK (focus). */
-        data class Failed(val title: String, val problem: Problem) : Screen { val focus get() = Focus.OK }
+        /** S5 — un message par cause ; OK (focus), ou « Autoriser Google Drive » si GOOGLE_AUTH. */
+        data class Failed(val title: String, val problem: Problem) : Screen {
+            val focus get() = if (problem.kind == Kind.GOOGLE_AUTH) Focus.RECONNECT else Focus.OK
+        }
     }
 
     var screen: Screen = Screen.Closed
@@ -115,17 +137,56 @@ class DiscCopyFlow(
 
     private var generation = 0
     private var job: Job? = null
+    private var lastDestination = CloudLibrary.SourceKind.S3
+    private var pendingDrive: String? = null
+    private var pendingTitle: String? = null
     @Volatile private var cancelRequested = false
 
     /** « Copier ce disque dans la bibliothèque » sur le disque [title] du lecteur [drive]. */
     fun start(drive: String, title: String) {
         if (screen != Screen.Closed) return
-        if (!backend.canWrite()) { screen = Screen.Failed(title, Problem(Kind.NO_WRITE_KEY)); return }
+        val dests = backend.destinations()
+        if (dests.isEmpty()) { screen = Screen.Failed(title, Problem(Kind.NO_WRITE_KEY)); return }
+        pendingDrive = drive
+        pendingTitle = title
+        if (dests.size == 1) {
+            prepareFor(drive, title, dests.single())
+        } else {
+            val focus = if (lastDestination in dests) lastDestination else dests.first()
+            screen = Screen.ChooseDestination(title, dests, focus)
+        }
+    }
+
+    /** Choix de la destination (S3 ou Google Drive) quand les deux sont disponibles. */
+    fun chooseDestination(destination: CloudLibrary.SourceKind) {
+        val s = screen as? Screen.ChooseDestination ?: return
+        if (destination !in s.destinations) return
+        lastDestination = destination
+        val drive = pendingDrive ?: return
+        prepareFor(drive, s.title, destination)
+    }
+
+    /** L'utilisateur vient d'autoriser Google Drive en écriture depuis l'écran d'erreur : relancer la copie. */
+    fun googleAuthorized() {
+        val s = screen as? Screen.Failed ?: return
+        if (s.problem.kind != Kind.GOOGLE_AUTH) return
+        val drive = pendingDrive ?: return
+        prepareFor(drive, s.title, CloudLibrary.SourceKind.DRIVE)
+    }
+
+    /** Échec de la connexion Google interactive (ex. code 10 = client OAuth absent, 12501 = annulé). */
+    fun googleAuthFailed(code: String) {
+        val s = screen as? Screen.Failed ?: return
+        if (s.problem.kind != Kind.GOOGLE_AUTH) return
+        screen = s.copy(problem = Problem(Kind.GOOGLE_AUTH, code))
+    }
+
+    private fun prepareFor(drive: String, title: String, destination: CloudLibrary.SourceKind) {
         val gen = ++generation
         screen = Screen.Preparing(title)
         background {
             var opened: Job? = null
-            val r = runCatching { backend.prepare(drive).also { opened = it }.let { it to it.plan() } }
+            val r = runCatching { backend.prepare(drive, destination).also { opened = it }.let { it to it.plan() } }
             post {
                 if (gen != generation) { opened?.let(::closeQuietly); return@post }
                 r.fold(
@@ -291,6 +352,14 @@ class DiscCopyFlow(
                 e.kind == S3Exception.Kind.CREDENTIALS -> Problem(Kind.WRITE_DENIED, e.httpCode?.toString())
                 e.kind == S3Exception.Kind.NETWORK -> Problem(Kind.NETWORK)
                 else -> Problem(Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.s3Code).joinToString(" ").ifEmpty { null })
+            }
+            is DriveException -> when (e.kind) {
+                DriveException.Kind.AUTH -> Problem(Kind.GOOGLE_AUTH, e.reason ?: e.httpCode?.toString())
+                DriveException.Kind.QUOTA -> Problem(Kind.DRIVE_QUOTA, e.reason)
+                DriveException.Kind.NO_SPACE -> Problem(Kind.NO_SPACE, e.reason)
+                DriveException.Kind.NOT_FOUND -> Problem(Kind.FOLDER_NOT_FOUND, e.reason)
+                DriveException.Kind.NETWORK -> Problem(Kind.NETWORK)
+                DriveException.Kind.OTHER -> Problem(Kind.OTHER, listOfNotNull(e.httpCode?.toString(), e.reason).joinToString(" ").ifEmpty { null })
             }
             is UnknownHostException, is SocketTimeoutException, is SocketException -> Problem(Kind.NETWORK)
             is IOException -> if (e.cause is UnknownHostException || e.cause is SocketException || e.cause is SocketTimeoutException)

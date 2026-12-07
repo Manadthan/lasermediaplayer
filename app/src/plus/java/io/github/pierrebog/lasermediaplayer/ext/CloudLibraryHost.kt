@@ -61,10 +61,16 @@ internal object CloudLibraryHost {
     fun opener(config: S3Config): CloudOpener = CloudImage.opener(app, clientFor(config))
 
     private var driveClient: Pair<DriveConfig, DriveClient>? = null
+    private var driveWriterClient: Pair<DriveConfig, DriveClient>? = null
 
-    /** FEAT-006b — le client Drive de [config] (compte Google de l'appareil). */
+    /** FEAT-006b — le client Drive de [config] (compte Google de l'appareil, lecture seule). */
     @Synchronized fun driveFor(config: DriveConfig): DriveClient =
         driveClient?.takeIf { it.first == config }?.second ?: DriveClient(config, GoogleAccount).also { driveClient = config to it }
+
+    /** Le client Drive de [config] avec portée écriture (copie d'un DVD vers Google Drive). */
+    @Synchronized fun driveWriterFor(config: DriveConfig): DriveClient =
+        driveWriterClient?.takeIf { it.first == config }?.second
+            ?: DriveClient(config, GoogleAccount.writer).also { driveWriterClient = config to it }
 
     /** Le stockage d'un exemplaire de la grille (jaquettes, identité). */
     fun storeOf(kind: CloudLibrary.SourceKind): RemoteStore? = when (kind) {
@@ -77,8 +83,14 @@ internal object CloudLibraryHost {
 
     fun coversDir(): File = File(app.cacheDir, "cloud-covers")
 
-    /** La source enregistrée (FEAT-007b : sa clé d'écriture sert à la copie d'un disque) ; null si aucune. */
+    /** La source S3 enregistrée (FEAT-007b : sa clé d'écriture sert à la copie d'un disque) ; null si aucune. */
     fun source(): S3Config? = Backend.loadSource()
+
+    /** La source Google Drive enregistrée ; null si aucune. */
+    fun drive(): DriveConfig? = Drive.loadDrive()
+
+    /** Au moins une source cloud (S3 ou Google Drive) est enregistrée. */
+    fun hasAnySource(): Boolean = source() != null || drive() != null
 
     /** Fin d'une lecture du cloud (S7). Fil principal. */
     fun playbackEnded(networkLost: Boolean) {

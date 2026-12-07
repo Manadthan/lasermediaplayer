@@ -27,69 +27,83 @@ import java.util.concurrent.TimeUnit
  */
 internal object GoogleAccount : GoogleToken {
     private const val TAG = "LmpPlus/Cloud"
-    @Volatile private var token: String? = null
+    @Volatile private var readToken: String? = null
+    @Volatile private var writeToken: String? = null
     private lateinit var app: Context
 
     fun init(context: Context) { app = context.applicationContext }
 
-    private fun request(): AuthorizationRequest =
-        AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(DriveClient.SCOPE))).build()
+    /** Jeton avec portée écriture (`drive`) pour la copie d'un DVD vers Google Drive. */
+    val writer: GoogleToken = object : GoogleToken {
+        override fun get(): String = writeToken ?: refresh(write = true)
+        override fun refresh(): String = refresh(write = true)
+    }
 
-    /** Hors du fil principal. */
-    override fun get(): String = token ?: refresh()
+    private fun request(write: Boolean): AuthorizationRequest =
+        AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(if (write) DriveClient.SCOPE_WRITE else DriveClient.SCOPE)))
+            .build()
+
+    /** Hors du fil principal (lecture seule). */
+    override fun get(): String = readToken ?: refresh(write = false)
 
     /** Hors du fil principal : le jeton refusé est oublié (chez Play services aussi), un neuf est demandé sans interface. */
-    @Synchronized override fun refresh(): String {
-        token?.let { old -> runCatching { @Suppress("DEPRECATION") GoogleAuthUtil.clearToken(app, old) } }
-        token = null
+    override fun refresh(): String = refresh(write = false)
+
+    @Synchronized private fun refresh(write: Boolean): String {
+        val prev = if (write) writeToken else readToken
+        prev?.let { old -> runCatching { @Suppress("DEPRECATION") GoogleAuthUtil.clearToken(app, old) } }
+        if (write) writeToken = null else readToken = null
         val r = try {
-            Tasks.await(Identity.getAuthorizationClient(app).authorize(request()), 30, TimeUnit.SECONDS)
+            Tasks.await(Identity.getAuthorizationClient(app).authorize(request(write)), 30, TimeUnit.SECONDS)
         } catch (e: Exception) {
             val code = ((e.cause as? ApiException) ?: (e as? ApiException))?.statusCode
-            Log.w(TAG, "FEAT-006b: Google authorization failed (${code ?: e.javaClass.simpleName})")
+            Log.w(TAG, "FEAT-006b: Google authorization failed (write=$write, ${code ?: e.javaClass.simpleName})")
             throw DriveException(DriveException.Kind.AUTH, null, code?.toString(), "connexion Google impossible")
         }
         if (r.hasResolution()) throw DriveException(DriveException.Kind.AUTH, null, "resolution", "connexion Google à refaire")
-        return accept(r)
+        return accept(r, write)
     }
 
-    private fun accept(r: AuthorizationResult): String {
+    private fun accept(r: AuthorizationResult, write: Boolean): String {
         val t = r.accessToken ?: throw DriveException(DriveException.Kind.AUTH, null, null, "pas de jeton Google")
-        token = t
-        Log.i(TAG, "FEAT-006b: Google access granted")
+        if (write) writeToken = t else readToken = t
+        Log.i(TAG, "FEAT-006b: Google access granted (write=$write)")
         return t
     }
 
     /**
-     * Connexion interactive (« Se connecter et enregistrer », « Se reconnecter ») depuis l'interface : [launch] ouvre
-     * l'écran de Google si nécessaire (son résultat revient par [onResult]) ; [done] reçoit null (connecté) ou le code
-     * de l'échec (affiché : 10 = client OAuth absent, 12501 = annulé, 7 = réseau).
+     * Connexion interactive (« Se connecter et enregistrer », « Se reconnecter », « Autoriser Google Drive ») depuis
+     * l'interface : [launch] ouvre l'écran de Google si nécessaire (son résultat revient par [onResult]) ; [done] reçoit
+     * null (connecté) ou le code de l'échec (affiché : 10 = client OAuth absent, 12501 = annulé, 7 = réseau).
      */
-    fun signIn(activity: Activity, launch: (android.content.IntentSender) -> Unit, done: (String?) -> Unit) {
-        Identity.getAuthorizationClient(activity).authorize(request())
+    fun signIn(activity: Activity, launch: (android.content.IntentSender) -> Unit, done: (String?) -> Unit, write: Boolean = false) {
+        Identity.getAuthorizationClient(activity).authorize(request(write))
             .addOnSuccessListener { r ->
                 if (r.hasResolution()) r.pendingIntent?.intentSender?.let(launch) ?: done("resolution")
-                else done(runCatching { accept(r); null }.getOrElse { "token" })
+                else done(runCatching { accept(r, write); null }.getOrElse { "token" })
             }
             .addOnFailureListener { e ->
                 val code = (e as? ApiException)?.statusCode?.toString() ?: e.javaClass.simpleName
-                Log.w(TAG, "FEAT-006b: Google sign-in failed ($code)")
+                Log.w(TAG, "FEAT-006b: Google sign-in failed (write=$write, $code)")
                 done(code)
             }
     }
 
     /** Résultat de l'écran de Google lancé par [signIn]. */
-    fun onResult(resultCode: Int, data: Intent?, done: (String?) -> Unit) {
+    fun onResult(resultCode: Int, data: Intent?, done: (String?) -> Unit, write: Boolean = false) {
         if (resultCode != Activity.RESULT_OK) { done("12501"); return }
         val r = runCatching { Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(data) }
-        r.fold(onSuccess = { done(runCatching { accept(it); null }.getOrElse { "token" }) },
+        r.fold(onSuccess = { done(runCatching { accept(it, write); null }.getOrElse { "token" }) },
                onFailure = { e -> done((e as? ApiException)?.statusCode?.toString() ?: e.javaClass.simpleName) })
     }
 
-    /** « Retirer Google Drive » : le jeton est oublié. */
+    /** « Retirer Google Drive » : les jetons (lecture et écriture) sont oubliés. */
     fun forget() {
-        val t = token ?: return
-        token = null
-        Thread { runCatching { @Suppress("DEPRECATION") GoogleAuthUtil.clearToken(app, t) } }.start()
+        val tokens = listOfNotNull(readToken, writeToken).distinct()
+        readToken = null
+        writeToken = null
+        if (tokens.isEmpty()) return
+        Thread { tokens.forEach { t -> runCatching { @Suppress("DEPRECATION") GoogleAuthUtil.clearToken(app, t) } } }.start()
     }
 }
