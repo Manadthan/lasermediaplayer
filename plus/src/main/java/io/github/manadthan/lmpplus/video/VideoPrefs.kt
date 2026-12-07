@@ -5,7 +5,8 @@ import android.content.Context
 /**
  * Réglages vidéo libVLC et shader GL (M6/M7 + filtres v2) :
  * - désentrelacement et décodage logiciel MPEG-2
- * - préréglage par défaut distinct pour les DVD génériques (ex. Spin City)
+ * - profil par défaut distinct pour les DVD génériques (TV_SERIES)
+ * - composition du profil Personnalisé ([CustomVideoProfile])
  * - interrupteurs individuels pour chaque filtre (tout reste désactivable)
  */
 class VideoPrefs(context: Context) {
@@ -38,14 +39,36 @@ class VideoPrefs(context: Context) {
         get() = prefs.getBoolean("software_mpeg2", defaults.softwareMpeg2)
         set(value) = prefs.edit().putBoolean("software_mpeg2", value).apply()
 
-    /** Préréglage d'image par défaut pour tout DVD hors DBZ (ex. Spin City, films, séries). */
+    /** Profil d'image par défaut pour tout DVD hors DBZ (ex. Spin City, films, séries). */
     var genericPreset: VideoFilterPreset
-        get() = prefs.getString("generic_preset", null)
-            ?.let { raw -> VideoFilterPreset.entries.firstOrNull { it.name == raw } }
-            ?: VideoFilterPreset.DVD_LIVE_ACTION
+        get() = VideoFilterPreset.fromStorageName(prefs.getString("generic_preset", null))
+            ?: VideoFilterPreset.TV_SERIES
         set(value) = prefs.edit().putString("generic_preset", value.name).apply()
 
-    /** Interrupteurs individuels (chacun désactivable indépendamment du préréglage). */
+    /** Composition libre du profil [VideoFilterPreset.CUSTOM]. */
+    var customProfile: CustomVideoProfile
+        get() = CustomVideoProfile(
+            upscaleMode = prefs.getString("custom_upscale", null)
+                ?.let { runCatching { UpscaleMode.valueOf(it) }.getOrNull() }
+                ?: UpscaleMode.BICUBIC_AR,
+            colorLut = prefs.getString("custom_lut", null)
+                ?.let { runCatching { ColorLutMode.valueOf(it) }.getOrNull() }
+                ?: ColorLutMode.OFF,
+            gamut = prefs.getString("custom_gamut", null)
+                ?.let { runCatching { GamutMode.valueOf(it) }.getOrNull() }
+                ?: GamutMode.OFF,
+            crtEnabled = prefs.getBoolean("custom_crt", false),
+        )
+        set(value) {
+            prefs.edit()
+                .putString("custom_upscale", value.upscaleMode.name)
+                .putString("custom_lut", value.colorLut.name)
+                .putString("custom_gamut", value.gamut.name)
+                .putBoolean("custom_crt", value.crtEnabled)
+                .apply()
+        }
+
+    /** Interrupteurs individuels (chacun désactivable indépendamment du profil). */
     var toggles: VideoFilterToggles
         get() = VideoFilterToggles(
             upscale = prefs.getBoolean("toggle_upscale", true),
@@ -74,9 +97,9 @@ class VideoPrefs(context: Context) {
                 .apply()
         }
 
-    /** Construit la configuration effective (préréglage + désentrelacement + interrupteurs). */
+    /** Construit la configuration effective (profil + custom + désentrelacement + interrupteurs). */
     fun buildConfig(preset: VideoFilterPreset): VideoFilterConfig =
-        VideoFilterConfig.fromPreset(preset)
+        VideoFilterConfig.fromPreset(preset, customProfile)
             .copy(deinterlace = deinterlace, softwareMpeg2 = softwareMpeg2)
             .applyToggles(toggles)
 }
