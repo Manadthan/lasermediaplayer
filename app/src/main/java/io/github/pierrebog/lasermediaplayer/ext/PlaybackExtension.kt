@@ -89,6 +89,8 @@ interface VideoOutput {
     /** A tap at ([windowX], [windowY]) in window coordinates, in libVLC's
      * video window coordinates for a disc menu; null when outside the picture. */
     fun menuPoint(windowX: Float, windowY: Float): Pair<Int, Int>?
+    /** Called when the video track's dimensions or aspect ratio become known or change. */
+    fun onVideoSize(width: Int, height: Int, aspectRatio: Float) {}
 }
 
 /** The player's side of a [VideoOutput]. */

@@ -20,6 +20,7 @@ import io.github.manadthan.lmpplus.subtitles.ExternalSubtitle
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
 import io.github.manadthan.lmpplus.video.VideoFilterConfig
 import io.github.manadthan.lmpplus.video.VideoFilterPreset
+import io.github.manadthan.lmpplus.video.VideoFilterToggles
 import io.github.manadthan.lmpplus.video.VideoPrefs
 import io.github.manadthan.lmpplus.subtitles.SubtitleNames
 import io.github.manadthan.lmpplus.subtitles.SubtitlePrefs
@@ -77,6 +78,7 @@ data class PlusSessionState(
     /** Shader GL : réglage enregistré (lecture suivante) et état de la lecture en cours. */
     val glShader: Boolean = false,
     val glShaderActive: Boolean = false,
+    val filterToggles: VideoFilterToggles = VideoFilterToggles.ALL_ON,
     /** Diagnostic : ce que la session voit (affiché dans le panneau). */
     val discLabel: String = "",
     val inCatalog: Boolean = false,
@@ -150,8 +152,7 @@ class PlusPlaybackController private constructor(
         filterSink?.invoke(if (inMenu) v.forDvdMenu() else v)
     }
 
-    private fun videoConfig(): VideoFilterConfig = VideoFilterConfig.fromPreset(prefs.videoPreset)
-        .copy(deinterlace = videoPrefs.deinterlace, softwareMpeg2 = videoPrefs.softwareMpeg2)
+    private fun videoConfig(): VideoFilterConfig = videoPrefs.buildConfig(prefs.videoPreset)
     private val flacEngine = FlacSyncEngine(context)
 
     /* ---- sous-titres externes (M5) ---- */
@@ -195,6 +196,7 @@ class PlusPlaybackController private constructor(
                         videoPreset = videoAtStart.preset, deinterlace = videoAtStart.deinterlace,
                         softwareMpeg2 = videoAtStart.softwareMpeg2, lmpVideo = videoPrefs.lmpDefaults,
                         glShader = videoPrefs.glShader, glShaderActive = videoPrefs.glShader,
+                        filterToggles = videoPrefs.toggles,
                         discLabel = discLabel, inCatalog = discEntry != null, menusNumbering = menusNumbering,
                         folderName = prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) }),
     )
@@ -387,6 +389,7 @@ class PlusPlaybackController private constructor(
     /* ---- vidéo (M6) : appliquée à la prochaine lecture ---- */
 
     fun setVideoPreset(preset: VideoFilterPreset) { prefs.videoPreset = preset; refreshVideoState() }
+    fun setFilterToggles(toggles: VideoFilterToggles) { videoPrefs.toggles = toggles; refreshVideoState() }
     fun setDeinterlace(mode: DeinterlaceMode) { videoPrefs.deinterlace = mode; videoPrefs.lmpDefaults = false; refreshVideoState() }
     fun setSoftwareMpeg2(on: Boolean) { videoPrefs.softwareMpeg2 = on; videoPrefs.lmpDefaults = false; refreshVideoState() }
     /** Revient à l'image de Laser Media Player : aucune option vidéo DBZ. */
@@ -398,10 +401,11 @@ class PlusPlaybackController private constructor(
         _state.update {
             it.copy(videoPreset = v.preset, deinterlace = v.deinterlace, softwareMpeg2 = v.softwareMpeg2,
                     lmpVideo = videoPrefs.lmpDefaults, glShader = videoPrefs.glShader,
+                    filterToggles = videoPrefs.toggles,
                     videoChangedSinceStart = mediaOptionsOf(v, videoPrefs.lmpDefaults, videoPrefs.glShader) != mediaOptions ||
                         videoPrefs.glShader != glShaderActive)
         }
-        // Préréglage : appliqué à chaud par le shader s'il est actif.
+        // Préréglage et interrupteurs : appliqués à chaud par le shader s'il est actif.
         pushFilterConfig()
     }
 
