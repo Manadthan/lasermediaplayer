@@ -18,22 +18,27 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import io.github.manadthan.lmpplus.image.IsoImage
 import io.github.pierrebog.lasermediaplayer.LASER_TAG
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.disc.DiscImage
+import io.github.pierrebog.lasermediaplayer.ui.home.CircleIconButton
 import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * FEAT-001 — « Ouvrir une image ISO » sous « Aucun lecteur détecté » : le sélecteur de fichiers d'Android, puis
- * la lecture de l'image sur le menu du DVD, par le même chemin que « Ouvrir avec » (`DiscImage.request`).
- * Annuler le sélecteur ne fait rien (S4) ; un fichier qui n'est pas une image lisible donne un message (S5).
+ * FEAT-001 — l'action « Ouvrir une image ISO » a été remontée dans les boutons ronds de l'en-tête
+ * ([OpenIsoHeaderButton]) pour être accessible même lorsqu'un lecteur USB est branché.
  */
 @Composable
-internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeAction? {
+internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeAction? = null
+
+/** Bouton rond « Ouvrir une image ISO » dans l'en-tête de l'accueil (icône dossier ouvert). */
+@Composable
+internal fun OpenIsoHeaderButton(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val play by rememberUpdatedState(onPlay)
@@ -91,8 +96,9 @@ internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeActio
         )
     }
 
-    val label = stringResource(R.string.open_iso_image)
-    return remember(label, picker) { HomeAction(label, R.drawable.ic_disc) { picker.launch(arrayOf("*/*")) } }
+    CircleIconButton(R.drawable.ic_open_file, stringResource(R.string.open_iso_image), buttonSize) {
+        picker.launch(arrayOf("*/*"))
+    }
 }
 
 private fun choose(context: Context, uri: Uri): IsoImage.Choice<PlaybackRequest> {

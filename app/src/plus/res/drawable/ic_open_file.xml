@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bouton rond « Ouvrir une image ISO » (dossier ouvert, même trait 1,8 dp que les icônes de Laser Media Player). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M3,7v11a2,2 0,0 0,2 2h13.5a2,2 0,0 0,1.9 -1.4l1.4,-5.1a1.5,1.5 0,0 0,-1.45 -1.9H8.5a2,2 0,0 0,-1.9 1.4L5,19" />
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M3,7a2,2 0,0 1,2 -2h4.2l2,2.4H18a2,2 0,0 1,2 2v1.2" />
+</vector>

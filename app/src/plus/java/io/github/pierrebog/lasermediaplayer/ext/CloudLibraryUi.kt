@@ -160,6 +160,8 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
         }
     }
 
+    OpenIsoHeaderButton(onPlay, buttonSize)
+
     Box(Modifier.focusRequester(focus)) {
         CircleIconButton(R.drawable.ic_library, stringResource(R.string.cloud_library), buttonSize) { library.start() }
     }
