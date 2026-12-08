@@ -93,6 +93,9 @@
     <string name="cloud_drive_hint">Sign in with the device\'s Google account, read-only. Folder: its link, its ID or its path from \"My Drive\" (e.g. Movies/DVD); empty: all of \"My Drive\". Subfolders are read too.</string>
     <string name="cloud_field_drive_folder">Drive folder</string>
     <string name="cloud_drive_folder_placeholder">My Drive</string>
+    <string name="cloud_drive_oauth_hint">Without Google Play Services: enter a \"Desktop app\" OAuth client (signs in via browser, no GMS needed).</string>
+    <string name="cloud_field_drive_client_id">OAuth client ID (browser)</string>
+    <string name="cloud_field_drive_client_secret">Client secret</string>
     <string name="cloud_drive_connect">Sign in and save</string>
     <string name="cloud_drive_remove">Remove Google Drive</string>
     <string name="cloud_reconnect">Sign in again</string>

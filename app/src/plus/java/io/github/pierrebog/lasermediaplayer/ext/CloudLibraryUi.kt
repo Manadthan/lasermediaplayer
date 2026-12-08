@@ -271,14 +271,22 @@ private fun rememberGoogleSignIn(library: CloudLibrary, onDone: () -> Unit = {})
     }
 }
 
-/** S1 — onglet Google Drive : connexion au compte de l'appareil et dossier des ISO. */
+/** S1 — onglet Google Drive : connexion (navigateur OAuth sans Play Services si ID client renseigné, sinon Play Services) et dossier des ISO. */
 @Composable
 private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
     val submit = remember { FocusRequester() }
+    var clientId by remember { mutableStateOf(GoogleAccount.browserClientId()) }
+    var clientSecret by remember { mutableStateOf(GoogleAccount.browserClientSecret()) }
     var signingIn by remember { mutableStateOf(false) }
     val busy = s.testing || signingIn
     val signIn = rememberGoogleSignIn(library) { signingIn = false }
-    val triggerSignIn = { if (!busy) { signingIn = true; signIn() } }
+    val triggerSignIn = {
+        if (!busy) {
+            GoogleAccount.setBrowserClient(clientId, clientSecret)
+            signingIn = true
+            signIn()
+        }
+    }
     LaunchedEffect(s.problem) { runCatching { submit.requestFocus() } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Title(stringResource(R.string.cloud_source_title))
@@ -292,7 +300,36 @@ private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
             singleLine = true,
             enabled = !busy,
             isError = s.problem?.kind == Kind.FOLDER_NOT_FOUND,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
+                focusedBorderColor = LaserColors.Accent, unfocusedBorderColor = LaserColors.Border,
+                focusedLabelColor = LaserColors.Accent, unfocusedLabelColor = LaserColors.Muted),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+        )
+        Text(stringResource(R.string.cloud_drive_oauth_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 13.sp)
+        OutlinedTextField(
+            value = clientId,
+            onValueChange = { clientId = it },
+            label = { Text(stringResource(R.string.cloud_field_drive_client_id) + " " + stringResource(R.string.cloud_optional)) },
+            placeholder = { Text("…apps.googleusercontent.com", color = LaserColors.Muted) },
+            singleLine = true,
+            enabled = !busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
+                focusedBorderColor = LaserColors.Accent, unfocusedBorderColor = LaserColors.Border,
+                focusedLabelColor = LaserColors.Accent, unfocusedLabelColor = LaserColors.Muted),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+        )
+        OutlinedTextField(
+            value = clientSecret,
+            onValueChange = { clientSecret = it },
+            label = { Text(stringResource(R.string.cloud_field_drive_client_secret) + " " + stringResource(R.string.cloud_optional)) },
+            singleLine = true,
+            enabled = !busy,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { triggerSignIn() }),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
@@ -310,9 +347,9 @@ private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
                        }), primary = true, metrics = PhoneMetrics, onClick = triggerSignIn,
                        icon = R.drawable.ic_ok, modifier = Modifier.width(360.dp).focusRequester(submit))
             if (s.saved) PlayButton(stringResource(R.string.cloud_drive_remove), primary = false, metrics = PhoneMetrics,
-                                    onClick = { library.removeDrive() }, icon = R.drawable.ic_settings, modifier = Modifier.width(280.dp))
+                                    onClick = { GoogleAccount.cancelSignIn(); library.removeDrive() }, icon = R.drawable.ic_settings, modifier = Modifier.width(280.dp))
             PlayButton(stringResource(R.string.cancel), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(200.dp))
+                       onClick = { GoogleAccount.cancelSignIn(); signingIn = false; library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(200.dp))
         }
     }
 }

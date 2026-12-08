@@ -178,7 +178,7 @@ internal object CloudLibraryHost {
     }
 
     /** S8 — AES-GCM d'une clé AES-256 non exportable de l'Android Keystore (API 23+). */
-    private object KeystoreCipher : SourceStore.SecretCipher {
+    internal object KeystoreCipher : SourceStore.SecretCipher {
         private const val ALIAS = "lmpplus_cloud_source"
         private const val IV = 12
 

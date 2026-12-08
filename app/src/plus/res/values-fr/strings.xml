@@ -89,6 +89,9 @@
     <string name="cloud_drive_hint">Connexion avec le compte Google de l\'appareil, en lecture seule. Dossier : son lien, son identifiant ou son chemin depuis « Mon Drive » (ex. Films/DVD) ; vide : tout « Mon Drive ». Les sous-dossiers sont lus aussi.</string>
     <string name="cloud_field_drive_folder">Dossier Drive</string>
     <string name="cloud_drive_folder_placeholder">Mon Drive</string>
+    <string name="cloud_drive_oauth_hint">Sans Google Play Services : renseigne un client OAuth « Application de bureau » (connexion par le navigateur, sans GMS).</string>
+    <string name="cloud_field_drive_client_id">ID client OAuth (navigateur)</string>
+    <string name="cloud_field_drive_client_secret">Code secret client</string>
     <string name="cloud_drive_connect">Se connecter et enregistrer</string>
     <string name="cloud_drive_remove">Retirer Google Drive</string>
     <string name="cloud_reconnect">Se reconnecter</string>
