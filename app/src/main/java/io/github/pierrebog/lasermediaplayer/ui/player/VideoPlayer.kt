@@ -77,10 +77,12 @@ import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.ui.FormFactor
 import io.github.pierrebog.lasermediaplayer.ui.home.DiscSpinner
+import io.github.pierrebog.lasermediaplayer.ui.home.FileTrackSheets
 import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.home.TrackSheetKind
 import io.github.pierrebog.lasermediaplayer.ui.home.TrackSheets
 import io.github.pierrebog.lasermediaplayer.ui.home.discTitle
+import io.github.pierrebog.lasermediaplayer.ui.home.fileTrackButtonTexts
 import io.github.pierrebog.lasermediaplayer.ui.home.formatTime
 import io.github.pierrebog.lasermediaplayer.ui.home.trackButtonTexts
 import io.github.pierrebog.lasermediaplayer.ui.theme.BodyFamily
@@ -281,11 +283,19 @@ fun VideoPlayer(
                  modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp))
 
         /* As on the disc screen; a choice applies at once and is saved for
-         * the disc. */
+         * the disc. A data disc's file's, from libVLC's tracks and the files
+         * accompanying it, is not saved. */
         sheet?.let { open ->
-            TrackSheets(request.disc, ui.selected, open, form,
-                        onChoice = { controller.chooseTracks(it); sheet = null },
-                        onDismiss = { sheet = null })
+            val fileTracks = ui.fileTracks
+            if (fileTracks != null)
+                FileTrackSheets(fileTracks, open, form,
+                                onAudio = { controller.chooseFileAudio(it); sheet = null },
+                                onSubtitles = { controller.chooseFileSubtitles(it); sheet = null },
+                                onDismiss = { sheet = null })
+            else
+                TrackSheets(request.disc, ui.selected, open, form,
+                            onChoice = { controller.chooseTracks(it); sheet = null },
+                            onDismiss = { sheet = null })
         }
     }
 }
@@ -579,7 +589,7 @@ private fun canRestartChapter(ui: PlayerUi): Boolean {
 
 /**
  * Audio, subtitles, disc menu - each only when the disc has some. A VCD's
- * audio button is the channel choice.
+ * audio button is the channel choice. A data disc's file's, its tracks.
  */
 @Composable
 private fun RowScope.TrackButtons(
@@ -590,7 +600,9 @@ private fun RowScope.TrackButtons(
     val audioLabel = stringResource(R.string.audio_track)
     val subtitlesLabel = stringResource(R.string.subtitles)
     val each = if (weighted) Modifier.weight(1f) else Modifier
-    val (audioText, subtitleText) = trackButtonTexts(request.disc, ui.selected)
+    val fileTracks = ui.fileTracks
+    val (audioText, subtitleText) = if (fileTracks != null) fileTrackButtonTexts(fileTracks)
+                                    else trackButtonTexts(request.disc, ui.selected)
 
     if (audioText != null)
         PillButton(R.drawable.ic_audio, audioText, "$audioLabel, $audioText", height, fontSize,

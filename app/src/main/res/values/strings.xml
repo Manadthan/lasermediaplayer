@@ -63,6 +63,8 @@
     <string name="audio_track">Audio track</string>
     <string name="subtitles">Subtitles</string>
     <string name="subtitles_off">None</string>
+    <string name="file_track_unknown">Unknown</string>
+    <string name="file_track_unknown_n">Unknown %1$d</string>
     <string name="version">Version</string>
     <string name="version_short">Short version</string>
     <string name="version_long">Long version</string>

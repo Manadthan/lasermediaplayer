@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.pierrebog.lasermediaplayer.BuildConfig
 import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.disc.CompanionFile
+import io.github.pierrebog.lasermediaplayer.disc.Companions
 import io.github.pierrebog.lasermediaplayer.disc.DataEntry
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
@@ -56,6 +58,9 @@ data class PlaybackRequest(
      * one file, or a folder's audio files. Empty for any other disc. */
     val files: List<DataEntry> = emptyList(),
     val startIndex: Int = 0,
+    /** A data disc's video file's subtitle and audio files, from its
+     * folder: offered with its own tracks. */
+    val companions: List<CompanionFile> = emptyList(),
 ) {
     /** Data files that are all audio: played on the audio screen. */
     val audioFiles: Boolean
@@ -329,9 +334,14 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
         hideUnreadable.value = hide
     }
 
-    /** Plays [file], one of [disc]'s; no resume point for a data disc. */
-    fun playFile(disc: DiscInfo, file: DataEntry): PlaybackRequest? =
-        dataRequest(disc, listOf(file))
+    /** Plays [file], one of [disc]'s, with the subtitle and audio files of
+     * its folder that go with it; no resume point for a data disc, nor
+     * anything else remembered. */
+    fun playFile(disc: DiscInfo, file: DataEntry): PlaybackRequest? {
+        val folder = file.path.substringBeforeLast('/').ifEmpty { "/" }
+        val entries = browse.value.takeIf { it.discKey == disc.key }?.listings?.get(folder).orEmpty()
+        return dataRequest(disc, listOf(file))?.copy(companions = Companions.of(file, entries))
+    }
 
     /**
      * Plays the audio files of the folder shown, one after the other, on

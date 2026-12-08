@@ -62,6 +62,8 @@
     <string name="audio_track">Tonspur</string>
     <string name="subtitles">Untertitel</string>
     <string name="subtitles_off">Keine</string>
+    <string name="file_track_unknown">Unbekannt</string>
+    <string name="file_track_unknown_n">Unbekannt %1$d</string>
     <string name="version">Fassung</string>
     <string name="version_short">Kurze Fassung</string>
     <string name="version_long">Lange Fassung</string>

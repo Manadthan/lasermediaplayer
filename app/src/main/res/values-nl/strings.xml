@@ -62,6 +62,8 @@
     <string name="audio_track">Audiospoor</string>
     <string name="subtitles">Ondertitels</string>
     <string name="subtitles_off">Geen</string>
+    <string name="file_track_unknown">Onbekend</string>
+    <string name="file_track_unknown_n">Onbekend %1$d</string>
     <string name="version">Versie</string>
     <string name="version_short">Korte versie</string>
     <string name="version_long">Lange versie</string>

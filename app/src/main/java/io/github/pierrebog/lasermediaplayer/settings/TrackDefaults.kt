@@ -99,6 +99,31 @@ fun sameLanguage(a: String, b: String): Boolean {
     return x == iso3(b)
 }
 
+/**
+ * The ISO 639 code of [text] - a code, ISO 639-1 or 639-2, bibliographic or
+ * not, or a language's name, in English or in the interface's language - as
+ * [languageName] takes it: ISO 639-1 when the language has one ("eng",
+ * "English" and "anglais" are "en"). Null if it names no language Android
+ * knows.
+ */
+fun languageCode(text: String): String? {
+    val iso3 = iso3(text.trim()) ?: return null
+    if (iso3 == "nor") return "no"
+    return ISO1_OF_ISO3[iso3] ?: iso3.takeIf { languageName(it) != null }
+}
+
+/* ISO 639-1 codes by their ISO 639-2 (terminology) twins. */
+private val ISO1_OF_ISO3: Map<String, String> by lazy {
+    Locale.getISOLanguages().mapNotNull { code ->
+        val iso3 = try {
+            languageLocale(code)?.isO3Language
+        } catch (_: MissingResourceException) {
+            null
+        }
+        iso3?.takeIf { it.isNotEmpty() }?.let { it to code }
+    }.toMap()
+}
+
 private fun iso3(code: String): String? {
     if (code.length > 3) return iso3OfName(code)
     val lower = code.lowercase(Locale.ROOT)

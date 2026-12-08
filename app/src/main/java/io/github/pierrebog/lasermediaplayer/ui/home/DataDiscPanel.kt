@@ -109,8 +109,10 @@ fun DataDiscPanel(
     val title = discTitle(disc)
     val titleSize = if (tv) 60.sp else 34.sp
     /* The button plays the folder's audio files: a playlist is the audio
-     * screen's alone. */
-    val playable = folder.entries.orEmpty().any { it.media == MediaType.AUDIO }
+     * screen's alone. Only for a folder of music - two files at least, and
+     * no video or disc image among what it plays. */
+    val media = folder.entries.orEmpty().filter { it.media.playable }
+    val playable = media.size >= 2 && media.all { it.media == MediaType.AUDIO }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 14.dp)) {
         val titleText: @Composable (Modifier) -> Unit = { modifier ->
