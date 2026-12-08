@@ -25,10 +25,17 @@ import java.io.File
  */
 internal fun localCover(context: Context, disc: DiscInfo): File? {
     if (disc.kind != DiscKind.DVD_VIDEO) return null
-    return try {
+    val local = try {
         LocalCoverStore.find(context, disc.title, disc.discId)
     } catch (e: Exception) {
         Log.w(LASER_TAG, "FEAT-002: local cover lookup failed", e)
+        null
+    }
+    if (local != null) return local
+    return try {
+        CloudMediaHost.findCover(context, disc.title, disc.discId)
+    } catch (e: Exception) {
+        Log.w(LASER_TAG, "FEAT-014: cloud cover lookup failed", e)
         null
     }
 }

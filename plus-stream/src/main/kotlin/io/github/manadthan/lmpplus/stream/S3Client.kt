@@ -63,6 +63,19 @@ interface RemoteStore {
     /** Un petit objet entier (index `.idx`, jaquette) d'au plus [maxBytes] octets. */
     fun get(key: String, maxBytes: Long): ByteArray
 
+    /**
+     * FEAT-014 — liste les fichiers sous [subfolder] (vide = racine de la source) dont l'extension en minuscules est
+     * dans [extensions]. [CloudFile.path] est relatif à [subfolder].
+     */
+    fun listFiles(subfolder: String = "", extensions: Set<String>): List<CloudFile> = emptyList()
+
+    /** FEAT-014 — télécharge [file] en flux dans [dest] (sans tout charger en RAM) ; borne [maxBytes]. */
+    fun downloadTo(file: CloudFile, dest: File, maxBytes: Long = Long.MAX_VALUE) {
+        val bytes = get(file.key, minOf(maxBytes, Int.MAX_VALUE.toLong()))
+        dest.parentFile?.mkdirs()
+        dest.writeBytes(bytes)
+    }
+
     /** Préfixe des noms de jaquettes en cache (le bucket pour S3, inchangé depuis FEAT-006a2). */
     val coverScope: String get() = storeId
 
@@ -86,6 +99,9 @@ interface RemoteStore {
         return file
     }
 }
+
+/** FEAT-014 — un fichier auxiliaire du cloud (FLAC, sous-titre, jaquette) : [key] pour le lire, [path] relatif au dossier. */
+data class CloudFile(val key: String, val path: String, val size: Long, val etag: String?)
 
 /** Un objet du bucket. [etag] sans guillemets. */
 data class CloudObject(val key: String, val size: Long, val etag: String?)
@@ -133,14 +149,55 @@ class S3Client(
 
     /** Les ISO sous le préfixe, sous-dossiers compris, triés par nom (S2). */
     fun listIsos(): List<CloudIso> {
+        val all = listObjects(config.folder)
+        return isosOf(all, config.folder)
+    }
+
+    /** FEAT-014 — fichiers sous [subfolder] (relatif à [config.folder]) correspondant aux [extensions]. */
+    override fun listFiles(subfolder: String, extensions: Set<String>): List<CloudFile> {
+        val sub = subfolder.trim().trimStart('/').let { if (it.isEmpty() || it.endsWith("/")) it else "$it/" }
+        val prefix = config.folder + sub
+        val lower = extensions.map { it.lowercase(Locale.ROOT) }.toSet()
+        return listObjects(prefix).mapNotNull { o ->
+            if (o.size <= 0) return@mapNotNull null
+            val ext = o.key.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (ext !in lower) return@mapNotNull null
+            CloudFile(o.key, o.key.removePrefix(prefix), o.size, o.etag)
+        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.path })
+    }
+
+    /** FEAT-014 — télécharge [file] en flux dans [dest] (tampon 64 Kio, lecture longue). */
+    override fun downloadTo(file: CloudFile, dest: File, maxBytes: Long) {
+        val path = "/${config.bucket}/${file.key}"
+        send("GET", path, emptyList(), null, emptyMap(), setOf(200), longWait = true) { c ->
+            val len = c.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+            if (len > maxBytes) throw S3Exception(S3Exception.Kind.OTHER, 200, null, "objet trop gros : $len octets")
+            dest.parentFile?.mkdirs()
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            c.inputStream.use { input ->
+                dest.outputStream().use { out ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) throw S3Exception(S3Exception.Kind.OTHER, 200, null, "objet trop gros")
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun listObjects(prefix: String): List<CloudObject> {
         val all = ArrayList<CloudObject>()
         var token: String? = null
         do {
-            val page = listPage(maxKeys = 1000, token = token)
+            val page = listPage(maxKeys = 1000, token = token, prefix = prefix)
             all += page.objects
             token = page.next
         } while (token != null)
-        return isosOf(all, config.folder)
+        return all
     }
 
     /** Un objet entier (index `.idx`, jaquette), au plus [maxBytes] octets. */
@@ -165,11 +222,11 @@ class S3Client(
 
     private class Page(val objects: List<CloudObject>, val next: String?)
 
-    private fun listPage(maxKeys: Int, token: String?): Page {
+    private fun listPage(maxKeys: Int, token: String?, prefix: String = config.folder): Page {
         val q = buildList {
             add("list-type" to "2")
             add("max-keys" to maxKeys.toString())
-            if (config.folder.isNotEmpty()) add("prefix" to config.folder)
+            if (prefix.isNotEmpty()) add("prefix" to prefix)
             if (token != null) add("continuation-token" to token)
         }
         return request("/${config.bucket}", q) { c ->

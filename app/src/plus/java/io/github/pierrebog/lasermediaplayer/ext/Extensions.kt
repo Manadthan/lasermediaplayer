@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import android.content.Context
 import android.view.Surface
 import android.view.View
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -112,7 +113,7 @@ private fun advancedInfo(context: Context): String = buildString {
     appendLine("filtre de position vidéo : ${if (prefs.videoClockFilter) "activé" else "désactivé"}")
     appendLine("vidéo : ${if (video.lmpDefaults) "comme Laser Media Player" else "désentrelacement ${video.deinterlace}, MPEG-2 logiciel ${video.softwareMpeg2}"}" +
                " · shader GL ${video.glShader} · DBZ ${prefs.videoPreset} · autres DVD ${video.genericPreset} · filtres ${video.toggles}")
-    appendLine("piste préférée : ${prefs.preferredTrackId} · dossier : ${prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) } ?: "aucun"}")
+    appendLine("piste préférée : ${prefs.preferredTrackId} · dossier : ${prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) } ?: "aucun"} · cloud : ${CloudMediaHost.source(context).label}")
     appendLine("dernière lecture : ${SessionLog.summary(context) ?: "aucune"}")
 }
 
@@ -151,6 +152,10 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var genericPreset by remember { mutableStateOf(video.genericPreset) }
     var toggles by remember { mutableStateOf(video.toggles) }
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
+    /* FEAT-014 : source cloud et sous-dossier pour FLAC, sous-titres et jaquettes. */
+    var cloudSource by remember { mutableStateOf(CloudMediaHost.source(context)) }
+    var cloudFolder by remember { mutableStateOf(CloudMediaHost.folder(context)) }
+    var editCloudFolder by remember { mutableStateOf(false) }
     val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
     val updateToggles: (VideoFilterToggles) -> Unit = { next -> toggles = next; video.toggles = next }
@@ -244,6 +249,18 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
             { ValueRow(stringResource(R.string.cover_folder), coverFolderName, metrics,
                        detail = stringResource(R.string.cover_folder_detail),
                        onClick = { pickCovers.launch(coverFolder) }) },
+            { ValueRow("Médias auxiliaires dans le cloud", cloudSource.label, metrics,
+                       detail = "FLAC, sous-titres et jaquettes sur S3 ou Google Drive (utilisés même avec un ISO local ou un disque physique ; le local reste prioritaire)",
+                       onClick = {
+                           val all = CloudMediaHost.Source.entries
+                           cloudSource = all[(all.indexOf(cloudSource) + 1) % all.size]
+                           CloudMediaHost.setSource(context, cloudSource)
+                       }) },
+            { ValueRow("Dossier cloud (FLAC, sous-titres, jaquettes)",
+                       if (cloudSource == CloudMediaHost.Source.NONE) "Désactivé" else cloudFolder.ifBlank { "Racine de la source" },
+                       metrics,
+                       detail = "Sous-dossier ou préfixe dans la source cloud choisie (ex. Flac) ; laisser vide pour la racine",
+                       onClick = { if (cloudSource != CloudMediaHost.Source.NONE) editCloudFolder = true }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {
@@ -263,6 +280,32 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                 "puis partage (Drive, messagerie…)",
                        onClick = exportLogs) },
         )
+    }
+    if (editCloudFolder) {
+        var draft by remember(cloudFolder) { mutableStateOf(cloudFolder) }
+        Dialog(onDismissRequest = { editCloudFolder = false }) {
+            M3Surface(shape = RoundedCornerShape(18.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Dossier cloud (FLAC, sous-titres, jaquettes)", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Note("Sous-dossier ou préfixe dans la source ${cloudSource.label} (ex. Flac). Laisser vide pour la racine.")
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        label = { Text("Sous-dossier") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        PanelButton("Annuler") { editCloudFolder = false }
+                        PanelButton("Enregistrer") {
+                            CloudMediaHost.setFolder(context, draft)
+                            cloudFolder = CloudMediaHost.folder(context)
+                            editCloudFolder = false
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -285,6 +328,7 @@ private class PlusExtension(private val app: LaserApp) : PlaybackExtension {
                 override fun hideSubtitles() = player.hideSubtitles()
                 override fun setSubtitleDelayMs(ms: Long) { player.subtitleDelayMs = ms }
             },
+            cloudMedia = CloudMediaHost.bridge(app),
         ) } catch (e: Exception) {
             SessionLog.e(app, "ouverture de la session DBZ (${request.disc.title})", e)
             SessionLog.saveSummary(app, "Erreur à l'ouverture de la session Avancé : ${e.javaClass.simpleName}: ${e.message}")
@@ -519,6 +563,7 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
         }
         if (state.options.isEmpty())
             PanelButton("Fermer", Modifier.focusRequester(firstFocus), onClick = onDismiss)
+        state.cloudStatus?.let { Note(it) }
         if (state.flacActive) Nudges("Décalage audio", state.userOffsetMs, listOf(-50L, -10L, 10L, 50L)) { c.nudgeOffsetMs(it) }
 
         Header("Sous-titres")
@@ -540,6 +585,15 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
 
         Header("Dossier (FLAC et sous-titres)")
         PanelButton("Changer de dossier… (${state.folderName ?: "aucun"})", onClick = onPickFolder)
+        state.cloudMediaLabel?.let { label ->
+            Note("Cloud : $label")
+            state.volumeNumber?.let { vol ->
+                PanelButton(
+                    if (state.preloadingVolume) "Préchargement en cours…" else "Précharger les FLAC de ce volume (Vol. $vol)",
+                    onClick = { c.preloadVolumeFlacs() },
+                )
+            }
+        }
 
         if (state.flacActive) {
             Header("Synchro FLAC")

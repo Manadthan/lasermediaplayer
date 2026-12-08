@@ -7,6 +7,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
@@ -99,6 +100,73 @@ class DriveClient(
         return S3Client.isosOf(byPathKey, "").map { iso ->
             fun real(o: CloudObject?) = o?.let { byPath[it.key] }
             CloudIso(byPath[iso.key]!!, iso.name, real(iso.cover), real(iso.index))
+        }
+    }
+
+    /** FEAT-014 — liste les fichiers sous [subfolder] (lien/ID Drive, chemin relatif au dossier configuré, ou vide). */
+    override fun listFiles(subfolder: String, extensions: Set<String>): List<CloudFile> {
+        val lower = extensions.map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+        val startId = resolveSubfolderId(subfolder)
+        val out = ArrayList<CloudFile>()
+        val queue = ArrayDeque(listOf(startId to ""))
+        var folders = 0
+        while (queue.isNotEmpty() && folders < MAX_FOLDERS) {
+            val (id, path) = queue.removeFirst()
+            folders++
+            children(id).forEach { f ->
+                val name = f.str("name") ?: return@forEach
+                if (f.str("mimeType") == FOLDER) {
+                    if (path.count { it == '/' } < MAX_DEPTH) queue += f.str("id")!! to "$path$name/"
+                } else {
+                    val size = f.str("size")?.toLongOrNull() ?: return@forEach
+                    if (size <= 0) return@forEach
+                    val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                    if (ext in lower) {
+                        out += CloudFile(f.str("id")!!, "$path$name", size, f.str("md5Checksum") ?: f.str("modifiedTime"))
+                    }
+                }
+            }
+        }
+        return out.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.path })
+    }
+
+    /** FEAT-014 — télécharge [file] en flux dans [dest] (tampon 64 Kio, renouvellement 401 automatique). */
+    override fun downloadTo(file: CloudFile, dest: File, maxBytes: Long) {
+        withAuthRetry { bearer ->
+            val c = open(mediaUrl(file.key), bearer, "GET", readTimeout = maxOf(timeoutMs, UPLOAD_TIMEOUT_MS))
+            try {
+                val code = responseCode(c)
+                if (code !in 200..299) throw failure(code, errorBody(c))
+                val len = c.getHeaderField("Content-Length")?.toLongOrNull()
+                if (len != null && len > maxBytes) throw DriveException(DriveException.Kind.OTHER, 200, null, "fichier trop gros : $len octets")
+                dest.parentFile?.mkdirs()
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                c.inputStream.use { input ->
+                    dest.outputStream().use { out ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxBytes) throw DriveException(DriveException.Kind.OTHER, 200, null, "fichier trop gros")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+            } finally { c.disconnect() }
+        }
+    }
+
+    private fun resolveSubfolderId(subfolder: String): String {
+        val f = subfolder.trim()
+        if (f.isEmpty() || f == "/") return folderId()
+        FOLDER_LINK.find(f)?.let { return it.groupValues[1] }
+        if (ID.matches(f)) return f
+        val base = folderId()
+        return f.trim('/').split('/').filter { it.isNotBlank() }.fold(base) { parent, name ->
+            val q = "'$parent' in parents and name = '${escapeQuery(name)}' and mimeType = '$FOLDER' and trashed = false"
+            files(q, null).first.firstOrNull()?.str("id")
+                ?: throw DriveException(DriveException.Kind.NOT_FOUND, 404, "notFound", "dossier introuvable : $name")
         }
     }
 

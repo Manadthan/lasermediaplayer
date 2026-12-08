@@ -12,6 +12,7 @@ import android.os.SystemClock
 import io.github.manadthan.lmpplus.catalog.CatalogRepository
 import io.github.manadthan.lmpplus.catalog.DiscEntry
 import io.github.manadthan.lmpplus.catalog.EpisodeMapping
+import io.github.manadthan.lmpplus.catalog.ExternalAudioTrack
 import io.github.manadthan.lmpplus.catalog.PonyCanyonLayout
 import io.github.manadthan.lmpplus.storage.MediaFolder
 import io.github.manadthan.lmpplus.storage.SessionLog
@@ -26,6 +27,7 @@ import io.github.manadthan.lmpplus.subtitles.SubtitleNames
 import io.github.manadthan.lmpplus.subtitles.SubtitlePrefs
 import io.github.manadthan.lmpplus.subtitles.SubtitleRepository
 import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,6 +91,10 @@ data class PlusSessionState(
     val flacFound: Int = 0,
     val lastError: String? = null,
     val videoChangedSinceStart: Boolean = false,
+    /** FEAT-014 : source cloud des médias auxiliaires (FLAC, sous-titres) et état de téléchargement/préchargement. */
+    val cloudMediaLabel: String? = null,
+    val cloudStatus: String? = null,
+    val preloadingVolume: Boolean = false,
 ) {
     companion object {
         val DVD_ORIGINAL = AudioOption(DVD_ORIGINAL_ID, "DVD Original (JP)", isExternalFlac = false, available = true)
@@ -119,6 +125,7 @@ class PlusPlaybackController private constructor(
     private val subtitleRepository: SubtitleRepository,
     private val subtitlePrefs: SubtitlePrefs,
     private val videoPrefs: VideoPrefs,
+    private val cloudMedia: CloudMediaBridge? = null,
 ) {
     private val appContext: Context = context.applicationContext
     /** Configuration vidéo de la lecture, figée à l'ouverture (libVLC ne change pas ces options en cours). */
@@ -158,10 +165,20 @@ class PlusPlaybackController private constructor(
     /* ---- sous-titres externes (M5) ---- */
     private var subtitleEpisode: EpisodeMapping? = null
     private var subtitleUris: Map<String, Uri> = emptyMap()
+    private var cloudSubtitlesById: Map<String, ExternalSubtitle> = emptyMap()
     private var subtitleCache = mutableMapOf<String, File>()
     private var activeSubtitle: ExternalSubtitle? = null
     private var subtitleShown = false
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /* ---- médias auxiliaires cloud (FEAT-014) ---- */
+    private val cloudIo = Executors.newSingleThreadExecutor { r -> Thread(r, "LmpPlus-cloud-media").apply { isDaemon = true } }
+    private val cloudScannedEpisodes = mutableSetOf<Int>()
+    private val cloudDiscoveredFlacs = mutableMapOf<Int, List<ExternalAudioTrack>>()
+    private val cloudDiscoveredSubs = mutableMapOf<Int, List<ExternalSubtitle>>()
+    private var cloudTrackFiles: Map<String, String> = emptyMap()
+    private val downloadingTracks = mutableSetOf<String>()
+    private val downloadingSubs = mutableSetOf<String>()
 
     private var currentEpisode: EpisodeMapping? = null
     private var resolvedTrackUris: Map<String, Uri> = emptyMap()
@@ -192,13 +209,23 @@ class PlusPlaybackController private constructor(
     }
 
     private val _state = MutableStateFlow(
-        PlusSessionState(volumeNumber = volumeNumber, selectedId = selectedTrackId, flacFolderSet = prefs.flacTreeUri != null,
-                        videoPreset = videoAtStart.preset, deinterlace = videoAtStart.deinterlace,
-                        softwareMpeg2 = videoAtStart.softwareMpeg2, lmpVideo = videoPrefs.lmpDefaults,
-                        glShader = videoPrefs.glShader, glShaderActive = videoPrefs.glShader,
-                        filterToggles = videoPrefs.toggles,
-                        discLabel = discLabel, inCatalog = discEntry != null, menusNumbering = menusNumbering,
-                        folderName = prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) }),
+        PlusSessionState(
+            volumeNumber = volumeNumber,
+            selectedId = selectedTrackId,
+            flacFolderSet = prefs.flacTreeUri != null || cloudMedia?.label != null,
+            videoPreset = videoAtStart.preset,
+            deinterlace = videoAtStart.deinterlace,
+            softwareMpeg2 = videoAtStart.softwareMpeg2,
+            lmpVideo = videoPrefs.lmpDefaults,
+            glShader = videoPrefs.glShader,
+            glShaderActive = videoPrefs.glShader,
+            filterToggles = videoPrefs.toggles,
+            discLabel = discLabel,
+            inCatalog = discEntry != null,
+            menusNumbering = menusNumbering,
+            folderName = prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) } ?: cloudMedia?.label,
+            cloudMediaLabel = cloudMedia?.label,
+        ),
     )
 
     init { Log.i(TAG, "options vidéo du média : $mediaOptions") }
@@ -332,6 +359,7 @@ class PlusPlaybackController private constructor(
         flushTimeTrace()
         clockFilter?.let { SessionLog.i(appContext, "filtre d'horloge vidéo : ${it.rejected} positions ignorées, ${it.jumpsAccepted} sauts acceptés") }
         cancelBufferingPause()
+        cloudIo.shutdownNow()
         flacEngine.release()
     }
 
@@ -418,6 +446,78 @@ class PlusPlaybackController private constructor(
         player.setSubtitleDelayMs(SubtitleNames.delayMs(ep, newOffset))
     }
 
+    /** FEAT-014 (Q5) — précharge dans le cache disque local les FLAC de tous les épisodes du volume courant. */
+    fun preloadVolumeFlacs() {
+        val bridge = cloudMedia ?: return
+        if (bridge.label == null || closed || _state.value.preloadingVolume) return
+        val vol = volumeNumber ?: return
+        val episodes = discEntry?.episodes?.map { it.episode }?.distinct()?.sorted()
+            ?: (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(vol, it) }
+        if (episodes.isEmpty()) return
+        _state.update { it.copy(preloadingVolume = true, cloudStatus = "Préchargement Vol. $vol (0/${episodes.size})…", lastError = null) }
+        cloudIo.execute {
+            try {
+                val count = bridge.preloadEpisodes(episodes) { done, total ->
+                    mainHandler.post {
+                        if (!closed) _state.update { it.copy(cloudStatus = "Préchargement Vol. $vol ($done/$total)…") }
+                    }
+                }
+                mainHandler.post {
+                    if (closed) return@post
+                    _state.update { it.copy(preloadingVolume = false, cloudStatus = "Vol. $vol préchargé ($count FLAC)") }
+                    SessionLog.i(appContext, "préchargement cloud Vol. $vol : $count FLAC prêts")
+                    if (!inMenu) applyActiveAudioSelection()
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    if (closed) return@post
+                    SessionLog.e(appContext, "préchargement cloud Vol. $vol", e)
+                    _state.update { it.copy(preloadingVolume = false, cloudStatus = null, lastError = "Préchargement : ${e.message}") }
+                }
+            }
+        }
+    }
+
+    /** FEAT-014 — lance une découverte cloud unique (hors fil principal) pour [episode]. */
+    private fun scheduleCloudDiscovery(episode: Int) {
+        val bridge = cloudMedia ?: return
+        if (bridge.label == null || closed || !cloudScannedEpisodes.add(episode)) return
+        cloudIo.execute {
+            val flacs = runCatching { bridge.discoverFlacs(episode) }
+            val subs = runCatching { bridge.discoverSubtitles(episode) }
+            mainHandler.post {
+                if (closed) return@post
+                val err = flacs.exceptionOrNull() ?: subs.exceptionOrNull()
+                if (err != null) {
+                    SessionLog.e(appContext, "découverte cloud épisode $episode", err)
+                    _state.update { it.copy(lastError = "Cloud : ${err.message}") }
+                }
+                val foundFlacs = flacs.getOrDefault(emptyList())
+                val foundSubs = subs.getOrDefault(emptyList())
+                cloudDiscoveredFlacs[episode] = foundFlacs
+                cloudDiscoveredSubs[episode] = foundSubs
+                if (autoDiscoveryCache?.first?.second == episode) autoDiscoveryCache = null
+                if (!inMenu) {
+                    if (subtitleEpisode?.episode == episode && foundSubs.isNotEmpty()) {
+                        refreshSubtitlesForCurrentEpisode()
+                    }
+                    if (foundFlacs.isNotEmpty()) {
+                        val dvdTitle = dvdTitle()
+                        if (dvdTitle != null) {
+                            val resolved = resolveWithTracks(dvdTitle, player.timeMs.coerceAtLeast(0L))
+                            if (resolved?.episode == episode) {
+                                currentEpisode = resolved
+                                refreshAvailableTracksForCurrentEpisode()
+                                applyActiveAudioSelection()
+                                logSituation(dvdTitle)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /* ---- sous-titres : épisode, choix, affichage ---- */
 
     /** Épisode du titre pour les sous-titres, indépendamment des FLAC (catalogue, puis disposition Pony Canyon). */
@@ -426,9 +526,19 @@ class PlusPlaybackController private constructor(
         if (ep?.episode == subtitleEpisode?.episode && ep?.dvdTitle == subtitleEpisode?.dvdTitle) return
         subtitleEpisode = ep
         if (subtitleShown) { player.hideSubtitles(); subtitleShown = false }
-        val found = ep?.let { subtitleRepository.discover(prefs.flacTreeUri, it.episode) }.orEmpty()
-        subtitleUris = found.associate { it.first.id to it.second }
-        val subs = found.map { it.first }
+        if (ep != null) scheduleCloudDiscovery(ep.episode)
+        refreshSubtitlesForCurrentEpisode()
+    }
+
+    private fun refreshSubtitlesForCurrentEpisode() {
+        val ep = subtitleEpisode
+        val localFound = ep?.let { subtitleRepository.discover(prefs.flacTreeUri, it.episode) }.orEmpty()
+        subtitleUris = localFound.associate { it.first.id to it.second }
+        val localIds = subtitleUris.keys
+        val cloudFound = ep?.let { cloudDiscoveredSubs[it.episode] }.orEmpty().filter { it.id !in localIds }
+        cloudSubtitlesById = cloudFound.associateBy { it.id }
+        val subs = (localFound.map { it.first } + cloudFound)
+            .sortedWith(compareBy({ if (it.lang == "fr") 0 else 1 }, { it.id }))
         // Même langue qu'avant (choix de l'utilisateur, ou dernier choix enregistré), sinon rien.
         val wanted = activeSubtitle ?: subtitlePrefs.preferredLang?.let { lang ->
             subs.firstOrNull { (it.lang ?: "") == lang } ?: return@let null
@@ -446,8 +556,32 @@ class PlusPlaybackController private constructor(
             _state.update { it.copy(subtitleOffsetMs = 0L) }
             return
         }
-        val uri = subtitleUris[sub.id] ?: return
-        val file = subtitleCache[sub.id] ?: subtitleRepository.localCopy(sub, uri)?.also { subtitleCache[sub.id] = it } ?: return
+        val cached = subtitleCache[sub.id]
+        val file = cached ?: subtitleUris[sub.id]?.let { uri ->
+            subtitleRepository.localCopy(sub, uri)?.also { subtitleCache[sub.id] = it }
+        }
+        if (file == null) {
+            val cloudSub = cloudSubtitlesById[sub.id]
+            val bridge = cloudMedia
+            if (cloudSub != null && bridge != null && downloadingSubs.add(sub.id)) {
+                cloudIo.execute {
+                    val downloaded = runCatching { bridge.fetchSubtitle(cloudSub) }
+                    mainHandler.post {
+                        downloadingSubs.remove(sub.id)
+                        if (closed) return@post
+                        downloaded.getOrNull()?.let { f ->
+                            subtitleCache[sub.id] = f
+                            if (!inMenu && activeSubtitle?.id == sub.id && subtitleEpisode?.episode == ep.episode) {
+                                applySubtitleSelection()
+                            }
+                        } ?: downloaded.exceptionOrNull()?.let { e ->
+                            SessionLog.e(appContext, "sous-titre cloud ${sub.id}", e)
+                        }
+                    }
+                }
+            }
+            return
+        }
         val offset = subtitlePrefs.offsetMs(discKey, ep.episode, sub.id)
         player.setSubtitleDelayMs(SubtitleNames.delayMs(ep, offset))
         subtitleShown = player.addSubtitle(file)
@@ -481,7 +615,6 @@ class PlusPlaybackController private constructor(
                 currentEpisode = resolved
                 refreshAvailableTracksForCurrentEpisode()
                 applyActiveAudioSelection()
-                _state.update { it.copy(flacFound = resolvedTrackUris.size) }
             }
             logSituation(dvdTitle)
         } catch (e: Exception) {
@@ -501,7 +634,7 @@ class PlusPlaybackController private constructor(
             else -> ""
         }
         val summary = "$discLabel (vol. ${volumeNumber ?: "?"}) · titre DVD $dvdTitle$where · épisode " +
-            "${episode ?: "non identifié"} · FLAC trouvés : ${resolvedTrackUris.size} · " +
+            "${episode ?: "non identifié"} · FLAC trouvés : ${resolvedTrackUris.size + cloudTrackFiles.size} · " +
             "sous-titres : ${s.subtitles.size} · dossier : ${s.folderName ?: "aucun"}"
         if (summary == lastLogged) return
         lastLogged = summary
@@ -531,16 +664,20 @@ class PlusPlaybackController private constructor(
         return PonyCanyonLayout.episodeNumber(volume, dvdTitle)?.let { EpisodeMapping(episode = it, dvdTitle = dvdTitle) }
     }
 
-    /** [episodeAt] avec ses pistes FLAC : celles du catalogue pour cet épisode, sinon celles trouvées dans le dossier. */
+    /** [episodeAt] avec ses pistes FLAC : catalogue, puis dossier local, puis cloud (FEAT-014). */
     private fun resolveWithTracks(dvdTitle: Int, timeMs: Long): EpisodeMapping? {
         val ep = episodeAt(dvdTitle, timeMs) ?: return null
+        scheduleCloudDiscovery(ep.episode)
         if (ep.externalAudioTracks.isNotEmpty()) return ep
         val key = dvdTitle to ep.episode
         autoDiscoveryCache?.let { (k, mapping) -> if (k == key) return mapping?.copy(titleStartMs = ep.titleStartMs, titleEndMs = ep.titleEndMs) }
         // Play All : mêmes pistes (et décalages calibrés) que l'épisode seul du catalogue.
-        val tracks = discEntry?.episodes?.firstOrNull { it.episode == ep.episode && it.externalAudioTracks.isNotEmpty() }
+        val localTracks = discEntry?.episodes?.firstOrNull { it.episode == ep.episode && it.externalAudioTracks.isNotEmpty() }
             ?.externalAudioTracks
             ?: catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, ep.episode)
+        val cloudTracks = cloudDiscoveredFlacs[ep.episode].orEmpty()
+        val seenIds = localTracks.map { it.id }.toSet()
+        val tracks = localTracks + cloudTracks.filter { it.id !in seenIds }
         val mapping = ep.copy(externalAudioTracks = tracks).takeIf { tracks.isNotEmpty() }
         autoDiscoveryCache = key to mapping
         return mapping
@@ -549,13 +686,15 @@ class PlusPlaybackController private constructor(
     private fun refreshAvailableTracksForCurrentEpisode() {
         val ep = currentEpisode
         val uriMap = mutableMapOf<String, Uri>()
+        val cloudMap = mutableMapOf<String, String>()
         val options = mutableListOf(PlusSessionState.DVD_ORIGINAL)
         // Nom du catalogue d'abord ; s'il manque dans le dossier (autre source / équipe de synchro que celle du
         // catalogue, ex. « DBZ 104 - Ishikawa - … - Team Mirolo.flac »), fichier de même type trouvé par n° d'épisode,
-        // avec le décalage du catalogue.
+        // avec le décalage du catalogue. Repli sur le cloud (FEAT-014) si absent en local.
         val discovered by lazy {
             ep?.let { catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, it.episode) }.orEmpty()
         }
+        val cloudFound = ep?.let { cloudDiscoveredFlacs[it.episode] }.orEmpty()
         ep?.externalAudioTracks?.forEach { track ->
             val resolvedUri = catalogRepository.resolveFlacUri(prefs.flacTreeUri, track.audioFile)
                 ?: discovered.firstOrNull { it.id == track.id }?.let { found ->
@@ -563,11 +702,23 @@ class PlusPlaybackController private constructor(
                         SessionLog.i(appContext, "piste ${track.id} : « ${track.audioFile} » absent, « ${found.audioFile} » utilisé")
                     }
                 }
-            if (resolvedUri != null) uriMap[track.id] = resolvedUri
-            options += AudioOption(track.id, track.label, isExternalFlac = true, available = resolvedUri != null)
+            if (resolvedUri != null) {
+                uriMap[track.id] = resolvedUri
+            } else {
+                val cloudMatch = cloudFound.firstOrNull { it.audioFile.equals(track.audioFile, ignoreCase = true) }
+                    ?: cloudFound.firstOrNull { it.id == track.id }
+                if (cloudMatch != null) cloudMap[track.id] = cloudMatch.audioFile
+            }
+            options += AudioOption(
+                track.id,
+                track.label,
+                isExternalFlac = true,
+                available = resolvedUri != null || cloudMap.containsKey(track.id),
+            )
         }
         resolvedTrackUris = uriMap
-        _state.update { it.copy(episode = ep?.episode, options = options) }
+        cloudTrackFiles = cloudMap
+        _state.update { it.copy(episode = ep?.episode, options = options, flacFound = uriMap.size + cloudMap.size) }
     }
 
     private fun applyActiveAudioSelection() {
@@ -577,7 +728,41 @@ class PlusPlaybackController private constructor(
         }
         val ep = currentEpisode
         val track = ep?.externalAudioTracks?.firstOrNull { it.id == selectedTrackId }
-        val uri = track?.let { resolvedTrackUris[it.id] }
+        val localUri = track?.let { resolvedTrackUris[it.id] }
+        val uri: Uri? = localUri ?: run {
+            val cloudFile = track?.let { cloudTrackFiles[it.id] }
+            val bridge = cloudMedia
+            if (ep != null && track != null && cloudFile != null && bridge != null) {
+                val cached = bridge.cachedFlac(cloudFile)
+                if (cached != null) {
+                    Uri.fromFile(cached)
+                } else {
+                    // FEAT-014 (Q3) : téléchargement complet en arrière-plan ; le son du DVD continue jusqu'à la bascule.
+                    val dlKey = "${ep.episode}|${track.id}"
+                    if (downloadingTracks.add(dlKey)) {
+                        _state.update { it.copy(cloudStatus = "Téléchargement FLAC (${track.label})…", lastError = null) }
+                        cloudIo.execute {
+                            val result = runCatching { bridge.fetchFlac(cloudFile) }
+                            mainHandler.post {
+                                downloadingTracks.remove(dlKey)
+                                if (closed) return@post
+                                result.onSuccess {
+                                    _state.update { it.copy(cloudStatus = null) }
+                                    SessionLog.i(appContext, "FLAC cloud prêt : ${track.id} (ép. ${ep.episode})")
+                                    if (!inMenu && currentEpisode?.episode == ep.episode && selectedTrackId == track.id) {
+                                        applyActiveAudioSelection()
+                                    }
+                                }.onFailure { e ->
+                                    SessionLog.e(appContext, "téléchargement FLAC cloud ${track.id}", e)
+                                    _state.update { it.copy(cloudStatus = null, lastError = "FLAC cloud : ${e.message}") }
+                                }
+                            }
+                        }
+                    }
+                    null
+                }
+            } else null
+        }
         if (selectedTrackId == DVD_ORIGINAL_ID || ep == null || track == null || uri == null) {
             flacEngine.useDvdOriginal()
             player.setVolume(100)
@@ -607,6 +792,7 @@ class PlusPlaybackController private constructor(
             discId: String?,
             menusNumbering: Boolean,
             player: DiscPlayer,
+            cloudMedia: CloudMediaBridge? = null,
         ): PlusPlaybackController? {
             val prefs = UserPrefsStore(context)
             val repo = CatalogRepository(context)
@@ -625,16 +811,27 @@ class PlusPlaybackController private constructor(
             val entry = match.entry
             SessionLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +
                               "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null} " +
-                              "filtreHorloge=${prefs.videoClockFilter}")
+                              "cloud=${cloudMedia?.label != null} filtreHorloge=${prefs.videoClockFilter}")
             io.github.manadthan.lmpplus.storage.DiagnosticLogs.markSession(context,
                 "version=${io.github.manadthan.lmpplus.storage.DiagnosticLogs.versionName(context)} disque=$discLabel " +
                     "volume=${entry?.volumeNumber ?: volume} filtreHorloge=${prefs.videoClockFilter}")
             // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
             val key = discId ?: discLabel
-            return PlusPlaybackController(context.applicationContext, discLabel, key, entry, entry?.volumeNumber ?: volume,
-                                         menusNumbering, player, repo, prefs,
-                                         SubtitleRepository(context.applicationContext), SubtitlePrefs(context.applicationContext),
-                                         VideoPrefs(context.applicationContext))
+            return PlusPlaybackController(
+                context.applicationContext,
+                discLabel,
+                key,
+                entry,
+                entry?.volumeNumber ?: volume,
+                menusNumbering,
+                player,
+                repo,
+                prefs,
+                SubtitleRepository(context.applicationContext),
+                SubtitlePrefs(context.applicationContext),
+                VideoPrefs(context.applicationContext),
+                cloudMedia,
+            )
         }
     }
 }
