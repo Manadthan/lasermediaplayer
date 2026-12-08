@@ -1,8 +1,10 @@
 package io.github.pierrebog.lasermediaplayer.ext
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -671,6 +673,12 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                             if (existing != null) offlinePromptForDisc = existing
                             else library.open(origIdx)
                         },
+                        onLongClick = {
+                            library.focused(origIdx)
+                            val existing = offlineByKey[item.iso.key]
+                            if (existing != null) offlinePromptForDisc = existing
+                            else offlinePromptForCloud = item
+                        },
                     )
                 }
             }
@@ -909,10 +917,11 @@ private fun LocalIsoCell(item: LocalIsoItem, watchedVersion: Int = 0, modifier: 
 }
 
 /** Une jaquette (S3/Q9) : à côté de l'ISO, sinon dossier FEAT-002, sinon générée ; emplacement générique en attendant. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Boolean, isDownloaded: Boolean,
                       isQueued: Boolean = false, watchedVersion: Int = 0, modifier: Modifier,
-                      onFocus: () -> Unit, onClick: () -> Unit) {
+                      onFocus: () -> Unit, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
     val context = LocalContext.current
     val loaded by produceState<Triple<CloudLibrary.Cover<File>?, String?, Pair<Int, Int>?>?>(null, item, source, watchedVersion) {
         value = withContext(Dispatchers.IO) {
@@ -947,7 +956,13 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
             .background(if (focused) LaserColors.Text else Color.Transparent)
             .border(2.dp, if (focused) LaserColors.Accent else Color.Transparent, shape)
             .onFocusChanged { if (it.isFocused) onFocus() }
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
