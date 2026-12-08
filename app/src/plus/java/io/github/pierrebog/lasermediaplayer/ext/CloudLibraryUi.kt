@@ -3,6 +3,7 @@ package io.github.pierrebog.lasermediaplayer.ext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -566,39 +567,37 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     val focusedCloudItem = g.items.getOrNull(focusIndex)
     val focusedIsOffline = focusedCloudItem != null && offlineByKey.containsKey(focusedCloudItem.iso.key)
     val focusedIsQueued = focusedCloudItem != null && (queuedKeys.contains(focusedCloudItem.iso.key) || activeDownload?.isoKey == focusedCloudItem.iso.key)
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // retour à l'accueil à l'écran (tactile) : avant, seulement Retour de la manette ou du système (retour RP6)
-            PlayButton(stringResource(R.string.back), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(150.dp))
+            FilterChip("‹ ${stringResource(R.string.back)}", selected = false) { library.back() }
             Title(stringResource(R.string.cloud_library), Modifier.weight(1f))
             if (focusedCloudItem != null) {
-                PlayButton(
+                FilterChip(
                     when {
                         focusedIsOffline -> "Hors-ligne ✓"
                         focusedIsQueued -> "En file…"
-                        else -> "Télécharger"
+                        else -> "↓ Télécharger"
                     },
-                    primary = false,
-                    metrics = PhoneMetrics,
-                    onClick = {
-                        val existing = offlineByKey[focusedCloudItem.iso.key]
-                        if (existing != null) offlinePromptForDisc = existing
-                        else offlinePromptForCloud = focusedCloudItem
-                    },
-                    icon = R.drawable.ic_download,
-                    modifier = Modifier.width(195.dp),
-                )
+                    selected = focusedIsOffline || focusedIsQueued,
+                ) {
+                    val existing = offlineByKey[focusedCloudItem.iso.key]
+                    if (existing != null) offlinePromptForDisc = existing
+                    else offlinePromptForCloud = focusedCloudItem
+                }
             }
-            PlayButton(if (localIsos.isEmpty()) "ISO locaux" else "ISO (${localIsos.size})", primary = false,
-                       metrics = PhoneMetrics, onClick = { pickLocalFolder.launch(LocalIsoLibrary.folderUri(context)) },
-                       icon = R.drawable.ic_disc, modifier = Modifier.width(180.dp))
-            CopyDriveDiscButton(Modifier.width(240.dp))   // FEAT-007b
-            PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(200.dp))
+            FilterChip(if (localIsos.isEmpty()) "ISO locaux" else "ISO (${localIsos.size})", selected = localIsos.isNotEmpty()) {
+                pickLocalFolder.launch(LocalIsoLibrary.folderUri(context))
+            }
+            CopyDriveDiscButton(Modifier.width(200.dp))   // FEAT-007b (masqué si aucun lecteur USB branché)
+            FilterChip("Source", selected = false) { library.editSource() }
         }
-        // Barre de filtres, recherche & tri (manette + tactile)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Barre de filtres, recherche & tri (manette + tactile, défilable horizontalement)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             FilterChip("${LibraryFilter.ALL.label} (${offlineDiscs.size + localIsos.size + g.items.size})", filter == LibraryFilter.ALL) {
                 filter = LibraryFilter.ALL
             }
@@ -615,7 +614,6 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             FilterChip("${LibraryFilter.CLOUD.label} (${g.items.size})", filter == LibraryFilter.CLOUD) {
                 filter = LibraryFilter.CLOUD
             }
-            Spacer(Modifier.weight(1f))
             FilterChip(if (searchQuery.isNotBlank()) "Filtre : $searchQuery" else "Rechercher", selected = searchOpen || searchQuery.isNotBlank()) {
                 searchOpen = !searchOpen
                 if (!searchOpen) searchQuery = ""
@@ -1005,18 +1003,20 @@ private fun FailureScreen(library: CloudLibrary, f: Screen.Failure, onPlay: (Pla
     }
     val hasLocalOrOffline = offlineDiscs.isNotEmpty() || localIsos.isNotEmpty()
     LaunchedEffect(f) { runCatching { (if (f.focus == Focus.RECONNECT) reconnect else edit).requestFocus() } }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PlayButton(stringResource(R.string.back), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(180.dp))
-            Text(problemText(f.problem), Modifier.weight(1f), color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 16.sp)
-            if (f.problem.kind == Kind.GOOGLE_AUTH)
-                PlayButton(stringResource(R.string.cloud_reconnect), primary = true, metrics = PhoneMetrics,
-                           onClick = signIn, icon = R.drawable.ic_refresh, modifier = Modifier.width(220.dp).focusRequester(reconnect))
-            PlayButton(stringResource(R.string.cloud_edit_source), primary = !hasLocalOrOffline, metrics = PhoneMetrics,
-                       onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(220.dp).focusRequester(edit))
-            PlayButton(stringResource(R.string.cloud_retry), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.retry() }, icon = R.drawable.ic_refresh, modifier = Modifier.width(180.dp))
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip("‹ ${stringResource(R.string.back)}", selected = false) { library.back() }
+            Text(problemText(f.problem), Modifier.weight(1f), color = LaserColors.Text, fontFamily = BodyFamily,
+                 fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (f.problem.kind == Kind.GOOGLE_AUTH) {
+                Box(Modifier.focusRequester(reconnect)) {
+                    FilterChip(stringResource(R.string.cloud_reconnect), selected = true) { signIn() }
+                }
+            }
+            Box(Modifier.focusRequester(edit)) {
+                FilterChip("Source", selected = !hasLocalOrOffline) { library.editSource() }
+            }
+            FilterChip(stringResource(R.string.cloud_retry), selected = false) { library.retry() }
         }
         if (hasLocalOrOffline) {
             LazyVerticalGrid(GridCells.Adaptive(168.dp), modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -1172,7 +1172,16 @@ internal fun RetryBanner() {
 
 @Composable
 private fun Title(text: String, modifier: Modifier = Modifier) =
-    Text(text, modifier, color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 30.sp, fontWeight = FontWeight.Normal)
+    Text(
+        text,
+        modifier,
+        color = LaserColors.Text,
+        fontFamily = DisplayFamily,
+        fontSize = 24.sp,
+        fontWeight = FontWeight.Normal,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 
 @Composable
 private fun Centered(content: @Composable () -> Unit) =
