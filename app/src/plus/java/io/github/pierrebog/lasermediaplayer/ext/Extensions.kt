@@ -331,6 +331,21 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                Toast.makeText(context, "Cache FLAC / médias vidé", Toast.LENGTH_SHORT).show()
                            }
                        }) },
+            { ValueRow("Emplacement des téléchargements hors-ligne",
+                       remember(cacheRefresh, offlineVersion) { OfflineLibrary.storageSummary(context) },
+                       metrics,
+                       detail = "Stockage interne ou carte microSD amovible pour les volumes téléchargés hors-ligne",
+                       onClick = {
+                           if (!OfflineLibrary.hasSdCard(context)) {
+                               Toast.makeText(context, "Aucune carte microSD détectée", Toast.LENGTH_SHORT).show()
+                           } else {
+                               val next = if (OfflineLibrary.storageLocation(context) == OfflineLibrary.StorageLocation.SDCARD) {
+                                   OfflineLibrary.StorageLocation.INTERNAL
+                               } else OfflineLibrary.StorageLocation.SDCARD
+                               OfflineLibrary.setStorageLocation(context, next)
+                               cacheRefresh++
+                           }
+                       }) },
             { ValueRow("Téléchargements hors-ligne (ISO + FLAC)", offlineUsed, metrics,
                        detail = "Volumes téléchargés depuis la bibliothèque cloud pour une lecture 100 % hors-ligne (cliquer pour tout supprimer)",
                        onClick = {

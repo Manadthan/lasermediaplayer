@@ -47,7 +47,10 @@ internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeActio
                 is IsoImage.Choice.Play -> {
                     val point = LocalIsoLibrary.resumePoint(context, choice.request)
                     if (point != null) pendingResume = choice.request to point
-                    else play(choice.request)
+                    else {
+                        LocalIsoLibrary.recordLastPlayed(context, "LOCAL", choice.request.disc.title, uri.toString(), choice.request.disc.discId)
+                        play(choice.request)
+                    }
                 }
                 IsoImage.Choice.NotAnImage -> notAnImage = true
             }
@@ -68,12 +71,20 @@ internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeActio
             title = { Text(req.disc.title) },
             text = { Text(LocalIsoLibrary.resumeDialogText(context, req.disc.discId, req.disc.title, point)) },
             confirmButton = {
-                TextButton(onClick = { pendingResume = null; play(req.copy(resume = point)) }) {
+                TextButton(onClick = {
+                    pendingResume = null
+                    req.image?.let { LocalIsoLibrary.recordLastPlayed(context, "LOCAL", req.disc.title, it.toString(), req.disc.discId) }
+                    play(req.copy(resume = point))
+                }) {
                     Text(stringResource(R.string.cloud_resume))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingResume = null; play(req) }) {
+                TextButton(onClick = {
+                    pendingResume = null
+                    req.image?.let { LocalIsoLibrary.recordLastPlayed(context, "LOCAL", req.disc.title, it.toString(), req.disc.discId) }
+                    play(req)
+                }) {
                     Text(stringResource(R.string.cloud_from_start))
                 }
             },

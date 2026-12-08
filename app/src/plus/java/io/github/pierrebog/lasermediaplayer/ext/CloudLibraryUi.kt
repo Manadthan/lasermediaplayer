@@ -122,15 +122,75 @@ import java.io.File
 @Composable
 internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val library = remember { CloudLibraryHost.get(context) }
     val screen by CloudLibraryHost.screen
+    val lastVersion by LocalIsoLibrary.lastPlayedVersion
+    val lastPlayed = remember(lastVersion) { LocalIsoLibrary.lastPlayed(context) }
+    var quickResumeDialog by remember { mutableStateOf<Triple<LocalIsoLibrary.LastPlayed, PlaybackRequest?, ResumePoint?>?>(null) }
     val focus = remember { FocusRequester() }
     var wasOpen by remember { mutableStateOf(false) }
+
+    if (lastPlayed != null) {
+        val badge = remember(lastPlayed, lastVersion) {
+            LocalIsoLibrary.bookmarkBadge(context, lastPlayed.discId, lastPlayed.title)
+        }
+        val desc = if (badge != null) "Reprendre ${lastPlayed.title} ($badge)" else "Reprendre ${lastPlayed.title}"
+        CircleIconButton(R.drawable.ic_play, desc, buttonSize) {
+            scope.launch {
+                if (lastPlayed.kind == "CLOUD") {
+                    val offline = withContext(Dispatchers.IO) { OfflineLibrary.findByKey(context, lastPlayed.target) }
+                    if (offline != null) {
+                        val req = withContext(Dispatchers.IO) { DiscImage.request(context, Uri.fromFile(offline.isoFile)) }
+                        val pt = req?.let { LocalIsoLibrary.resumePoint(context, it) }
+                        if (req != null) quickResumeDialog = Triple(lastPlayed, req, pt) else library.start()
+                    } else {
+                        quickResumeDialog = Triple(lastPlayed, null, null)
+                    }
+                } else {
+                    val req = withContext(Dispatchers.IO) { DiscImage.request(context, Uri.parse(lastPlayed.target)) }
+                    val pt = req?.let { LocalIsoLibrary.resumePoint(context, it) }
+                    if (req != null) quickResumeDialog = Triple(lastPlayed, req, pt)
+                    else library.start()
+                }
+            }
+        }
+    }
+
     Box(Modifier.focusRequester(focus)) {
         CircleIconButton(R.drawable.ic_cloud, stringResource(R.string.cloud_library), buttonSize) { library.start() }
     }
     if (screen != Screen.Closed) CloudLibraryDialog(library, screen, onPlay)
     DiscCopyScreens()                  // FEAT-007b : par-dessus l'accueil ou la bibliothèque
+    quickResumeDialog?.let { (last, req, pt) ->
+        val text = when {
+            req != null && pt != null -> LocalIsoLibrary.resumeDialogText(context, last.discId, last.title, pt)
+            req != null -> "Lancer « ${last.title} » ?"
+            else -> "Ouvrir la bibliothèque cloud pour reprendre « ${last.title} » ?"
+        }
+        AlertDialog(
+            onDismissRequest = { quickResumeDialog = null },
+            title = { Text("Reprendre — ${last.title}") },
+            text = { Text(text) },
+            confirmButton = {
+                FocusedTextButton(if (req != null) stringResource(R.string.cloud_resume) else "Ouvrir") {
+                    quickResumeDialog = null
+                    if (req != null) onPlay(if (pt != null) req.copy(resume = pt) else req)
+                    else library.start()
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (req != null && pt != null) {
+                        TextButton(onClick = { quickResumeDialog = null; onPlay(req) }) {
+                            Text(stringResource(R.string.cloud_from_start))
+                        }
+                    }
+                    TextButton(onClick = { quickResumeDialog = null }) { Text(stringResource(R.string.cancel)) }
+                }
+            },
+        )
+    }
     LaunchedEffect(screen == Screen.Closed) {
         if (screen != Screen.Closed) wasOpen = true
         else if (wasOpen) { wasOpen = false; runCatching { focus.requestFocus() } }
@@ -395,6 +455,39 @@ private fun fieldLabel(f: Field) = when (f) {
 
 // ---- S3 : grille de jaquettes ------------------------------------------------------------------------------------
 
+private enum class LibraryFilter(val label: String) {
+    ALL("Tous"),
+    OFFLINE("Hors-ligne"),
+    LOCAL("Local"),
+    CLOUD("Cloud"),
+}
+
+private enum class LibrarySort(val label: String) {
+    NATURAL("Tri : Volume"),
+    RECENT("Tri : Récents"),
+}
+
+@Composable
+private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier.clip(shape)
+            .background(when { focused -> LaserColors.Text; selected -> LaserColors.AccentSurface; else -> Color.Transparent })
+            .border(1.dp, when { focused -> LaserColors.Text; selected -> LaserColors.Accent; else -> LaserColors.Border }, shape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        FocusColors(focused) {
+            Text(label, color = if (selected) LaserColors.Accent else LaserColors.Text,
+                 fontFamily = BodyFamily, fontSize = 13.sp,
+                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        }
+    }
+}
+
 @Composable
 private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackRequest) -> Unit) {
     val context = LocalContext.current
@@ -403,6 +496,8 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     val first = remember { FocusRequester() }
     val focusIndex by rememberUpdatedState(g.focusIndex)
     var localRefresh by remember { mutableStateOf(0) }
+    var filter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var sort by remember { mutableStateOf(LibrarySort.NATURAL) }
     val offlineVersion by OfflineLibrary.version
     val activeDownload by OfflineLibrary.download
     val localIsos by produceState<List<LocalIsoItem>>(emptyList(), localRefresh) {
@@ -412,7 +507,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
         value = withContext(Dispatchers.IO) { OfflineLibrary.list(context) }
     }
     val offlineByKey = remember(offlineDiscs) { offlineDiscs.associateBy { it.isoKey } }
-    var pendingLocalResume by remember { mutableStateOf<Pair<PlaybackRequest, ResumePoint>?>(null) }
+    var pendingLocalResume by remember { mutableStateOf<Triple<PlaybackRequest, ResumePoint, String>?>(null) }
     var offlinePromptForCloud by remember { mutableStateOf<CloudLibrary.Item?>(null) }
     var offlinePromptForDisc by remember { mutableStateOf<OfflineDisc?>(null) }
     val pickLocalFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -422,16 +517,36 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             localRefresh++
         }
     }
-    fun launchUri(uri: Uri) {
+    fun launchUri(uri: Uri, kind: String) {
         scope.launch {
             val req = withContext(Dispatchers.IO) { DiscImage.request(context, uri) } ?: return@launch
             val point = LocalIsoLibrary.resumePoint(context, req)
             if (point != null) {
-                pendingLocalResume = req to point
+                pendingLocalResume = Triple(req, point, kind)
             } else {
+                LocalIsoLibrary.recordLastPlayed(context, kind, req.disc.title, uri.toString(), req.disc.discId)
                 library.back()
                 onPlay(req)
             }
+        }
+    }
+    val sortedOffline = remember(offlineDiscs, sort) {
+        when (sort) {
+            LibrarySort.NATURAL -> offlineDiscs.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
+            LibrarySort.RECENT -> offlineDiscs.sortedByDescending { LocalIsoLibrary.bookmark(context, it.discId, it.title)?.updatedAtMs ?: 0L }
+        }
+    }
+    val sortedLocal = remember(localIsos, sort) {
+        when (sort) {
+            LibrarySort.NATURAL -> localIsos.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
+            LibrarySort.RECENT -> localIsos.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.title)?.updatedAtMs ?: 0L }
+        }
+    }
+    val sortedCloud = remember(g.items, sort) {
+        val indexed = g.items.mapIndexed { idx, it -> idx to it }
+        when (sort) {
+            LibrarySort.NATURAL -> indexed.sortedBy { LocalIsoLibrary.naturalSortKey(it.second.title) }
+            LibrarySort.RECENT -> indexed.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.second.title)?.updatedAtMs ?: 0L }
         }
     }
     LaunchedEffect(g.items, localIsos.size, offlineDiscs.size) {
@@ -441,7 +556,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     }
     val focusedCloudItem = g.items.getOrNull(focusIndex)
     val focusedIsOffline = focusedCloudItem != null && offlineByKey.containsKey(focusedCloudItem.iso.key)
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // retour à l'accueil à l'écran (tactile) : avant, seulement Retour de la manette ou du système (retour RP6)
             PlayButton(stringResource(R.string.back), primary = false, metrics = PhoneMetrics,
@@ -468,43 +583,72 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
                        onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(200.dp))
         }
+        // Barre de filtres & tri (manette + tactile)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip("${LibraryFilter.ALL.label} (${offlineDiscs.size + localIsos.size + g.items.size})", filter == LibraryFilter.ALL) {
+                filter = LibraryFilter.ALL
+            }
+            if (offlineDiscs.isNotEmpty()) {
+                FilterChip("${LibraryFilter.OFFLINE.label} (${offlineDiscs.size})", filter == LibraryFilter.OFFLINE) {
+                    filter = LibraryFilter.OFFLINE
+                }
+            }
+            if (localIsos.isNotEmpty()) {
+                FilterChip("${LibraryFilter.LOCAL.label} (${localIsos.size})", filter == LibraryFilter.LOCAL) {
+                    filter = LibraryFilter.LOCAL
+                }
+            }
+            FilterChip("${LibraryFilter.CLOUD.label} (${g.items.size})", filter == LibraryFilter.CLOUD) {
+                filter = LibraryFilter.CLOUD
+            }
+            Spacer(Modifier.weight(1f))
+            FilterChip(sort.label, selected = sort == LibrarySort.RECENT) {
+                sort = if (sort == LibrarySort.NATURAL) LibrarySort.RECENT else LibrarySort.NATURAL
+            }
+        }
         activeDownload?.let { dl -> OfflineDownloadBanner(dl) }
         val showSourceBadge = offlineDiscs.isNotEmpty() || localIsos.isNotEmpty() || (library.currentDrive != null && library.currentSource != null)
         LazyVerticalGrid(GridCells.Adaptive(168.dp), state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
                          contentPadding = PaddingValues(8.dp),
                          horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            items(offlineDiscs, key = { "offline:${it.id}" }) { disc ->
-                OfflineDiscCell(disc, onClick = { offlinePromptForDisc = disc })
+            if (filter == LibraryFilter.ALL || filter == LibraryFilter.OFFLINE) {
+                items(sortedOffline, key = { "offline:${it.id}" }) { disc ->
+                    OfflineDiscCell(disc, onClick = { offlinePromptForDisc = disc })
+                }
             }
-            items(localIsos, key = { "local:${it.uri}" }) { local ->
-                LocalIsoCell(local, onClick = { launchUri(local.uri) })
+            if (filter == LibraryFilter.ALL || filter == LibraryFilter.LOCAL) {
+                items(sortedLocal, key = { "local:${it.uri}" }) { local ->
+                    LocalIsoCell(local, onClick = { launchUri(local.uri, "LOCAL") })
+                }
             }
-            itemsIndexed(g.items, key = { _, it -> it.iso.key }) { i, item ->
-                CoverCell(
-                    item,
-                    library.currentSource,
-                    showSourceBadge,
-                    isDownloaded = offlineByKey.containsKey(item.iso.key),
-                    modifier = Modifier.then(if (i == focusIndex) Modifier.focusRequester(first) else Modifier),
-                    onFocus = { library.focused(i) },
-                    onClick = {
-                        val existing = offlineByKey[item.iso.key]
-                        if (existing != null) offlinePromptForDisc = existing
-                        else library.open(i)
-                    },
-                )
+            if (filter == LibraryFilter.ALL || filter == LibraryFilter.CLOUD) {
+                items(sortedCloud, key = { (_, it) -> it.iso.key }) { (origIdx, item) ->
+                    CoverCell(
+                        item,
+                        library.currentSource,
+                        showSourceBadge,
+                        isDownloaded = offlineByKey.containsKey(item.iso.key),
+                        modifier = Modifier.then(if (origIdx == focusIndex) Modifier.focusRequester(first) else Modifier),
+                        onFocus = { library.focused(origIdx) },
+                        onClick = {
+                            val existing = offlineByKey[item.iso.key]
+                            if (existing != null) offlinePromptForDisc = existing
+                            else library.open(origIdx)
+                        },
+                    )
+                }
             }
         }
     }
     offlinePromptForCloud?.let { item ->
-        val free = remember(item) { CloudMediaHost.formatBytes(OfflineLibrary.availableBytes(context)) }
+        val storage = remember(item) { OfflineLibrary.storageSummary(context) }
         val isoSize = CloudMediaHost.formatBytes(item.iso.size)
         AlertDialog(
             onDismissRequest = { offlinePromptForCloud = null },
             title = { Text(item.title) },
             text = {
                 Text("Télécharger ce DVD pour le lire hors-ligne (ISO $isoSize + FLAC + sous-titres + jaquette) ?\n" +
-                     "Espace libre sur l'appareil : $free.")
+                     "Emplacement : $storage.")
             },
             confirmButton = {
                 FocusedTextButton("Télécharger") {
@@ -532,7 +676,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             confirmButton = {
                 FocusedTextButton("Lire hors-ligne") {
                     offlinePromptForDisc = null
-                    launchUri(Uri.fromFile(disc.isoFile))
+                    launchUri(Uri.fromFile(disc.isoFile), "OFFLINE")
                 }
             },
             dismissButton = {
@@ -546,7 +690,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             },
         )
     }
-    pendingLocalResume?.let { (req, point) ->
+    pendingLocalResume?.let { (req, point, kind) ->
         AlertDialog(
             onDismissRequest = { pendingLocalResume = null },
             title = { Text(req.disc.title) },
@@ -554,6 +698,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             confirmButton = {
                 FocusedTextButton(stringResource(R.string.cloud_resume)) {
                     pendingLocalResume = null
+                    req.image?.let { LocalIsoLibrary.recordLastPlayed(context, kind, req.disc.title, it.toString(), req.disc.discId) }
                     library.back()
                     onPlay(req.copy(resume = point))
                 }
@@ -561,6 +706,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             dismissButton = {
                 TextButton(onClick = {
                     pendingLocalResume = null
+                    req.image?.let { LocalIsoLibrary.recordLastPlayed(context, kind, req.disc.title, it.toString(), req.disc.discId) }
                     library.back()
                     onPlay(req)
                 }) { Text(stringResource(R.string.cloud_from_start)) }
@@ -911,6 +1057,7 @@ private fun ReadyStep(library: CloudLibrary, r: Screen.Ready, onPlay: (PlaybackR
     val point: ResumePoint? = remember(playback) { CloudImage.resumePoint(context, playback) }
     val play by rememberUpdatedState(onPlay)
     fun go(resume: ResumePoint?) {
+        LocalIsoLibrary.recordLastPlayed(context, "CLOUD", r.item.title, r.item.iso.key, playback.discId)
         val request = CloudImage.request(playback, resume)
         library.handedOff()
         play(request)

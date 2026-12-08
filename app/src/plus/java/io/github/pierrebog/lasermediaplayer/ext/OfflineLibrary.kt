@@ -53,6 +53,18 @@ internal data class OfflineDownloadState(
  * supprimable en un clic pour libérer l'espace disque.
  */
 internal object OfflineLibrary {
+    private const val PREFS = "offline_library"
+    private const val KEY_STORAGE = "storage_location"
+
+    enum class StorageLocation(val key: String, val label: String) {
+        INTERNAL("internal", "Stockage interne"),
+        SDCARD("sdcard", "Carte microSD");
+
+        companion object {
+            fun fromKey(key: String?): StorageLocation = entries.firstOrNull { it.key == key } ?: INTERNAL
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "LmpPlus-offline-dl").apply { isDaemon = true } }
     private val cancelFlag = AtomicBoolean(false)
@@ -62,7 +74,45 @@ internal object OfflineLibrary {
     /** Incrémenté à chaque fin de téléchargement ou suppression pour rafraîchir la grille et les options. */
     val version = mutableIntStateOf(0)
 
-    private fun rootDir(context: Context): File = File(context.applicationContext.filesDir, "offline")
+    private fun internalRoot(context: Context): File = File(context.applicationContext.filesDir, "offline")
+
+    /** Dossier privé sur la carte microSD amovible (aucune permission SAF requise), ou null si absente. */
+    fun sdCardRoot(context: Context): File? {
+        val dirs = context.applicationContext.getExternalFilesDirs(null)
+        // Index 0 = stockage interne émulé ; index 1+ = carte microSD / stockage amovible.
+        for (i in 1 until dirs.size) {
+            val d = dirs[i] ?: continue
+            if (d.exists() || d.mkdirs()) return File(d, "offline")
+        }
+        return null
+    }
+
+    fun hasSdCard(context: Context): Boolean = sdCardRoot(context) != null
+
+    fun storageLocation(context: Context): StorageLocation {
+        val saved = StorageLocation.fromKey(
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_STORAGE, null),
+        )
+        return if (saved == StorageLocation.SDCARD && !hasSdCard(context)) StorageLocation.INTERNAL else saved
+    }
+
+    fun setStorageLocation(context: Context, loc: StorageLocation) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_STORAGE, loc.key).apply()
+    }
+
+    private fun activeRootDir(context: Context): File =
+        if (storageLocation(context) == StorageLocation.SDCARD) sdCardRoot(context) ?: internalRoot(context)
+        else internalRoot(context)
+
+    private fun allRootDirs(context: Context): List<File> =
+        listOfNotNull(internalRoot(context), sdCardRoot(context)).distinctBy { it.absolutePath }
+
+    fun storageSummary(context: Context): String {
+        val loc = storageLocation(context)
+        val free = CloudMediaHost.formatBytes(availableBytes(context))
+        return "${loc.label} ($free libres)"
+    }
 
     fun idForKey(isoKey: String): String {
         val md = MessageDigest.getInstance("SHA-256").digest(isoKey.toByteArray(Charsets.UTF_8))
@@ -72,13 +122,16 @@ internal object OfflineLibrary {
     private fun safeFileName(title: String): String =
         title.replace(Regex("""[^A-Za-z0-9._ -]"""), "_").trim().ifBlank { "disc" }
 
-    /** Liste tous les DVD téléchargés hors-ligne (complets). */
+    /** Liste tous les DVD téléchargés hors-ligne (stockage interne + carte microSD). */
     fun list(context: Context): List<OfflineDisc> {
-        val root = rootDir(context)
-        val dirs = root.listFiles()?.filter { it.isDirectory } ?: return emptyList()
         val out = mutableListOf<OfflineDisc>()
-        for (dir in dirs) {
-            readMeta(dir)?.let { out += it }
+        val seen = mutableSetOf<String>()
+        for (root in allRootDirs(context)) {
+            val dirs = root.listFiles()?.filter { it.isDirectory } ?: continue
+            for (dir in dirs) {
+                val disc = readMeta(dir) ?: continue
+                if (seen.add(disc.isoKey)) out += disc
+            }
         }
         return out.sortedBy { it.title.lowercase() }
     }
@@ -86,27 +139,36 @@ internal object OfflineLibrary {
     fun hasAny(context: Context): Boolean = list(context).isNotEmpty()
 
     fun findByKey(context: Context, isoKey: String): OfflineDisc? {
-        val dir = File(rootDir(context), idForKey(isoKey))
-        return if (dir.isDirectory) readMeta(dir) else null
+        val id = idForKey(isoKey)
+        for (root in allRootDirs(context)) {
+            val dir = File(root, id)
+            if (dir.isDirectory) readMeta(dir)?.let { return it }
+        }
+        return null
     }
 
     fun totalBytes(context: Context): Long {
-        val root = rootDir(context)
-        if (!root.exists()) return 0L
         var sum = 0L
-        root.walkTopDown().forEach { if (it.isFile) sum += it.length() }
+        for (root in allRootDirs(context)) {
+            if (!root.exists()) continue
+            root.walkTopDown().forEach { if (it.isFile) sum += it.length() }
+        }
         return sum
     }
 
     fun delete(context: Context, id: String) {
-        val dir = File(rootDir(context), id)
-        dir.deleteRecursively()
+        for (root in allRootDirs(context)) {
+            val dir = File(root, id)
+            if (dir.exists()) dir.deleteRecursively()
+        }
         main.post { version.intValue++ }
     }
 
     fun deleteAll(context: Context) {
         cancelDownload()
-        rootDir(context).deleteRecursively()
+        for (root in allRootDirs(context)) {
+            if (root.exists()) root.deleteRecursively()
+        }
         main.post { version.intValue++ }
     }
 
@@ -118,15 +180,15 @@ internal object OfflineLibrary {
         if (download.value?.error != null) download.value = null
     }
 
-    /** Espace disque libre (octets) sur la partition de l'appli. */
+    /** Espace disque libre (octets) sur l'emplacement choisi (interne ou microSD). */
     fun availableBytes(context: Context): Long = try {
-        val root = rootDir(context).apply { mkdirs() }
+        val root = activeRootDir(context).apply { mkdirs() }
         StatFs(root.path).availableBytes
     } catch (_: Exception) {
         0L
     }
 
-    /** Lance le téléchargement complet (ISO + jaquette + FLAC + sous-titres) en arrière-plan. */
+    /** Lance le téléchargement complet (ISO + jaquette + FLAC + sous-titres) en arrière-plan avec notification. */
     fun startDownload(context: Context, item: CloudLibrary.Item, copy: CloudLibrary.Copy) {
         val app = context.applicationContext
         if (download.value != null && download.value?.error == null) return
@@ -135,9 +197,23 @@ internal object OfflineLibrary {
         val title = item.title
         val total = copy.iso.size
         download.value = OfflineDownloadState(isoKey, title, "Préparation…", 0L, total)
+        OfflineDownloadService.update(app, title, "Préparation…", -1)
 
         io.execute {
-            val dir = File(rootDir(app), idForKey(isoKey)).apply { mkdirs() }
+            val dir = File(activeRootDir(app), idForKey(isoKey)).apply { mkdirs() }
+            var lastNotifAt = 0L
+            fun report(phase: String, done: Long, forceNotif: Boolean = false) {
+                postState(OfflineDownloadState(isoKey, title, phase, done, total))
+                val now = System.currentTimeMillis()
+                if (forceNotif || now - lastNotifAt >= 1000L) {
+                    lastNotifAt = now
+                    val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+                    val detail = if (total > 0L && done < total) {
+                        "$phase $pct % (${CloudMediaHost.formatBytes(done)} / ${CloudMediaHost.formatBytes(total)})"
+                    } else phase
+                    OfflineDownloadService.update(app, title, detail, pct)
+                }
+            }
             try {
                 CloudLibraryHost.get(app)
                 val store = CloudLibraryHost.storeOf(copy.kind)
@@ -162,7 +238,7 @@ internal object OfflineLibrary {
                 if (!finalIso.isFile || finalIso.length() != total) {
                     var pos = if (partIso.isFile && partIso.length() < total) partIso.length() else 0L
                     var lastReport = 0L
-                    postState(OfflineDownloadState(isoKey, title, "Téléchargement ISO…", pos, total))
+                    report("Téléchargement ISO…", pos, forceNotif = true)
                     store.rangeSource(copy.iso).use { src ->
                         FileOutputStream(partIso, pos > 0L).use { out ->
                             val chunkMax = 16 * 1024 * 1024
@@ -177,7 +253,7 @@ internal object OfflineLibrary {
                                     val now = System.currentTimeMillis()
                                     if (now - lastReport >= 250L || pos >= total) {
                                         lastReport = now
-                                        postState(OfflineDownloadState(isoKey, title, "Téléchargement ISO…", pos, total))
+                                        report("Téléchargement ISO…", pos)
                                     }
                                 }
                             }
@@ -193,7 +269,7 @@ internal object OfflineLibrary {
                 if (cancelFlag.get()) throw CancelledDownloadException()
 
                 // 2. Jaquette (à côté de l'ISO, puis locale FEAT-002, puis cloud FEAT-014)
-                postState(OfflineDownloadState(isoKey, title, "Téléchargement jaquette…", total, total))
+                report("Téléchargement jaquette…", total, forceNotif = true)
                 val coverSrc = runCatching { store.fetchCover(copy.iso, CloudLibraryHost.coversDir()) }.getOrNull()
                     ?: runCatching { LocalCoverStore.find(app, discLabel, discId) }.getOrNull()
                     ?: runCatching { CloudMediaHost.findCover(app, discLabel, discId) }.getOrNull()
@@ -231,7 +307,7 @@ internal object OfflineLibrary {
                     for (cf in targets) {
                         if (cancelFlag.get()) throw CancelledDownloadException()
                         done++
-                        postState(OfflineDownloadState(isoKey, title, "FLAC & sous-titres ($done/${targets.size})…", total, total))
+                        report("FLAC & sous-titres ($done/${targets.size})…", total, forceNotif = true)
                         val name = cf.path.substringAfterLast('/')
                         val dst = File(mediaDir, name)
                         if (!dst.isFile || (cf.size > 0L && dst.length() != cf.size)) {
@@ -278,6 +354,8 @@ internal object OfflineLibrary {
             } catch (e: Exception) {
                 Log.w(LASER_TAG, "offline download failed", e)
                 postState(OfflineDownloadState(isoKey, title, "Erreur", 0L, total, error = e.message ?: e.javaClass.simpleName))
+            } finally {
+                OfflineDownloadService.stop(app)
             }
         }
     }

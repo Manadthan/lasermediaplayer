@@ -3,6 +3,10 @@
      Fichiers (« Ouvrir avec ») ou par adb :
      adb shell am start -a android.intent.action.VIEW -t application/x-iso9660-image -d <content:// ou file://> -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application>
         <activity android:name="io.github.pierrebog.lasermediaplayer.MainActivity" android:exported="true">
             <intent-filter>
@@ -15,5 +19,9 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
+        <service
+            android:name="io.github.pierrebog.lasermediaplayer.ext.OfflineDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

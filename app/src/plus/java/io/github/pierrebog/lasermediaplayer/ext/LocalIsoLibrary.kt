@@ -105,4 +105,43 @@ internal object LocalIsoLibrary {
         return if (bm != null) "Épisode ${bm.episode} — reprendre à $timeText ?"
         else "Reprendre la lecture à $timeText ?"
     }
+
+    /** Clé de tri naturel (ex. « Vol. 2 » avant « Vol. 10 »). */
+    fun naturalSortKey(title: String): String =
+        Regex("""\d+""").replace(title.lowercase()) { m -> m.value.padStart(6, '0') }
+
+    /* ---- Dernier volume lu (bouton « Reprendre » sur l'accueil) ---- */
+
+    data class LastPlayed(
+        val kind: String, // "OFFLINE", "LOCAL", "CLOUD"
+        val title: String,
+        val target: String,
+        val discId: String?,
+    )
+
+    private const val KEY_LAST_KIND = "last_kind"
+    private const val KEY_LAST_TITLE = "last_title"
+    private const val KEY_LAST_TARGET = "last_target"
+    private const val KEY_LAST_DISC_ID = "last_disc_id"
+
+    val lastPlayedVersion = androidx.compose.runtime.mutableIntStateOf(0)
+
+    fun recordLastPlayed(context: Context, kind: String, title: String, target: String, discId: String? = null) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_KIND, kind)
+            .putString(KEY_LAST_TITLE, title)
+            .putString(KEY_LAST_TARGET, target)
+            .putString(KEY_LAST_DISC_ID, discId)
+            .apply()
+        lastPlayedVersion.intValue++
+    }
+
+    fun lastPlayed(context: Context): LastPlayed? {
+        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val kind = p.getString(KEY_LAST_KIND, null) ?: return null
+        val title = p.getString(KEY_LAST_TITLE, null) ?: return null
+        val target = p.getString(KEY_LAST_TARGET, null) ?: return null
+        return LastPlayed(kind, title, target, p.getString(KEY_LAST_DISC_ID, null))
+    }
 }
