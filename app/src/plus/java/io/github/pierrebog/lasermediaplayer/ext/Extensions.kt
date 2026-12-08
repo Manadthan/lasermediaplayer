@@ -87,7 +87,7 @@ import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 
 /** Laser Media Player Plus (flavor plus) : la piste FLAC synchronisée des DVD Pony Canyon ; réglages « Avancé ». */
-fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(PlusExtension(app), CloudImage.Extension)
+fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(PlusExtension(app), CloudImage.Extension, BackgroundCopyExtension(app))
 
 /** Options › Avancé : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> PlusOptionsSection(metrics) }
@@ -152,6 +152,9 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var genericPreset by remember { mutableStateOf(video.genericPreset) }
     var toggles by remember { mutableStateOf(video.toggles) }
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
+    /* FEAT-015 : copie automatique des DVD dans le cloud pendant la lecture. */
+    var autoBgCopy by remember { mutableStateOf(prefs.autoBackgroundCopy) }
+    var bgCopyDest by remember { mutableStateOf(prefs.backgroundCopyDestination) }
     /* FEAT-014 : source cloud et sous-dossier pour FLAC, sous-titres et jaquettes. */
     var cloudSource by remember { mutableStateOf(CloudMediaHost.source(context)) }
     var cloudFolder by remember { mutableStateOf(CloudMediaHost.folder(context)) }
@@ -355,6 +358,21 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                    cacheRefresh++
                                    Toast.makeText(context, "Téléchargements hors-ligne supprimés", Toast.LENGTH_SHORT).show()
                                }
+                           }
+                       }) },
+            { ValueRow("Copier les DVD dans le cloud pendant la lecture", if (autoBgCopy) "Activé" else "Désactivé", metrics,
+                       detail = "Lance automatiquement la copie déchiffrée du DVD vers la bibliothèque cloud pendant le visionnage " +
+                                "(également activable depuis l'OSD du lecteur)",
+                       onClick = { autoBgCopy = !autoBgCopy; prefs.autoBackgroundCopy = autoBgCopy }) },
+            { ValueRow("Destination de la copie en fond", BackgroundCopyExtension.destinationLabel(context, bgCopyDest), metrics,
+                       detail = "Source cloud utilisée pour la copie pendant la lecture (si S3 et Google Drive sont configurés)",
+                       onClick = {
+                           val avail = BackgroundCopyExtension.availableDestinations()
+                           if (avail.size > 1) {
+                               val cur = BackgroundCopyExtension.resolveDestination(bgCopyDest, avail)
+                               val next = avail[(avail.indexOf(cur) + 1) % avail.size]
+                               bgCopyDest = next.name
+                               prefs.backgroundCopyDestination = bgCopyDest
                            }
                        }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,

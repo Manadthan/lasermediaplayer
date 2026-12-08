@@ -291,6 +291,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         }
     }
 
+    /** Gives sessions a chance to intercept exit (e.g. background copy in progress, FEAT-015). */
+    fun interceptExit(onConfirmExit: () -> Unit): Boolean =
+        sessions.any { s -> runCatching { s.interceptExit(onConfirmExit) }.getOrDefault(false) }
+
     /**
      * Opens the drive and starts playback, into [layout] for a video, or
      * without any for the audio screen.
@@ -299,8 +303,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (started) return
         started = true
 
+        /* An extension-provided MRL (e.g. local server sharing the drive, FEAT-015). */
+        val extensionMrl = sessions.firstNotNullOfOrNull { s -> runCatching { s.mediaMrl }.getOrNull() }
         /* A disc image: its file, no drive (DiscImage). */
-        val mrl = if (request.image != null) {
+        val mrl = extensionMrl ?: if (request.image != null) {
             DiscImage.streamMrl(request.image)
                 ?: DiscImage.open(app, request.image)?.let { imageFd = it; DiscImage.mrl(request.row, it) }
         } else {
