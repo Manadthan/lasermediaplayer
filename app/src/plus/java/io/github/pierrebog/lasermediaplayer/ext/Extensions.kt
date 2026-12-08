@@ -173,17 +173,23 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var isoCacheMaxMb by remember { mutableStateOf(CloudMediaHost.isoCacheMaxMb(context)) }
     var mediaCacheMaxMb by remember { mutableStateOf(CloudMediaHost.mediaCacheMaxMb(context)) }
     var cacheRefresh by remember { mutableStateOf(0) }
+    val offlineVersion by OfflineLibrary.version
     var isoCacheUsed by remember { mutableStateOf("…") }
     var mediaCacheUsed by remember { mutableStateOf("…") }
-    LaunchedEffect(cacheRefresh) {
-        val (isoText, mediaText) = withContext(Dispatchers.IO) {
+    var offlineUsed by remember { mutableStateOf("…") }
+    LaunchedEffect(cacheRefresh, offlineVersion) {
+        val (isoText, mediaText, offText) = withContext(Dispatchers.IO) {
             val iso = CloudMediaHost.formatBytes(CloudMediaHost.isoCacheBytes(context))
             val mediaBytes = CloudMediaHost.formatBytes(CloudMediaHost.mediaCacheBytes(context))
             val flacs = CloudMediaHost.mediaCacheFlacCount(context)
-            iso to if (flacs > 0) "$mediaBytes · $flacs FLAC" else mediaBytes
+            val offDiscs = OfflineLibrary.list(context)
+            val offBytes = CloudMediaHost.formatBytes(OfflineLibrary.totalBytes(context))
+            val off = if (offDiscs.isEmpty()) "Aucun" else "${offDiscs.size} DVD · $offBytes"
+            Triple(iso, if (flacs > 0) "$mediaBytes · $flacs FLAC" else mediaBytes, off)
         }
         isoCacheUsed = isoText
         mediaCacheUsed = mediaText
+        offlineUsed = offText
     }
     val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
@@ -323,6 +329,17 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                withContext(Dispatchers.IO) { CloudMediaHost.clearMediaCache(context) }
                                cacheRefresh++
                                Toast.makeText(context, "Cache FLAC / médias vidé", Toast.LENGTH_SHORT).show()
+                           }
+                       }) },
+            { ValueRow("Téléchargements hors-ligne (ISO + FLAC)", offlineUsed, metrics,
+                       detail = "Volumes téléchargés depuis la bibliothèque cloud pour une lecture 100 % hors-ligne (cliquer pour tout supprimer)",
+                       onClick = {
+                           if (offlineUsed != "Aucun") {
+                               scope.launch {
+                                   withContext(Dispatchers.IO) { OfflineLibrary.deleteAll(context) }
+                                   cacheRefresh++
+                                   Toast.makeText(context, "Téléchargements hors-ligne supprimés", Toast.LENGTH_SHORT).show()
+                               }
                            }
                        }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,

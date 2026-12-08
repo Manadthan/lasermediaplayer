@@ -140,24 +140,29 @@ internal object CloudMediaHost {
         }
     }
 
-    /** Jaquette dans le cloud (FEAT-014, A4), appelée hors du fil principal ; null si désactivé ou absente. */
+    fun activeStore(context: Context): RemoteStore? = storeFor(context, source(context))
+
+    /** Jaquette dans le cloud ou hors-ligne (FEAT-014, A4), appelée hors du fil principal ; null si absente. */
     fun findCover(context: Context, discLabel: String, discId: String?): File? {
+        OfflineLibrary.findCover(context, discLabel, discId)?.let { return it }
         val src = source(context)
         val store = storeFor(context, src) ?: return null
         val cache = cacheFor(context, store)
         return cache.findCover(folder(context), discLabel, discId)
     }
 
-    /** Passerelle cloud pour une session de lecture DBZ (ou inactive si aucune source configurée). */
+    /** Passerelle cloud + hors-ligne pour une session de lecture DBZ. */
     fun bridge(context: Context): CloudMediaBridge {
         val app = context.applicationContext
         val src = source(app)
         val subfolder = folder(app)
         val store = storeFor(app, src)
-        if (src == Source.NONE || store == null) return DisabledBridge
+        if (src == Source.NONE || store == null) {
+            return if (OfflineLibrary.hasAny(app)) OfflineOnlyBridge(app) else DisabledBridge
+        }
         val cache = cacheFor(app, store)
         val displayLabel = if (subfolder.isNotBlank()) "${src.label} · $subfolder" else src.label
-        return ActiveBridge(cache, subfolder, displayLabel)
+        return ActiveBridge(app, cache, subfolder, displayLabel)
     }
 
     private object DisabledBridge : CloudMediaBridge {
@@ -170,7 +175,20 @@ internal object CloudMediaHost {
         override fun preloadEpisodes(episodes: List<Int>, onProgress: (Int, Int) -> Unit) = 0
     }
 
+    /** Passerelle 100 % hors-ligne quand des volumes sont téléchargés sans source cloud active. */
+    private class OfflineOnlyBridge(private val app: Context) : CloudMediaBridge {
+        override val label: String = "Hors-ligne"
+        override fun discoverFlacs(episode: Int) = OfflineLibrary.discoverFlacs(app, episode)
+        override fun cachedFlac(audioFile: String): File? = OfflineLibrary.findFlac(app, audioFile)
+        override fun fetchFlac(audioFile: String): File =
+            OfflineLibrary.findFlac(app, audioFile) ?: throw IOException("FLAC hors-ligne introuvable : $audioFile")
+        override fun discoverSubtitles(episode: Int) = OfflineLibrary.discoverSubtitles(app, episode)
+        override fun fetchSubtitle(subtitle: ExternalSubtitle): File? = OfflineLibrary.findSubtitle(app, subtitle)
+        override fun preloadEpisodes(episodes: List<Int>, onProgress: (Int, Int) -> Unit) = 0
+    }
+
     private class ActiveBridge(
+        private val app: Context,
         private val cache: CloudMediaCache,
         private val subfolder: String,
         override val label: String,
@@ -179,8 +197,9 @@ internal object CloudMediaHost {
         private val subFiles = ConcurrentHashMap<String, CloudFile>()
 
         override fun discoverFlacs(episode: Int): List<ExternalAudioTrack> {
-            val all = cache.listMedia(subfolder)
-            val tracks = mutableListOf<ExternalAudioTrack>()
+            val offline = OfflineLibrary.discoverFlacs(app, episode)
+            val all = runCatching { cache.listMedia(subfolder) }.getOrDefault(emptyList())
+            val tracks = offline.toMutableList()
             for (f in all) {
                 val name = f.path.substringAfterLast('/')
                 if (!name.endsWith(".flac", ignoreCase = true)) continue
@@ -212,9 +231,10 @@ internal object CloudMediaHost {
         }
 
         override fun cachedFlac(audioFile: String): File? =
-            flacFiles[audioFile]?.let { cache.cached(it) }
+            OfflineLibrary.findFlac(app, audioFile) ?: flacFiles[audioFile]?.let { cache.cached(it) }
 
         override fun fetchFlac(audioFile: String): File {
+            OfflineLibrary.findFlac(app, audioFile)?.let { return it }
             val cf = flacFiles[audioFile] ?: run {
                 val listed = cache.listMedia(subfolder)
                 listed.firstOrNull { it.path.equals(audioFile, ignoreCase = true) }
@@ -226,20 +246,22 @@ internal object CloudMediaHost {
         }
 
         override fun discoverSubtitles(episode: Int): List<ExternalSubtitle> {
-            val all = cache.listMedia(subfolder)
-            val found = mutableListOf<ExternalSubtitle>()
+            val offline = OfflineLibrary.discoverSubtitles(app, episode)
+            val all = runCatching { cache.listMedia(subfolder) }.getOrDefault(emptyList())
+            val found = offline.toMutableList()
             for (f in all) {
                 val name = f.path.substringAfterLast('/')
                 if (SubtitleNames.isSubtitle(name) && SubtitleNames.matchesEpisode(name, episode)) {
                     val sub = SubtitleNames.subtitleOf(f.path)
                     subFiles[sub.id] = f
-                    found += sub
+                    if (found.none { it.id == sub.id }) found += sub
                 }
             }
             return found.sortedWith(compareBy({ if (it.lang == "fr") 0 else 1 }, { it.id }))
         }
 
         override fun fetchSubtitle(subtitle: ExternalSubtitle): File? {
+            OfflineLibrary.findSubtitle(app, subtitle)?.let { return it }
             val cf = subFiles[subtitle.id] ?: return null
             return cache.fetch(cf)
         }
