@@ -144,4 +144,41 @@ internal object LocalIsoLibrary {
         val target = p.getString(KEY_LAST_TARGET, null) ?: return null
         return LastPlayed(kind, title, target, p.getString(KEY_LAST_DISC_ID, null))
     }
+
+    /* ---- Avancement « Déjà vu » par volume ---- */
+
+    val watchedVersion = androidx.compose.runtime.mutableIntStateOf(0)
+
+    private fun episodesForTitle(title: String): List<Int> {
+        val vol = io.github.manadthan.lmpplus.session.CatalogDiscMatch.labelVolume(title) ?: return listOf(1)
+        val eps = (3..8).mapNotNull { io.github.manadthan.lmpplus.catalog.PonyCanyonLayout.episodeNumber(vol, it) }
+        return if (eps.isEmpty()) listOf(1) else eps
+    }
+
+    /** Renvoie (épisodes vus, total) pour un disque, ou null si aucun épisode n'est encore vu. */
+    fun watchedProgress(context: Context, discId: String?, title: String): Pair<Int, Int>? {
+        val store = EpisodeBookmarkStore(context)
+        val watched = (discId?.let { store.watchedEpisodes(it) }.orEmpty() + store.watchedEpisodes(title))
+        if (watched.isEmpty()) return null
+        val expected = episodesForTitle(title)
+        val count = if (expected.size == 1 && expected[0] == 1) watched.size.coerceAtMost(1)
+        else watched.count { it in expected }.coerceAtLeast(watched.size.coerceAtMost(expected.size))
+        return count.coerceAtMost(expected.size) to expected.size
+    }
+
+    /** Bascule tout le volume entre « Vu » et « Non vu ». */
+    fun toggleVolumeWatched(context: Context, discId: String?, title: String) {
+        val store = EpisodeBookmarkStore(context)
+        val expected = episodesForTitle(title)
+        val progress = watchedProgress(context, discId, title)
+        val allWatched = progress != null && progress.first >= progress.second
+        if (allWatched) {
+            discId?.let { store.clearWatched(it) }
+            store.clearWatched(title)
+        } else {
+            discId?.let { store.markVolumeWatched(it, expected) }
+            store.markVolumeWatched(title, expected)
+        }
+        watchedVersion.intValue++
+    }
 }

@@ -164,8 +164,29 @@ internal object OfflineLibrary {
         main.post { version.intValue++ }
     }
 
+    private data class QueuedDownload(val item: CloudLibrary.Item, val copy: CloudLibrary.Copy)
+
+    private val queueLock = Any()
+    private val pendingQueue = ArrayDeque<QueuedDownload>()
+    private var activeKey: String? = null
+    private var workerRunning = false
+
+    /** Clés des ISO en attente dans la file de téléchargement. */
+    val queuedKeys = mutableStateOf<Set<String>>(emptySet())
+    /** Nombre de volumes en attente après le téléchargement en cours. */
+    val queueCount = mutableIntStateOf(0)
+
+    private fun syncQueueUiLocked() {
+        val keys = pendingQueue.map { it.item.iso.key }.toSet()
+        val count = pendingQueue.size
+        main.post {
+            queuedKeys.value = keys
+            queueCount.intValue = count
+        }
+    }
+
     fun deleteAll(context: Context) {
-        cancelDownload()
+        cancelAllDownloads()
         for (root in allRootDirs(context)) {
             if (root.exists()) root.deleteRecursively()
         }
@@ -173,6 +194,14 @@ internal object OfflineLibrary {
     }
 
     fun cancelDownload() {
+        cancelFlag.set(true)
+    }
+
+    fun cancelAllDownloads() {
+        synchronized(queueLock) {
+            pendingQueue.clear()
+            syncQueueUiLocked()
+        }
         cancelFlag.set(true)
     }
 
@@ -188,33 +217,64 @@ internal object OfflineLibrary {
         0L
     }
 
-    /** Lance le téléchargement complet (ISO + jaquette + FLAC + sous-titres) en arrière-plan avec notification. */
+    /** Ajoute un volume à la file de téléchargement hors-ligne (ISO + jaquette + FLAC + sous-titres). */
     fun startDownload(context: Context, item: CloudLibrary.Item, copy: CloudLibrary.Copy) {
         val app = context.applicationContext
-        if (download.value != null && download.value?.error == null) return
-        cancelFlag.set(false)
+        val key = item.iso.key
+        val shouldStart = synchronized(queueLock) {
+            if (activeKey == key || pendingQueue.any { it.item.iso.key == key }) return
+            pendingQueue.addLast(QueuedDownload(item, copy))
+            syncQueueUiLocked()
+            if (workerRunning) false else { workerRunning = true; true }
+        }
+        if (!shouldStart) return
+        io.execute { drainQueue(app) }
+    }
+
+    private fun drainQueue(app: Context) {
+        try {
+            while (true) {
+                val next = synchronized(queueLock) {
+                    val polled = pendingQueue.removeFirstOrNull()
+                    activeKey = polled?.item?.iso?.key
+                    syncQueueUiLocked()
+                    if (polled == null) workerRunning = false
+                    polled
+                } ?: break
+                cancelFlag.set(false)
+                runSingleDownload(app, next.item, next.copy)
+            }
+        } finally {
+            synchronized(queueLock) {
+                activeKey = null
+                workerRunning = false
+            }
+            OfflineDownloadService.stop(app)
+        }
+    }
+
+    private fun runSingleDownload(app: Context, item: CloudLibrary.Item, copy: CloudLibrary.Copy) {
         val isoKey = item.iso.key
         val title = item.title
         val total = copy.iso.size
-        download.value = OfflineDownloadState(isoKey, title, "Préparation…", 0L, total)
-        OfflineDownloadService.update(app, title, "Préparation…", -1)
-
-        io.execute {
-            val dir = File(activeRootDir(app), idForKey(isoKey)).apply { mkdirs() }
-            var lastNotifAt = 0L
-            fun report(phase: String, done: Long, forceNotif: Boolean = false) {
-                postState(OfflineDownloadState(isoKey, title, phase, done, total))
-                val now = System.currentTimeMillis()
-                if (forceNotif || now - lastNotifAt >= 1000L) {
-                    lastNotifAt = now
-                    val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
-                    val detail = if (total > 0L && done < total) {
-                        "$phase $pct % (${CloudMediaHost.formatBytes(done)} / ${CloudMediaHost.formatBytes(total)})"
-                    } else phase
-                    OfflineDownloadService.update(app, title, detail, pct)
-                }
+        val dir = File(activeRootDir(app), idForKey(isoKey)).apply { mkdirs() }
+        var lastNotifAt = 0L
+        fun report(phase: String, done: Long, forceNotif: Boolean = false) {
+            postState(OfflineDownloadState(isoKey, title, phase, done, total))
+            val now = System.currentTimeMillis()
+            if (forceNotif || now - lastNotifAt >= 1000L) {
+                lastNotifAt = now
+                val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else -1
+                val rem = synchronized(queueLock) { pendingQueue.size }
+                val suffix = if (rem > 0) " (+$rem en attente)" else ""
+                val detail = if (total > 0L && done < total) {
+                    "$phase $pct % (${CloudMediaHost.formatBytes(done)} / ${CloudMediaHost.formatBytes(total)})$suffix"
+                } else "$phase$suffix"
+                OfflineDownloadService.update(app, title, detail, pct)
             }
-            try {
+        }
+        report("Préparation…", 0L, forceNotif = true)
+        try {
                 CloudLibraryHost.get(app)
                 val store = CloudLibraryHost.storeOf(copy.kind)
                     ?: throw IOException("Source cloud non configurée")
@@ -354,10 +414,7 @@ internal object OfflineLibrary {
             } catch (e: Exception) {
                 Log.w(LASER_TAG, "offline download failed", e)
                 postState(OfflineDownloadState(isoKey, title, "Erreur", 0L, total, error = e.message ?: e.javaClass.simpleName))
-            } finally {
-                OfflineDownloadService.stop(app)
             }
-        }
     }
 
     private fun postState(state: OfflineDownloadState) {

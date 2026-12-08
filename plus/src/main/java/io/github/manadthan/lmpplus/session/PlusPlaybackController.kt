@@ -246,8 +246,14 @@ class PlusPlaybackController private constructor(
         lastBookmarkSaveMs = now
         val relTime = (timeMs - ep.titleStartMs).coerceAtLeast(0L)
         bookmarkStore.save(discKey, ep.episode, ep.dvdTitle, relTime)
+        if (relTime >= EpisodeBookmarkStore.WATCHED_THRESHOLD_MS) {
+            bookmarkStore.markEpisodeWatched(discKey, ep.episode)
+        }
         if (discKey != discLabel && discLabel.isNotBlank()) {
             bookmarkStore.save(discLabel, ep.episode, ep.dvdTitle, relTime)
+            if (relTime >= EpisodeBookmarkStore.WATCHED_THRESHOLD_MS) {
+                bookmarkStore.markEpisodeWatched(discLabel, ep.episode)
+            }
         }
     }
 

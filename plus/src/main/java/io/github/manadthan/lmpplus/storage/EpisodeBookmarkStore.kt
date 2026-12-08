@@ -44,10 +44,38 @@ class EpisodeBookmarkStore(context: Context) {
             .apply()
     }
 
+    /** Numéros d'épisodes déjà vus sur ce disque. */
+    fun watchedEpisodes(discKey: String): Set<Int> =
+        prefs.getString("$discKey|watched", null)
+            ?.split(',')
+            ?.mapNotNull { it.toIntOrNull() }
+            ?.toSet()
+            .orEmpty()
+
+    fun markEpisodeWatched(discKey: String, episode: Int) {
+        if (episode <= 0) return
+        val current = watchedEpisodes(discKey)
+        if (episode in current) return
+        val updated = (current + episode).sorted().joinToString(",")
+        prefs.edit().putString("$discKey|watched", updated).apply()
+    }
+
+    fun markVolumeWatched(discKey: String, episodes: Collection<Int>) {
+        val clean = episodes.filter { it > 0 }.distinct().sorted()
+        if (clean.isEmpty()) return
+        prefs.edit().putString("$discKey|watched", clean.joinToString(",")).apply()
+    }
+
+    fun clearWatched(discKey: String) {
+        prefs.edit().remove("$discKey|watched").apply()
+    }
+
     companion object {
         private const val PREFS = "plus_episode_bookmarks"
         /** En dessous de 10 s, on ne remplace pas un éventuel marque-page précédent. */
         const val MIN_SAVE_MS = 10_000L
+        /** Au-delà de 15 min dans un épisode, on le considère comme vu. */
+        const val WATCHED_THRESHOLD_MS = 15L * 60_000L
 
         fun formatTime(ms: Long): String {
             val totalSec = (ms / 1000L).coerceAtLeast(0L)

@@ -498,8 +498,13 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     var localRefresh by remember { mutableStateOf(0) }
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
     var sort by remember { mutableStateOf(LibrarySort.NATURAL) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val offlineVersion by OfflineLibrary.version
     val activeDownload by OfflineLibrary.download
+    val queuedKeys by OfflineLibrary.queuedKeys
+    val queueCount by OfflineLibrary.queueCount
+    val watchedVersion by LocalIsoLibrary.watchedVersion
     val localIsos by produceState<List<LocalIsoItem>>(emptyList(), localRefresh) {
         value = withContext(Dispatchers.IO) { LocalIsoLibrary.list(context) }
     }
@@ -530,20 +535,24 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             }
         }
     }
-    val sortedOffline = remember(offlineDiscs, sort) {
+    val q = searchQuery.trim().lowercase()
+    fun matchesQuery(title: String): Boolean = q.isEmpty() || title.lowercase().contains(q)
+    val sortedOffline = remember(offlineDiscs, sort, q, watchedVersion) {
+        val base = offlineDiscs.filter { matchesQuery(it.title) }
         when (sort) {
-            LibrarySort.NATURAL -> offlineDiscs.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
-            LibrarySort.RECENT -> offlineDiscs.sortedByDescending { LocalIsoLibrary.bookmark(context, it.discId, it.title)?.updatedAtMs ?: 0L }
+            LibrarySort.NATURAL -> base.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
+            LibrarySort.RECENT -> base.sortedByDescending { LocalIsoLibrary.bookmark(context, it.discId, it.title)?.updatedAtMs ?: 0L }
         }
     }
-    val sortedLocal = remember(localIsos, sort) {
+    val sortedLocal = remember(localIsos, sort, q, watchedVersion) {
+        val base = localIsos.filter { matchesQuery(it.title) }
         when (sort) {
-            LibrarySort.NATURAL -> localIsos.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
-            LibrarySort.RECENT -> localIsos.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.title)?.updatedAtMs ?: 0L }
+            LibrarySort.NATURAL -> base.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
+            LibrarySort.RECENT -> base.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.title)?.updatedAtMs ?: 0L }
         }
     }
-    val sortedCloud = remember(g.items, sort) {
-        val indexed = g.items.mapIndexed { idx, it -> idx to it }
+    val sortedCloud = remember(g.items, sort, q, watchedVersion) {
+        val indexed = g.items.mapIndexed { idx, it -> idx to it }.filter { matchesQuery(it.second.title) }
         when (sort) {
             LibrarySort.NATURAL -> indexed.sortedBy { LocalIsoLibrary.naturalSortKey(it.second.title) }
             LibrarySort.RECENT -> indexed.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.second.title)?.updatedAtMs ?: 0L }
@@ -556,6 +565,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     }
     val focusedCloudItem = g.items.getOrNull(focusIndex)
     val focusedIsOffline = focusedCloudItem != null && offlineByKey.containsKey(focusedCloudItem.iso.key)
+    val focusedIsQueued = focusedCloudItem != null && (queuedKeys.contains(focusedCloudItem.iso.key) || activeDownload?.isoKey == focusedCloudItem.iso.key)
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // retour à l'accueil à l'écran (tactile) : avant, seulement Retour de la manette ou du système (retour RP6)
@@ -564,7 +574,11 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             Title(stringResource(R.string.cloud_library), Modifier.weight(1f))
             if (focusedCloudItem != null) {
                 PlayButton(
-                    if (focusedIsOffline) "Hors-ligne ✓" else "Télécharger",
+                    when {
+                        focusedIsOffline -> "Hors-ligne ✓"
+                        focusedIsQueued -> "En file…"
+                        else -> "Télécharger"
+                    },
                     primary = false,
                     metrics = PhoneMetrics,
                     onClick = {
@@ -583,7 +597,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
                        onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(200.dp))
         }
-        // Barre de filtres & tri (manette + tactile)
+        // Barre de filtres, recherche & tri (manette + tactile)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip("${LibraryFilter.ALL.label} (${offlineDiscs.size + localIsos.size + g.items.size})", filter == LibraryFilter.ALL) {
                 filter = LibraryFilter.ALL
@@ -602,23 +616,45 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                 filter = LibraryFilter.CLOUD
             }
             Spacer(Modifier.weight(1f))
+            FilterChip(if (searchQuery.isNotBlank()) "Filtre : $searchQuery" else "Rechercher", selected = searchOpen || searchQuery.isNotBlank()) {
+                searchOpen = !searchOpen
+                if (!searchOpen) searchQuery = ""
+            }
             FilterChip(sort.label, selected = sort == LibrarySort.RECENT) {
                 sort = if (sort == LibrarySort.NATURAL) LibrarySort.RECENT else LibrarySort.NATURAL
             }
         }
-        activeDownload?.let { dl -> OfflineDownloadBanner(dl) }
+        if (searchOpen || searchQuery.isNotBlank()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Rechercher un volume ou un titre (ex. 18, DBZ…)", color = LaserColors.Muted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = LaserColors.Text, unfocusedTextColor = LaserColors.Text,
+                        focusedBorderColor = LaserColors.Accent, unfocusedBorderColor = LaserColors.Border,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                if (searchQuery.isNotBlank()) {
+                    FilterChip("Effacer", selected = false) { searchQuery = "" }
+                }
+            }
+        }
+        activeDownload?.let { dl -> OfflineDownloadBanner(dl, queueCount) }
         val showSourceBadge = offlineDiscs.isNotEmpty() || localIsos.isNotEmpty() || (library.currentDrive != null && library.currentSource != null)
         LazyVerticalGrid(GridCells.Adaptive(168.dp), state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
                          contentPadding = PaddingValues(8.dp),
                          horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             if (filter == LibraryFilter.ALL || filter == LibraryFilter.OFFLINE) {
                 items(sortedOffline, key = { "offline:${it.id}" }) { disc ->
-                    OfflineDiscCell(disc, onClick = { offlinePromptForDisc = disc })
+                    OfflineDiscCell(disc, watchedVersion, onClick = { offlinePromptForDisc = disc })
                 }
             }
             if (filter == LibraryFilter.ALL || filter == LibraryFilter.LOCAL) {
                 items(sortedLocal, key = { "local:${it.uri}" }) { local ->
-                    LocalIsoCell(local, onClick = { launchUri(local.uri, "LOCAL") })
+                    LocalIsoCell(local, watchedVersion, onClick = { launchUri(local.uri, "LOCAL") })
                 }
             }
             if (filter == LibraryFilter.ALL || filter == LibraryFilter.CLOUD) {
@@ -628,6 +664,8 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                         library.currentSource,
                         showSourceBadge,
                         isDownloaded = offlineByKey.containsKey(item.iso.key),
+                        isQueued = queuedKeys.contains(item.iso.key) || activeDownload?.isoKey == item.iso.key,
+                        watchedVersion = watchedVersion,
                         modifier = Modifier.then(if (origIdx == focusIndex) Modifier.focusRequester(first) else Modifier),
                         onFocus = { library.focused(origIdx) },
                         onClick = {
@@ -643,26 +681,37 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     offlinePromptForCloud?.let { item ->
         val storage = remember(item) { OfflineLibrary.storageSummary(context) }
         val isoSize = CloudMediaHost.formatBytes(item.iso.size)
+        val prog = LocalIsoLibrary.watchedProgress(context, null, item.title)
+        val allWatched = prog != null && prog.first >= prog.second
+        val busy = activeDownload != null
         AlertDialog(
             onDismissRequest = { offlinePromptForCloud = null },
             title = { Text(item.title) },
             text = {
-                Text("Télécharger ce DVD pour le lire hors-ligne (ISO $isoSize + FLAC + sous-titres + jaquette) ?\n" +
-                     "Emplacement : $storage.")
+                Text((if (busy) "Ajouter ce DVD à la file de téléchargement hors-ligne" else "Télécharger ce DVD pour le lire hors-ligne") +
+                     " (ISO $isoSize + FLAC + sous-titres + jaquette) ?\nEmplacement : $storage.")
             },
             confirmButton = {
-                FocusedTextButton("Télécharger") {
+                FocusedTextButton(if (busy) "Ajouter à la file" else "Télécharger") {
                     offlinePromptForCloud = null
                     item.copies.firstOrNull()?.let { copy -> OfflineLibrary.startDownload(context, item, copy) }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { offlinePromptForCloud = null }) { Text(stringResource(R.string.cancel)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        LocalIsoLibrary.toggleVolumeWatched(context, null, item.title)
+                        offlinePromptForCloud = null
+                    }) { Text(if (allWatched) "Marquer non vu" else "Marquer vu") }
+                    TextButton(onClick = { offlinePromptForCloud = null }) { Text(stringResource(R.string.cancel)) }
+                }
             },
         )
     }
     offlinePromptForDisc?.let { disc ->
         val sizeText = CloudMediaHost.formatBytes(disc.totalBytes)
+        val prog = LocalIsoLibrary.watchedProgress(context, disc.discId, disc.title)
+        val allWatched = prog != null && prog.first >= prog.second
         val details = buildString {
             append("Stocké hors-ligne ($sizeText")
             if (disc.flacCount > 0) append(" · ${disc.flacCount} FLAC")
@@ -681,6 +730,10 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        LocalIsoLibrary.toggleVolumeWatched(context, disc.discId, disc.title)
+                        offlinePromptForDisc = null
+                    }) { Text(if (allWatched) "Non vu" else "Vu ✓") }
                     TextButton(onClick = {
                         offlinePromptForDisc = null
                         scope.launch(Dispatchers.IO) { OfflineLibrary.delete(context, disc.id) }
@@ -726,16 +779,26 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     }
 }
 
-/** Bandeau de progression d'un téléchargement hors-ligne en cours (ou erreur). */
+/** Barre fine d'avancement « déjà vu » sous une jaquette. */
 @Composable
-private fun OfflineDownloadBanner(dl: OfflineDownloadState) {
+private fun WatchedBar(progress: Pair<Int, Int>) {
+    val fraction = (progress.first.toFloat() / progress.second.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    Box(Modifier.width(128.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(LaserColors.Track)) {
+        Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(LaserColors.Accent))
+    }
+}
+
+/** Bandeau de progression d'un téléchargement hors-ligne en cours (avec file d'attente ou erreur). */
+@Composable
+private fun OfflineDownloadBanner(dl: OfflineDownloadState, queueCount: Int) {
     val pct = if (dl.bytesTotal > 0L) ((dl.bytesDone * 100L) / dl.bytesTotal).toInt().coerceIn(0, 100) else 0
+    val qSuffix = if (queueCount > 0) " (+$queueCount en attente)" else ""
     val msg = if (dl.error != null) {
-        "${dl.title} — erreur : ${dl.error}"
+        "${dl.title} — erreur : ${dl.error}$qSuffix"
     } else if (dl.bytesTotal > 0L && dl.bytesDone < dl.bytesTotal) {
-        "${dl.title} — ${dl.phase} $pct % (${CloudMediaHost.formatBytes(dl.bytesDone)} / ${CloudMediaHost.formatBytes(dl.bytesTotal)})"
+        "${dl.title} — ${dl.phase} $pct % (${CloudMediaHost.formatBytes(dl.bytesDone)} / ${CloudMediaHost.formatBytes(dl.bytesTotal)})$qSuffix"
     } else {
-        "${dl.title} — ${dl.phase}"
+        "${dl.title} — ${dl.phase}$qSuffix"
     }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LaserColors.Surface)
@@ -750,15 +813,19 @@ private fun OfflineDownloadBanner(dl: OfflineDownloadState) {
             TextButton(onClick = { OfflineLibrary.dismissError() }) { Text(stringResource(android.R.string.ok)) }
         } else {
             TextButton(onClick = { OfflineLibrary.cancelDownload() }) { Text(stringResource(R.string.cancel)) }
+            if (queueCount > 0) {
+                TextButton(onClick = { OfflineLibrary.cancelAllDownloads() }) { Text("Tout annuler") }
+            }
         }
     }
 }
 
 /** Une carte de DVD téléchargé hors-ligne (ISO + FLAC + sous-titres + jaquette). */
 @Composable
-private fun OfflineDiscCell(disc: OfflineDisc, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun OfflineDiscCell(disc: OfflineDisc, watchedVersion: Int = 0, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
     val badge = remember(disc.discId, disc.title) { LocalIsoLibrary.bookmarkBadge(context, disc.discId, disc.title) }
+    val progress = remember(disc.discId, disc.title, watchedVersion) { LocalIsoLibrary.watchedProgress(context, disc.discId, disc.title) }
     val info = remember(disc) {
         DiscInfo(
             deviceName = "",
@@ -782,14 +849,16 @@ private fun OfflineDiscCell(disc: OfflineDisc, modifier: Modifier = Modifier, on
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         DiscCase(info, 152.dp)
+        progress?.let { WatchedBar(it) }
         FocusColors(focused) {
             Text(disc.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            Text(if (badge != null) "Hors-ligne · $badge" else "Hors-ligne · ${CloudMediaHost.formatBytes(disc.totalBytes)}",
-                 color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 12.sp,
+            val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
+            val sub = listOfNotNull("Hors-ligne", watchedLabel ?: badge ?: CloudMediaHost.formatBytes(disc.totalBytes)).joinToString(" · ")
+            Text(sub, color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 12.sp,
                  maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -797,12 +866,13 @@ private fun OfflineDiscCell(disc: OfflineDisc, modifier: Modifier = Modifier, on
 
 /** Une carte d'ISO local dans la grille unifiée (jaquette locale FEAT-002 ou cloud FEAT-014 + marque-page). */
 @Composable
-private fun LocalIsoCell(item: LocalIsoItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun LocalIsoCell(item: LocalIsoItem, watchedVersion: Int = 0, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
     val cover by produceState<File?>(null, item.uri) {
         value = withContext(Dispatchers.IO) { LocalIsoLibrary.findCover(context, item.title) }
     }
     val badge = remember(item.title) { LocalIsoLibrary.bookmarkBadge(context, null, item.title) }
+    val progress = remember(item.title, watchedVersion) { LocalIsoLibrary.watchedProgress(context, null, item.title) }
     val disc = remember(item, cover) {
         DiscInfo(
             deviceName = "",
@@ -825,14 +895,16 @@ private fun LocalIsoCell(item: LocalIsoItem, modifier: Modifier = Modifier, onCl
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         DiscCase(disc, 152.dp)
+        progress?.let { WatchedBar(it) }
         FocusColors(focused) {
             Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            Text(if (badge != null) "Local · $badge" else "Local",
-                 color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 12.sp,
+            val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
+            val sub = listOfNotNull("Local", watchedLabel ?: badge).joinToString(" · ")
+            Text(sub, color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 12.sp,
                  maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -840,10 +912,11 @@ private fun LocalIsoCell(item: LocalIsoItem, modifier: Modifier = Modifier, onCl
 
 /** Une jaquette (S3/Q9) : à côté de l'ISO, sinon dossier FEAT-002, sinon générée ; emplacement générique en attendant. */
 @Composable
-private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Boolean, isDownloaded: Boolean, modifier: Modifier,
+private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Boolean, isDownloaded: Boolean,
+                      isQueued: Boolean = false, watchedVersion: Int = 0, modifier: Modifier,
                       onFocus: () -> Unit, onClick: () -> Unit) {
     val context = LocalContext.current
-    val loaded by produceState<Pair<CloudLibrary.Cover<File>?, String?>?>(null, item, source) {
+    val loaded by produceState<Triple<CloudLibrary.Cover<File>?, String?, Pair<Int, Int>?>?>(null, item, source, watchedVersion) {
         value = withContext(Dispatchers.IO) {
             val lib = CloudLibraryHost
             // FEAT-006b : la jaquette posée à côté de l'ISO sur l'une de ses sources ; l'identité, sur la 1re qui la connaît
@@ -855,11 +928,13 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
                 beside = { iso -> withCover?.let { c -> lib.storeOf(c.kind)?.fetchCover(iso, lib.coversDir()) } },
                 folder = { label, id -> LocalCoverStore.find(context, label, id) ?: label?.let { CloudMediaHost.findCover(context, it, id) } })
             val badge = LocalIsoLibrary.bookmarkBadge(context, known?.second, item.title)
-            cover to badge
+            val prog = LocalIsoLibrary.watchedProgress(context, known?.second, item.title)
+            Triple(cover, badge, prog)
         }
     }
     val cover = loaded?.first
     val badge = loaded?.second
+    val progress = loaded?.third
     val disc = remember(item, cover) {
         DiscInfo(deviceName = "", title = item.title, rows = listOf(DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)),
                  audioTracks = emptyList(), subtitleTracks = emptyList(),
@@ -877,19 +952,25 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         DiscCase(disc, 152.dp)
+        progress?.let { WatchedBar(it) }
         FocusColors(focused) {
             Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            if (twoSources || badge != null || isDownloaded) {                 // FEAT-006b : d'où vient cet ISO + hors-ligne + marque-page
+            val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
+            if (twoSources || badge != null || isDownloaded || isQueued || watchedLabel != null) {
                 val s3 = stringResource(R.string.cloud_short_s3)
                 val drive = stringResource(R.string.cloud_short_drive)
                 val srcLabel = if (twoSources) item.copies.joinToString(" + ") { if (it.kind == SourceKind.DRIVE) drive else s3 } else null
-                val dlLabel = if (isDownloaded) "Hors-ligne ✓" else null
-                val sub = listOfNotNull(dlLabel, srcLabel, badge).joinToString(" · ")
-                Text(sub, color = if (isDownloaded) LaserColors.Accent else LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp,
+                val dlLabel = when {
+                    isDownloaded -> "Hors-ligne ✓"
+                    isQueued -> "En file…"
+                    else -> null
+                }
+                val sub = listOfNotNull(dlLabel, watchedLabel, srcLabel, badge).joinToString(" · ")
+                Text(sub, color = if (isDownloaded || isQueued) LaserColors.Accent else LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp,
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
