@@ -164,6 +164,11 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /** DVD-Audio played through its audio zone: one track per chapter. */
     private val playlistByChapter = kind == DiscKind.DVD_AUDIO
 
+    /* A data disc's file to start with: the one asked for, or with shuffle,
+     * a folder's audio file drawn at random. */
+    private val firstFile = if (kind == DiscKind.DATA && request.audioFiles && request.files.size > 1 &&
+                                app.settings.shuffle.value) request.files.indices.random()
+                            else request.startIndex
     /* A CD's or a DVD-Audio's track list is known from classification:
      * shown before the disc has listed its tracks. */
     private val _state = MutableStateFlow(PlayerUi(byChapter = playlistByChapter,
@@ -173,7 +178,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                                                    else namedPlaylist(
                                                        if (playlistByChapter) request.disc.dvdaTracks
                                                        else request.disc.cdTracks),
-                                                   current = if (kind == DiscKind.DATA) request.startIndex
+                                                   current = if (kind == DiscKind.DATA) firstFile
                                                              else -1,
                                                    shuffle = app.settings.shuffle.value,
                                                    repeat = app.settings.repeat.value,
@@ -312,7 +317,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          * disc's file asked for. */
         val mrl = if (kind == DiscKind.DATA)
             connection?.let { c ->
-                request.files.getOrNull(request.startIndex)?.let { LaserMrl.dataFile(c.fileDescriptor, it.path) }
+                request.files.getOrNull(firstFile)?.let { LaserMrl.dataFile(c.fileDescriptor, it.path) }
             }
         else connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
             ?.let { LaserMrl.withTitle(it, request.startTitle) }
@@ -335,7 +340,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 Media(app.engine.libVlc, LaserMrl.dataFile(fd, file.path).toUri()).also(::addOptions)
             }
             subItems = files
-            player.media = files[request.startIndex]
+            player.media = files[firstFile]
             mediaSet = true
             if (layout != null) attach(layout)
             player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
@@ -718,6 +723,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (order.resize(ui.playlist.size, ui.current)) orderStarted = ui.current >= 0
     }
 
+    /* With shuffle, the track a playback with nothing chosen starts with:
+     * the first of the order's draw, made before any track played. Null
+     * without shuffle: the disc's first. */
+    private fun firstOfOrder(): Int? =
+        if (_state.value.shuffle && !orderStarted) order.next(-1) else null
+
     /* The first track playing, once known: the order's round starts from it. */
     private fun noteStart(index: Int) {
         if (orderStarted || index < 0) return
@@ -738,6 +749,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (chapterTarget >= 0) {
             if (now == chapterTarget) chapterTarget = -1
             return
+        }
+        /* The disc starts at its first chapter: with shuffle, the order's
+         * first goes in its place. */
+        if (!orderStarted && now >= 0) {
+            val first = firstOfOrder()
+            if (first != null) {
+                orderStarted = true
+                if (first != now) goTo(first)
+                return
+            }
         }
         noteStart(now)
         if (before < 0 || now != before + 1 || !ui.playing) return
@@ -1323,8 +1344,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 ui.copy(playlist = namedPlaylist(found.map { it.duration.coerceAtLeast(0) }))
             }
             syncOrder()
-            /* On a CD, a resume point's title is the track index. */
-            playSubItem(request.resume?.title?.takeIf { it in found.indices } ?: 0)
+            /* On a CD, a resume point's title is the track index. Else the
+             * first track, or with shuffle, the first of the order's draw. */
+            playSubItem(request.resume?.title?.takeIf { it in found.indices }
+                ?: firstOfOrder()?.takeIf { it in found.indices } ?: 0)
             return true
         }
         /* The order's next track, the list's first again with repeat. */
