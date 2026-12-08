@@ -76,6 +76,7 @@ class DriveCopy(
         plan: CloudCopy.Plan,
         progress: CloudCopy.Progress = CloudCopy.Progress { _, _, _ -> },
         cancelled: () -> Boolean = { false },
+        paused: () -> Boolean = { false },
     ): CloudCopy.Result {
         val total = raw.size
         val folderId = client.folderId()
@@ -115,6 +116,7 @@ class DriveCopy(
                 progress = { done, _, bad -> progress.update(done * SECTOR, total, bad) },
                 cancelled = cancelled,
                 startSector = startByte / SECTOR,
+                paused = paused,
             ).also { out.finish() }
         } catch (e: CopyCancelledException) {
             abort(index.discId, activeState); throw e

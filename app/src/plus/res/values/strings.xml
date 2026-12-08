@@ -109,4 +109,17 @@
     <string name="copy_google_authorize">Allow Google Drive</string>
     <string name="copy_err_google_auth">Allow write access to Google Drive (or sign in to your Google account again) to copy this disc.</string>
     <string name="copy_err_drive_quota">Google Drive is limiting uploads right now (quota). Copy the disc again later to resume.</string>
+    <!-- FEAT-015 : Background DVD copy during playback -->
+    <string name="bg_copy_btn">Copy</string>
+    <string name="bg_copy_preparing">Copy…</string>
+    <string name="bg_copy_percent">%1$d%%</string>
+    <string name="bg_copy_paused">Paused %1$d%%</string>
+    <string name="bg_copy_done_btn">Copied</string>
+    <string name="bg_copy_failed_btn">Copy!</string>
+    <string name="bg_copy_done_toast">Disc copied to the cloud library</string>
+    <string name="bg_copy_already_toast">This disc is already in the cloud library</string>
+    <string name="bg_copy_exit_title">Copy in progress</string>
+    <string name="bg_copy_exit_message">Cloud copy is at %1$d%%. What would you like to do?</string>
+    <string name="bg_copy_exit_pause">Pause</string>
+    <string name="bg_copy_exit_continue">Continue copying</string>
 </resources>

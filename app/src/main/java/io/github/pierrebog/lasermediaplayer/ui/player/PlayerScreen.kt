@@ -32,8 +32,9 @@ fun PlayerScreen(request: PlaybackRequest, app: LaserApp, onExit: () -> Unit) {
      * left once libVLC has stopped: its video output draws on this screen's
      * surface until then. */
     val exit: () -> Unit = { controller.close(onStopped = onExit) }
+    val requestExit: () -> Unit = { if (!controller.interceptExit(exit)) exit() }
     DisposableEffect(controller) { onDispose { controller.close() } }
-    LaunchedEffect(ui.ended) { if (ui.ended) exit() }
+    LaunchedEffect(ui.ended) { if (ui.ended) requestExit() }
     /* The drive's eject button, its tray locked: back to the disc screen,
      * the tray opening once playback has stopped. */
     LaunchedEffect(controller) {
@@ -52,7 +53,7 @@ fun PlayerScreen(request: PlaybackRequest, app: LaserApp, onExit: () -> Unit) {
     } else {
         /* Always dark, whatever the theme: the picture comes first. */
         LaserTheme(DarkPalette) {
-            VideoPlayer(request, ui, controller, form, driveLabel, exit)
+            VideoPlayer(request, ui, controller, form, driveLabel, requestExit)
         }
     }
 }

@@ -60,6 +60,14 @@ interface PlaybackSession {
     /** The player closes: release everything. */
     fun close() {}
 
+    /** An MRL provided by the session (e.g. local HTTP server sharing a physical drive, FEAT-015),
+     * played in place of the drive's direct MRL; null for the player's default. */
+    val mediaMrl: String? get() = null
+
+    /** Called before the player exits on Back/end: return true to intercept and show a confirmation
+     * dialog, invoking [onConfirmExit] once the user confirms leaving. */
+    fun interceptExit(onConfirmExit: () -> Unit): Boolean = false
+
     /** Options of the media, read once when it opens (e.g. ":deinterlace=1").
      * A ":mediacodec-exclude=" is joined to the codecs the options leave to
      * the software decoder, not set over them. */

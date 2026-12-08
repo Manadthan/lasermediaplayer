@@ -73,6 +73,7 @@ class CloudCopy(
         plan: Plan,
         progress: Progress = Progress { _, _, _ -> },
         cancelled: () -> Boolean = { false },
+        paused: () -> Boolean = { false },
     ): Result {
         val total = raw.size
         var st = state(index.discId)?.takeIf { plan is Plan.Resume && it.key == plan.key }
@@ -88,7 +89,7 @@ class CloudCopy(
         val out = PartStream(st, parts)
         val report = try {
             copier.copy(raw, keys, out, progress = { done, _, bad -> progress.update(done * SECTOR, total, bad) }, cancelled = cancelled,
-                startSector = startByte / SECTOR)
+                startSector = startByte / SECTOR, paused = paused)
                 .also { out.finish() }
         } catch (e: CopyCancelledException) {
             abort(index.discId, st); throw e

@@ -143,14 +143,22 @@ class DiscCopyFlow(
     @Volatile private var cancelRequested = false
 
     /** « Copier ce disque dans la bibliothèque » sur le disque [title] du lecteur [drive]. */
-    fun start(drive: String, title: String) {
+    fun start(
+        drive: String,
+        title: String,
+        preferredDestination: CloudLibrary.SourceKind? = null,
+        autoResume: Boolean = false,
+    ) {
         if (screen != Screen.Closed) return
         val dests = backend.destinations()
         if (dests.isEmpty()) { screen = Screen.Failed(title, Problem(Kind.NO_WRITE_KEY)); return }
         pendingDrive = drive
         pendingTitle = title
-        if (dests.size == 1) {
-            prepareFor(drive, title, dests.single())
+        if (preferredDestination != null && preferredDestination in dests) {
+            lastDestination = preferredDestination
+            prepareFor(drive, title, preferredDestination, autoResume)
+        } else if (dests.size == 1) {
+            prepareFor(drive, title, dests.single(), autoResume)
         } else {
             val focus = if (lastDestination in dests) lastDestination else dests.first()
             screen = Screen.ChooseDestination(title, dests, focus)
@@ -181,7 +189,12 @@ class DiscCopyFlow(
         screen = s.copy(problem = Problem(Kind.GOOGLE_AUTH, code))
     }
 
-    private fun prepareFor(drive: String, title: String, destination: CloudLibrary.SourceKind) {
+    private fun prepareFor(
+        drive: String,
+        title: String,
+        destination: CloudLibrary.SourceKind,
+        autoResume: Boolean = false,
+    ) {
         val gen = ++generation
         screen = Screen.Preparing(title)
         background {
@@ -193,7 +206,7 @@ class DiscCopyFlow(
                     onSuccess = { (j, plan) ->
                         job = j
                         when (plan) {
-                            is CloudCopy.Plan.Resume -> screen = Screen.ResumeOffer(title, plan)
+                            is CloudCopy.Plan.Resume -> if (autoResume) copy(title, plan) else screen = Screen.ResumeOffer(title, plan)
                             is CloudCopy.Plan.AlreadyCopied -> screen = Screen.AlreadyCopied(title, plan.key)
                             is CloudCopy.Plan.Fresh -> copy(title, plan)
                         }

@@ -105,4 +105,17 @@
     <string name="copy_google_authorize">Autoriser Google Drive</string>
     <string name="copy_err_google_auth">Autorisez l\'accès en écriture à Google Drive (ou reconnectez votre compte Google) pour copier ce disque.</string>
     <string name="copy_err_drive_quota">Google Drive limite les envois pour le moment (quota). Relancez la copie plus tard pour la reprendre.</string>
+    <!-- FEAT-015 : Copie DVD en tâche de fond pendant la lecture -->
+    <string name="bg_copy_btn">Copier</string>
+    <string name="bg_copy_preparing">Copie…</string>
+    <string name="bg_copy_percent">%1$d %%</string>
+    <string name="bg_copy_paused">Pause %1$d %%</string>
+    <string name="bg_copy_done_btn">Copié</string>
+    <string name="bg_copy_failed_btn">Copie !</string>
+    <string name="bg_copy_done_toast">Disque copié dans la bibliothèque</string>
+    <string name="bg_copy_already_toast">Ce disque est déjà dans la bibliothèque</string>
+    <string name="bg_copy_exit_title">Copie en cours</string>
+    <string name="bg_copy_exit_message">Copie vers le cloud à %1$d %%. Que souhaitez-vous faire ?</string>
+    <string name="bg_copy_exit_pause">Mettre en pause</string>
+    <string name="bg_copy_exit_continue">Continuer la copie</string>
 </resources>

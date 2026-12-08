@@ -48,6 +48,7 @@ class DiscCopier(
         progress: Progress = Progress { _, _, _ -> },
         cancelled: () -> Boolean = { false },
         startSector: Long = 0,
+        paused: () -> Boolean = { false },
     ): Report {
         val src = DecryptingSource(raw, keys)
         val total = raw.size / SECTOR
@@ -63,6 +64,7 @@ class DiscCopier(
         var s = startSector
         while (s < total) {
             if (cancelled()) throw CopyCancelledException(s)
+            if (paused()) throw CopyPausedException(s)
             val n = minOf(chunkSectors.toLong() - s % chunkSectors, total - s).toInt()
             val block = tolerant.read(s * SECTOR, n * SECTOR)
             out.write(block)
@@ -134,3 +136,6 @@ class TooManyUnreadableException(val unreadable: List<SectorRange>, val total: L
 
 /** Copie annulée par l'utilisateur après [sectors] secteurs. */
 class CopyCancelledException(val sectors: Long) : IOException("copie annulée")
+
+/** FEAT-015 : copie mise en pause après [sectors] secteurs (parties déjà envoyées conservées pour reprise). */
+class CopyPausedException(val sectors: Long) : IOException("copie mise en pause")
