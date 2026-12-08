@@ -21,6 +21,11 @@ internal object CloudMediaHost {
     private const val PREFS = "cloud_media"
     private const val KEY_SOURCE = "source"
     private const val KEY_FOLDER = "folder"
+    private const val KEY_ISO_CACHE_MB = "iso_cache_max_mb"
+    private const val KEY_MEDIA_CACHE_MB = "media_cache_max_mb"
+
+    val ISO_CACHE_CHOICES_MB = listOf(1024L, 2048L, 4096L)
+    val MEDIA_CACHE_CHOICES_MB = listOf(512L, 1024L, 2048L, 4096L)
 
     enum class Source(val key: String, val label: String) {
         NONE("none", "Aucun (local seul)"),
@@ -32,7 +37,7 @@ internal object CloudMediaHost {
         }
     }
 
-    private var cached: Pair<String, CloudMediaCache>? = null
+    private var cached: Triple<String, Long, CloudMediaCache>? = null
 
     fun source(context: Context): Source =
         Source.fromKey(context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SOURCE, null))
@@ -51,6 +56,69 @@ internal object CloudMediaHost {
             .edit().putString(KEY_FOLDER, folder.trim().trim('/')).apply()
     }
 
+    fun isoCacheMaxMb(context: Context): Long =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_ISO_CACHE_MB, 2048L).coerceIn(512L, 8192L)
+
+    fun setIsoCacheMaxMb(context: Context, mb: Long) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_ISO_CACHE_MB, mb).apply()
+    }
+
+    fun mediaCacheMaxMb(context: Context): Long =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_MEDIA_CACHE_MB, 1024L).coerceIn(256L, 8192L)
+
+    @Synchronized
+    fun setMediaCacheMaxMb(context: Context, mb: Long) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_MEDIA_CACHE_MB, mb).apply()
+        cached = null
+    }
+
+    private fun isoBlocksDir(context: Context): File = File(context.applicationContext.filesDir, "cloud/blocks")
+    private fun isoIndexDir(context: Context): File = File(context.applicationContext.filesDir, "cloud/index")
+    private fun mediaDir(context: Context): File = File(context.applicationContext.filesDir, "cloud/media")
+
+    private fun dirBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var sum = 0L
+        dir.walkTopDown().forEach { if (it.isFile) sum += it.length() }
+        return sum
+    }
+
+    fun isoCacheBytes(context: Context): Long = dirBytes(isoBlocksDir(context)) + dirBytes(isoIndexDir(context))
+    fun mediaCacheBytes(context: Context): Long = dirBytes(mediaDir(context))
+
+    fun mediaCacheFlacCount(context: Context): Int {
+        val dir = mediaDir(context)
+        if (!dir.exists()) return 0
+        return dir.walkTopDown().count { it.isFile && it.name.endsWith(".flac", ignoreCase = true) }
+    }
+
+    fun clearIsoCache(context: Context) {
+        isoBlocksDir(context).deleteRecursively()
+        isoIndexDir(context).deleteRecursively()
+    }
+
+    @Synchronized
+    fun clearMediaCache(context: Context) {
+        mediaDir(context).deleteRecursively()
+        cached = null
+    }
+
+    fun formatBytes(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return when {
+            mb >= 1024.0 -> "%.1f Go".format(mb / 1024.0)
+            mb >= 1.0 -> "${mb.toInt()} Mo"
+            bytes > 0L -> "< 1 Mo"
+            else -> "0 Mo"
+        }
+    }
+
+    fun formatMaxMb(mb: Long): String = if (mb >= 1024L && mb % 1024L == 0L) "${mb / 1024L} Go" else "$mb Mo"
+
     private fun storeFor(context: Context, src: Source): RemoteStore? {
         if (src == Source.NONE) return null
         // Initialise CloudLibraryHost.app et GoogleAccount si la bibliothèque cloud n'a pas encore été ouverte.
@@ -64,10 +132,11 @@ internal object CloudMediaHost {
 
     @Synchronized
     private fun cacheFor(context: Context, store: RemoteStore): CloudMediaCache {
-        cached?.takeIf { it.first == store.storeId }?.let { return it.second }
-        val dir = File(context.applicationContext.filesDir, "cloud/media")
-        return CloudMediaCache(store, dir, CloudMediaCache.DEFAULT_MAX_BYTES).also {
-            cached = store.storeId to it
+        val maxBytes = mediaCacheMaxMb(context) * 1024L * 1024L
+        cached?.takeIf { it.first == store.storeId && it.second == maxBytes }?.let { return it.third }
+        val dir = mediaDir(context)
+        return CloudMediaCache(store, dir, maxBytes).also {
+            cached = Triple(store.storeId, maxBytes, it)
         }
     }
 

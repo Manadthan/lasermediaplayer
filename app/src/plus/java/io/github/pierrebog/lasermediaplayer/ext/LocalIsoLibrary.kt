@@ -1,0 +1,108 @@
+package io.github.pierrebog.lasermediaplayer.ext
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.Log
+import io.github.manadthan.lmpplus.cover.LocalCoverStore
+import io.github.manadthan.lmpplus.storage.EpisodeBookmark
+import io.github.manadthan.lmpplus.storage.EpisodeBookmarkStore
+import io.github.pierrebog.lasermediaplayer.LASER_TAG
+import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.disc.PlayMode
+import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
+import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
+import io.github.pierrebog.lasermediaplayer.ui.home.formatDuration
+import java.io.File
+
+internal data class LocalIsoItem(
+    val uri: Uri,
+    val name: String,
+    val title: String,
+    val sizeBytes: Long,
+)
+
+/**
+ * Bibliothèque d'images ISO locales (dossier SAF) unifiée avec la grille cloud,
+ * avec jaquettes locales (FEAT-002) ou cloud (FEAT-014) et reprise enrichie par épisode.
+ */
+internal object LocalIsoLibrary {
+    private const val PREFS = "local_iso_library"
+    private const val KEY_TREE_URI = "tree_uri"
+
+    fun folderUri(context: Context): Uri? =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TREE_URI, null)?.let(Uri::parse)
+
+    fun setFolderUri(context: Context, uri: Uri?) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().apply {
+                if (uri == null) remove(KEY_TREE_URI) else putString(KEY_TREE_URI, uri.toString())
+            }.apply()
+    }
+
+    /** Liste les fichiers `.iso` dans le dossier SAF configuré (jusqu'à 2 niveaux). Fil IO. */
+    fun list(context: Context): List<LocalIsoItem> {
+        val tree = folderUri(context) ?: return emptyList()
+        val rootDocId = try { DocumentsContract.getTreeDocumentId(tree) } catch (e: Exception) {
+            Log.w(LASER_TAG, "local ISO folder unreadable", e)
+            return emptyList()
+        }
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        val out = mutableListOf<LocalIsoItem>()
+        fun scan(parentDocId: String, depth: Int) {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val docId = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2)
+                    val size = if (c.isNull(3)) 0L else c.getLong(3)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth < 2) scan(docId, depth + 1)
+                    } else if (name.endsWith(".iso", ignoreCase = true)) {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+                        out += LocalIsoItem(docUri, name, name.substringBeforeLast('.'), size)
+                    }
+                }
+            }
+        }
+        try { scan(rootDocId, 0) } catch (e: Exception) { Log.w(LASER_TAG, "local ISO scan failed", e) }
+        return out.sortedBy { it.title.lowercase() }
+    }
+
+    /** Jaquette d'un ISO local : dossier local FEAT-002 d'abord, puis repli cloud FEAT-014. Fil IO. */
+    fun findCover(context: Context, title: String): File? =
+        runCatching { LocalCoverStore.find(context, title, null) }.getOrNull()
+            ?: runCatching { CloudMediaHost.findCover(context, title, null) }.getOrNull()
+
+    /** Point de reprise natif Laser Media Player pour un ISO local (menus DVD). */
+    fun resumePoint(context: Context, request: PlaybackRequest): ResumePoint? =
+        (context.applicationContext as LaserApp).resume.resumePoint(request.disc)
+            ?.takeIf { it.mode == PlayMode.MENUS && it.title >= 0 && it.timeMs >= EpisodeBookmarkStore.MIN_SAVE_MS }
+
+    /** Marque-page d'épisode DBZ enregistré pour un disque (`discId` prioritaire, sinon `title`). */
+    fun bookmark(context: Context, discId: String?, title: String): EpisodeBookmark? {
+        val store = EpisodeBookmarkStore(context)
+        return discId?.let { store.get(it) } ?: store.get(title)
+    }
+
+    /** Étiquette courte pour la grille (ex. « Ép. 104 · 12:34 »), ou null si aucun marque-page. */
+    fun bookmarkBadge(context: Context, discId: String?, title: String): String? {
+        val bm = bookmark(context, discId, title) ?: return null
+        return "Ép. ${bm.episode} · ${EpisodeBookmarkStore.formatTime(bm.timeMs)}"
+    }
+
+    /** Texte du dialogue de reprise, enrichi avec le numéro d'épisode s'il est connu. */
+    fun resumeDialogText(context: Context, discId: String?, title: String, point: ResumePoint): String {
+        val bm = bookmark(context, discId, title)
+        val timeText = formatDuration(point.timeMs)
+        return if (bm != null) "Épisode ${bm.episode} — reprendre à $timeText ?"
+        else "Reprendre la lecture à $timeText ?"
+    }
+}

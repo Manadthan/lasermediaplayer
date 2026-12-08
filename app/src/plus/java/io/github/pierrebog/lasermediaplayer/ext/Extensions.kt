@@ -156,6 +156,35 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var cloudSource by remember { mutableStateOf(CloudMediaHost.source(context)) }
     var cloudFolder by remember { mutableStateOf(CloudMediaHost.folder(context)) }
     var editCloudFolder by remember { mutableStateOf(false) }
+    /* Bibliothèque d'ISO locaux (grille unifiée). */
+    var localIsoFolder by remember { mutableStateOf(LocalIsoLibrary.folderUri(context)) }
+    val pickLocalIsos = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            LocalIsoLibrary.setFolderUri(context, uri)
+            localIsoFolder = uri
+        }
+    }
+    val localIsoFolderName = remember(localIsoFolder) {
+        localIsoFolder?.let { MediaFolder.displayName(context, it) } ?: "Aucun"
+    }
+    /* Gestion des caches cloud (ISO + FLAC/médias). */
+    val scope = rememberCoroutineScope()
+    var isoCacheMaxMb by remember { mutableStateOf(CloudMediaHost.isoCacheMaxMb(context)) }
+    var mediaCacheMaxMb by remember { mutableStateOf(CloudMediaHost.mediaCacheMaxMb(context)) }
+    var cacheRefresh by remember { mutableStateOf(0) }
+    var isoCacheUsed by remember { mutableStateOf("…") }
+    var mediaCacheUsed by remember { mutableStateOf("…") }
+    LaunchedEffect(cacheRefresh) {
+        val (isoText, mediaText) = withContext(Dispatchers.IO) {
+            val iso = CloudMediaHost.formatBytes(CloudMediaHost.isoCacheBytes(context))
+            val mediaBytes = CloudMediaHost.formatBytes(CloudMediaHost.mediaCacheBytes(context))
+            val flacs = CloudMediaHost.mediaCacheFlacCount(context)
+            iso to if (flacs > 0) "$mediaBytes · $flacs FLAC" else mediaBytes
+        }
+        isoCacheUsed = isoText
+        mediaCacheUsed = mediaText
+    }
     val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
     val updateToggles: (VideoFilterToggles) -> Unit = { next -> toggles = next; video.toggles = next }
@@ -249,6 +278,9 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
             { ValueRow(stringResource(R.string.cover_folder), coverFolderName, metrics,
                        detail = stringResource(R.string.cover_folder_detail),
                        onClick = { pickCovers.launch(coverFolder) }) },
+            { ValueRow("Dossier des ISO locaux (bibliothèque)", localIsoFolderName, metrics,
+                       detail = "Affiche vos ISO locaux avec jaquettes dans la grille de la bibliothèque (même hors-ligne)",
+                       onClick = { pickLocalIsos.launch(localIsoFolder) }) },
             { ValueRow("Médias auxiliaires dans le cloud", cloudSource.label, metrics,
                        detail = "FLAC, sous-titres et jaquettes sur S3 ou Google Drive (utilisés même avec un ISO local ou un disque physique ; le local reste prioritaire)",
                        onClick = {
@@ -261,6 +293,38 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                        metrics,
                        detail = "Sous-dossier ou préfixe dans la source cloud choisie (ex. Flac) ; laisser vide pour la racine",
                        onClick = { if (cloudSource != CloudMediaHost.Source.NONE) editCloudFolder = true }) },
+            { ValueRow("Taille max du cache ISO cloud", CloudMediaHost.formatMaxMb(isoCacheMaxMb), metrics,
+                       detail = "Plafond LRU des blocs d'ISO cloud en cache sur l'appareil (appliqué à la prochaine ouverture)",
+                       onClick = {
+                           val all = CloudMediaHost.ISO_CACHE_CHOICES_MB
+                           isoCacheMaxMb = all[(all.indexOf(isoCacheMaxMb) + 1) % all.size]
+                           CloudMediaHost.setIsoCacheMaxMb(context, isoCacheMaxMb)
+                       }) },
+            { ValueRow("Vider le cache ISO cloud", isoCacheUsed, metrics,
+                       detail = "Supprime les blocs et index d'ISO cloud en cache local",
+                       onClick = {
+                           scope.launch {
+                               withContext(Dispatchers.IO) { CloudMediaHost.clearIsoCache(context) }
+                               cacheRefresh++
+                               Toast.makeText(context, "Cache ISO vidé", Toast.LENGTH_SHORT).show()
+                           }
+                       }) },
+            { ValueRow("Taille max du cache FLAC / médias cloud", CloudMediaHost.formatMaxMb(mediaCacheMaxMb), metrics,
+                       detail = "Plafond LRU des FLAC, sous-titres et jaquettes cloud conservés hors-ligne",
+                       onClick = {
+                           val all = CloudMediaHost.MEDIA_CACHE_CHOICES_MB
+                           mediaCacheMaxMb = all[(all.indexOf(mediaCacheMaxMb) + 1) % all.size]
+                           CloudMediaHost.setMediaCacheMaxMb(context, mediaCacheMaxMb)
+                       }) },
+            { ValueRow("Vider le cache FLAC / médias cloud", mediaCacheUsed, metrics,
+                       detail = "Supprime les FLAC, sous-titres et jaquettes téléchargés depuis le cloud",
+                       onClick = {
+                           scope.launch {
+                               withContext(Dispatchers.IO) { CloudMediaHost.clearMediaCache(context) }
+                               cacheRefresh++
+                               Toast.makeText(context, "Cache FLAC / médias vidé", Toast.LENGTH_SHORT).show()
+                           }
+                       }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {

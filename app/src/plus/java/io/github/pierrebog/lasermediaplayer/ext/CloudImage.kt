@@ -31,7 +31,12 @@ object CloudImage {
 
     /** L'ouvreur de l'appli : index et blocs dans son stockage privé, clés libdvdcss dans `DVDCSS_CACHE`. */
     fun opener(context: Context, client: RemoteStore): CloudOpener =
-        CloudOpener(client, File(context.filesDir, "cloud"), dvdcssRoot = File(context.cacheDir, "dvdcss"))
+        CloudOpener(
+            client,
+            File(context.filesDir, "cloud"),
+            cacheMaxBytes = CloudMediaHost.isoCacheMaxMb(context) * 1024L * 1024L,
+            dvdcssRoot = File(context.cacheDir, "dvdcss"),
+        )
 
     private val row = DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)
 

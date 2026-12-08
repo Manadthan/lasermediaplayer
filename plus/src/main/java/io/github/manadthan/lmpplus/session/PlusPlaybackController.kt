@@ -14,6 +14,7 @@ import io.github.manadthan.lmpplus.catalog.DiscEntry
 import io.github.manadthan.lmpplus.catalog.EpisodeMapping
 import io.github.manadthan.lmpplus.catalog.ExternalAudioTrack
 import io.github.manadthan.lmpplus.catalog.PonyCanyonLayout
+import io.github.manadthan.lmpplus.storage.EpisodeBookmarkStore
 import io.github.manadthan.lmpplus.storage.MediaFolder
 import io.github.manadthan.lmpplus.storage.SessionLog
 import io.github.manadthan.lmpplus.storage.UserPrefsStore
@@ -179,6 +180,11 @@ class PlusPlaybackController private constructor(
     private var cloudTrackFiles: Map<String, String> = emptyMap()
     private val downloadingTracks = mutableSetOf<String>()
     private val downloadingSubs = mutableSetOf<String>()
+    private val nextEpisodePreloaded = mutableSetOf<Int>()
+
+    /* ---- marque-page d'épisode par disque ---- */
+    private val bookmarkStore = EpisodeBookmarkStore(appContext)
+    private var lastBookmarkSaveMs = 0L
 
     private var currentEpisode: EpisodeMapping? = null
     private var resolvedTrackUris: Map<String, Uri> = emptyMap()
@@ -232,6 +238,19 @@ class PlusPlaybackController private constructor(
     val state: StateFlow<PlusSessionState> = _state.asStateFlow()
     val telemetry: StateFlow<FlacSyncTelemetry> get() = flacEngine.telemetry
 
+    private fun saveBookmark(timeMs: Long, force: Boolean = false) {
+        if (inMenu || timeMs < EpisodeBookmarkStore.MIN_SAVE_MS) return
+        val ep = currentEpisode ?: subtitleEpisode ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastBookmarkSaveMs < 5_000L) return
+        lastBookmarkSaveMs = now
+        val relTime = (timeMs - ep.titleStartMs).coerceAtLeast(0L)
+        bookmarkStore.save(discKey, ep.episode, ep.dvdTitle, relTime)
+        if (discKey != discLabel && discLabel.isNotBlank()) {
+            bookmarkStore.save(discLabel, ep.episode, ep.dvdTitle, relTime)
+        }
+    }
+
     /* ---- événements de lecture (même ordre que DvdPlayerController.onVlcEvent) ---- */
 
     fun onPlaying() {
@@ -242,6 +261,7 @@ class PlusPlaybackController private constructor(
 
     fun onPaused() {
         if (closed) return
+        saveBookmark(player.timeMs.coerceAtLeast(0L), force = true)
         flushTimeTrace()
         resetClockFilter()
         flacEngine.onVideoPlayStateChanged(false)
@@ -268,6 +288,7 @@ class PlusPlaybackController private constructor(
         traceTime(now, timeMs, sent)
         flacEngine.onVideoTimeChanged(sent)
         checkEpisodeTransition(timeMs)
+        saveBookmark(timeMs)
     }
 
     /** = refreshDvdState() de v4.0.2, sur l'état menu de Laser Media Player. */
@@ -355,6 +376,7 @@ class PlusPlaybackController private constructor(
 
     fun close() {
         if (closed) return
+        saveBookmark(player.timeMs.coerceAtLeast(0L), force = true)
         closed = true
         flushTimeTrace()
         clockFilter?.let { SessionLog.i(appContext, "filtre d'horloge vidéo : ${it.rejected} positions ignorées, ${it.jumpsAccepted} sauts acceptés") }
@@ -774,6 +796,25 @@ class PlusPlaybackController private constructor(
         val savedOffset = prefs.getUserOffsetMs(discKey, ep.episode, track.id)
         _state.update { it.copy(userOffsetMs = savedOffset, flacActive = true) }
         flacEngine.loadExternalTrack(episode = ep, track = track, uri = uri, userOffsetAdjustmentMs = savedOffset)
+        scheduleNextEpisodePreload(ep.episode)
+    }
+
+    /** Préchargement silencieux en arrière-plan du FLAC de l'épisode suivant (n+1) sur le même volume. */
+    private fun scheduleNextEpisodePreload(currentEpisodeNumber: Int) {
+        val bridge = cloudMedia ?: return
+        if (bridge.label == null || closed) return
+        val next = currentEpisodeNumber + 1
+        val onVolume = discEntry?.episodes?.any { it.episode == next } == true ||
+            volumeNumber?.let { vol -> (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(vol, it) }.contains(next) } == true
+        if (!onVolume || !nextEpisodePreloaded.add(next)) return
+        cloudIo.execute {
+            runCatching {
+                val count = bridge.preloadEpisodes(listOf(next)) { _, _ -> }
+                if (count > 0 && !closed) {
+                    SessionLog.i(appContext, "préchargement silencieux ép. $next : $count FLAC prêt(s)")
+                }
+            }
+        }
     }
 
     private fun cancelBufferingPause() {

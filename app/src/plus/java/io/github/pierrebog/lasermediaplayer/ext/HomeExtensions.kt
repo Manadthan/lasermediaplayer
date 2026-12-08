@@ -38,12 +38,17 @@ internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeActio
     val scope = rememberCoroutineScope()
     val play by rememberUpdatedState(onPlay)
     var notAnImage by remember { mutableStateOf(false) }
+    var pendingResume by remember { mutableStateOf<Pair<PlaybackRequest, io.github.pierrebog.lasermediaplayer.resume.ResumePoint>?>(null) }
     /* Le type MIME d'un .iso varie selon les appareils : tous les fichiers, puis extension et en-tête vérifiés. */
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             when (val choice = withContext(Dispatchers.IO) { choose(context, uri) }) {
-                is IsoImage.Choice.Play -> play(choice.request)
+                is IsoImage.Choice.Play -> {
+                    val point = LocalIsoLibrary.resumePoint(context, choice.request)
+                    if (point != null) pendingResume = choice.request to point
+                    else play(choice.request)
+                }
                 IsoImage.Choice.NotAnImage -> notAnImage = true
             }
         }
@@ -56,6 +61,24 @@ internal fun rememberNoDriveAction(onPlay: (PlaybackRequest) -> Unit): HomeActio
             TextButton(onClick = { notAnImage = false }) { Text(stringResource(android.R.string.ok)) }
         },
     )
+
+    pendingResume?.let { (req, point) ->
+        AlertDialog(
+            onDismissRequest = { pendingResume = null },
+            title = { Text(req.disc.title) },
+            text = { Text(LocalIsoLibrary.resumeDialogText(context, req.disc.discId, req.disc.title, point)) },
+            confirmButton = {
+                TextButton(onClick = { pendingResume = null; play(req.copy(resume = point)) }) {
+                    Text(stringResource(R.string.cloud_resume))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingResume = null; play(req) }) {
+                    Text(stringResource(R.string.cloud_from_start))
+                }
+            },
+        )
+    }
 
     val label = stringResource(R.string.open_iso_image)
     return remember(label, picker) { HomeAction(label, R.drawable.ic_disc) { picker.launch(arrayOf("*/*")) } }

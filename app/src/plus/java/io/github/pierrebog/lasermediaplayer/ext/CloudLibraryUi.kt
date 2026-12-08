@@ -78,10 +78,14 @@ import io.github.manadthan.lmpplus.library.CloudLibrary.Focus
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.runtime.rememberCoroutineScope
 import io.github.pierrebog.lasermediaplayer.R
+import io.github.pierrebog.lasermediaplayer.disc.DiscImage
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.DiscRow
@@ -99,6 +103,7 @@ import io.github.pierrebog.lasermediaplayer.ui.theme.FocusColors
 import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -143,18 +148,18 @@ private fun CloudLibraryDialog(library: CloudLibrary, screen: Screen, onPlay: (P
                     is Screen.Setup -> SourceScreen(library, screen)
                     is Screen.DriveSetup -> DriveSourceScreen(library, screen)      // FEAT-006b
                     is Screen.ChooseSource -> {                                      // FEAT-006b Q3
-                        GridBehind(library)
+                        GridBehind(library, onPlay)
                         ChooseSourceDialog(library, screen)
                     }
-                    is Screen.Grid -> GridScreen(library, screen)
-                    is Screen.Failure -> FailureScreen(library, screen)
+                    is Screen.Grid -> GridScreen(library, screen, onPlay)
+                    is Screen.Failure -> FailureScreen(library, screen, onPlay)
                     is Screen.Opening -> OpeningScreen(library, screen)
                     is Screen.EncryptedNotice -> {
-                        GridBehind(library)
+                        GridBehind(library, onPlay)
                         EncryptedDialog(library)
                     }
                     is Screen.Ready -> {
-                        GridBehind(library)
+                        GridBehind(library, onPlay)
                         ReadyStep(library, screen, onPlay)
                     }
                 }
@@ -165,8 +170,8 @@ private fun CloudLibraryDialog(library: CloudLibrary, screen: Screen, onPlay: (P
 
 /** La grille reste visible sous un message (chiffré, reprise). */
 @Composable
-private fun GridBehind(library: CloudLibrary) {
-    library.lastGrid?.let { GridScreen(library, it.copy(notice = null)) }
+private fun GridBehind(library: CloudLibrary, onPlay: (PlaybackRequest) -> Unit) {
+    library.lastGrid?.let { GridScreen(library, it.copy(notice = null), onPlay) }
 }
 
 // ---- S2 : écran « Source » --------------------------------------------------------------------------------------
@@ -390,11 +395,37 @@ private fun fieldLabel(f: Field) = when (f) {
 // ---- S3 : grille de jaquettes ------------------------------------------------------------------------------------
 
 @Composable
-private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
+private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackRequest) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val state = rememberLazyGridState(initialFirstVisibleItemIndex = g.focusIndex)
     val first = remember { FocusRequester() }
     val focusIndex by rememberUpdatedState(g.focusIndex)
-    LaunchedEffect(g.items) {
+    var localRefresh by remember { mutableStateOf(0) }
+    val localIsos by produceState<List<LocalIsoItem>>(emptyList(), localRefresh) {
+        value = withContext(Dispatchers.IO) { LocalIsoLibrary.list(context) }
+    }
+    var pendingLocalResume by remember { mutableStateOf<Pair<PlaybackRequest, ResumePoint>?>(null) }
+    val pickLocalFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            LocalIsoLibrary.setFolderUri(context, uri)
+            localRefresh++
+        }
+    }
+    fun launchLocal(item: LocalIsoItem) {
+        scope.launch {
+            val req = withContext(Dispatchers.IO) { DiscImage.request(context, item.uri) } ?: return@launch
+            val point = LocalIsoLibrary.resumePoint(context, req)
+            if (point != null) {
+                pendingLocalResume = req to point
+            } else {
+                library.back()
+                onPlay(req)
+            }
+        }
+    }
+    LaunchedEffect(g.items, localIsos.size) {
         state.scrollToItem(focusIndex)
         // la jaquette n'est composée qu'après le défilement : quelques essais, une image d'écart
         repeat(10) { if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect; delay(32) }
@@ -405,18 +436,46 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
             PlayButton(stringResource(R.string.back), primary = false, metrics = PhoneMetrics,
                        onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(180.dp))
             Title(stringResource(R.string.cloud_library), Modifier.weight(1f))
-            CopyDriveDiscButton(Modifier.width(340.dp))   // FEAT-007b
+            PlayButton(if (localIsos.isEmpty()) "ISO locaux" else "ISO locaux (${localIsos.size})", primary = false,
+                       metrics = PhoneMetrics, onClick = { pickLocalFolder.launch(LocalIsoLibrary.folderUri(context)) },
+                       icon = R.drawable.ic_disc, modifier = Modifier.width(230.dp))
+            CopyDriveDiscButton(Modifier.width(300.dp))   // FEAT-007b
             PlayButton(stringResource(R.string.cloud_edit_source), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(260.dp))
+                       onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(240.dp))
         }
+        val showSourceBadge = localIsos.isNotEmpty() || (library.currentDrive != null && library.currentSource != null)
         LazyVerticalGrid(GridCells.Adaptive(168.dp), state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
                          contentPadding = PaddingValues(8.dp),
                          horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            items(localIsos, key = { "local:${it.uri}" }) { local ->
+                LocalIsoCell(local, onClick = { launchLocal(local) })
+            }
             itemsIndexed(g.items, key = { _, it -> it.iso.key }) { i, item ->
-                CoverCell(item, library.currentSource, library.currentDrive != null && library.currentSource != null, Modifier.then(if (i == focusIndex) Modifier.focusRequester(first) else Modifier),
+                CoverCell(item, library.currentSource, showSourceBadge, Modifier.then(if (i == focusIndex) Modifier.focusRequester(first) else Modifier),
                           onFocus = { library.focused(i) }, onClick = { library.open(i) })
             }
         }
+    }
+    pendingLocalResume?.let { (req, point) ->
+        AlertDialog(
+            onDismissRequest = { pendingLocalResume = null },
+            title = { Text(req.disc.title) },
+            text = { Text(LocalIsoLibrary.resumeDialogText(context, req.disc.discId, req.disc.title, point)) },
+            confirmButton = {
+                FocusedTextButton(stringResource(R.string.cloud_resume)) {
+                    pendingLocalResume = null
+                    library.back()
+                    onPlay(req.copy(resume = point))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingLocalResume = null
+                    library.back()
+                    onPlay(req)
+                }) { Text(stringResource(R.string.cloud_from_start)) }
+            },
+        )
     }
     val signIn = rememberGoogleSignIn(library)
     g.notice?.let { p ->
@@ -431,12 +490,55 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid) {
     }
 }
 
+/** Une carte d'ISO local dans la grille unifiée (jaquette locale FEAT-002 ou cloud FEAT-014 + marque-page). */
+@Composable
+private fun LocalIsoCell(item: LocalIsoItem, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val cover by produceState<File?>(null, item.uri) {
+        value = withContext(Dispatchers.IO) { LocalIsoLibrary.findCover(context, item.title) }
+    }
+    val badge = remember(item.title) { LocalIsoLibrary.bookmarkBadge(context, null, item.title) }
+    val disc = remember(item, cover) {
+        DiscInfo(
+            deviceName = "",
+            title = item.title,
+            rows = listOf(DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)),
+            audioTracks = emptyList(),
+            subtitleTracks = emptyList(),
+            lookupDone = true,
+            localCover = cover,
+        )
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier
+            .clip(shape)
+            .background(if (focused) LaserColors.Text else Color.Transparent)
+            .border(2.dp, if (focused) LaserColors.Accent else Color.Transparent, shape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DiscCase(disc, 152.dp)
+        FocusColors(focused) {
+            Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
+                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+            Text(if (badge != null) "Local · $badge" else "Local",
+                 color = LaserColors.Accent, fontFamily = BodyFamily, fontSize = 12.sp,
+                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 /** Une jaquette (S3/Q9) : à côté de l'ISO, sinon dossier FEAT-002, sinon générée ; emplacement générique en attendant. */
 @Composable
 private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Boolean, modifier: Modifier,
                       onFocus: () -> Unit, onClick: () -> Unit) {
     val context = LocalContext.current
-    val cover by produceState<CloudLibrary.Cover<File>?>(null, item, source) {
+    val loaded by produceState<Pair<CloudLibrary.Cover<File>?, String?>?>(null, item, source) {
         value = withContext(Dispatchers.IO) {
             val lib = CloudLibraryHost
             // FEAT-006b : la jaquette posée à côté de l'ISO sur l'une de ses sources ; l'identité, sur la 1re qui la connaît
@@ -444,11 +546,15 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
                 lib.storeOf(c.kind)?.let { s -> runCatching { lib.openerOf(s).knownIdentity(c.iso) }.getOrNull() }
             }
             val withCover = item.copies.firstOrNull { it.iso.cover != null }
-            CloudLibrary.chooseCover(item.copy(iso = withCover?.iso ?: item.iso), known,
+            val cover = CloudLibrary.chooseCover(item.copy(iso = withCover?.iso ?: item.iso), known,
                 beside = { iso -> withCover?.let { c -> lib.storeOf(c.kind)?.fetchCover(iso, lib.coversDir()) } },
-                folder = { label, id -> LocalCoverStore.find(context, label, id) })
+                folder = { label, id -> LocalCoverStore.find(context, label, id) ?: label?.let { CloudMediaHost.findCover(context, it, id) } })
+            val badge = LocalIsoLibrary.bookmarkBadge(context, known?.second, item.title)
+            cover to badge
         }
     }
+    val cover = loaded?.first
+    val badge = loaded?.second
     val disc = remember(item, cover) {
         DiscInfo(deviceName = "", title = item.title, rows = listOf(DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)),
                  audioTracks = emptyList(), subtitleTracks = emptyList(),
@@ -472,11 +578,13 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
         FocusColors(focused) {
             Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-            if (twoSources) {                                                 // FEAT-006b : d'où vient cet ISO
+            if (twoSources || badge != null) {                                 // FEAT-006b : d'où vient cet ISO + marque-page
                 val s3 = stringResource(R.string.cloud_short_s3)
                 val drive = stringResource(R.string.cloud_short_drive)
-                Text(item.copies.joinToString(" + ") { if (it.kind == SourceKind.DRIVE) drive else s3 },
-                     color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp)
+                val srcLabel = if (twoSources) item.copies.joinToString(" + ") { if (it.kind == SourceKind.DRIVE) drive else s3 } else null
+                val sub = listOfNotNull(srcLabel, badge).joinToString(" · ")
+                Text(sub, color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp,
+                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -485,21 +593,67 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
 // ---- S6 : erreurs --------------------------------------------------------------------------------------------------
 
 @Composable
-private fun FailureScreen(library: CloudLibrary, f: Screen.Failure) {
+private fun FailureScreen(library: CloudLibrary, f: Screen.Failure, onPlay: (PlaybackRequest) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val edit = remember { FocusRequester() }
     val reconnect = remember { FocusRequester() }
     val signIn = rememberGoogleSignIn(library)
+    val localIsos by produceState<List<LocalIsoItem>>(emptyList()) {
+        value = withContext(Dispatchers.IO) { LocalIsoLibrary.list(context) }
+    }
+    var pendingLocalResume by remember { mutableStateOf<Pair<PlaybackRequest, ResumePoint>?>(null) }
     LaunchedEffect(f) { runCatching { (if (f.focus == Focus.RECONNECT) reconnect else edit).requestFocus() } }
-    Centered {
-        Text(problemText(f.problem), color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 24.sp, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(8.dp))
-        if (f.problem.kind == Kind.GOOGLE_AUTH)                          // FEAT-006b S4
-            PlayButton(stringResource(R.string.cloud_reconnect), primary = true, metrics = PhoneMetrics,
-                       onClick = signIn, icon = R.drawable.ic_refresh, modifier = Modifier.width(300.dp).focusRequester(reconnect))
-        PlayButton(stringResource(R.string.cloud_edit_source), primary = true, metrics = PhoneMetrics,
-                   onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(300.dp).focusRequester(edit))
-        PlayButton(stringResource(R.string.cloud_retry), primary = false, metrics = PhoneMetrics,
-                   onClick = { library.retry() }, icon = R.drawable.ic_refresh, modifier = Modifier.width(300.dp))
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PlayButton(stringResource(R.string.back), primary = false, metrics = PhoneMetrics,
+                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(180.dp))
+            Text(problemText(f.problem), Modifier.weight(1f), color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 16.sp)
+            if (f.problem.kind == Kind.GOOGLE_AUTH)
+                PlayButton(stringResource(R.string.cloud_reconnect), primary = true, metrics = PhoneMetrics,
+                           onClick = signIn, icon = R.drawable.ic_refresh, modifier = Modifier.width(220.dp).focusRequester(reconnect))
+            PlayButton(stringResource(R.string.cloud_edit_source), primary = localIsos.isEmpty(), metrics = PhoneMetrics,
+                       onClick = { library.editSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(220.dp).focusRequester(edit))
+            PlayButton(stringResource(R.string.cloud_retry), primary = false, metrics = PhoneMetrics,
+                       onClick = { library.retry() }, icon = R.drawable.ic_refresh, modifier = Modifier.width(180.dp))
+        }
+        if (localIsos.isNotEmpty()) {
+            LazyVerticalGrid(GridCells.Adaptive(168.dp), modifier = Modifier.weight(1f).fillMaxWidth(),
+                             contentPadding = PaddingValues(8.dp),
+                             horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                items(localIsos, key = { "local:${it.uri}" }) { local ->
+                    LocalIsoCell(local, onClick = {
+                        scope.launch {
+                            val req = withContext(Dispatchers.IO) { DiscImage.request(context, local.uri) } ?: return@launch
+                            val point = LocalIsoLibrary.resumePoint(context, req)
+                            if (point != null) pendingLocalResume = req to point
+                            else { library.back(); onPlay(req) }
+                        }
+                    })
+                }
+            }
+        }
+    }
+    pendingLocalResume?.let { (req, point) ->
+        AlertDialog(
+            onDismissRequest = { pendingLocalResume = null },
+            title = { Text(req.disc.title) },
+            text = { Text(LocalIsoLibrary.resumeDialogText(context, req.disc.discId, req.disc.title, point)) },
+            confirmButton = {
+                FocusedTextButton(stringResource(R.string.cloud_resume)) {
+                    pendingLocalResume = null
+                    library.back()
+                    onPlay(req.copy(resume = point))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingLocalResume = null
+                    library.back()
+                    onPlay(req)
+                }) { Text(stringResource(R.string.cloud_from_start)) }
+            },
+        )
     }
 }
 
@@ -573,7 +727,7 @@ private fun ReadyStep(library: CloudLibrary, r: Screen.Ready, onPlay: (PlaybackR
     if (asked) AlertDialog(
         onDismissRequest = { asked = false; runCatching { playback.close() }; library.handedOff() },
         title = { Text(r.item.title) },
-        text = { Text(stringResource(R.string.cloud_resume_text, formatDuration(point.timeMs))) },
+        text = { Text(LocalIsoLibrary.resumeDialogText(context, playback.discId, r.item.title, point)) },
         confirmButton = { FocusedTextButton(stringResource(R.string.cloud_resume)) { asked = false; go(point) } },
         dismissButton = { TextButton(onClick = { asked = false; go(null) }) { Text(stringResource(R.string.cloud_from_start)) } },
     )
