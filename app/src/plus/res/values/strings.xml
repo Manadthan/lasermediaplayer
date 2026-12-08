@@ -14,7 +14,7 @@
     <string name="cover_expected">Cover: %1$s</string>
     <string name="cover_folder_detail">Pictures named after the DVD\'s volume label (e.g. DBZ_VOL_18.jpg) or its disc ID; .jpg, .jpeg, .png, .webp. Used instead of TMDB\'s poster, from the next disc inserted.</string>
     <!-- FEAT-006a2 : bibliothèque cloud (source compatible S3). Textes proposés au PE (Q7). -->
-    <string name="cloud_library">Cloud library</string>
+    <string name="cloud_library">Library</string>
     <string name="cloud_loading">Reading the library…</string>
     <string name="cloud_source_title">Cloud source</string>
     <string name="cloud_source_hint">An S3-compatible storage (Backblaze B2, AWS S3…) with a read-only key. The key is stored encrypted on this device.</string>

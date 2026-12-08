@@ -161,7 +161,7 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     }
 
     Box(Modifier.focusRequester(focus)) {
-        CircleIconButton(R.drawable.ic_cloud, stringResource(R.string.cloud_library), buttonSize) { library.start() }
+        CircleIconButton(R.drawable.ic_library, stringResource(R.string.cloud_library), buttonSize) { library.start() }
     }
     if (screen != Screen.Closed) CloudLibraryDialog(library, screen, onPlay)
     DiscCopyScreens()                  // FEAT-007b : par-dessus l'accueil ou la bibliothèque
@@ -169,7 +169,7 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
         val text = when {
             req != null && pt != null -> LocalIsoLibrary.resumeDialogText(context, last.discId, last.title, pt)
             req != null -> "Lancer « ${last.title} » ?"
-            else -> "Ouvrir la bibliothèque cloud pour reprendre « ${last.title} » ?"
+            else -> "Ouvrir la bibliothèque pour reprendre « ${last.title} » ?"
         }
         AlertDialog(
             onDismissRequest = { quickResumeDialog = null },
