@@ -34,6 +34,8 @@ class CloudLibrary(
     interface Backend {
         fun loadSource(): S3Config?
         fun saveSource(config: S3Config)
+        /** Oublier la source S3 enregistrée. */
+        fun clearSource() {}
         /** Lève [S3Exception] (S6). */
         fun test(config: S3Config)
         fun list(config: S3Config): List<CloudIso>
@@ -294,6 +296,17 @@ class CloudLibrary(
         drive = null
         grid = null
         if (source != null) load() else screen = setup(SourceForm(), fromLibrary = false)
+    }
+
+    /** « Retirer S3 » : la source Google Drive reste si elle est configurée. */
+    fun removeSource() {
+        val s = screen as? Screen.Setup ?: return
+        if (s.testing) return
+        generation++
+        backend.clearSource()
+        source = null
+        grid = null
+        if (drive != null) load() else screen = setup(SourceForm(), fromLibrary = false)
     }
 
     /** La connexion Google demandée par l'interface a échoué ou a été annulée ([code] : raison, sans secret). */

@@ -286,9 +286,13 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
             if (s.testing) DiscSpinner(40.dp)
             PlayButton(stringResource(if (s.testing) R.string.cloud_testing else R.string.cloud_test_save), primary = true,
                        metrics = PhoneMetrics, onClick = { library.submit() }, icon = R.drawable.ic_ok,
-                       modifier = Modifier.width(320.dp).focusRequester(submit))
+                       modifier = Modifier.width(300.dp).focusRequester(submit))
+            if (library.currentSource != null) {
+                PlayButton("Retirer S3", primary = false, metrics = PhoneMetrics,
+                           onClick = { library.removeSource() }, icon = R.drawable.ic_settings, modifier = Modifier.width(200.dp))
+            }
             PlayButton(stringResource(R.string.cancel), primary = false, metrics = PhoneMetrics,
-                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(200.dp))
+                       onClick = { library.back() }, icon = R.drawable.ic_chevron_left, modifier = Modifier.width(180.dp))
         }
     }
 }
@@ -592,6 +596,11 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                 pickLocalFolder.launch(LocalIsoLibrary.folderUri(context))
             }
             CopyDriveDiscButton(Modifier.width(200.dp))   // FEAT-007b (masqué si aucun lecteur USB branché)
+            FilterChip("↻", selected = false) {
+                localRefresh++
+                OfflineLibrary.version.intValue++
+                library.retry()
+            }
             FilterChip("Source", selected = false) { library.editSource() }
         }
         // Barre de filtres, recherche & tri (manette + tactile, défilable horizontalement)

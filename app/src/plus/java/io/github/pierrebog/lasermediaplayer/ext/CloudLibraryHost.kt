@@ -116,6 +116,10 @@ internal object CloudLibraryHost {
 
         override fun loadSource(): S3Config? = store.load()
         override fun saveSource(config: S3Config) = store.save(config)
+        override fun clearSource() {
+            store.clear()
+            synchronized(this@CloudLibraryHost) { client = null }
+        }
 
         override fun test(config: S3Config) {
             Log.i(TAG, "FEAT-006a2: testing the source")
