@@ -48,8 +48,7 @@ class VideoPrefs(context: Context) {
     /** Composition libre du profil [VideoFilterPreset.CUSTOM]. */
     var customProfile: CustomVideoProfile
         get() = CustomVideoProfile(
-            upscaleMode = prefs.getString("custom_upscale", null)
-                ?.let { runCatching { UpscaleMode.valueOf(it) }.getOrNull() }
+            upscaleMode = UpscaleMode.fromStorageName(prefs.getString("custom_upscale", null))
                 ?: UpscaleMode.BICUBIC_AR,
             colorLut = prefs.getString("custom_lut", null)
                 ?.let { runCatching { ColorLutMode.valueOf(it) }.getOrNull() }

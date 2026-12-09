@@ -2,9 +2,10 @@
 precision highp float;
 
 // =============================================================================
-// anime4k_restore.frag — Passe 2B : Restauration Anime4K légère (Animation 16 mm)
-// Affine et restaure les traits d'encre floutés par le transfert télécinéma
-// tout en supprimant le bruit moustique autour des contours sans effacer le grain.
+// anime4k_restore.frag — Anime4K léger ×2 (1 passe FBO à 2× la source, ex. 1440x960)
+// Cible : Galaxy Tab S3 (Adreno 530) / mode économie batterie
+// Reconstruit les diagonales et affine les traits d'encre 16 mm à double résolution
+// en une seule passe RGBA8 sans FBO flottant.
 // =============================================================================
 
 uniform sampler2D uInputTex;
@@ -18,7 +19,8 @@ float luma(vec3 c) {
 }
 
 void main() {
-    vec2 px = 1.0 / max(uSourceSize, vec2(1.0));
+    // Pas d'un pixel dans la grille 2x (= 0.5 texel source) pour affiner à résolution doublée
+    vec2 px = 0.5 / max(uSourceSize, vec2(1.0));
 
     vec3 tl = texture(uInputTex, vTexCoord + vec2(-px.x, -px.y)).rgb;
     vec3 tc = texture(uInputTex, vTexCoord + vec2(  0.0, -px.y)).rgb;
@@ -34,20 +36,24 @@ void main() {
     float lml = luma(ml); float lmc = luma(mc); float lmr = luma(mr);
     float lbl = luma(bl); float lbc = luma(bc); float lbr = luma(br);
 
-    // Gradient de Sobel pour la direction des traits d'animation
+    // Gradient de Sobel à résolution 2x (direction des traits d'animation)
     float gx = -ltl - 2.0 * lml - lbl + ltr + 2.0 * lmr + lbr;
     float gy = -ltl - 2.0 * ltc - ltr + lbl + 2.0 * lbc + lbr;
     float gradMag = clamp(sqrt(gx * gx + gy * gy), 0.0, 1.0);
 
-    // 1. Poussée vers le voisin le plus sombre sur les bords de traits (affinement Anime4K)
+    // 1. Plus sombre des 8 voisins (affinement du cœur des traits noirs)
     vec3 darkest = mc;
     float minL = lmc;
     if (ltc < minL) { minL = ltc; darkest = tc; }
     if (lbc < minL) { minL = lbc; darkest = bc; }
     if (lml < minL) { minL = lml; darkest = ml; }
     if (lmr < minL) { minL = lmr; darkest = mr; }
+    if (ltl < minL) { minL = ltl; darkest = tl; }
+    if (ltr < minL) { minL = ltr; darkest = tr; }
+    if (lbl < minL) { minL = lbl; darkest = bl; }
+    if (lbr < minL) { minL = lbr; darkest = br; }
 
-    // 2. Poussée vers la couleur la plus propre du même côté du trait (anti-mosquito / défloutage)
+    // 2. Plus clair des 4 voisins cardinaux (nettoyage halo/flou côté aplat)
     vec3 brightest = mc;
     float maxL = lmc;
     if (ltc > maxL) { maxL = ltc; brightest = tc; }
@@ -55,17 +61,16 @@ void main() {
     if (lml > maxL) { maxL = lml; brightest = ml; }
     if (lmr > maxL) { maxL = lmr; brightest = mr; }
 
-    // Détection trait noir : centre plus sombre que la moyenne locale avec fort gradient
     float avgL = 0.25 * (ltc + lbc + lml + lmr);
-    float lineWeight = smoothstep(0.08, 0.35, gradMag);
+    float lineWeight = smoothstep(0.06, 0.32, gradMag);
 
     vec3 outCol = mc;
     if (lmc < avgL) {
-        // Sur un trait sombre : affiner légèrement vers le cœur du trait
-        outCol = mix(mc, darkest, lineWeight * 0.28);
-    } else if (gradMag > 0.12 && (maxL - minL) > 0.18) {
-        // En bordure claire d'un trait : repousser légèrement le flou/halo MPEG-2
-        outCol = mix(mc, brightest, lineWeight * 0.18);
+        // Sur un trait sombre : affiner vers le cœur du trait à résolution 2x
+        outCol = mix(mc, darkest, lineWeight * 0.38);
+    } else if (gradMag > 0.10 && (maxL - minL) > 0.16) {
+        // Bordure claire d'un trait : repousser le flou optique et les escaliers 2x
+        outCol = mix(mc, brightest, lineWeight * 0.26);
     }
 
     // Clamp strict anti-ringing

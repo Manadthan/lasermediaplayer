@@ -58,12 +58,35 @@ class VideoFilterConfigTest {
     }
 
     @Test
-    fun anime90sUpscaleUsesAnime4kMultiPassRestore() {
+    fun anime90sUpscaleUsesAnime4kAutoMultiPass() {
         val up = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_UPSCALE)
-        assertEquals(UpscaleMode.ANIME4K, up.upscaleMode)
+        assertEquals(UpscaleMode.ANIME4K_AUTO, up.upscaleMode)
         assertTrue(up.needsMultiPassUpscale)
         assertEquals(ColorLutMode.DRAGON_BOX_NEUTRAL, up.colorLut)
         assertTrue(up.casStrength > VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT).casStrength)
+    }
+
+    @Test
+    fun gpuTierSelectsCnnForRp6AndFastForTabS3() {
+        // Retroid Pocket 6 (Adreno 740) -> vrai CNN x2
+        assertTrue(GpuTier.supportsAnime4kCnn("Adreno (TM) 740"))
+        assertTrue(GpuTier.supportsAnime4kCnn("Adreno (TM) 750"))
+        assertTrue(GpuTier.supportsAnime4kCnn("Immortalis-G720"))
+        assertTrue(GpuTier.supportsAnime4kCnn("Mali-G715"))
+
+        // Galaxy Tab S3 (Adreno 530) & anciens GPU -> léger x2
+        assertFalse(GpuTier.supportsAnime4kCnn("Adreno (TM) 530"))
+        assertFalse(GpuTier.supportsAnime4kCnn("Adreno (TM) 650"))
+        assertFalse(GpuTier.supportsAnime4kCnn("Mali-G57"))
+        assertFalse(GpuTier.supportsAnime4kCnn(null))
+        assertFalse(GpuTier.supportsAnime4kCnn(""))
+
+        assertEquals(UpscaleMode.ANIME4K_CNN, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_AUTO, cnnSupported = true))
+        assertEquals(UpscaleMode.ANIME4K_FAST, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_AUTO, cnnSupported = false))
+        // Forçage manuel respecté dans Personnalisé
+        assertEquals(UpscaleMode.ANIME4K_FAST, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_FAST, cnnSupported = true))
+        assertEquals(UpscaleMode.ANIME4K_CNN, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_CNN, cnnSupported = false))
+        assertEquals(UpscaleMode.ANIME4K_AUTO, UpscaleMode.fromStorageName("ANIME4K"))
     }
 
     @Test

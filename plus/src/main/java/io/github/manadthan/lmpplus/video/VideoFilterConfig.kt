@@ -18,7 +18,17 @@ enum class UpscaleMode(val displayName: String) {
     BICUBIC("Bicubic Catmull-Rom"),
     BICUBIC_AR("Bicubic Anti-Ringing"),
     FSR("AMD FSR 1.0 (Live-Action)"),
-    ANIME4K("Anime4K léger (Animation)"),
+    ANIME4K_AUTO("Anime4K ×2 (Auto GPU)"),
+    ANIME4K_FAST("Anime4K léger ×2 (Tab S3)"),
+    ANIME4K_CNN("Anime4K CNN ×2 (RP6 / HQ)");
+
+    companion object {
+        fun fromStorageName(raw: String?): UpscaleMode? = when (raw) {
+            null -> null
+            "ANIME4K" -> ANIME4K_AUTO
+            else -> entries.firstOrNull { it.name == raw }
+        }
+    }
 }
 
 /**
@@ -179,9 +189,12 @@ data class VideoFilterConfig(
     val needsPreprocessPass: Boolean
         get() = deblockStrength > 0.001f || debandStrength > 0.001f || chromaSharpen > 0.001f
 
-    /** Vrai si le mode d'upscaling nécessite une passe intermédiaire FBO (FSR EASU ou Anime4K Restore). */
+    /** Vrai si le mode d'upscaling nécessite une passe intermédiaire FBO (FSR EASU ou Anime4K ×2). */
     val needsMultiPassUpscale: Boolean
-        get() = upscaleMode == UpscaleMode.FSR || upscaleMode == UpscaleMode.ANIME4K
+        get() = upscaleMode == UpscaleMode.FSR ||
+            upscaleMode == UpscaleMode.ANIME4K_AUTO ||
+            upscaleMode == UpscaleMode.ANIME4K_FAST ||
+            upscaleMode == UpscaleMode.ANIME4K_CNN
 
     /** Vrai si aucun traitement visuel n'est actif (rendu identique au flux brut). */
     val isPassthrough: Boolean
@@ -296,11 +309,11 @@ data class VideoFilterConfig(
                 gamut = GamutMode.NTSC_SMPTE_C,
                 colorLut = ColorLutMode.DRAGON_BOX_NEUTRAL,
             )
-            // Restauration nette : Anime4K léger + Bicubic AR, traits d'encre affinés, LUT Dragon Box Neutral
+            // Restauration & upscale ×2 : Anime4K Auto (CNN ×2 sur RP6, léger ×2 sur Tab S3) + LUT Dragon Box Neutral
             VideoFilterPreset.ANIME_90S_UPSCALE -> VideoFilterConfig(
                 preset = preset,
                 deinterlace = DeinterlaceMode.YADIF,
-                upscaleMode = UpscaleMode.ANIME4K,
+                upscaleMode = UpscaleMode.ANIME4K_AUTO,
                 overscanX = 0.02f,
                 overscanY = 0.02f,
                 casStrength = 0.35f,
