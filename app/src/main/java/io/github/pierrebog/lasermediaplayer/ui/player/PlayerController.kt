@@ -993,8 +993,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         saveResumePoint()
         /* The tracks that played are the disc's tracks next time, and what
          * the disc screen shows. */
-        if (started && !_state.value.inMenu && kind.isFilm)
+        if (started && !_state.value.inMenu && kind.isFilm) {
             app.resume.saveTrackChoice(request.disc, _state.value.selected)
+            Log.d(LASER_TAG, "tracks saved: ${_state.value.selected}")
+        }
         /* Should libVLC take long - a drive stuck mid-read - the screen is
          * left anyway. */
         main.postDelayed(::notifyStopped, STOP_WAIT_MS)
@@ -1442,16 +1444,22 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     }
 
     private fun saveResumePoint() {
-        if (_state.value.ended || _state.value.inMenu) return
         /* Audio - a CD, a DVD's audio part - is not resumed; nor does the
          * audio part replace the point of the DVD's video part. Nor is a
          * data disc. */
         if (kind.isAudio || kind == DiscKind.DATA) return
+        if (_state.value.ended || _state.value.inMenu) {
+            Log.d(LASER_TAG, "no resume point: " + if (_state.value.ended) "ended" else "in a menu")
+            return
+        }
         /* The time last shown, which libVLC's TimeChanged gives from what has
          * been played. getTime() is the demuxer's position instead, ahead of
          * it by all that is buffered: on a Blu-ray, some ten seconds. */
         val time = _state.value.timeMs.takeIf { it > 0 } ?: player.time
-        if (time <= 0) return
+        if (time <= 0) {
+            Log.d(LASER_TAG, "no resume point: no time")
+            return
+        }
         /* A Blu-ray's menus number the disc's titles, and a BD-J disc plays
          * its film inside its menu's title: going back to that title shows
          * the menu again, which then decides what plays. So the point is the
@@ -1465,12 +1473,29 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             else -> -1
         }
         val options = if (bdMenus) request.options + ":no-bluray-menu" else request.options
-        /* A version's point is its own, and the version the one shown next. */
-        val version = versionOf(title)
-        app.resume.savePoint(request.disc, ResumePoint(title, time, player.length,
+        /* A version's point is its own, and the version the one shown next:
+         * the disc screen shows the point of the version chosen. */
+        val length = player.length
+        val version = if (bdMenus) versionOfLength(length) else versionOf(title)
+        app.resume.savePoint(request.disc, ResumePoint(title, time, length,
                                                        request.row.mode, options),
                              version)
         if (version != null) app.resume.saveVersion(request.disc, version)
+        Log.d(LASER_TAG, "resume point: title $title at $time of $length ms, version $version")
+    }
+
+    /**
+     * The version of the film lasting [lengthMs], give or take a second, as
+     * laser.c numbers it; null if none does. A Blu-ray played with its menus
+     * shares no title number with the one without them, where the versions
+     * were found: its length tells the version instead.
+     */
+    private fun versionOfLength(lengthMs: Long): Int? {
+        if (lengthMs <= 0) return null
+        /* A localised title is its version's */
+        return request.disc.versions.firstOrNull { v ->
+            (listOf(v) + v.variants).any { kotlin.math.abs(it.lengthMs - lengthMs) <= LENGTH_TOLERANCE_MS }
+        }?.title
     }
 
     /**
