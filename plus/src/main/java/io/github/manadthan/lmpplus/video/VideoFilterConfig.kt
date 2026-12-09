@@ -18,7 +18,17 @@ enum class UpscaleMode(val displayName: String) {
     BICUBIC("Bicubic Catmull-Rom"),
     BICUBIC_AR("Bicubic Anti-Ringing"),
     FSR("AMD FSR 1.0 (Live-Action)"),
-    ANIME4K("Anime4K léger (Animation)"),
+    ANIME4K_AUTO("Anime4K ×2 (Auto GPU)"),
+    ANIME4K_FAST("Anime4K léger ×2 (Tab S3)"),
+    ANIME4K_CNN("Anime4K CNN ×2 (RP6 / HQ)");
+
+    companion object {
+        fun fromStorageName(raw: String?): UpscaleMode? = when (raw) {
+            null -> null
+            "ANIME4K" -> ANIME4K_AUTO
+            else -> entries.firstOrNull { it.name == raw }
+        }
+    }
 }
 
 /**
@@ -62,8 +72,8 @@ enum class ColorLutMode(val displayName: String) {
 }
 
 /**
- * Interrupteurs individuels permettant de désactiver chaque filtre indépendamment du préréglage.
- * Tout est activé par défaut (le préréglage pilote alors l'intensité) ; passer un interrupteur à false
+ * Interrupteurs individuels permettant de désactiver chaque filtre indépendamment du profil.
+ * Tout est activé par défaut (le profil pilote alors l'intensité) ; passer un interrupteur à false
  * désactive immédiatement l'étage correspondant, même en cours de lecture.
  */
 data class VideoFilterToggles(
@@ -96,21 +106,50 @@ data class VideoFilterToggles(
 }
 
 /**
- * Presets utilisateur de filtres vidéo à la volée (Étage 1 libVLC + Étage 2 shader GLSL).
- * Inclut des préréglages dédiés DBZ (Dragon Box) et des préréglages neutres pour tout DVD (ex. Spin City).
+ * Réglages utilisateur du profil [VideoFilterPreset.CUSTOM] :
+ * permet de composer librement chaque étage du pipeline (upscaling, 3D LUT, gamut, CRT).
+ */
+data class CustomVideoProfile(
+    val upscaleMode: UpscaleMode = UpscaleMode.BICUBIC_AR,
+    val colorLut: ColorLutMode = ColorLutMode.OFF,
+    val gamut: GamutMode = GamutMode.OFF,
+    val casStrength: Float = 0.30f,
+    val debandStrength: Float = 0.45f,
+    val deblockStrength: Float = 0.25f,
+    val chromaSharpen: Float = 0.25f,
+    val overscanX: Float = 0.02f,
+    val overscanY: Float = 0.02f,
+    val crtEnabled: Boolean = false,
+)
+
+/**
+ * Profils vidéo cohérents à la volée (Étage 1 libVLC + Étage 2 shader GLSL) :
+ * - [PURIST] : aucun filtre (passthrough direct)
+ * - [ANIME_90S_SOFT] : fidèle 16 mm (grain préservé, Bicubic Anti-Ringing, deband spatial, LUT Dragon Box)
+ * - [ANIME_90S_UPSCALE] : traits restaurés haute définition (Anime4K léger + Bicubic AR, LUT Dragon Box)
+ * - [TV_SERIES] : live-action & sitcoms 90s/2000s (ex. Spin City : neutre, YADIF 2×, AMD FSR 1.0, deblock 8×8)
+ * - [CUSTOM] : composition libre par l'utilisateur ([CustomVideoProfile])
  */
 enum class VideoFilterPreset(val displayName: String, val isDbzSpecific: Boolean = false) {
     PURIST("Puriste (Original)"),
-    DRAGON_BOX_BALANCED("Dragon Box Balanced", isDbzSpecific = true),
-    DRAGON_BOX_ANIME4K("Dragon Box Anime HD (Anime4K)", isDbzSpecific = true),
-    AMOLED_VIVID("AMOLED Vivid (DBZ)", isDbzSpecific = true),
-    CRT_90S("CRT 90s"),
-    DVD_LIVE_ACTION("DVD Cinéma / Live-Action (FSR)"),
-    DVD_TV_SITCOM("DVD TV / Sitcom 50/60p (FSR)");
+    ANIME_90S_SOFT("Anime 90s Soft", isDbzSpecific = true),
+    ANIME_90S_UPSCALE("Anime 90s Upscale", isDbzSpecific = true),
+    TV_SERIES("TV Series"),
+    CUSTOM("Personnalisé");
 
     companion object {
         fun defaultFor(isDbz: Boolean): VideoFilterPreset =
-            if (isDbz) DRAGON_BOX_BALANCED else DVD_LIVE_ACTION
+            if (isDbz) ANIME_90S_SOFT else TV_SERIES
+
+        /** Résout un nom stocké en SharedPreferences avec migration douce des anciens profils. */
+        fun fromStorageName(raw: String?): VideoFilterPreset? = when (raw) {
+            null -> null
+            "DRAGON_BOX_BALANCED" -> ANIME_90S_SOFT
+            "DRAGON_BOX_ANIME4K" -> ANIME_90S_UPSCALE
+            "DVD_LIVE_ACTION", "DVD_TV_SITCOM" -> TV_SERIES
+            "AMOLED_VIVID", "CRT_90S" -> CUSTOM
+            else -> entries.firstOrNull { it.name == raw }
+        }
     }
 }
 
@@ -118,22 +157,22 @@ enum class VideoFilterPreset(val displayName: String, val isDbzSpecific: Boolean
  * Paramètres envoyés à libVLC et au pipeline shader OpenGL ES 3.0.
  */
 data class VideoFilterConfig(
-    val preset: VideoFilterPreset = VideoFilterPreset.DRAGON_BOX_BALANCED,
+    val preset: VideoFilterPreset = VideoFilterPreset.ANIME_90S_SOFT,
     val softwareMpeg2: Boolean = true,
     val deinterlace: DeinterlaceMode = DeinterlaceMode.YADIF,
     val upscaleMode: UpscaleMode = UpscaleMode.BICUBIC_AR,
     val overscanX: Float = 0.02f,        // Recadrage horizontal (0..0.05 — forcé à 0 dans les menus DVD)
     val overscanY: Float = 0.02f,        // Recadrage vertical (0..0.05 — forcé à 0 dans les menus DVD)
-    val casStrength: Float = 0.35f,      // Netteté adaptative AMD CAS / RCAS (0..1)
-    val redGain: Float = 1.0f,           // Gain RGB fin (la correction Dragon Box passe désormais par 3D LUT)
+    val casStrength: Float = 0.25f,      // Netteté adaptative AMD CAS / RCAS (0..1)
+    val redGain: Float = 1.0f,           // Gain RGB neutre (correction couleur via 3D LUT dédiée)
     val greenGain: Float = 1.0f,
     val blueGain: Float = 1.0f,
     val gamma: Float = 1.02f,
     val blackLift: Float = -0.01f,       // Noirs propres sur Super AMOLED
     val saturation: Float = 1.02f,
-    val debandStrength: Float = 0.50f,   // Debanding spatial + dithering triangulaire (0..1)
-    val deblockStrength: Float = 0.0f,   // Deblocking MPEG-2 sur grille 8×8 (0..1)
-    val chromaSharpen: Float = 0.0f,     // Netteté chroma 4:2:0 guidée par la luminance (0..1)
+    val debandStrength: Float = 0.45f,   // Debanding spatial + dithering triangulaire (0..1)
+    val deblockStrength: Float = 0.15f,  // Deblocking MPEG-2 sur grille 8×8 (0..1)
+    val chromaSharpen: Float = 0.20f,    // Netteté chroma 4:2:0 guidée par la luminance (0..1)
     val gamut: GamutMode = GamutMode.NTSC_SMPTE_C,
     val colorLut: ColorLutMode = ColorLutMode.DRAGON_BOX_NEUTRAL,
     val scanlineStrength: Float = 0.0f,  // Scanlines CRT (0..0.40)
@@ -150,9 +189,12 @@ data class VideoFilterConfig(
     val needsPreprocessPass: Boolean
         get() = deblockStrength > 0.001f || debandStrength > 0.001f || chromaSharpen > 0.001f
 
-    /** Vrai si le mode d'upscaling nécessite une passe intermédiaire FBO (FSR EASU ou Anime4K Restore). */
+    /** Vrai si le mode d'upscaling nécessite une passe intermédiaire FBO (FSR EASU ou Anime4K ×2). */
     val needsMultiPassUpscale: Boolean
-        get() = upscaleMode == UpscaleMode.FSR || upscaleMode == UpscaleMode.ANIME4K
+        get() = upscaleMode == UpscaleMode.FSR ||
+            upscaleMode == UpscaleMode.ANIME4K_AUTO ||
+            upscaleMode == UpscaleMode.ANIME4K_FAST ||
+            upscaleMode == UpscaleMode.ANIME4K_CNN
 
     /** Vrai si aucun traitement visuel n'est actif (rendu identique au flux brut). */
     val isPassthrough: Boolean
@@ -225,7 +267,10 @@ data class VideoFilterConfig(
     )
 
     companion object {
-        fun fromPreset(preset: VideoFilterPreset): VideoFilterConfig = when (preset) {
+        fun fromPreset(
+            preset: VideoFilterPreset,
+            custom: CustomVideoProfile = CustomVideoProfile(),
+        ): VideoFilterConfig = when (preset) {
             VideoFilterPreset.PURIST -> VideoFilterConfig(
                 preset = preset,
                 upscaleMode = UpscaleMode.BILINEAR,
@@ -247,86 +292,42 @@ data class VideoFilterConfig(
                 crtMaskStrength = 0.0f,
                 crtHalation = 0.0f,
             )
-            VideoFilterPreset.DRAGON_BOX_BALANCED -> VideoFilterConfig(
+            // Fidèle au 16 mm : grain préservé, Bicubic Anti-Ringing doux, deband spatial, LUT Dragon Box Neutral
+            VideoFilterPreset.ANIME_90S_SOFT -> VideoFilterConfig(
                 preset = preset,
+                deinterlace = DeinterlaceMode.YADIF,
                 upscaleMode = UpscaleMode.BICUBIC_AR,
                 overscanX = 0.02f,
                 overscanY = 0.02f,
-                casStrength = 0.35f,
+                casStrength = 0.25f,
                 gamma = 1.02f,
                 blackLift = -0.01f,
                 saturation = 1.02f,
-                debandStrength = 0.50f,
-                deblockStrength = 0.20f,
-                chromaSharpen = 0.25f,
-                gamut = GamutMode.NTSC_SMPTE_C,
-                colorLut = ColorLutMode.DRAGON_BOX_NEUTRAL,
-            )
-            VideoFilterPreset.DRAGON_BOX_ANIME4K -> VideoFilterConfig(
-                preset = preset,
-                upscaleMode = UpscaleMode.ANIME4K,
-                overscanX = 0.02f,
-                overscanY = 0.02f,
-                casStrength = 0.25f,
-                gamma = 1.02f,
-                blackLift = -0.01f,
-                saturation = 1.03f,
-                debandStrength = 0.55f,
-                deblockStrength = 0.25f,
-                chromaSharpen = 0.30f,
-                gamut = GamutMode.NTSC_SMPTE_C,
-                colorLut = ColorLutMode.DRAGON_BOX_NEUTRAL,
-            )
-            VideoFilterPreset.AMOLED_VIVID -> VideoFilterConfig(
-                preset = preset,
-                upscaleMode = UpscaleMode.BICUBIC_AR,
-                overscanX = 0.02f,
-                overscanY = 0.02f,
-                casStrength = 0.45f,
-                gamma = 1.05f,
-                blackLift = -0.015f,
-                saturation = 1.05f,
-                debandStrength = 0.55f,
-                deblockStrength = 0.20f,
-                chromaSharpen = 0.25f,
-                gamut = GamutMode.NTSC_SMPTE_C,
-                colorLut = ColorLutMode.DRAGON_BOX_BROADCAST,
-            )
-            VideoFilterPreset.CRT_90S -> VideoFilterConfig(
-                preset = preset,
-                upscaleMode = UpscaleMode.BICUBIC_AR,
-                overscanX = 0.025f,
-                overscanY = 0.025f,
-                casStrength = 0.20f,
-                gamma = 1.04f,
-                blackLift = -0.01f,
-                saturation = 1.04f,
-                debandStrength = 0.35f,
+                debandStrength = 0.45f,
                 deblockStrength = 0.15f,
-                chromaSharpen = 0.15f,
+                chromaSharpen = 0.20f,
                 gamut = GamutMode.NTSC_SMPTE_C,
-                colorLut = ColorLutMode.OFF,
-                scanlineStrength = 0.25f,
-                crtMaskStrength = 0.15f,
-                crtHalation = 0.14f,
+                colorLut = ColorLutMode.DRAGON_BOX_NEUTRAL,
             )
-            VideoFilterPreset.DVD_LIVE_ACTION -> VideoFilterConfig(
+            // Restauration & upscale ×2 : Anime4K Auto (CNN ×2 sur RP6, léger ×2 sur Tab S3) + LUT Dragon Box Neutral
+            VideoFilterPreset.ANIME_90S_UPSCALE -> VideoFilterConfig(
                 preset = preset,
                 deinterlace = DeinterlaceMode.YADIF,
-                upscaleMode = UpscaleMode.FSR,
-                overscanX = 0.015f,
-                overscanY = 0.01f,
-                casStrength = 0.25f,
-                gamma = 1.01f,
-                blackLift = -0.005f,
-                saturation = 1.01f,
-                debandStrength = 0.45f,
-                deblockStrength = 0.35f,
+                upscaleMode = UpscaleMode.ANIME4K_AUTO,
+                overscanX = 0.02f,
+                overscanY = 0.02f,
+                casStrength = 0.35f,
+                gamma = 1.03f,
+                blackLift = -0.012f,
+                saturation = 1.04f,
+                debandStrength = 0.55f,
+                deblockStrength = 0.25f,
                 chromaSharpen = 0.35f,
-                gamut = GamutMode.PAL_EBU,
-                colorLut = ColorLutMode.CINEMA_WARM,
+                gamut = GamutMode.NTSC_SMPTE_C,
+                colorLut = ColorLutMode.DRAGON_BOX_NEUTRAL,
             )
-            VideoFilterPreset.DVD_TV_SITCOM -> VideoFilterConfig(
+            // Séries TV / sitcoms live-action (ex. Spin City) : neutre, YADIF 2×, AMD FSR 1.0, deblock 8×8
+            VideoFilterPreset.TV_SERIES -> VideoFilterConfig(
                 preset = preset,
                 deinterlace = DeinterlaceMode.YADIF_2X,
                 upscaleMode = UpscaleMode.FSR,
@@ -335,12 +336,31 @@ data class VideoFilterConfig(
                 casStrength = 0.28f,
                 gamma = 1.01f,
                 blackLift = -0.005f,
-                saturation = 1.02f,
+                saturation = 1.01f,
                 debandStrength = 0.50f,
                 deblockStrength = 0.45f,
                 chromaSharpen = 0.40f,
                 gamut = GamutMode.PAL_EBU,
                 colorLut = ColorLutMode.OFF,
+            )
+            // Composition libre par l'utilisateur (CustomVideoProfile)
+            VideoFilterPreset.CUSTOM -> VideoFilterConfig(
+                preset = preset,
+                upscaleMode = custom.upscaleMode,
+                overscanX = custom.overscanX,
+                overscanY = custom.overscanY,
+                casStrength = custom.casStrength,
+                gamma = 1.02f,
+                blackLift = -0.008f,
+                saturation = 1.02f,
+                debandStrength = custom.debandStrength,
+                deblockStrength = custom.deblockStrength,
+                chromaSharpen = custom.chromaSharpen,
+                gamut = custom.gamut,
+                colorLut = custom.colorLut,
+                scanlineStrength = if (custom.crtEnabled) 0.25f else 0.0f,
+                crtMaskStrength = if (custom.crtEnabled) 0.15f else 0.0f,
+                crtHalation = if (custom.crtEnabled) 0.14f else 0.0f,
             )
         }
     }
