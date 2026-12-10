@@ -8,6 +8,8 @@
     - Add detection of multiple cuts in a Blu-ray and improve it for DVD
     - Fix default track selection in Blu-ray menu being ignored when playback starts
     - Fix a crash after playing certain Blu-ray discs with their menu
+    - Fix position of PGS subtitles played on a Blu-ray with its menu (hopefully)
+    - Fix audio desynchronization while playing a Blu-ray with multiple cuts
     - Prevent a Blu-ray played with its menu from trying to contact a long gone server
     - Update libbluray to version 1.5.2
     - Update liblaser to version 0.4.0
