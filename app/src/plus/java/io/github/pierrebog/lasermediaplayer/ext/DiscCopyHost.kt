@@ -96,21 +96,40 @@ internal object DiscCopyHost {
 
     private interface Target {
         fun plan(index: DvdIndex): CloudCopy.Plan
-        fun run(disc: DriveDisc, index: DvdIndex, plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Result
+        fun run(
+            disc: DriveDisc,
+            index: DvdIndex,
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+        ): CloudCopy.Result
         fun discard(discId: String)
     }
 
     private class S3Target(private val copy: CloudCopy) : Target {
         override fun plan(index: DvdIndex) = copy.plan(index)
-        override fun run(disc: DriveDisc, index: DvdIndex, plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean) =
-            copy.run(disc, NO_KEYS, index, plan, progress, cancelled)
+        override fun run(
+            disc: DriveDisc,
+            index: DvdIndex,
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+        ) = copy.run(disc, NO_KEYS, index, plan, progress, cancelled, paused)
         override fun discard(discId: String) = copy.discard(discId)
     }
 
     private class DriveTarget(private val copy: DriveCopy) : Target {
         override fun plan(index: DvdIndex) = copy.plan(index)
-        override fun run(disc: DriveDisc, index: DvdIndex, plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean) =
-            copy.run(disc, NO_KEYS, index, plan, progress, cancelled)
+        override fun run(
+            disc: DriveDisc,
+            index: DvdIndex,
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+        ) = copy.run(disc, NO_KEYS, index, plan, progress, cancelled, paused)
         override fun discard(discId: String) = copy.discard(discId)
     }
 
@@ -124,10 +143,15 @@ internal object DiscCopyHost {
 
         override fun plan(): CloudCopy.Plan = target.plan(index).also { Log.i(TAG, "FEAT-007b: plan ${it.javaClass.simpleName}") }
 
-        override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Result {
+        override fun run(
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+        ): CloudCopy.Result {
             val t0 = System.nanoTime()
             // les secteurs arrivent déchiffrés par libdvdcss : aucune clé de titre à fournir ici
-            return target.run(disc, index, plan, progress, cancelled).also {
+            return target.run(disc, index, plan, progress, cancelled, paused).also {
                 val s = (System.nanoTime() - t0) / 1e9
                 Log.i(TAG, "FEAT-007b: ${it.parts} parts in %.0f s, %.1f MB/s".format(s, it.report.sectors * 2048 / 1e6 / s))
             }

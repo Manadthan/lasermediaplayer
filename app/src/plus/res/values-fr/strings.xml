@@ -61,6 +61,8 @@
     <string name="copy_unreadable">%1$d secteurs illisibles remplacés par des zéros</string>
     <string name="copy_ask_cancel">Annuler la copie ? Ce qui a déjà été envoyé sera supprimé.</string>
     <string name="copy_cancelling">Arrêt de la copie…</string>
+    <string name="copy_pause">Mettre en pause</string>
+    <string name="copy_pausing">Mise en pause…</string>
     <string name="yes">Oui</string>
     <string name="no">Non</string>
     <string name="copy_resume_text">La copie de ce disque s\'est arrêtée à %1$d %%.</string>
