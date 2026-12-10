@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import io.github.manadthan.lmpplus.copy.openDriveDisc
 import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.DiscCopyFlow
+import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.DecryptingSource
 import io.github.manadthan.lmpplus.stream.DiscGoneException
@@ -64,17 +65,18 @@ internal object DiscCopyHost {
 
         override fun prepare(drive: String, destination: CloudLibrary.SourceKind): DiscCopyFlow.Job {
             val stateDir = File(app.filesDir, "cloud-copy")
+            val subfolder = UserPrefsStore(app).copySubfolder
             val target: Target = when (destination) {
                 CloudLibrary.SourceKind.S3 -> {
                     val config = CloudLibraryHost.source()?.forWriting() ?: throw IOException("pas de clé d'écriture")
-                    S3Target(CloudCopy(S3Client(config), stateDir))
+                    S3Target(CloudCopy(S3Client(config), stateDir, subfolder = subfolder))
                 }
                 CloudLibrary.SourceKind.DRIVE -> {
                     val config = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
                     val client = CloudLibraryHost.driveWriterFor(config)
-                    // vérifier l'accès écriture et le dossier avant d'ouvrir le lecteur USB
-                    client.test()
-                    DriveTarget(DriveCopy(client, stateDir))
+                    // vérifier l'accès écriture et le dossier cible avant d'ouvrir le lecteur USB
+                    client.resolveSubfolderId(subfolder)
+                    DriveTarget(DriveCopy(client, stateDir, subfolder = subfolder))
                 }
             }
             val token = DriveConnections.fd(drive) ?: throw DiscGoneException(DriveReadException(DriveReadException.LASER_ERR_NO_DEVICE))

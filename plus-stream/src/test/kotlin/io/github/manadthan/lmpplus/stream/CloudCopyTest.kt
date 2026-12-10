@@ -176,4 +176,15 @@ class CloudCopyTest {
         assertEquals("DVD", CloudCopy.safeName("../"))
         assertEquals("a/b.idx", CloudCopy.indexKey("a/b.iso"))
     }
+
+    @Test fun `sous-dossier de copie - ISO et index poses sous le sous-dossier`() {
+        val c = CloudCopy(S3Client(s3.config("Films")), stateDir, partSize = part, subfolder = "/iso/")
+        val idx = index(dvd.source())
+        val plan = c.plan(idx)
+        assertEquals(CloudCopy.Plan.Fresh("Films/iso/TEST_DVD_01.iso"), plan)
+        c.run(dvd.source(), noKeys, idx, plan)
+        assertTrue(s3.objects.containsKey("Films/iso/TEST_DVD_01.iso"))
+        assertTrue(s3.objects.containsKey("Films/iso/TEST_DVD_01.idx"))
+        assertEquals(CloudCopy.Plan.AlreadyCopied("Films/iso/TEST_DVD_01.iso"), c.plan(idx))
+    }
 }

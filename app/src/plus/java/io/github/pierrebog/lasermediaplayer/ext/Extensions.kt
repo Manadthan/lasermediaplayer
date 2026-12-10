@@ -160,6 +160,8 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     /* FEAT-015 : copie automatique des DVD dans le cloud pendant la lecture. */
     var autoBgCopy by remember { mutableStateOf(prefs.autoBackgroundCopy) }
     var bgCopyDest by remember { mutableStateOf(prefs.backgroundCopyDestination) }
+    var copySubfolder by remember { mutableStateOf(prefs.copySubfolder) }
+    var editCopySubfolder by remember { mutableStateOf(false) }
     /* FEAT-014 : source cloud et sous-dossier pour FLAC, sous-titres et jaquettes. */
     var cloudSource by remember { mutableStateOf(CloudMediaHost.source(context)) }
     var cloudFolder by remember { mutableStateOf(CloudMediaHost.folder(context)) }
@@ -402,6 +404,11 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                prefs.backgroundCopyDestination = bgCopyDest
                            }
                        }) },
+            { ValueRow("Sous-dossier de copie des DVD",
+                       copySubfolder.ifBlank { "Racine de la source" },
+                       metrics,
+                       detail = "Sous-dossier dans Google Drive ou S3 où enregistrer les DVD copiés (ex. iso) ; laisser vide pour la racine",
+                       onClick = { editCopySubfolder = true }) },
             { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
                        detail = "Choisie automatiquement dans un épisode quand le fichier existe",
                        onClick = {
@@ -442,6 +449,32 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                             CloudMediaHost.setFolder(context, draft)
                             cloudFolder = CloudMediaHost.folder(context)
                             editCloudFolder = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (editCopySubfolder) {
+        var draft by remember(copySubfolder) { mutableStateOf(copySubfolder) }
+        Dialog(onDismissRequest = { editCopySubfolder = false }) {
+            M3Surface(shape = RoundedCornerShape(18.dp), color = LaserColors.Surface, contentColor = LaserColors.Text) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Sous-dossier de copie des DVD", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Note("Sous-dossier dans Google Drive ou S3 où enregistrer les ISO copiés (ex. iso). Laisser vide pour la racine.")
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        label = { Text("Sous-dossier") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        PanelButton("Annuler") { editCopySubfolder = false }
+                        PanelButton("Enregistrer") {
+                            prefs.copySubfolder = draft
+                            copySubfolder = prefs.copySubfolder
+                            editCopySubfolder = false
                         }
                     }
                 }

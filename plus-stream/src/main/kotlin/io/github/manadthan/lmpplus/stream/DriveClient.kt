@@ -157,7 +157,7 @@ class DriveClient(
         }
     }
 
-    private fun resolveSubfolderId(subfolder: String): String {
+    fun resolveSubfolderId(subfolder: String): String {
         val f = subfolder.trim()
         if (f.isEmpty() || f == "/") return folderId()
         FOLDER_LINK.find(f)?.let { return it.groupValues[1] }

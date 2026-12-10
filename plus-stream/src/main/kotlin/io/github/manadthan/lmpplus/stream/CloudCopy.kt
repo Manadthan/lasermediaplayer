@@ -21,6 +21,7 @@ class CloudCopy(
     private val stateDir: File,
     private val partSize: Int = DEFAULT_PART_SIZE,
     private val copier: DiscCopier = DiscCopier(),
+    private val subfolder: String = "",
 ) {
     init { require(partSize >= MIN_PART_SIZE && partSize % SECTOR == 0) { "taille de partie invalide : $partSize" } }
 
@@ -180,7 +181,9 @@ class CloudCopy(
     }.getOrDefault(false)
 
     private fun keyFor(index: DvdIndex, taken: (String) -> Boolean): String {
-        val folder = client.config.folder
+        val root = client.config.folder
+        val sub = subfolder.trim().trim('/')
+        val folder = if (sub.isEmpty()) root else "$root$sub/"
         val base = safeName(index.volumeId.ifBlank { "DVD" })
         val first = "$folder$base.iso"
         return if (!taken(first)) first else "$folder${base}_${index.discId.take(8)}.iso"

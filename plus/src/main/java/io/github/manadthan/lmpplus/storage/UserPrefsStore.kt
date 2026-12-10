@@ -81,6 +81,14 @@ class UserPrefsStore(context: Context) {
             prefs.edit().putString(KEY_BG_COPY_DEST, value).apply()
         }
 
+    /** Sous-dossier optionnel dans la source cloud (Drive ou S3) où enregistrer les DVD copiés (ex. "iso"). */
+    var copySubfolder: String
+        get() = prefs.getString(KEY_COPY_SUBFOLDER, "") ?: ""
+        set(value) {
+            val clean = value.trim().trim('/')
+            prefs.edit().putString(KEY_COPY_SUBFOLDER, clean).apply()
+        }
+
     fun getUserOffsetMs(discKey: String, episode: Int, trackId: String): Long =
         prefs.getLong(offsetKey(discKey, episode, trackId), 0L)
 
@@ -102,5 +110,6 @@ class UserPrefsStore(context: Context) {
         private const val KEY_VIDEO_CLOCK_FILTER = "video_clock_filter"
         private const val KEY_AUTO_BG_COPY = "auto_bg_copy"
         private const val KEY_BG_COPY_DEST = "bg_copy_dest"
+        private const val KEY_COPY_SUBFOLDER = "copy_subfolder"
     }
 }
