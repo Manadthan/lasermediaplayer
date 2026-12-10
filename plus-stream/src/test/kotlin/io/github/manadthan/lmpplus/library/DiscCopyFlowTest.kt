@@ -5,6 +5,7 @@ import io.github.manadthan.lmpplus.library.DiscCopyFlow.Kind
 import io.github.manadthan.lmpplus.library.DiscCopyFlow.Screen
 import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.CopyCancelledException
+import io.github.manadthan.lmpplus.stream.CopyPausedException
 import io.github.manadthan.lmpplus.stream.DiscCopier
 import io.github.manadthan.lmpplus.stream.DiscGoneException
 import io.github.manadthan.lmpplus.stream.DriveException
@@ -36,15 +37,22 @@ class DiscCopyFlowTest {
         /** Avancements à rapporter pendant [run] (octets), et l'heure de chacun. */
         var steps = listOf(0L to 0L)
         var cancelledSeen = false
+        var pausedSeen = false
 
         override fun plan() = plan
         override fun discard() { discarded = true; plan = CloudCopy.Plan.Fresh(plan.key) }
         override fun close() { closed = true }
-        override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Result {
+        override fun run(
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+        ): CloudCopy.Result {
             ran = plan
             for ((t, b) in steps) {
                 now = t
                 if (cancelled()) { cancelledSeen = true; throw CopyCancelledException(b / 2048) }
+                if (paused()) { pausedSeen = true; throw CopyPausedException(b / 2048) }
                 progress.update(b, total, 0)
                 runPosted()
             }
@@ -81,7 +89,7 @@ class DiscCopyFlowTest {
         assertEquals(Focus.CANCEL, (flow.screen as Screen.Preparing).focus)
         runAll()
         val copying = seen.filterIsInstance<Screen.Copying>()
-        assertEquals(Focus.CANCEL, copying.first().focus)
+        assertEquals(Focus.PAUSE, copying.first().focus)
         assertNull("pas de débit avant 3 s", copying.first { it.doneBytes == total / 10 }.bytesPerSecond)
         val half = copying.first { it.doneBytes == total / 2 }
         assertEquals(50, half.percent)
@@ -146,6 +154,25 @@ class DiscCopyFlowTest {
         assertTrue((flow.screen as Screen.Copying).cancelling)
         runAll()
         assertTrue(fake.job.cancelledSeen)
+        assertEquals(Screen.Closed, flow.screen)
+        assertTrue(fake.job.closed)
+    }
+
+    @Test fun `Pause pendant la copie - arrete proprement sans annuler et ferme l'ecran`() {
+        fake.job.steps = listOf(0L to 0L, 1_000L to total / 4, 2_000L to total / 2)
+        flow.start("d", "Disque")
+        pending.removeAt(0)(); runPosted()                  // préparation faite, copie lancée
+        assertEquals(Focus.PAUSE, (flow.screen as Screen.Copying).focus)
+        flow.pause()
+        val pausing = flow.screen as Screen.Copying
+        assertTrue(pausing.pausing)
+        assertFalse(pausing.cancelling)
+        flow.back()                                         // Retour ignoré pendant la mise en pause
+        assertFalse((flow.screen as Screen.Copying).askCancel)
+        runAll()
+        assertTrue(fake.job.pausedSeen)
+        assertFalse(fake.job.cancelledSeen)
+        assertFalse(fake.job.discarded)
         assertEquals(Screen.Closed, flow.screen)
         assertTrue(fake.job.closed)
     }

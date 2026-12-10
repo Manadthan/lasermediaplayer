@@ -2,6 +2,7 @@ package io.github.manadthan.lmpplus.library
 
 import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.CopyCancelledException
+import io.github.manadthan.lmpplus.stream.CopyPausedException
 import io.github.manadthan.lmpplus.stream.DiscGoneException
 import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.DriveReadException
@@ -47,7 +48,14 @@ class DiscCopyFlow(
     /** Un disque ouvert pour la copie (lecteur réservé jusqu'à [close]). */
     interface Job : Closeable {
         fun plan(): CloudCopy.Plan
-        fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Result
+        fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Result =
+            throw UnsupportedOperationException()
+        fun run(
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+        ): CloudCopy.Result = run(plan, progress, cancelled)
         /** Abandonne l'envoi interrompu de ce disque (« Recommencer » depuis l'écran de reprise). */
         fun discard()
     }
@@ -82,7 +90,7 @@ class DiscCopyFlow(
         val resumable get() = kind == Kind.NETWORK || kind == Kind.DISC_GONE || kind == Kind.DRIVE_QUOTA || kind == Kind.GOOGLE_AUTH
     }
 
-    enum class Focus { CANCEL, NO, RESUME, DO_NOTHING, OK, DEST_S3, DEST_DRIVE, RECONNECT }
+    enum class Focus { PAUSE, CANCEL, NO, RESUME, DO_NOTHING, OK, DEST_S3, DEST_DRIVE, RECONNECT }
 
     sealed interface Screen {
         data object Closed : Screen
@@ -106,7 +114,7 @@ class DiscCopyFlow(
         /**
          * S1 — copie en cours. [bytesPerSecond] et [remainingMs] : null tant que la mesure n'est pas significative
          * ([MEASURE_AFTER_MS]). [askCancel] : « Annuler la copie ? » affiché, « Non » a le focus. [cancelling] : arrêt en
-         * cours (abandon de l'envoi).
+         * cours (abandon de l'envoi). [pausing] : mise en pause en cours (les parties déjà envoyées sont conservées).
          */
         data class Copying(
             val title: String,
@@ -117,9 +125,10 @@ class DiscCopyFlow(
             val remainingMs: Long? = null,
             val askCancel: Boolean = false,
             val cancelling: Boolean = false,
+            val pausing: Boolean = false,
         ) : Screen {
             val percent get() = percentOf(doneBytes, totalBytes)
-            val focus get() = if (askCancel) Focus.NO else Focus.CANCEL
+            val focus get() = if (askCancel) Focus.NO else Focus.PAUSE
         }
         /** S1 — copie terminée sous [key] ; [unreadableSectors] remplacés par des zéros. OK (focus) → la bibliothèque. */
         data class Done(val title: String, val key: String, val unreadableSectors: Long, val resumed: Boolean) : Screen {
@@ -141,6 +150,7 @@ class DiscCopyFlow(
     private var pendingDrive: String? = null
     private var pendingTitle: String? = null
     @Volatile private var cancelRequested = false
+    @Volatile private var pauseRequested = false
 
     /** « Copier ce disque dans la bibliothèque » sur le disque [title] du lecteur [drive]. */
     fun start(
@@ -249,10 +259,19 @@ class DiscCopyFlow(
         copy(s.title, CloudCopy.Plan.AlreadyCopied(s.key))
     }
 
+    /** « Mettre en pause » pendant la copie : s'arrête au bloc suivant en conservant les parties déjà envoyées. */
+    fun pause() {
+        val s = screen as? Screen.Copying ?: return
+        if (!s.cancelling && !s.pausing && !s.askCancel) {
+            pauseRequested = true
+            screen = s.copy(pausing = true)
+        }
+    }
+
     /** « Annuler » pendant la copie : demande confirmation (« Non » a le focus). */
     fun askCancel() {
         val s = screen as? Screen.Copying ?: return
-        if (!s.cancelling) screen = s.copy(askCancel = true)
+        if (!s.cancelling && !s.pausing) screen = s.copy(askCancel = true)
     }
 
     /** Réponse à « Annuler la copie ? ». Oui : la copie s'arrête au bloc suivant, l'envoi est abandonné. */
@@ -286,6 +305,7 @@ class DiscCopyFlow(
         val j = job ?: return
         val gen = ++generation
         cancelRequested = false
+        pauseRequested = false
         val total = (plan as? CloudCopy.Plan.Resume)?.totalBytes ?: 0L
         val startBytes = (plan as? CloudCopy.Plan.Resume)?.doneBytes ?: 0L
         screen = Screen.Copying(title, startBytes, total)
@@ -303,7 +323,7 @@ class DiscCopyFlow(
                                             remainingMs = speed?.let { (all - done) * 1000 / it })
                         }
                     }
-                }, cancelled = { cancelRequested || gen != generation })
+                }, cancelled = { cancelRequested || gen != generation }, paused = { pauseRequested })
             }
             post {
                 if (gen != generation) return@post
@@ -313,7 +333,7 @@ class DiscCopyFlow(
                         closeJob()
                     },
                     onFailure = { e ->
-                        if (e is CopyCancelledException) { screen = close(); return@post }
+                        if (e is CopyCancelledException || e is CopyPausedException) { screen = close(); return@post }
                         fail(title, e)
                     },
                 )
@@ -326,7 +346,7 @@ class DiscCopyFlow(
         screen = Screen.Failed(title, problemOf(e))
     }
 
-    private fun close(): Screen { generation++; cancelRequested = true; closeJob(); return Screen.Closed }
+    private fun close(): Screen { generation++; cancelRequested = true; pauseRequested = false; closeJob(); return Screen.Closed }
 
     private fun closeJob() { job?.let(::closeQuietly); job = null }
 

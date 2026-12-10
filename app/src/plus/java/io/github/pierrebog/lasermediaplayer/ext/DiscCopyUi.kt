@@ -206,12 +206,16 @@ private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
         val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: Locale.ROOT
         Muted(when {
             s.cancelling -> stringResource(R.string.copy_cancelling)
+            s.pausing -> stringResource(R.string.copy_pausing)
             speed == null -> stringResource(R.string.copy_measuring)
             else -> stringResource(R.string.copy_speed, String.format(locale, "%.1f", speed / 1e6),
                                    formatDuration(s.remainingMs ?: 0))
         })
         if (s.unreadable > 0) Muted(stringResource(R.string.copy_unreadable, s.unreadable.toInt()))
-        if (!s.cancelling) Button(R.string.cancel, primary = false, focus = !s.askCancel) { flow.askCancel() }
+        if (!s.cancelling && !s.pausing) {
+            Button(R.string.copy_pause, primary = false, focus = !s.askCancel, icon = R.drawable.ic_pause) { flow.pause() }
+            Button(R.string.cancel, primary = false) { flow.askCancel() }
+        }
     }
     if (s.askCancel) {
         val no = remember { FocusRequester() }
@@ -260,12 +264,12 @@ private fun Muted(text: String) = Text(text, color = LaserColors.Muted, fontFami
 
 /** Bouton d'écran ; [focus] : il prend le focus à l'arrivée (manette). */
 @Composable
-private fun Button(text: Int, primary: Boolean, focus: Boolean = false, onClick: () -> Unit) {
+private fun Button(text: Int, primary: Boolean, focus: Boolean = false, icon: Int? = null, onClick: () -> Unit) {
     val r = remember { FocusRequester() }
     if (focus) LaunchedEffect(Unit) { runCatching { r.requestFocus() } }
     Row {
         PlayButton(stringResource(text), primary = primary, metrics = PhoneMetrics, onClick = onClick,
-                   icon = if (primary) R.drawable.ic_ok else R.drawable.ic_chevron_left,
+                   icon = icon ?: if (primary) R.drawable.ic_ok else R.drawable.ic_chevron_left,
                    modifier = Modifier.width(340.dp).focusRequester(r))
     }
 }
