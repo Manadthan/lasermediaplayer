@@ -175,4 +175,23 @@ class DriveCopyTest {
 
         (messages + drive.urls).forEach { m -> assertFalse(m, m.contains("ya29")); assertFalse(m, m.contains("SECRET")) }
     }
+
+    @Test fun `sous-dossier de copie - ISO et index poses dans le sous-dossier Drive`() {
+        val films = drive.folder("Films")
+        val isoDir = drive.folder("iso", parent = films)
+        val idx = index(dvd.source())
+        val c = DriveCopy(client("Films"), stateDir, chunkSize = chunk, subfolder = "iso")
+        val plan = c.plan(idx)
+        assertEquals(CloudCopy.Plan.Fresh("TEST_DVD_01.iso"), plan)
+        val r = c.run(dvd.source(), noKeys, idx, plan)
+        assertEquals(isoDir, drive.nodes.getValue(r.key).parent)
+        assertEquals(isoDir, drive.nodes.values.single { it.name == "TEST_DVD_01.idx" }.parent)
+        assertEquals(CloudCopy.Plan.AlreadyCopied("TEST_DVD_01.iso"), c.plan(idx))
+        // la bibliothèque (qui parcourt Films récursivement) trouve bien l'ISO dans iso/
+        assertEquals(r.key, client("Films").listIsos().single().key)
+
+        // sous-dossier inexistant → DriveException.Kind.NOT_FOUND
+        val bad = DriveCopy(client("Films"), stateDir, chunkSize = chunk, subfolder = "inexistant")
+        try { bad.plan(idx); fail() } catch (e: DriveException) { assertEquals(DriveException.Kind.NOT_FOUND, e.kind) }
+    }
 }

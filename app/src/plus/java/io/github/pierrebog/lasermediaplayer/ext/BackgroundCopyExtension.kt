@@ -94,10 +94,11 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
         val backend = object : BackgroundCopyController.Backend {
             override fun prepare(): BackgroundCopyController.Job {
                 val index = DvdIndexer.index(DecryptingSource(low, NO_KEYS))
+                val subfolder = prefs.copySubfolder
                 return when (destination) {
                     CloudLibrary.SourceKind.S3 -> {
                         val config = CloudLibraryHost.source()?.forWriting() ?: throw IOException("pas de clé d'écriture")
-                        val copy = CloudCopy(S3Client(config), stateDir)
+                        val copy = CloudCopy(S3Client(config), stateDir, subfolder = subfolder)
                         object : BackgroundCopyController.Job {
                             override fun plan() = copy.plan(index)
                             override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, paused: () -> Boolean) =
@@ -107,8 +108,8 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
                     CloudLibrary.SourceKind.DRIVE -> {
                         val config = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
                         val client = CloudLibraryHost.driveWriterFor(config)
-                        client.test()
-                        val copy = DriveCopy(client, stateDir)
+                        client.resolveSubfolderId(subfolder)
+                        val copy = DriveCopy(client, stateDir, subfolder = subfolder)
                         object : BackgroundCopyController.Job {
                             override fun plan() = copy.plan(index)
                             override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, paused: () -> Boolean) =

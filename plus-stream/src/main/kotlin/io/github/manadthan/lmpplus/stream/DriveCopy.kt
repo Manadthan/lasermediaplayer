@@ -21,6 +21,7 @@ class DriveCopy(
     private val stateDir: File,
     private val chunkSize: Int = DEFAULT_CHUNK_SIZE,
     private val copier: DiscCopier = DiscCopier(),
+    private val subfolder: String = "",
 ) {
     init {
         require(chunkSize >= MIN_CHUNK_SIZE && chunkSize % MIN_CHUNK_SIZE == 0 && chunkSize % SECTOR == 0) {
@@ -33,7 +34,7 @@ class DriveCopy(
      * cours, « déjà copié » si un `.idx` de même `discId` existe sous le nom prévu.
      */
     fun plan(index: DvdIndex): CloudCopy.Plan {
-        val folderId = client.folderId()
+        val folderId = client.resolveSubfolderId(subfolder)
         state(index.discId)?.takeIf { it.folderId == folderId }?.let { st ->
             when (val status = client.queryUploadStatus(st.sessionUri, st.totalBytes)) {
                 is DriveClient.UploadStatus.Incomplete ->
@@ -79,7 +80,7 @@ class DriveCopy(
         paused: () -> Boolean = { false },
     ): CloudCopy.Result {
         val total = raw.size
-        val folderId = client.folderId()
+        val folderId = client.resolveSubfolderId(subfolder)
         var st = state(index.discId)?.takeIf { plan is CloudCopy.Plan.Resume && it.folderId == folderId && it.fileName == plan.key }
         var startByte = 0L
         if (st != null) {
