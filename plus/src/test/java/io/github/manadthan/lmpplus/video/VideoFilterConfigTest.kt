@@ -165,6 +165,59 @@ class VideoFilterConfigTest {
     }
 
     @Test
+    fun applicableTogglesReflectsActiveFiltersPerPreset() {
+        assertEquals(
+            VideoFilterToggles.ALL_OFF,
+            VideoFilterConfig.fromPreset(VideoFilterPreset.PURIST).applicableToggles(),
+        )
+
+        val soft = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT).applicableToggles()
+        assertTrue(soft.upscale)
+        assertTrue(soft.antiRinging)
+        assertTrue(soft.colorLut)
+        assertTrue(soft.gamut)
+        assertFalse(soft.crt)
+
+        val upscale = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_UPSCALE).applicableToggles()
+        assertTrue(upscale.upscale)
+        assertFalse(upscale.antiRinging)
+        assertTrue(upscale.colorLut)
+        assertFalse(upscale.crt)
+
+        val tv = VideoFilterConfig.fromPreset(VideoFilterPreset.TV_SERIES).applicableToggles()
+        assertTrue(tv.upscale)
+        assertFalse(tv.antiRinging)
+        assertFalse(tv.colorLut)
+        assertTrue(tv.gamut)
+        assertFalse(tv.crt)
+
+        val customDefault = VideoFilterConfig.fromPreset(
+            VideoFilterPreset.CUSTOM,
+            CustomVideoProfile(),
+        ).applicableToggles()
+        assertTrue(customDefault.upscale)
+        assertTrue(customDefault.antiRinging)
+        assertFalse(customDefault.colorLut)
+        assertFalse(customDefault.gamut)
+        assertFalse(customDefault.crt)
+
+        val customFull = VideoFilterConfig.fromPreset(
+            VideoFilterPreset.CUSTOM,
+            CustomVideoProfile(
+                upscaleMode = UpscaleMode.BILINEAR,
+                colorLut = ColorLutMode.CINEMA_WARM,
+                gamut = GamutMode.NTSC_SMPTE_C,
+                crtEnabled = true,
+            ),
+        ).applicableToggles()
+        assertFalse(customFull.upscale)
+        assertFalse(customFull.antiRinging)
+        assertTrue(customFull.colorLut)
+        assertTrue(customFull.gamut)
+        assertTrue(customFull.crt)
+    }
+
+    @Test
     fun colorLutGeneratorProducesValid17CubeAndPreservesBlack() {
         ColorLutMode.entries.forEach { mode ->
             val bytes = ColorLutGenerator.generateRgb8(mode)

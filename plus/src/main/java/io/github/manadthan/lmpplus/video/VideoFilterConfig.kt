@@ -208,6 +208,23 @@ data class VideoFilterConfig(
             scanlineStrength <= 0.001f && crtMaskStrength <= 0.001f && crtHalation <= 0.001f
 
     /**
+     * Indique quels interrupteurs individuels ont un effet réel sur cette configuration
+     * (calculée avant application des interrupteurs, ex. via [fromPreset]).
+     */
+    fun applicableToggles(): VideoFilterToggles = VideoFilterToggles(
+        upscale = upscaleMode != UpscaleMode.BILINEAR,
+        antiRinging = upscaleMode == UpscaleMode.BICUBIC_AR,
+        cas = casStrength > 0.001f,
+        deband = debandStrength > 0.001f,
+        deblock = deblockStrength > 0.001f,
+        chromaSharpen = chromaSharpen > 0.001f,
+        colorLut = colorLut != ColorLutMode.OFF || redGain != 1.0f || greenGain != 1.0f || blueGain != 1.0f,
+        gamut = gamut != GamutMode.OFF,
+        overscan = overscanX > 0.0001f || overscanY > 0.0001f,
+        crt = scanlineStrength > 0.001f || crtMaskStrength > 0.001f || crtHalation > 0.001f,
+    )
+
+    /**
      * Applique les interrupteurs individuels : chaque filtre désactivé est mis à zéro / OFF
      * sans altérer les autres filtres.
      */

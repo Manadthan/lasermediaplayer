@@ -731,7 +731,10 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
                 CustomProfileControls(state.customProfile) { c.setCustomProfile(it) }
             }
             Header("Filtres individuels (désactivables)")
-            FilterTogglesList(state.filterToggles) { c.setFilterToggles(it) }
+            val applicable = remember(state.videoPreset, state.customProfile) {
+                VideoFilterConfig.fromPreset(state.videoPreset, state.customProfile).applicableToggles()
+            }
+            FilterTogglesList(state.filterToggles, applicable) { c.setFilterToggles(it) }
         }
         // Autres réglages vidéo : Options › Avancé (appliqués à la lecture suivante).
 
@@ -810,7 +813,7 @@ private fun PanelRow(label: String, selected: Boolean, enabled: Boolean = true, 
     val shape = RoundedCornerShape(10.dp)
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
             .background(when { focused -> LaserColors.Text; selected -> LaserColors.AccentSurface; else -> Color.Transparent })
-            .border(1.dp, when { focused -> Color.Transparent; selected -> LaserColors.Accent; else -> LaserColors.Track }, shape)
+            .border(1.dp, when { focused -> Color.Transparent; selected -> LaserColors.Accent; !enabled -> LaserColors.Track.copy(alpha = 0.4f); else -> LaserColors.Track }, shape)
             .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null,
                         role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -885,7 +888,10 @@ private fun GenericVideoPanel(
     }
     val togglesColumn: @Composable () -> Unit = {
         Header("Filtres individuels (désactivables)")
-        FilterTogglesList(toggles, onUpdateToggles)
+        val applicable = remember(preset, custom) {
+            VideoFilterConfig.fromPreset(preset, custom).applicableToggles()
+        }
+        FilterTogglesList(toggles, applicable, onUpdateToggles)
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -930,37 +936,45 @@ private fun CustomProfileControls(custom: CustomVideoProfile, onChange: (CustomV
     }
 }
 
-/** Liste d'interrupteurs individuels (chacun désactivable à chaud, focalisable à la manette). */
+/**
+ * Liste d'interrupteurs individuels (chacun désactivable à chaud, focalisable à la manette).
+ * Les filtres non utilisés par le profil actif sont grisés et non sélectionnables.
+ */
 @Composable
-private fun FilterTogglesList(toggles: VideoFilterToggles, onChange: (VideoFilterToggles) -> Unit) {
-    PanelRow("Upscaling (FSR / Anime4K / Bicubic)", toggles.upscale) {
+private fun FilterTogglesList(
+    toggles: VideoFilterToggles,
+    applicable: VideoFilterToggles,
+    onChange: (VideoFilterToggles) -> Unit,
+) {
+    val antiRingingApplicable = applicable.antiRinging && toggles.upscale
+    PanelRow("Upscaling (FSR / Anime4K / Bicubic)", applicable.upscale && toggles.upscale, enabled = applicable.upscale) {
         onChange(toggles.copy(upscale = !toggles.upscale))
     }
-    PanelRow("Anti-Ringing (Bicubic)", toggles.antiRinging) {
+    PanelRow("Anti-Ringing (Bicubic)", antiRingingApplicable && toggles.antiRinging, enabled = antiRingingApplicable) {
         onChange(toggles.copy(antiRinging = !toggles.antiRinging))
     }
-    PanelRow("Netteté adaptative (CAS / RCAS)", toggles.cas) {
+    PanelRow("Netteté adaptative (CAS / RCAS)", applicable.cas && toggles.cas, enabled = applicable.cas) {
         onChange(toggles.copy(cas = !toggles.cas))
     }
-    PanelRow("Debanding spatial + dithering", toggles.deband) {
+    PanelRow("Debanding spatial + dithering", applicable.deband && toggles.deband, enabled = applicable.deband) {
         onChange(toggles.copy(deband = !toggles.deband))
     }
-    PanelRow("Deblocking MPEG-2 (grille 8×8)", toggles.deblock) {
+    PanelRow("Deblocking MPEG-2 (grille 8×8)", applicable.deblock && toggles.deblock, enabled = applicable.deblock) {
         onChange(toggles.copy(deblock = !toggles.deblock))
     }
-    PanelRow("Netteté Chroma 4:2:0", toggles.chromaSharpen) {
+    PanelRow("Netteté Chroma 4:2:0", applicable.chromaSharpen && toggles.chromaSharpen, enabled = applicable.chromaSharpen) {
         onChange(toggles.copy(chromaSharpen = !toggles.chromaSharpen))
     }
-    PanelRow("Table couleur 3D LUT", toggles.colorLut) {
+    PanelRow("Table couleur 3D LUT", applicable.colorLut && toggles.colorLut, enabled = applicable.colorLut) {
         onChange(toggles.copy(colorLut = !toggles.colorLut))
     }
-    PanelRow("Conversion Gamut (SD → sRGB)", toggles.gamut) {
+    PanelRow("Conversion Gamut (SD → sRGB)", applicable.gamut && toggles.gamut, enabled = applicable.gamut) {
         onChange(toggles.copy(gamut = !toggles.gamut))
     }
-    PanelRow("Recadrage Overscan (H/V)", toggles.overscan) {
+    PanelRow("Recadrage Overscan (H/V)", applicable.overscan && toggles.overscan, enabled = applicable.overscan) {
         onChange(toggles.copy(overscan = !toggles.overscan))
     }
-    PanelRow("Effets CRT (scanlines, masque, halation)", toggles.crt) {
+    PanelRow("Effets CRT (scanlines, masque, halation)", applicable.crt && toggles.crt, enabled = applicable.crt) {
         onChange(toggles.copy(crt = !toggles.crt))
     }
 }
