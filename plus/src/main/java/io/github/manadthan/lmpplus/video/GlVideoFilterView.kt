@@ -453,11 +453,12 @@ private class FilterVideoRenderer(
             finalUpscaleMode = 2
         }
 
-        // ---- Table 3D LUT (upload paresseux uniquement au changement de mode) ----
+        // ---- Table 3D LUT : toujours liée sur GL_TEXTURE1 (sinon sampler3D et sampler2D partagent l'unité 0 -> GL_INVALID_OPERATION / écran noir) ----
         val useLut = if (cfg.colorLut != ColorLutMode.OFF) {
             ensureColorLut(cfg.colorLut)
             if (lutTextureId != 0) 1 else 0
         } else {
+            if (lutTextureId == 0) ensureColorLut(ColorLutMode.OFF)
             0
         }
 
@@ -472,11 +473,10 @@ private class FilterVideoRenderer(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, finalInputTex)
         GLES30.glUniform1i(enhInputTexLoc, 0)
 
-        if (useLut != 0) {
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTextureId)
-            GLES30.glUniform1i(enhColorLutLoc, 1)
-        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTextureId)
+        GLES30.glUniform1i(enhColorLutLoc, 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
         GLES30.glUniform2f(enhInputSizeLoc, finalInputW.toFloat(), finalInputH.toFloat())
         GLES30.glUniform2f(enhSourceSizeLoc, sw.toFloat(), sh.toFloat())

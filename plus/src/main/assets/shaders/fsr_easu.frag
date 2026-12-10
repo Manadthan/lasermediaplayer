@@ -119,11 +119,11 @@ void main() {
 
     float dirR = dot(dir, dir);
     bool zro = dirR < 1e-6;
-    dir = zro ? vec2(1.0, 0.0) : (dir * inversesqrt(dirR));
+    dir = zro ? vec2(1.0, 0.0) : (dir * inversesqrt(max(dirR, 1e-6)));
 
     len *= 0.5;
     len *= len;
-    float stretch = (dir.x * dir.x + dir.y * dir.y) / max(abs(dir.x), abs(dir.y));
+    float stretch = (dir.x * dir.x + dir.y * dir.y) / max(max(abs(dir.x), abs(dir.y)), 1e-5);
     vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
     float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
     float clp = 1.0 / lob;
