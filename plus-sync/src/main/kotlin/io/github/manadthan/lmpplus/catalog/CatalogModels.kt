@@ -9,9 +9,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class DvdCatalog(
-    @SerialName("schema_version") val schemaVersion: Int = 1,
+    @SerialName("schema_version") val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     @SerialName("default_track_preference")
     val defaultTrackPreference: List<String> = listOf("fr_vf", "jp_broadcast_tv", "dvd_original"),
+    val layout: String? = null,
     val discs: List<DiscEntry> = emptyList(),
 ) {
     /**
@@ -28,7 +29,13 @@ data class DvdCatalog(
     }
 
     fun findDiscByVolume(volumeNumber: Int?): DiscEntry? =
-        volumeNumber?.let { n -> discs.firstOrNull { it.volumeNumber == n } }
+        volumeNumber?.let { n -> discs.firstOrNull { it.volumeNumber == n && it.isPonyCanyon } }
+
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+        const val LAYOUT_PONY_CANYON = "pony_canyon"
+        const val LAYOUT_GENERIC = "generic"
+    }
 }
 
 /**
@@ -96,10 +103,22 @@ object PonyCanyonLayout {
 data class DiscEntry(
     @SerialName("disc_id") val discId: String? = null,
     @SerialName("volume_id") val volumeId: String? = null,
-    @SerialName("volume_number") val volumeNumber: Int,
+    @SerialName("volume_number") val volumeNumber: Int? = null,
     val title: String = "",
+    val layout: String? = null,
     val episodes: List<EpisodeMapping> = emptyList(),
 ) {
+    /**
+     * Vrai si la disposition Pony Canyon (Play All sur titre 1, 6 épisodes sur titres 3..8) s'applique.
+     * Quand [layout] est explicitement posé (par le JSON ou [CatalogMerger]), il fait foi ; sinon repli sur
+     * la présence de [volumeNumber] pour compatibilité avec le décodage direct de `default_catalog.json`.
+     */
+    val isPonyCanyon: Boolean
+        get() = when {
+            layout != null -> layout.equals(DvdCatalog.LAYOUT_PONY_CANYON, ignoreCase = true)
+            else -> volumeNumber != null
+        }
+
     /**
      * Résout l'épisode en cours à partir du numéro de titre DVD (base 1) et du timestamp
      * courant (pour supporter aussi bien "1 titre = 1 épisode" que le mode "Play All").

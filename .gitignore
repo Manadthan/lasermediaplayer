@@ -4,6 +4,7 @@ local.properties
 .idea/
 *.iml
 app/libs/*.aar
+app/libs/*.aar.tag
 keystore.properties
 *.jks
 *.keystore

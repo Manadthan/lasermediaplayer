@@ -120,6 +120,7 @@ class PlusPlaybackController private constructor(
     private val discKey: String,
     private val discEntry: DiscEntry?,
     private val volumeNumber: Int?,
+    private val isPonyCanyon: Boolean,
     /** true : titres numérotés comme le DVD (dvdnav, menus ; 0 = menus) ; false : depuis 0 (dvdread, sans menus). */
     private val menusNumbering: Boolean,
     private val player: DiscPlayer,
@@ -482,22 +483,23 @@ class PlusPlaybackController private constructor(
     fun preloadVolumeFlacs() {
         val bridge = cloudMedia ?: return
         if (bridge.label == null || closed || _state.value.preloadingVolume) return
-        val vol = volumeNumber ?: return
-        val episodes = discEntry?.episodes?.map { it.episode }?.distinct()?.sorted()
-            ?: (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(vol, it) }
+        val vol = volumeNumber
+        val episodes = discEntry?.episodes?.map { it.episode }?.distinct()?.sorted()?.takeIf { it.isNotEmpty() }
+            ?: if (isPonyCanyon && vol != null) (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(vol, it) } else emptyList()
         if (episodes.isEmpty()) return
-        _state.update { it.copy(preloadingVolume = true, cloudStatus = "Préchargement Vol. $vol (0/${episodes.size})…", lastError = null) }
+        val label = if (vol != null) "Vol. $vol" else discEntry?.title?.takeIf { it.isNotBlank() } ?: discLabel
+        _state.update { it.copy(preloadingVolume = true, cloudStatus = "Préchargement $label (0/${episodes.size})…", lastError = null) }
         cloudIo.execute {
             try {
                 val count = bridge.preloadEpisodes(episodes) { done, total ->
                     mainHandler.post {
-                        if (!closed) _state.update { it.copy(cloudStatus = "Préchargement Vol. $vol ($done/$total)…") }
+                        if (!closed) _state.update { it.copy(cloudStatus = "Préchargement $label ($done/$total)…") }
                     }
                 }
                 mainHandler.post {
                     if (closed) return@post
-                    _state.update { it.copy(preloadingVolume = false, cloudStatus = "Vol. $vol préchargé ($count FLAC)") }
-                    SessionLog.i(appContext, "préchargement cloud Vol. $vol : $count FLAC prêts")
+                    _state.update { it.copy(preloadingVolume = false, cloudStatus = "$label préchargé ($count FLAC)") }
+                    SessionLog.i(appContext, "préchargement cloud $label : $count FLAC prêts")
                     if (!inMenu) applyActiveAudioSelection()
                 }
             } catch (e: Exception) {
@@ -660,9 +662,9 @@ class PlusPlaybackController private constructor(
         val s = _state.value
         val episode = currentEpisode?.episode ?: s.subtitleEpisode
         val where = when {
-            dvdTitle == PonyCanyonLayout.PLAY_ALL_TITLE -> " (Play All, épisode à ${(currentEpisode?.titleStartMs ?: 0L) / 1000} s du titre, " +
+            isPonyCanyon && dvdTitle == PonyCanyonLayout.PLAY_ALL_TITLE -> " (Play All, épisode à ${(currentEpisode?.titleStartMs ?: 0L) / 1000} s du titre, " +
                 "${chaptersCache?.second?.size ?: 0} chapitres)"
-            dvdTitle == PonyCanyonLayout.MARATHON_TITLE -> " (Marathon sans OP/ED : non pris en charge, lancer l'épisode seul)"
+            isPonyCanyon && dvdTitle == PonyCanyonLayout.MARATHON_TITLE -> " (Marathon sans OP/ED : non pris en charge, lancer l'épisode seul)"
             else -> ""
         }
         val summary = "$discLabel (vol. ${volumeNumber ?: "?"}) · titre DVD $dvdTitle$where · épisode " +
@@ -683,12 +685,17 @@ class PlusPlaybackController private constructor(
     }
 
     /**
-     * Épisode (sans pistes) au point [timeMs] du titre [dvdTitle] : catalogue, sinon disposition Pony Canyon —
-     * Title 3..8 = un épisode, Title 1 (Play All) = les 6 épisodes enchaînés, retrouvés par les chapitres.
-     * Title 2 (Marathon, sans OP/ED) : non pris en charge (le FLAC contient l'OP et l'ED).
+     * Épisode (sans pistes) au point [timeMs] du titre [dvdTitle] : catalogue, sinon disposition Pony Canyon
+     * (uniquement si [isPonyCanyon]), sinon repli générique « 1 titre = 1 épisode » si le catalogue ne liste aucun
+     * épisode explicitement.
      */
     private fun episodeAt(dvdTitle: Int, timeMs: Long): EpisodeMapping? {
         discEntry?.resolveEpisode(dvdTitle, timeMs)?.let { return it }
+        if (!isPonyCanyon) {
+            return if (discEntry != null && discEntry.episodes.isEmpty() && dvdTitle >= 1) {
+                EpisodeMapping(episode = dvdTitle, dvdTitle = dvdTitle)
+            } else null
+        }
         val volume = discEntry?.volumeNumber ?: volumeNumber ?: return null
         if (dvdTitle == PonyCanyonLayout.PLAY_ALL_TITLE) {
             return PonyCanyonLayout.playAllEpisode(volume, chapterStarts(dvdTitle), timeMs)
@@ -815,7 +822,7 @@ class PlusPlaybackController private constructor(
         if (bridge.label == null || closed) return
         val next = currentEpisodeNumber + 1
         val onVolume = discEntry?.episodes?.any { it.episode == next } == true ||
-            volumeNumber?.let { vol -> (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(vol, it) }.contains(next) } == true
+            (isPonyCanyon && volumeNumber?.let { vol -> (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(vol, it) }.contains(next) } == true)
         if (!onVolume || !nextEpisodePreloaded.add(next)) return
         cloudIo.execute {
             runCatching {
@@ -834,8 +841,8 @@ class PlusPlaybackController private constructor(
 
     companion object {
         /**
-         * La session DBZ d'un DVD, ou null si ce n'est pas un DVD Dragon Ball Z Pony Canyon : disque du
-         * catalogue (disc_id puis volume_id), ou label évoquant DBZ dont on lit un n° de volume.
+         * La session Avancé d'un DVD, ou null s'il n'est décrit par aucun catalogue (local, cloud, hors-ligne ou
+         * embarqué) et n'évoque pas un DVD DBZ Pony Canyon.
          */
         fun open(
             context: Context,
@@ -847,33 +854,39 @@ class PlusPlaybackController private constructor(
         ): PlusPlaybackController? {
             val prefs = UserPrefsStore(context)
             val repo = CatalogRepository(context)
-            // Catalogue du dossier choisi, sinon catalogue embarqué (un dossier illisible ne doit pas tout bloquer).
-            val catalog = try { repo.loadCatalog(prefs.flacTreeUri) } catch (e: Exception) {
-                SessionLog.e(context, "catalogue du dossier DBZ illisible, catalogue embarqué utilisé", e)
-                repo.invalidateCache(); repo.loadCatalog(null)
+            val extraCatalogs = runCatching { cloudMedia?.loadCatalogs().orEmpty() }.getOrDefault(emptyList())
+            // Catalogues locaux + cloud/hors-ligne + embarqué (un fichier illisible est ignoré sans tout bloquer).
+            val catalog = try { repo.loadCatalog(prefs.flacTreeUri, extraCatalogs) } catch (e: Exception) {
+                SessionLog.e(context, "catalogue du dossier illisible, catalogue embarqué utilisé", e)
+                repo.invalidateCache(); repo.loadCatalog(null, extraCatalogs)
+            }
+            if (repo.lastErrors.isNotEmpty()) {
+                repo.lastErrors.forEach { SessionLog.i(context, "catalogue ignoré : $it") }
             }
             val volume = CatalogDiscMatch.labelVolume(discLabel)
             val match = CatalogDiscMatch.find(catalog, discLabel, discId)
             if (match == null) {
-                SessionLog.i(context, "disque non reconnu comme DBZ : label=$discLabel discId=$discId volume=$volume")
+                SessionLog.i(context, "disque non reconnu dans les catalogues : label=$discLabel discId=$discId volume=$volume")
                 SessionLog.saveSummary(context, "Dernier disque non reconnu (Avancé) : « $discLabel » (volume lu : ${volume ?: "aucun"})")
                 return null
             }
             val entry = match.entry
-            SessionLog.i(context, "DVD DBZ reconnu : label=$discLabel discId=$discId volume=${entry?.volumeNumber ?: volume} " +
+            SessionLog.i(context, "DVD reconnu : label=$discLabel discId=$discId volume=${match.volume} " +
+                              "layout=${if (match.isPonyCanyon) "pony_canyon" else "generic"} " +
                               "catalogue=${entry != null} menus=$menusNumbering dossier=${prefs.flacTreeUri != null} " +
                               "cloud=${cloudMedia?.label != null} filtreHorloge=${prefs.videoClockFilter}")
             io.github.manadthan.lmpplus.storage.DiagnosticLogs.markSession(context,
                 "version=${io.github.manadthan.lmpplus.storage.DiagnosticLogs.versionName(context)} disque=$discLabel " +
-                    "volume=${entry?.volumeNumber ?: volume} filtreHorloge=${prefs.videoClockFilter}")
+                    "volume=${match.volume} filtreHorloge=${prefs.videoClockFilter}")
             // = discStorageKey() de v4.0.2 (disque physique) : offsets utilisateur par disque.
             val key = discId ?: discLabel
-            return PlusPlaybackController(
+            val controller = PlusPlaybackController(
                 context.applicationContext,
                 discLabel,
                 key,
                 entry,
-                entry?.volumeNumber ?: volume,
+                match.volume,
+                match.isPonyCanyon,
                 menusNumbering,
                 player,
                 repo,
@@ -883,6 +896,10 @@ class PlusPlaybackController private constructor(
                 VideoPrefs(context.applicationContext),
                 cloudMedia,
             )
+            if (repo.lastErrors.isNotEmpty()) {
+                controller._state.update { it.copy(lastError = "Catalogue ignoré : ${repo.lastErrors.first()}") }
+            }
+            return controller
         }
     }
 }

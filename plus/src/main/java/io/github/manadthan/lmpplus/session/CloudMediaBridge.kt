@@ -1,5 +1,6 @@
 package io.github.manadthan.lmpplus.session
 
+import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.ExternalAudioTrack
 import io.github.manadthan.lmpplus.subtitles.ExternalSubtitle
 import java.io.File
@@ -23,4 +24,6 @@ interface CloudMediaBridge {
     fun fetchSubtitle(subtitle: ExternalSubtitle): File?
     /** Précharge les FLAC de [episodes] dans le cache disque (Q5) ; renvoie le nombre prêt. */
     fun preloadEpisodes(episodes: List<Int>, onProgress: (done: Int, total: Int) -> Unit): Int
+    /** FEAT-011 — catalogues utilisateur (`*.catalog.json`) présents dans le cloud ou hors-ligne. */
+    fun loadCatalogs(): List<CatalogMerger.CatalogSource> = emptyList()
 }
