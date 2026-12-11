@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,11 +28,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -54,6 +57,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -211,7 +215,7 @@ private fun CloudLibraryDialog(library: CloudLibrary, screen: Screen, onPlay: (P
     Dialog(onDismissRequest = { localSourceTab = false; library.back() },
            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize(), color = LaserColors.Background, contentColor = LaserColors.Text) {
-            Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 when (screen) {
                     Screen.Closed -> {}
                     Screen.Loading -> Centered { DiscSpinner(96.dp); Text(stringResource(R.string.cloud_loading), color = LaserColors.Muted) }
@@ -586,6 +590,7 @@ private enum class LibraryFilter(val label: String) {
 
 private enum class LibrarySort(val label: String) {
     NATURAL("Tri : Volume"),
+    ALPHA("Tri : A–Z"),
     RECENT("Tri : Récents"),
 }
 
@@ -656,6 +661,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
         val base = offlineDiscs.filter { matchesQuery(it.title) }
         when (sort) {
             LibrarySort.NATURAL -> base.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
+            LibrarySort.ALPHA -> base.sortedBy { it.title.lowercase() }
             LibrarySort.RECENT -> base.sortedByDescending { LocalIsoLibrary.bookmark(context, it.discId, it.title)?.updatedAtMs ?: 0L }
         }
     }
@@ -663,6 +669,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
         val base = localIsos.filter { matchesQuery(it.title) }
         when (sort) {
             LibrarySort.NATURAL -> base.sortedBy { LocalIsoLibrary.naturalSortKey(it.title) }
+            LibrarySort.ALPHA -> base.sortedBy { it.title.lowercase() }
             LibrarySort.RECENT -> base.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.title)?.updatedAtMs ?: 0L }
         }
     }
@@ -670,6 +677,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
         val indexed = g.items.mapIndexed { idx, it -> idx to it }.filter { matchesQuery(it.second.title) }
         when (sort) {
             LibrarySort.NATURAL -> indexed.sortedBy { LocalIsoLibrary.naturalSortKey(it.second.title) }
+            LibrarySort.ALPHA -> indexed.sortedBy { it.second.title.lowercase() }
             LibrarySort.RECENT -> indexed.sortedByDescending { LocalIsoLibrary.bookmark(context, null, it.second.title)?.updatedAtMs ?: 0L }
         }
     }
@@ -681,7 +689,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     val focusedCloudItem = g.items.getOrNull(focusIndex)
     val focusedIsOffline = focusedCloudItem != null && offlineByKey.containsKey(focusedCloudItem.iso.key)
     val focusedIsQueued = focusedCloudItem != null && (queuedKeys.contains(focusedCloudItem.iso.key) || activeDownload?.isoKey == focusedCloudItem.iso.key)
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // retour à l'accueil à l'écran (tactile) : avant, seulement Retour de la manette ou du système (retour RP6)
             FilterChip("‹ ${stringResource(R.string.back)}", selected = false) { library.back() }
@@ -734,8 +742,9 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                 searchOpen = !searchOpen
                 if (!searchOpen) searchQuery = ""
             }
-            FilterChip(sort.label, selected = sort == LibrarySort.RECENT) {
-                sort = if (sort == LibrarySort.NATURAL) LibrarySort.RECENT else LibrarySort.NATURAL
+            FilterChip(sort.label, selected = sort != LibrarySort.NATURAL) {
+                val all = LibrarySort.entries
+                sort = all[(all.indexOf(sort) + 1) % all.size]
             }
         }
         if (searchOpen || searchQuery.isNotBlank()) {
@@ -758,9 +767,9 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
         }
         activeDownload?.let { dl -> OfflineDownloadBanner(dl, queueCount) }
         val showSourceBadge = offlineDiscs.isNotEmpty() || localIsos.isNotEmpty() || (library.currentDrive != null && library.currentSource != null)
-        LazyVerticalGrid(GridCells.Adaptive(168.dp), state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
-                         contentPadding = PaddingValues(8.dp),
-                         horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        LazyVerticalGrid(GridCells.Adaptive(180.dp), state = state, modifier = Modifier.weight(1f).fillMaxWidth(),
+                         contentPadding = PaddingValues(4.dp),
+                         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (filter == LibraryFilter.ALL || filter == LibraryFilter.OFFLINE) {
                 items(sortedOffline, key = { "offline:${it.id}" }) { disc ->
                     OfflineDiscCell(disc, watchedVersion, onClick = { offlinePromptForDisc = disc })
@@ -940,6 +949,26 @@ private fun OfflineDownloadBanner(dl: OfflineDownloadState, queueCount: Int) {
     }
 }
 
+/** Badge coche verte en haut à droite de la jaquette lorsque l'ISO est téléchargé hors-ligne. */
+@Composable
+private fun OfflineCheckBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF22C55E))
+            .border(1.5.dp, Color(0xCC000000), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_check),
+            contentDescription = "Téléchargé hors-ligne",
+            tint = Color.White,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
 /** Une carte de DVD téléchargé hors-ligne (ISO + FLAC + sous-titres + jaquette). */
 @Composable
 private fun OfflineDiscCell(disc: OfflineDisc, watchedVersion: Int = 0, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -960,21 +989,25 @@ private fun OfflineDiscCell(disc: OfflineDisc, watchedVersion: Int = 0, modifier
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Column(
         modifier
+            .fillMaxWidth()
             .clip(shape)
             .background(if (focused) LaserColors.Text else Color.Transparent)
             .border(2.dp, if (focused) LaserColors.Accent else Color.Transparent, shape)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(8.dp),
+            .padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        DiscCase(info, 152.dp)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            DiscCase(info, maxWidth)
+            OfflineCheckBadge(Modifier.align(Alignment.TopEnd).padding(6.dp))
+        }
         progress?.let { WatchedBar(it) }
         FocusColors(focused) {
-            Text(disc.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
+            Text(disc.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 14.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
             val sub = listOfNotNull("Hors-ligne", watchedLabel ?: badge ?: CloudMediaHost.formatBytes(disc.totalBytes)).joinToString(" · ")
@@ -1006,21 +1039,24 @@ private fun LocalIsoCell(item: LocalIsoItem, watchedVersion: Int = 0, modifier: 
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Column(
         modifier
+            .fillMaxWidth()
             .clip(shape)
             .background(if (focused) LaserColors.Text else Color.Transparent)
             .border(2.dp, if (focused) LaserColors.Accent else Color.Transparent, shape)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(8.dp),
+            .padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        DiscCase(disc, 152.dp)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            DiscCase(disc, maxWidth)
+        }
         progress?.let { WatchedBar(it) }
         FocusColors(focused) {
-            Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
+            Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 14.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
             val sub = listOfNotNull("Local", watchedLabel ?: badge).joinToString(" · ")
@@ -1063,9 +1099,10 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Column(
         modifier
+            .fillMaxWidth()
             .clip(shape)
             .background(if (focused) LaserColors.Text else Color.Transparent)
             .border(2.dp, if (focused) LaserColors.Accent else Color.Transparent, shape)
@@ -1077,14 +1114,19 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
-            .padding(8.dp),
+            .padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        DiscCase(disc, 152.dp)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            DiscCase(disc, maxWidth)
+            if (isDownloaded) {
+                OfflineCheckBadge(Modifier.align(Alignment.TopEnd).padding(6.dp))
+            }
+        }
         progress?.let { WatchedBar(it) }
         FocusColors(focused) {
-            Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 15.sp,
+            Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 14.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
             if (twoSources || badge != null || isDownloaded || isQueued || watchedLabel != null) {
@@ -1132,7 +1174,7 @@ private fun FailureScreen(library: CloudLibrary, f: Screen.Failure, onPlay: (Pla
     }
     val hasLocalOrOffline = offlineDiscs.isNotEmpty() || localIsos.isNotEmpty()
     LaunchedEffect(f) { runCatching { (if (f.focus == Focus.RECONNECT) reconnect else edit).requestFocus() } }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip("‹ ${stringResource(R.string.back)}", selected = false) { library.back() }
             Text(problemText(f.problem), Modifier.weight(1f), color = LaserColors.Text, fontFamily = BodyFamily,
@@ -1148,9 +1190,9 @@ private fun FailureScreen(library: CloudLibrary, f: Screen.Failure, onPlay: (Pla
             FilterChip(stringResource(R.string.cloud_retry), selected = false) { library.retry() }
         }
         if (hasLocalOrOffline) {
-            LazyVerticalGrid(GridCells.Adaptive(168.dp), modifier = Modifier.weight(1f).fillMaxWidth(),
-                             contentPadding = PaddingValues(8.dp),
-                             horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            LazyVerticalGrid(GridCells.Adaptive(180.dp), modifier = Modifier.weight(1f).fillMaxWidth(),
+                             contentPadding = PaddingValues(4.dp),
+                             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(offlineDiscs, key = { "offline:${it.id}" }) { disc ->
                     OfflineDiscCell(disc, onClick = { offlinePromptForDisc = disc })
                 }
