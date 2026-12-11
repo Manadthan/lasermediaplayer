@@ -10,7 +10,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("ru.vyarus.animalsniffer") version "2.0.1"      // usine : API Android 23 (voir fin de fichier)
     kotlin("jvm")
-    kotlin("plugin.serialization") version "2.4.21"     // = plus-sync
+    kotlin("plugin.serialization") version "2.5.0"     // = plus-sync
     application
 }
 

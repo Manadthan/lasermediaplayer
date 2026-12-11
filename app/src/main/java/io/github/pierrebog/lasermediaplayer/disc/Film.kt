@@ -20,10 +20,12 @@ import kotlin.math.max
 /** The film on a video disc, as TMDB knows it, in the interface's [language];
  * [originalLanguage] is ISO 639-1, as TMDB gives it. A [series]' disc may
  * have its [episodes] named: by their title, as [EpisodeInfo.title] gives
- * it. */
+ * it. [runtimeMs]: TMDB's running time of the film, its theatrical cut's as
+ * TMDB times films; 0 if unknown. */
 data class FilmInfo(val title: String, val year: String?, val poster: File?, val language: String,
                     val originalLanguage: String? = null, val series: Boolean = false,
-                    val episodes: Map<Int, EpisodeName> = emptyMap())
+                    val episodes: Map<Int, EpisodeName> = emptyMap(),
+                    val runtimeMs: Long = 0)
 
 /**
  * Finds the film on a DVD or a Blu-ray, for the disc screen: a decoration,
@@ -32,12 +34,16 @@ data class FilmInfo(val title: String, val year: String?, val poster: File?, val
  * The query is the disc's title - a Blu-ray's own, or a DVD's volume label
  * cleaned of its disc numbers, formats and regions. TMDB's candidates are
  * checked against the main title's length, which laser.c reads from the
- * disc: a film whose running time does not match is not the one.
+ * disc, and against those of the film's other versions on it: a film whose
+ * running time matches none is not the one. TMDB times a film's first
+ * release, which a disc's main title may not be - "Terminator 2" plays its
+ * Special Edition, 156 min, its theatrical cut, 137 min, a version beside.
  *
  * What is found is kept per disc - by the disc ID laser.c reads, else by the
  * title - and per language, TMDB's titles and posters being translated; so
  * is "nothing found", once TMDB has answered: a disc is looked up once in
- * each language. A failed request is tried again next time, and so is a
+ * each language - and once more after a change in how it is looked up (see
+ * LOOKUP_VERSION). A failed request is tried again next time, and so is a
  * poster that could not be downloaded.
  *
  * A series' disc of several episodes has them named, when the season and
@@ -59,7 +65,7 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
     suspend fun find(disc: DiscInfo): FilmInfo? = withContext(Dispatchers.IO) {
         val language = language()
         val id = storeId(disc) + "-" + language
-        load(id, language, disc.episodes.size >= 2)?.let { (film, posterUrl) ->
+        load(id, language, disc.episodes.size >= 2, disc.versions.size >= 2)?.let { (film, posterUrl) ->
             Log.d(LASER_TAG, "film $id: known, ${film?.title ?: "nothing found"}")
             if (film == null || film.poster != null || posterUrl == null ||
                 !settings.lookups.value.filmsOnline)
@@ -83,7 +89,7 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
         }
         val poster = match.posterUrl?.let { Http.download(it, File(dir.apply { mkdirs() }, "$id.jpg")) }
         val film = FilmInfo(match.title, match.year, poster, language, match.originalLanguage,
-                            match.series, match.episodes)
+                            match.series, match.episodes, match.runtimeMs)
         save(id, film, match.posterUrl)
         film
     }
@@ -112,8 +118,11 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
         /* One side, or part, of a film split over the disc: looked up as the
          * film, named with the side. */
         val part = partOf(disc.title)
+        /* The main title's, then its versions'. */
+        val lengths = (listOf(disc.mainLengthMs) + disc.versions.map { it.lengthMs })
+            .filter { it > 0 }.distinct()
         for (query in queries) {
-            val match = Tmdb.find(query, disc.mainLengthMs, language, key, partial = part != null)
+            val match = Tmdb.find(query, lengths, language, key, partial = part != null)
             Log.d(LASER_TAG, "film \"$query\" (${disc.mainLengthMs / 60_000} min): " +
                              (match?.let { "${it.title} (${it.year})" } ?: "no match"))
             if (match != null) {
@@ -147,21 +156,23 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
      * its poster's address. */
     private data class Stored(val film: FilmInfo?, val posterUrl: String?)
 
-    /** null: never looked up - or, for a disc that may hold [episodes],
-     * looked up by an older version than LOOKUP_VERSION. */
-    private fun load(id: String, language: String, episodes: Boolean): Stored? {
+    /** null: never looked up - or, for a disc that may hold [episodes] or
+     * has [versions], or whose film was not found, looked up by an older
+     * version than LOOKUP_VERSION. */
+    private fun load(id: String, language: String, episodes: Boolean, versions: Boolean): Stored? {
         val file = File(dir, "$id.json")
         if (!file.isFile) return null
         return try {
             val o = JSONObject(file.readText())
-            if (episodes && o.optInt("lookup") < LOOKUP_VERSION) null
+            if ((episodes || versions || o.optBoolean("none")) && o.optInt("lookup") < LOOKUP_VERSION) null
             else if (o.optBoolean("none")) Stored(null, null)
             else Stored(FilmInfo(o.getString("title"),
                                  o.optString("year").ifEmpty { null },
                                  File(dir, "$id.jpg").takeIf { it.isFile }, language,
                                  o.optString("original").ifEmpty { null },
                                  o.optBoolean("series"),
-                                 episodesOf(o.optJSONArray("episodes"))),
+                                 episodesOf(o.optJSONArray("episodes")),
+                                 o.optLong("runtime")),
                         o.optString("poster").ifEmpty { null })
         } catch (_: Exception) {
             null
@@ -180,6 +191,7 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
                     .put("original", film.originalLanguage ?: "")
                     .put("poster", posterUrl ?: "")
                     .put("series", film.series)
+                    .put("runtime", film.runtimeMs)
         /* The episodes were looked for, as this version looks: see
          * LOOKUP_VERSION. */
         o.put("lookup", LOOKUP_VERSION)
@@ -204,10 +216,13 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
     fun language(): String = interfaceLocale().toLanguageTag()
 
     companion object {
-        /* What a disc of episodes was looked up by, saved with it: a disc
-         * looked up by an older version is looked up again. 2: a series
-         * named exactly is preferred to a film that is not. */
-        private const val LOOKUP_VERSION = 2
+        /* What a disc of episodes, or one whose film was not found, was
+         * looked up by, saved with it: a disc looked up by an older version
+         * is looked up again. 2: a series named exactly is preferred to a
+         * film that is not. 3: the film is timed as any of the disc's
+         * versions, a Blu-ray's too. 4: TMDB's running time is kept, to
+         * tell which of a disc's versions is the theatrical cut. */
+        private const val LOOKUP_VERSION = 4
 
         /* Words a volume label adds to the film's name. A marker may be
          * followed by a number, dropped with it: D1, DISC_2, R2, DVD9. */
@@ -338,7 +353,7 @@ class FilmLookup(context: Context, private val settings: AppSettings) {
 data class TmdbMatch(val title: String, val year: String?, val posterUrl: String?,
                      val originalLanguage: String? = null, val exactName: Boolean = true,
                      val series: Boolean = false, val episodes: Map<Int, EpisodeName> = emptyMap(),
-                     val named: Boolean = false)
+                     val named: Boolean = false, val runtimeMs: Long = 0)
 
 /**
  * TMDB's search, then each candidate's running time against the disc's.
@@ -355,36 +370,44 @@ object Tmdb {
     /**
      * The film [query] names, in [language], or null if no candidate fits.
      *
-     * With the main title's length, the candidate whose running time is
-     * closest to it, within max(6 min, 8 %): a disc's main title may hold
-     * more or less of the credits. A PAL disc plays a film 4 % fast, so the
-     * running time is also compared sped up: "Vaiana" (107 min) is 103 min
-     * on a PAL DVD, closer to "Vaiana 2" (100 min) than to itself otherwise.
+     * With the lengths of the disc's versions of the film - the main
+     * title's first, as [lengthsMs] gives them - the candidate whose running
+     * time is closest to one of them, within max(6 min, 8 %) of it: a
+     * disc's title may hold more or less of the credits. A PAL disc plays a
+     * film 4 % fast, so the running time is also compared sped up: "Vaiana"
+     * (107 min) is 103 min on a PAL DVD, closer to "Vaiana 2" (100 min) than
+     * to itself otherwise.
      * Of the candidates that fit, one named exactly the query comes first:
      * "Rio" (96 min, 92 min on a PAL DVD) over "Rio Corgo", which TMDB may list
      * before it in French. Then the closest; of candidates as close, the
      * first in TMDB's order. One named so and within a minute ends the
      * search.
-     * Without it, the first candidate if its title holds all the query's
-     * words: "Fellowship of the Ring" is "The Lord of the Rings: The
+     * Without a length, the first candidate if its title holds all the
+     * query's words: "Fellowship of the Ring" is "The Lord of the Rings: The
      * Fellowship of the Ring".
-     * A [partial] disc holds a side or a part of the film: its main title
-     * is shorter than the film, by up to three quarters.
+     * A [partial] disc holds a side or a part of the film: its main title -
+     * the first length - is shorter than the film, by up to three quarters.
      *
      * @throws Exception if TMDB cannot be reached
      */
-    fun find(query: String, mainLengthMs: Long, language: String, key: String,
+    fun find(query: String, lengthsMs: List<Long>, language: String, key: String,
              partial: Boolean = false): TmdbMatch? {
         val search = JSONObject(get("$API/search/movie?query=${enc(query)}" +
                                     "&language=$language&include_adult=false", key))
         val results = search.optJSONArray("results") ?: return null
         val candidates = (0 until minOf(results.length(), CANDIDATES)).map { results.getJSONObject(it) }
 
+        val lengths = lengthsMs.filter { it > 0 }
+        val mainLengthMs = lengths.firstOrNull() ?: 0
+        /* The candidates' running times asked for, by TMDB id: the chosen
+         * one's is kept. */
+        val runtimes = HashMap<Int, Long>()
         val chosen = if (mainLengthMs > 0) {
             val tolerance = max(6 * 60_000L, mainLengthMs * 8 / 100)
-            fun runtimeOf(c: JSONObject): Long =
+            fun runtimeOf(c: JSONObject): Long = runtimes.getOrPut(c.getInt("id")) {
                 JSONObject(get("$API/movie/${c.getInt("id")}?language=$language", key))
                     .optLong("runtime") * 60_000
+            }
             if (partial) {
                 candidates.firstOrNull { c ->
                     val runtimeMs = runtimeOf(c)
@@ -398,15 +421,16 @@ object Tmdb {
                 for (c in candidates) {
                     val runtimeMs = runtimeOf(c)
                     if (runtimeMs <= 0) continue
-                    /* At 25 frames a second instead of 24: PAL. */
-                    val gap = minOf(abs(runtimeMs - mainLengthMs),
-                                    abs(runtimeMs * 24 / 25 - mainLengthMs))
+                    /* Of the disc's lengths, the closest, each within its
+                     * own tolerance - at 25 frames a second instead of 24
+                     * too: PAL. */
+                    val gap = lengths.mapNotNull { length -> gap(runtimeMs, length) }.minOrNull()
                     val named = named(c.optString("title"), query) ||
                         named(c.optString("original_title"), query)
                     Log.d(LASER_TAG, "film \"$query\": candidate \"${c.optString("title")}\" (" +
                           "${c.optString("release_date").take(4)}), ${runtimeMs / 60_000} min" +
-                          if (named) ", named so" else "")
-                    if (gap > tolerance) continue
+                          (if (named) ", named so" else "") + (if (gap == null) ", no length fits" else ""))
+                    if (gap == null) continue
                     if (best == null || (named && !bestNamed) || (named == bestNamed && gap < bestGap)) {
                         best = c
                         bestGap = gap
@@ -431,7 +455,20 @@ object Tmdb {
                 phrase(chosen.optString("original_title"), query),
             named = named(chosen.optString("title"), query) ||
                 named(chosen.optString("original_title"), query),
+            runtimeMs = runtimes[chosen.optInt("id")] ?: 0,
         )
+    }
+
+    /**
+     * How far a disc's title of [lengthMs] is from TMDB's running time
+     * [runtimeMs], or null if too far to be that film: within max(6 min,
+     * 8 %) of the length - a title may hold more or less of the credits -
+     * at 24 frames a second or sped up to 25 (PAL).
+     */
+    fun gap(runtimeMs: Long, lengthMs: Long): Long? {
+        if (runtimeMs <= 0 || lengthMs <= 0) return null
+        return minOf(abs(runtimeMs - lengthMs), abs(runtimeMs * 24 / 25 - lengthMs))
+            .takeIf { it <= max(6 * 60_000L, lengthMs * 8 / 100) }
     }
 
     /**

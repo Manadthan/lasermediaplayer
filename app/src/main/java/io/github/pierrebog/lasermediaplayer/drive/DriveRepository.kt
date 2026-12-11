@@ -10,6 +10,7 @@ import android.hardware.usb.UsbManager
 import android.util.Log
 import io.github.pierrebog.lasermediaplayer.LASER_TAG
 import io.github.pierrebog.lasermediaplayer.disc.AlbumInfo
+import io.github.pierrebog.lasermediaplayer.disc.DataEntry
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.FilmLookup
@@ -46,7 +47,7 @@ sealed interface DriveStatus {
     /** The user refused the USB permission; asked again on an explicit refresh. */
     data object PermissionDenied : DriveStatus
 
-    /** No readable disc: empty drive, data disc, or not an optical drive. */
+    /** No readable disc: empty drive, or not an optical drive. */
     data object NoDisc : DriveStatus
 
     /** The tray is open. */
@@ -585,6 +586,8 @@ class DriveRepository(
              * shown, a CD on MusicBrainz too. */
             DiscKind.CD_AUDIO -> DriveStatus.Ready(albums.complete(disc))
             DiscKind.VIDEO_CD -> DriveStatus.Ready(disc.copy(lookupDone = true))
+            /* Nothing to look up: its label, and its files. */
+            DiscKind.DATA -> DriveStatus.Ready(disc.copy(lookupDone = true))
             else -> DriveStatus.Ready(disc)
         }
     }
@@ -657,6 +660,35 @@ class DriveRepository(
         classifying = name
         try {
             albums.cdText(disc, fd)
+        } finally {
+            quiet -= name
+            classifying = null
+            /* Unplugged meanwhile: the watch's claim went with it. */
+            if (name in toClose) closeWhenFree(name)
+        }
+    }
+
+    /**
+     * The entries of the data disc [disc]'s folder [path] (see
+     * [DataEntry.path]), read from its drive; null if they could not be
+     * read, or if the drive is taken - playing, unplugged, or holding
+     * another disc. Read as a classification is, one drive at a time
+     * ([passLock]), the drive not polled ([quiet]) and its connection kept
+     * until it is done ([classifying]).
+     */
+    suspend fun listFolder(disc: DiscInfo, path: String): List<DataEntry>? = passLock.withLock {
+        val name = disc.deviceName
+        val shown = (_drives.value.firstOrNull { it.deviceName == name }?.status
+            as? DriveStatus.Ready)?.disc?.key == disc.key
+        val fd = DriveConnections.fd(name)
+        if (!shown || fd == null || name in toClose || DriveConnections.isPlaying(name)) {
+            Log.d(LASER_TAG, "$name: '$path' not listed, the drive is taken")
+            return@withLock null
+        }
+        quiet += name
+        classifying = name
+        try {
+            classifier.listFolder(fd, path, name)
         } finally {
             quiet -= name
             classifying = null

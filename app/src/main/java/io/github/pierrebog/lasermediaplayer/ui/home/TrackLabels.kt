@@ -139,6 +139,7 @@ fun kindLabel(kind: DiscKind): String = stringResource(
         DiscKind.DVD_AUDIO -> R.string.kind_dvda
         DiscKind.BLURAY -> R.string.kind_bd
         DiscKind.VIDEO_CD -> R.string.kind_vcd
+        DiscKind.DATA -> R.string.kind_data
     }
 )
 

@@ -13,3 +13,4 @@ app/src/main/assets/bdj/*.jar
 /.kotlin/
 /workspace/
 .cxx/
+/app/libaacs/

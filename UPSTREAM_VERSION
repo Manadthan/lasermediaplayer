@@ -1,17 +1,16 @@
 # Version amont intégrée dans la branche DBZ (dbz/main) — lu par la CI et par le labo.
 # Mettre à jour à chaque intégration d'une release amont (voir docs/dbz/README.md).
 UPSTREAM_REPO=https://github.com/liblaser/LaserMediaPlayer
-UPSTREAM_COMMIT=1eb72d54
-UPSTREAM_VERSION=0.2.1
-UPSTREAM_DATE=2026-12-01
-UPSTREAM_LAST_TAG=v0.2.1
+UPSTREAM_COMMIT=ddde2f93
+UPSTREAM_VERSION=0.2.2
+UPSTREAM_DATE=2026-12-10
+UPSTREAM_LAST_TAG=v0.2.2
 
 # libVLC : sous-modules épinglés par ce commit amont (informatif ; la source de vérité est l'index Git)
-VLC_COMMIT=77eae9fd8ceaa03a4fe6d9c7b61ff459fa1a5481
+VLC_COMMIT=2cc07e8fdf1b7472d0ba5360a9b34f23f369213f
 LIBVLCJNI_COMMIT=39160dd09092c3d8884f47645ff6f173ceb35215
 
-# liblaser : vlc@77eae9f déclare la 0.3.3 publiée (tag v0.3.3 = bdbb8b2), qui contient laser_scsi_cdb_once() ;
+# liblaser : vlc@2cc07e8 déclare la 0.4.0 publiée (tag v0.4.0 = d10103b) ;
 # la CI reconstruit le tarball depuis ce commit (même contenu que la release, SHA-512 recalculé).
-# Avant (vlc@9fcbc0e, contrib 0.3.2 incomplète) : liblaser master 0057958.
 LIBLASER_REPO=https://github.com/liblaser/liblaser
-LIBLASER_COMMIT=bdbb8b25f6ba4a7dae396155b5324fa8f6e6a4c4
+LIBLASER_COMMIT=d10103bc4f09091a8b0d5e4ae994321dccd0e9b9

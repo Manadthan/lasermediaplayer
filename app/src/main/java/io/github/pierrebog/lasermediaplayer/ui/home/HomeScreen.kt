@@ -196,7 +196,19 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
                         StateMessage(stringResource(R.string.state_permission),
                                      stringResource(R.string.state_permission_hint),
                                      stringResource(R.string.allow_access), { vm.refresh(true) })
-                    is DriveStatus.Ready ->
+                    /* Its files, folder by folder. */
+                    is DriveStatus.Ready -> if (status.disc.kind == DiscKind.DATA)
+                        DataDiscPanel(
+                            disc = status.disc,
+                            state = state,
+                            form = form,
+                            onOpen = { path -> vm.openFolder(status.disc, path) },
+                            onShown = { vm.openDataDisc(status.disc) },
+                            onHide = vm::setHideUnreadable,
+                            onPlayFile = { file -> vm.playFile(status.disc, file)?.let(play) },
+                            onPlayFolder = { folder -> vm.playFolder(status.disc, folder)?.let(play) },
+                        )
+                    else
                         DiscPanel(
                             /* Its tracks, the version chosen's */
                             disc = status.disc.withTracksOf(state.version),
@@ -469,9 +481,9 @@ private fun DiscPanel(
                                 metrics, onEpisode, Modifier.fillMaxWidth())
                 }
                 state.version?.let { version ->
-                    val text = versionLabel(version, disc.versions).let {
-                        if (disc.versions.size == 2) "$it · ${formatTime(version.lengthMs)}" else it
-                    }
+                    val theatrical = disc.theatrical
+                    val text = "${versionLabel(version, disc.versions, theatrical)} · " +
+                        formatTime(version.lengthMs)
                     TrackButton(R.drawable.ic_versions, text,
                                 stringResource(R.string.version) + ", " + text,
                                 metrics, onVersion, Modifier.fillMaxWidth())

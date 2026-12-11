@@ -21,7 +21,9 @@
     <!-- allowNativeHeapPointerTagging: off for the BD-J JVM (HotSpot 8),
          which writes native addresses into its generated code and cannot
          fit Android's tagged heap pointers (top byte set) there - "Field
-         too big for insn" at start. -->
+         too big for insn" at start.
+         largeHeap: a Blu-ray's BD-J menu runs in the app's own heap, and
+         one filled the default 192 MB of an Android 6 box. -->
     <application
         android:name=".LaserApp"
         android:allowBackup="true"
@@ -30,6 +32,7 @@
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         android:allowNativeHeapPointerTagging="false"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.LaserMediaPlayer">
 

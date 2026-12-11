@@ -25,6 +25,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Vidéo CD</string>
+    <string name="kind_data">Disque de données</string>
     <string name="drive_empty">Vide</string>
     <string name="drive_identifying">Identification…</string>
     <string name="drive_not_responding">Ne répond pas</string>
@@ -57,9 +58,12 @@
     <string name="audio_track">Piste audio</string>
     <string name="subtitles">Sous-titres</string>
     <string name="subtitles_off">Aucun</string>
+    <string name="file_track_unknown">Inconnu</string>
+    <string name="file_track_unknown_n">Inconnu %1$d</string>
     <string name="version">Version</string>
     <string name="version_short">Version courte</string>
     <string name="version_long">Version longue</string>
+    <string name="version_theatrical">Version cinéma</string>
     <string name="episode">Épisode</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Épisode %1$d</string>
@@ -114,6 +118,8 @@
     <string name="cancel">Annuler</string>
     <string name="previous_track">Piste précédente</string>
     <string name="next_track">Piste suivante</string>
+    <string name="shuffle">Lecture aléatoire</string>
+    <string name="repeat">Répéter</string>
     <string name="previous_chapter">Chapitre précédent</string>
     <string name="next_chapter">Chapitre suivant</string>
     <string name="disc_menu">Menu du disque</string>
@@ -193,4 +199,15 @@
     <string name="lic_named">Licence %1$s</string>
     <string name="lic_bsd">BSD %1$d clauses</string>
     <string name="lic_either">%1$s ou %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Cacher les fichiers non compatibles</string>
+    <string name="data_play_folder">Lire tout le dossier</string>
+    <string name="data_parent">Dossier parent</string>
+    <string name="data_unreadable">Non lisible</string>
+    <string name="data_loading">Lecture du dossier…</string>
+    <string name="data_failed">Impossible de lire ce dossier</string>
+    <string name="data_retry">Réessayer</string>
+    <string name="data_empty">Ce dossier est vide</string>
+    <string name="data_nothing_playable">Aucun fichier compatible dans ce dossier</string>
 </resources>

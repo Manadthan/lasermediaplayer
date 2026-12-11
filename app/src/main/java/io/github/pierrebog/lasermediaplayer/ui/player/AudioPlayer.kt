@@ -1,6 +1,8 @@
 package io.github.pierrebog.lasermediaplayer.ui.player
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -16,10 +18,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,6 +42,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -56,11 +63,12 @@ import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import java.io.File
 
 /**
- * The audio player: CD audio, and DVD-Audio played through its audio zone.
+ * The audio player: CD audio, DVD-Audio played through its audio zone, and a
+ * data disc's audio files.
  * "Lecture audio" in the C′ mockups: the album, the track list with the one
  * playing marked, and the transport. TV and landscape: album and transport on
  * the left, list on the right; portrait: album on top, list, transport in a
- * panel at the bottom.
+ * panel at the bottom. Shuffle and repeat on either side of the transport.
  *
  * The album's name, artist and cover, and the tracks' names, come from the
  * disc lookup (AlbumLookup); without it, the disc's title, a placeholder
@@ -120,7 +128,8 @@ fun AudioPlayer(
                             artist?.let { OneLine(it, 24.sp, LaserColors.Muted) }
                         }
                     ItemProgress(ui, controller, 17.sp)
-                    TrackTransport(ui, controller, small = 56.dp, big = 72.dp, playFocus = playFocus)
+                    TrackTransport(ui, controller, small = 56.dp, big = 72.dp, toggle = 48.dp, gap = 14.dp,
+                                   playFocus = playFocus)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ListHeader(ui, 17.sp)
@@ -142,7 +151,8 @@ fun AudioPlayer(
                             modifier = Modifier.weight(1f))
                 NowPlaying(ui, 15.sp)
                 ItemProgress(ui, controller, 13.sp)
-                TrackTransport(ui, controller, small = 48.dp, big = 60.dp, playFocus = playFocus)
+                TrackTransport(ui, controller, small = 48.dp, big = 60.dp, toggle = 40.dp, gap = 14.dp,
+                               playFocus = playFocus)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ListHeader(ui, 14.sp)
@@ -170,7 +180,8 @@ fun AudioPlayer(
             ) {
                 NowPlaying(ui, 16.sp)
                 ItemProgress(ui, controller, 13.sp)
-                TrackTransport(ui, controller, small = 52.dp, big = 64.dp, playFocus = playFocus)
+                TrackTransport(ui, controller, small = 52.dp, big = 64.dp, toggle = 44.dp, gap = 14.dp,
+                               playFocus = playFocus)
             }
         }
     }
@@ -282,19 +293,58 @@ private fun ItemProgress(ui: PlayerUi, controller: PlayerController, size: TextU
 
 @Composable
 private fun TrackTransport(ui: PlayerUi, controller: PlayerController, small: Dp, big: Dp,
-                           playFocus: FocusRequester) {
-    /* Previous: faded at the very start of the first track, where it has
-     * nothing to do; further in, it goes back to the start. Next: faded on
-     * the last track. */
-    Transport(
-        ui.playing, controller::togglePause,
-        previous = Skip(stringResource(R.string.previous_track),
-                        ui.current > 0 || ui.itemTimeMs > RESTART_THRESHOLD_MS, controller::previousItem),
-        next = Skip(stringResource(R.string.next_track),
-                    ui.current >= 0 && ui.current + 1 < ui.playlist.size, controller::nextItem),
-        small, big, Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally), playFocus,
-        modifier = Modifier.fillMaxWidth(),
-    )
+                           toggle: Dp, gap: Dp, playFocus: FocusRequester) {
+    /* Previous: faded where it has nothing to do - at the very start of the
+     * order's first track; further in, it goes back to the start. Next:
+     * faded on the order's last track, unless repeat starts it again. */
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally)) {
+        ToggleCircle(R.drawable.ic_shuffle, stringResource(R.string.shuffle), ui.shuffle, toggle,
+                     controller::toggleShuffle)
+        Transport(
+            ui.playing, controller::togglePause,
+            previous = Skip(stringResource(R.string.previous_track),
+                            controller.hasPrevious(ui) || ui.itemTimeMs > RESTART_THRESHOLD_MS,
+                            controller::previousItem),
+            next = Skip(stringResource(R.string.next_track), controller.hasNext(ui),
+                        controller::nextItem),
+            small, big, Arrangement.spacedBy(gap), playFocus,
+        )
+        ToggleCircle(R.drawable.ic_repeat, stringResource(R.string.repeat), ui.repeat, toggle,
+                     controller::toggleRepeat)
+    }
+}
+
+/**
+ * A round on/off button, smaller than the transport's: outlined and muted
+ * when off; on, the accent's ring, tint and icon. The focus (remote) is the
+ * light ring of the other buttons.
+ */
+@Composable
+private fun ToggleCircle(@DrawableRes icon: Int, description: String, on: Boolean, size: Dp,
+                         onToggle: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Box(
+        Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(if (on) LaserColors.Accent.copy(alpha = 0.14f) else Color.Transparent)
+            .border(if (focused) 3.dp else 1.dp,
+                    when {
+                        focused -> LaserColors.Text
+                        on -> LaserColors.Accent
+                        else -> LaserColors.Border
+                    }, CircleShape)
+            .toggleable(value = on, interactionSource = interaction, indication = null,
+                        role = Role.Switch, onValueChange = { onToggle() })
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(icon), contentDescription = null,
+             tint = if (on) LaserColors.Accent else LaserColors.Muted,
+             modifier = Modifier.size(size * 0.45f))
+    }
 }
 
 /** The tracks, the one playing marked; choosing one plays it. */

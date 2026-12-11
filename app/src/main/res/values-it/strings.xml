@@ -28,6 +28,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video CD</string>
+    <string name="kind_data">Disco dati</string>
     <string name="drive_empty">Vuota</string>
     <string name="drive_identifying">Identificazione…</string>
     <string name="drive_not_responding">Non risponde</string>
@@ -62,9 +63,12 @@
     <string name="audio_track">Traccia audio</string>
     <string name="subtitles">Sottotitoli</string>
     <string name="subtitles_off">Nessuno</string>
+    <string name="file_track_unknown">Sconosciuto</string>
+    <string name="file_track_unknown_n">Sconosciuto %1$d</string>
     <string name="version">Versione</string>
     <string name="version_short">Versione breve</string>
     <string name="version_long">Versione lunga</string>
+    <string name="version_theatrical">Versione cinematografica</string>
     <string name="episode">Episodio</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Episodio %1$d</string>
@@ -120,6 +124,8 @@
     <string name="cancel">Annulla</string>
     <string name="previous_track">Traccia precedente</string>
     <string name="next_track">Traccia successiva</string>
+    <string name="shuffle">Riproduzione casuale</string>
+    <string name="repeat">Ripeti</string>
     <string name="previous_chapter">Capitolo precedente</string>
     <string name="next_chapter">Capitolo successivo</string>
     <string name="disc_menu">Menu del disco</string>
@@ -199,4 +205,15 @@
     <string name="lic_named">Licenza %1$s</string>
     <string name="lic_bsd">BSD a %1$d clausole</string>
     <string name="lic_either">%1$s o %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Nascondi i file non compatibili</string>
+    <string name="data_play_folder">Riproduci tutta la cartella</string>
+    <string name="data_parent">Cartella superiore</string>
+    <string name="data_unreadable">Non riproducibile</string>
+    <string name="data_loading">Lettura della cartella…</string>
+    <string name="data_failed">Impossibile leggere questa cartella</string>
+    <string name="data_retry">Riprova</string>
+    <string name="data_empty">Questa cartella è vuota</string>
+    <string name="data_nothing_playable">Nessun file compatibile in questa cartella</string>
 </resources>

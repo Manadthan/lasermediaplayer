@@ -28,6 +28,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video CD</string>
+    <string name="kind_data">Disco de datos</string>
     <string name="drive_empty">Vacía</string>
     <string name="drive_identifying">Identificando…</string>
     <string name="drive_not_responding">No responde</string>
@@ -62,9 +63,12 @@
     <string name="audio_track">Pista de audio</string>
     <string name="subtitles">Subtítulos</string>
     <string name="subtitles_off">Ninguno</string>
+    <string name="file_track_unknown">Desconocido</string>
+    <string name="file_track_unknown_n">Desconocido %1$d</string>
     <string name="version">Versión</string>
     <string name="version_short">Versión corta</string>
     <string name="version_long">Versión larga</string>
+    <string name="version_theatrical">Versión de cines</string>
     <string name="episode">Episodio</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Episodio %1$d</string>
@@ -120,6 +124,8 @@
     <string name="cancel">Cancelar</string>
     <string name="previous_track">Pista anterior</string>
     <string name="next_track">Pista siguiente</string>
+    <string name="shuffle">Reproducción aleatoria</string>
+    <string name="repeat">Repetir</string>
     <string name="previous_chapter">Capítulo anterior</string>
     <string name="next_chapter">Capítulo siguiente</string>
     <string name="disc_menu">Menú del disco</string>
@@ -199,4 +205,15 @@
     <string name="lic_named">Licencia %1$s</string>
     <string name="lic_bsd">BSD de %1$d cláusulas</string>
     <string name="lic_either">%1$s o %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Ocultar los archivos no compatibles</string>
+    <string name="data_play_folder">Reproducir toda la carpeta</string>
+    <string name="data_parent">Carpeta superior</string>
+    <string name="data_unreadable">No reproducible</string>
+    <string name="data_loading">Leyendo la carpeta…</string>
+    <string name="data_failed">No se ha podido leer esta carpeta</string>
+    <string name="data_retry">Reintentar</string>
+    <string name="data_empty">Esta carpeta está vacía</string>
+    <string name="data_nothing_playable">Ningún archivo compatible en esta carpeta</string>
 </resources>

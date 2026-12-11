@@ -9,7 +9,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("ru.vyarus.animalsniffer") version "2.0.1"      // usine : API Android 23 (voir fin de fichier)
     kotlin("jvm")                                       // KGP déjà sur le classpath (plugin compose de l'amont)
-    kotlin("plugin.serialization") version "2.4.21"     // = version Kotlin de l'amont (libs.versions.toml)
+    kotlin("plugin.serialization") version "2.5.0"     // = version Kotlin de l'amont (libs.versions.toml)
 }
 
 java {

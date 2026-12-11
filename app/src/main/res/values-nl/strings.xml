@@ -28,6 +28,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video-cd</string>
+    <string name="kind_data">Datadisc</string>
     <string name="drive_empty">Leeg</string>
     <string name="drive_identifying">Herkennen…</string>
     <string name="drive_not_responding">Reageert niet</string>
@@ -61,9 +62,12 @@
     <string name="audio_track">Audiospoor</string>
     <string name="subtitles">Ondertitels</string>
     <string name="subtitles_off">Geen</string>
+    <string name="file_track_unknown">Onbekend</string>
+    <string name="file_track_unknown_n">Onbekend %1$d</string>
     <string name="version">Versie</string>
     <string name="version_short">Korte versie</string>
     <string name="version_long">Lange versie</string>
+    <string name="version_theatrical">Bioscoopversie</string>
     <string name="episode">Aflevering</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Aflevering %1$d</string>
@@ -119,6 +123,8 @@
     <string name="cancel">Annuleren</string>
     <string name="previous_track">Vorige track</string>
     <string name="next_track">Volgende track</string>
+    <string name="shuffle">Willekeurig afspelen</string>
+    <string name="repeat">Herhalen</string>
     <string name="previous_chapter">Vorig hoofdstuk</string>
     <string name="next_chapter">Volgend hoofdstuk</string>
     <string name="disc_menu">Discmenu</string>
@@ -197,4 +203,15 @@
     <string name="lic_named">%1$s-licentie</string>
     <string name="lic_bsd">BSD %1$d-clausule</string>
     <string name="lic_either">%1$s of %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Niet-compatibele bestanden verbergen</string>
+    <string name="data_play_folder">Hele map afspelen</string>
+    <string name="data_parent">Bovenliggende map</string>
+    <string name="data_unreadable">Niet afspeelbaar</string>
+    <string name="data_loading">Map wordt gelezen…</string>
+    <string name="data_failed">Deze map kon niet worden gelezen</string>
+    <string name="data_retry">Opnieuw proberen</string>
+    <string name="data_empty">Deze map is leeg</string>
+    <string name="data_nothing_playable">Geen compatibel bestand in deze map</string>
 </resources>

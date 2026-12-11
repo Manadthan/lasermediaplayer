@@ -4,15 +4,15 @@
 
 # Laser Media Player
 
-Plays audio CDs, Video CDs, DVD-Video, DVD-Audio and Blu-ray discs from a USB
-optical drive, on unrooted Android (6.0 or later) phones, boxes and Android TV, through
-libVLC 4 and liblaser.
+Plays audio CDs, Video CDs, DVD-Video, DVD-Audio and Blu-ray discs, and the
+files of burned data discs, from a USB optical drive, on unrooted Android (6.0
+or later) phones, boxes and Android TV, through libVLC 4 and liblaser.
 
 > **Legal notice:** Laser Media Player is meant to play physical discs **you own**. 
 > Handling copy-protected discs (CSS / AACS) may be restricted by law where you live, 
 > please check them before using this application.
-> If you want to watch commercial Blu-ray discs, you must provide your own AACS 
-> decryption library and decryption keys files since neither are provided by this project.
+> If you want to watch commercial Blu-ray discs, you must provide your own decryption
+> keys files since they are not provided by this project.
 
 ## Screenshots
 <table>
@@ -38,7 +38,7 @@ the disc screen shows its title and controls to play it.
 **Blu-rays.** A commercial Blu-ray is protected by AACS and needs:
 
 - the libaacs provider app (`org.libaacs.provider`), installed separately
-  (see *Building*);
+  (see *Building*) but also included in the "libaacs" release flavor;
 - libaacs's key file, `KEYDB.cfg`, which the app asks for the first time a
   protected disc plays: choose the file, or a zip archive holding it. A newer
   one is loaded from *Options › Playback*.
@@ -122,7 +122,9 @@ app/src/main/java/io/github/pierrebog/lasermediaplayer/
   LaserApp.kt              process-wide objects
   MainActivity.kt          the home, player and options screens, switched
                            on state
-  disc/Disc.kt             disc model, row MRLs, track lists from laser.c
+  disc/Disc.kt             disc model, row MRLs, track lists from laser.c,
+                           a data disc's entries
+  disc/Companions.kt       the subtitle and audio files beside a video file
   disc/Album.kt            an album's names, from CD-Text or MusicBrainz
   disc/MusicBrainz.kt      MusicBrainz and Cover Art Archive lookups
   disc/Film.kt             the film on a video disc, from TMDB
@@ -133,16 +135,22 @@ app/src/main/java/io/github/pierrebog/lasermediaplayer/
   drive/DriveConnections.kt  each drive's one connection
   drive/LaserDrive.kt      liblaser's media events, tray lock and eject
   vlc/VlcEngine.kt         the LibVLC instance and its options
-  vlc/DiscClassifier.kt    browse of laser-dir://<fd>
+  vlc/DiscClassifier.kt    browse of laser-dir://<fd>, and of a data disc's
+                           folders
   vlc/AlbumLookup.kt       names an audio CD or a DVD-Audio
   vlc/NativeEnvironment.kt libdvdcss, libdvdread, libaacs and BD-J
                            environment
   vlc/BdjRuntime.kt        libbluray's BD-J jars, copied from the assets
   settings/                the options and the default track languages
   storage/AacsKeys.kt      libaacs's key file, copied from the user's choice
-  resume/ResumeStore.kt    resume points and track choices, per disc
-  ui/home/                 disc screen, states, track sheet
+  resume/ResumeStore.kt    resume points and track choices, per disc - none
+                           for a data disc
+  ui/home/                 disc screen, data disc screen, states, track
+                           sheets
   ui/player/               audio and video players, their libVLC calls
+  ui/player/PlayOrder.kt   shuffle and repeat on the audio screen
+  ui/player/PlaybackSession.kt  the Media3 session: media keys, Bluetooth
+  ui/player/DisplayRate.kt the display's refresh rate during a video
   ui/options/              options, about and credits screens
 ```
 
@@ -157,17 +165,19 @@ app/src/main/java/io/github/pierrebog/lasermediaplayer/
    happened to its disc (`LaserDrive.poll`): a disc put in is classified, one
    taken out leaves "no disc".
 3. The disc screen shows the title, the resume point and the tracks, and one
-   button per way of playing it.
+   button per way of playing it. A data disc's screen shows its folders,
+   each browsed as `laser-dir://<fd>/<path>` when first opened.
 4. Play: `PlayerController` puts the connection's descriptor in the row's
-   MRL and plays it, the tray locked. The eject button stops playback and
-   opens the tray. On exit, it saves the resume point, stops libVLC, and
-   unlocks the tray once libVLC has stopped.
+   MRL - a data disc's file's, `laser://<fd>/<path>`, with the files beside a
+   video as slaves - and plays it, the tray locked, a media session open. The
+   eject button stops playback and opens the tray. On exit, it saves the resume
+   point, stops libVLC, and unlocks the tray once libVLC has stopped.
 
 ## License
 
 GPL version 2 or later: see `COPYING`. The APK also carries libVLC and the
-libraries linked into it, and AndroidX and Kotlin's (Apache 2.0); Options ›
-About lists them with their licences.
+libraries linked into it, and AndroidX (Media3 included), Guava and Kotlin's
+(Apache 2.0); Options › About lists them with their licences.
 
 For the Blu-ray menus, the APK carries a dexer, AOSP's dx 1.16 (Apache 2.0),
 as kept for libbluray at https://github.com/liblaser/bdj-dx.

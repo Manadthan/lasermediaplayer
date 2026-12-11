@@ -5,10 +5,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.pierrebog.lasermediaplayer.BuildConfig
 import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.disc.CompanionFile
+import io.github.pierrebog.lasermediaplayer.disc.Companions
+import io.github.pierrebog.lasermediaplayer.disc.DataEntry
 import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.DiscRow
 import io.github.pierrebog.lasermediaplayer.disc.EpisodeInfo
+import io.github.pierrebog.lasermediaplayer.disc.MediaType
 import io.github.pierrebog.lasermediaplayer.disc.PlayMode
 import io.github.pierrebog.lasermediaplayer.disc.VersionInfo
 import io.github.pierrebog.lasermediaplayer.disc.pickVariant
@@ -24,6 +28,7 @@ import io.github.pierrebog.lasermediaplayer.update.AppUpdate
 import io.github.pierrebog.lasermediaplayer.update.UpdateCheck
 import io.github.pierrebog.lasermediaplayer.vlc.BdjRuntime
 import io.github.pierrebog.lasermediaplayer.vlc.PlaybackCaches
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,6 +57,31 @@ data class PlaybackRequest(
     /** A disc image (ISO) played instead of a drive's disc: see DiscImage
      * (docs/dbz/SOCLE-PATCHES.md). */
     val image: android.net.Uri? = null,
+    /** A data disc's files to play, one after the other, from [startIndex]:
+     * one file, or a folder's audio files. Empty for any other disc. */
+    val files: List<DataEntry> = emptyList(),
+    val startIndex: Int = 0,
+    /** A data disc's video file's subtitle and audio files, from its
+     * folder: offered with its own tracks. */
+    val companions: List<CompanionFile> = emptyList(),
+) {
+    /** Data files that are all audio: played on the audio screen. */
+    val audioFiles: Boolean
+        get() = files.isNotEmpty() && files.all { it.media == MediaType.AUDIO }
+}
+
+/**
+ * The folder of a data disc shown on its screen.
+ *
+ * @param path see [DataEntry.path]; "/" for the root
+ * @param entries its entries, folders first; null until they are read, or
+ *                if they could not be
+ */
+data class DataFolder(
+    val path: String,
+    val entries: List<DataEntry>?,
+    val loading: Boolean,
+    val failed: Boolean,
 )
 
 /** One play button of the disc screen. */
@@ -81,6 +111,21 @@ data class HomeState(
     val menusCold: Boolean = false,
     /** A newer version of the app, when the options let it be looked for. */
     val update: AppUpdate? = null,
+    /** The folder shown, for a data disc. */
+    val folder: DataFolder? = null,
+    /** A data disc's files LMP cannot play are hidden, rather than shown
+     * greyed. */
+    val hideUnreadable: Boolean = false,
+)
+
+/* What is known of a data disc's folders: those read, by path, and the one
+ * shown. */
+private data class Browse(
+    val discKey: String? = null,
+    val path: String = "/",
+    val listings: Map<String, List<DataEntry>> = emptyMap(),
+    val loading: Boolean = false,
+    val failed: Boolean = false,
 )
 
 /* What the home screen shows besides the drives. */
@@ -100,6 +145,10 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
     private val stored = MutableStateFlow(0)
     /* A newer version of the app, if one was found. */
     private val update = MutableStateFlow<AppUpdate?>(null)
+    /* The data disc's folders. */
+    private val browse = MutableStateFlow(Browse())
+    private val hideUnreadable = MutableStateFlow(false)
+    private var listing: Job? = null
 
     init {
         /* Looked for while the option is on: at once, then once a day - a TV
@@ -114,16 +163,30 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
                 }
             }
         }
+        /* A data disc's folders are forgotten once it is no longer in a
+         * drive: another disc may bear the same label, its key. */
+        viewModelScope.launch {
+            app.drives.drives.collect { drives ->
+                val key = browse.value.discKey ?: return@collect
+                if (drives.none { drive ->
+                        (drive.status as? DriveStatus.Ready)?.disc
+                            ?.let { it.kind == DiscKind.DATA && it.key == key } == true }) {
+                    listing?.cancel()
+                    browse.value = Browse()
+                }
+            }
+        }
     }
 
     val state: StateFlow<HomeState> = combine(
-        app.drives.drives, app.drives.probing, selectedName, stored,
+        app.drives.drives, app.drives.probing, selectedName,
+        combine(stored, browse, hideUnreadable) { _, folders, hide -> folders to hide },
         /* A playback's caches recorded: the warnings may go. */
         combine(app.settings.playback, app.settings.lookups, BdjRuntime.ready,
                 PlaybackCaches.changes, update) { defaults, lookups, ready, _, newer ->
             HomeExtras(defaults, lookups, ready, newer)
         },
-    ) { drives, probing, name, _, (defaults, lookups, blurayMenus, newer) ->
+    ) { drives, probing, name, (folders, hide), (defaults, lookups, blurayMenus, newer) ->
         /* The chosen drive while it is there, else the first with a disc. */
         val selected = drives.firstOrNull { it.deviceName == name }
             ?: drives.firstOrNull { it.status is DriveStatus.Ready }
@@ -157,6 +220,10 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
             menusCold = disc?.takeIf { it.kind == DiscKind.BLURAY && it.bdj && blurayMenus }
                 ?.let { caches.cold(it, PlaybackCaches.Cache.DEX) } ?: false,
             update = newer,
+            folder = disc?.takeIf { it.kind == DiscKind.DATA && it.key == folders.discKey }?.let {
+                DataFolder(folders.path, folders.listings[folders.path], folders.loading, folders.failed)
+            },
+            hideUnreadable = hide,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeState())
 
@@ -238,6 +305,63 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
         stored.value++
     }
 
+    /* ---- data discs --------------------------------------------------------- */
+
+    /** The data disc [disc] is shown: its root, unless one of its folders
+     * is already - back from the player. */
+    fun openDataDisc(disc: DiscInfo) {
+        if (browse.value.discKey != disc.key) openFolder(disc, "/")
+    }
+
+    /**
+     * Shows [disc]'s folder [path], read from the drive the first time,
+     * from memory after. A folder that could not be read is read again.
+     */
+    fun openFolder(disc: DiscInfo, path: String) {
+        val current = browse.value
+        val listings = if (current.discKey == disc.key) current.listings else emptyMap()
+        val known = listings[path]
+        listing?.cancel()
+        browse.value = Browse(disc.key, path, listings, loading = known == null)
+        if (known != null) return
+        listing = viewModelScope.launch {
+            val entries = app.drives.listFolder(disc, path)
+            val now = browse.value
+            if (now.discKey != disc.key || now.path != path) return@launch
+            browse.value = if (entries == null) now.copy(loading = false, failed = true)
+                           else now.copy(loading = false, listings = now.listings + (path to entries))
+        }
+    }
+
+    fun setHideUnreadable(hide: Boolean) {
+        hideUnreadable.value = hide
+    }
+
+    /** Plays [file], one of [disc]'s, with the subtitle and audio files of
+     * its folder that go with it; no resume point for a data disc, nor
+     * anything else remembered. */
+    fun playFile(disc: DiscInfo, file: DataEntry): PlaybackRequest? {
+        val folder = file.path.substringBeforeLast('/').ifEmpty { "/" }
+        val entries = browse.value.takeIf { it.discKey == disc.key }?.listings?.get(folder).orEmpty()
+        return dataRequest(disc, listOf(file))?.copy(companions = Companions.of(file, entries))
+    }
+
+    /**
+     * Plays the audio files of the folder shown, one after the other, on
+     * the audio screen; its videos and disc images play one at a time. Null
+     * if it has none.
+     */
+    fun playFolder(disc: DiscInfo, folder: DataFolder): PlaybackRequest? =
+        dataRequest(disc, folder.entries.orEmpty().filter { it.media == MediaType.AUDIO })
+
+    /* From the first file: the folder's audio files play as an album. */
+    private fun dataRequest(disc: DiscInfo, files: List<DataEntry>): PlaybackRequest? {
+        if (files.isEmpty()) return null
+        val row = disc.rows.firstOrNull { it.kind == DiscKind.DATA } ?: return null
+        return PlaybackRequest(disc, row, emptyList(), null, TrackChoice(null, null),
+                               files = files)
+    }
+
     /**
      * The play buttons the disc offers, primary first. With menus: playback
      * without them first - resuming, then from the start - and with them
@@ -288,7 +412,9 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
         /* Without the menus, the version chosen, else the main title:
          * dvdread starts at the disc's first title - a warning, a trailer,
          * or a decoy. Of a cut localised for several languages, the title in
-         * the audio track's language. A resumed point has its own title. */
+         * the audio track's language. A resumed point has its own title. A
+         * Blu-ray without its menus starts at its main title on its own:
+         * the version chosen only, if any. */
         val variant = pickVariant(state.version?.variants ?: disc.variants,
                                   state.tracks.audioId, state.tracks.subtitleId)
         val dvdNoMenus = row.kind == DiscKind.DVD_VIDEO && row.mode == PlayMode.NO_MENUS
@@ -298,6 +424,7 @@ class HomeViewModel(private val app: LaserApp) : ViewModel() {
         episode?.let { app.resume.saveEpisode(disc, it.title) }
         val startTitle = episode?.title
             ?: ((variant ?: state.version)?.title ?: disc.mainTitle)?.takeIf { resume == null && dvdNoMenus }
+            ?: (variant ?: state.version)?.title?.takeIf { resume == null && bdNoMenus }
         return PlaybackRequest(disc, row, options, resume, state.tracks, startTitle)
     }
 

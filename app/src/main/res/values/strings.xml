@@ -29,6 +29,7 @@
     <string name="kind_dvda">DVD-Audio</string>
     <string name="kind_bd">Blu-ray</string>
     <string name="kind_vcd">Video CD</string>
+    <string name="kind_data">Data disc</string>
     <string name="drive_empty">Empty</string>
     <string name="drive_identifying">Identifying…</string>
     <string name="drive_not_responding">Not responding</string>
@@ -62,9 +63,12 @@
     <string name="audio_track">Audio track</string>
     <string name="subtitles">Subtitles</string>
     <string name="subtitles_off">None</string>
+    <string name="file_track_unknown">Unknown</string>
+    <string name="file_track_unknown_n">Unknown %1$d</string>
     <string name="version">Version</string>
     <string name="version_short">Short version</string>
     <string name="version_long">Long version</string>
+    <string name="version_theatrical">Theatrical cut</string>
     <string name="episode">Episode</string>
     <!-- An episode without its name: its number in its season, or on the disc. -->
     <string name="episode_number">Episode %1$d</string>
@@ -122,6 +126,8 @@
     <string name="cancel">Cancel</string>
     <string name="previous_track">Previous track</string>
     <string name="next_track">Next track</string>
+    <string name="shuffle">Shuffle</string>
+    <string name="repeat">Repeat</string>
     <string name="previous_chapter">Previous chapter</string>
     <string name="next_chapter">Next chapter</string>
     <string name="disc_menu">Disc menu</string>
@@ -202,4 +208,15 @@
     <string name="lic_named">%1$s License</string>
     <string name="lic_bsd">BSD %1$d-Clause</string>
     <string name="lic_either">%1$s or %2$s</string>
+
+    <!-- Data discs -->
+    <string name="data_hide_unreadable">Hide incompatible files</string>
+    <string name="data_play_folder">Play whole folder</string>
+    <string name="data_parent">Parent folder</string>
+    <string name="data_unreadable">Not playable</string>
+    <string name="data_loading">Reading the folder…</string>
+    <string name="data_failed">This folder could not be read</string>
+    <string name="data_retry">Try again</string>
+    <string name="data_empty">This folder is empty</string>
+    <string name="data_nothing_playable">No compatible file in this folder</string>
 </resources>

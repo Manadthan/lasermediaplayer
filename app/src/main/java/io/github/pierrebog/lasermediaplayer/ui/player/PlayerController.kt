@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.core.net.toUri
 import io.github.pierrebog.lasermediaplayer.LASER_TAG
 import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.disc.CompanionFile
 import io.github.pierrebog.lasermediaplayer.disc.DiscImage
 import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.LaserMrl
@@ -29,7 +30,9 @@ import io.github.pierrebog.lasermediaplayer.ext.playbackExtensions
 import io.github.pierrebog.lasermediaplayer.resume.AudioChannel
 import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
 import io.github.pierrebog.lasermediaplayer.resume.TrackChoice
+import io.github.pierrebog.lasermediaplayer.settings.TrackPref
 import io.github.pierrebog.lasermediaplayer.settings.interfaceLocale
+import io.github.pierrebog.lasermediaplayer.settings.languageCode
 import io.github.pierrebog.lasermediaplayer.settings.sameLanguage
 import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.vlc.PlaybackCaches
@@ -86,6 +89,10 @@ data class PlayerUi(
     val current: Int = -1,
     /** The playlist is the title's chapters (DVD-Audio), not media (CD). */
     val byChapter: Boolean = false,
+    /** The playlist in a random order, and starting again at its end: the
+     * audio screen's buttons, remembered in the options (PlayOrder). */
+    val shuffle: Boolean = false,
+    val repeat: Boolean = false,
     /** The tracks chosen, on the disc screen or during playback. */
     val tracks: TrackChoice = TrackChoice(null, null),
     /** The tracks playing, as the disc lists them: what the controls show.
@@ -95,12 +102,19 @@ data class PlayerUi(
     /** The picture's shape, width over height, its pixels' aspect included;
      * 0 until the video is known. */
     val videoAspect: Float = 0f,
+    /** The video's frame rate, in frames per second; 0 until known. The
+     * screen asks the display for a refresh rate it divides (DisplayRate). */
+    val frameRate: Float = 0f,
     /** The picture fills the screen, cropped, rather than fitting in it:
      * chosen for the disc, and remembered. */
     val fill: Boolean = false,
     /** Playback has taken a while and shows no picture yet: what it waits
      * for. Null otherwise, and from the first picture on. */
     val waiting: Wait? = null,
+    /** A data disc's file: its audio and subtitle tracks, as libVLC lists
+     * them, and the files accompanying it - the sheets' choices instead of
+     * the disc's lists. Null for any other disc. */
+    val fileTracks: FileTracks? = null,
 ) {
     /** Position in the playlist's current track: a CD track is a media of
      * its own, a DVD-Audio track a chapter of the title. */
@@ -110,6 +124,26 @@ data class PlayerUi(
     val itemLengthMs: Long
         get() = playlist.getOrNull(current)?.durationMs?.takeIf { it > 0 } ?: lengthMs
 }
+
+/**
+ * One audio or subtitle track of a data disc's file: the file's own, or a
+ * file accompanying it, played as a slave (see [CompanionFile]).
+ *
+ * @param id libVLC's track id
+ * @param language as the file gives it - a code, or a name - or the one
+ *                 an accompanying file's name ends with; null if unknown
+ * @param title what the file calls the track - "Commentary" - or null
+ */
+data class FileTrack(val id: String, val language: String?, val title: String?)
+
+/** A data disc's file's tracks, and those playing (null: none). Nothing of
+ * them is remembered. */
+data class FileTracks(
+    val audio: List<FileTrack> = emptyList(),
+    val subtitles: List<FileTrack> = emptyList(),
+    val audioSelected: String? = null,
+    val subtitleSelected: String? = null,
+)
 
 /**
  * One playback, from taking the drive to letting it go.
@@ -140,16 +174,48 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /** DVD-Audio played through its audio zone: one track per chapter. */
     private val playlistByChapter = kind == DiscKind.DVD_AUDIO
 
+    /* A data disc's file to start with: the one asked for, or with shuffle,
+     * a folder's audio file drawn at random. */
+    private val firstFile = if (kind == DiscKind.DATA && request.audioFiles && request.files.size > 1 &&
+                                app.settings.shuffle.value) request.files.indices.random()
+                            else request.startIndex
     /* A CD's or a DVD-Audio's track list is known from classification:
      * shown before the disc has listed its tracks. */
     private val _state = MutableStateFlow(PlayerUi(byChapter = playlistByChapter,
                                                    tracks = request.tracks,
                                                    selected = request.tracks,
-                                                   playlist = namedPlaylist(
+                                                   playlist = if (kind == DiscKind.DATA) filesPlaylist()
+                                                   else namedPlaylist(
                                                        if (playlistByChapter) request.disc.dvdaTracks
                                                        else request.disc.cdTracks),
-                                                   fill = app.resume.fillScreen(request.disc)))
+                                                   current = if (kind == DiscKind.DATA) firstFile
+                                                             else -1,
+                                                   shuffle = app.settings.shuffle.value,
+                                                   repeat = app.settings.repeat.value,
+                                                   /* Nothing is remembered of a data disc. */
+                                                   fill = request.row.kind != DiscKind.DATA &&
+                                                       app.resume.fillScreen(request.disc),
+                                                   fileTracks = if (request.row.kind == DiscKind.DATA &&
+                                                                    !request.audioFiles) FileTracks()
+                                                                else null))
     val state: StateFlow<PlayerUi> = _state.asStateFlow()
+
+    /* The order the audio screen's tracks play in. Its round starts from the
+     * first track played - the one resumed, the file chosen, else the
+     * first - once known ([orderStarted]). */
+    private val order = PlayOrder().apply {
+        val ui = _state.value
+        repeat = ui.repeat
+        setShuffle(ui.shuffle, ui.current)
+        resize(ui.playlist.size, ui.current)
+    }
+    private var orderStarted = _state.value.current >= 0
+    /* A DVD-Audio chapter asked for, not reached yet: the chapter changes
+     * before it are not playback going on. */
+    private var chapterTarget = -1
+    /* A DVD-Audio played to its end, started again: the chapter to go to
+     * once it plays. */
+    private var pendingChapter = -1
 
     /** A VCD: its chapters are its tracks. */
     val isVcd = kind == DiscKind.VIDEO_CD
@@ -198,19 +264,49 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /* Playback started once: a later error is not the disc failing to open. */
     private var playedOnce = false
 
+    /* A data disc's video file, or disc image: its tracks are libVLC's, and
+     * the files accompanying it are added to them (see addNextSlave()). */
+    private val fileMode = _state.value.fileTracks != null
+    /* The drive's descriptor, for the accompanying files' MRLs. */
+    private var dataFd = -1
+    /* The accompanying files still to add, one at a time: the tracks a
+     * slave brings are told from the file's by appearing after it is added. */
+    private val slavesToAdd = ArrayDeque(request.companions)
+    private var slaveAwaited: CompanionFile? = null
+    private var slavesStarted = false
+    /* The tracks of the slave's type listed before it was added. */
+    private var slaveKnown: Set<String> = emptySet()
+    /* The slaves' tracks, by libVLC id. */
+    private val slaveTracks = HashMap<String, CompanionFile>()
+    /* The default tracks are chosen once, every slave added. */
+    private var fileDefaultsApplied = false
+    /* The slave awaited brought tracks, and may bring more: settled after a
+     * moment without any. */
+    private val slaveSettled = Runnable {
+        slaveAwaited = null
+        addNextSlave()
+    }
+    /* Or brought none - a file libVLC cannot read. */
+    private val slaveTimeout = Runnable {
+        slaveAwaited?.let { Log.w(LASER_TAG, "${it.entry.name}: no track from it") }
+        slaveAwaited = null
+        addNextSlave()
+    }
+
     /* A DVD without its menus: dvdread plays the title asked for - the
      * version chosen, an episode, the main title, the title resumed - then
      * goes on to the next ones: extras, trailers, a protection's decoys.
      * Playback stops when it leaves that title, once reached. A Blu-ray's
-     * episode, without the menus: see selectEpisode(). Numbered as libVLC
-     * numbers them, from 0; -1 when unknown, and dvdread goes on. */
+     * episode or version, without the menus: see selectEpisode(). Numbered
+     * as libVLC numbers them, from 0; -1 when unknown, and dvdread goes on. */
     private val titleToPlay = when (kind) {
         DiscKind.DVD_VIDEO ->
             if (request.row.mode != PlayMode.NO_MENUS) -1
             else request.resume?.title?.takeIf { it >= 0 } ?: request.startTitle?.let { it - 1 } ?: -1
         DiscKind.BLURAY ->
             if (":no-bluray-menu" !in request.options ||
-                request.disc.seriesEpisodes.none { it.title == request.startTitle }) -1
+                (request.disc.seriesEpisodes.none { it.title == request.startTitle } &&
+                 versionOf(request.startTitle ?: -1) == null)) -1
             else request.resume?.title?.takeIf { it >= 0 } ?: request.startTitle ?: -1
         else -> -1
     }
@@ -305,17 +401,23 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
         /* An extension-provided MRL (e.g. local server sharing the drive, FEAT-015). */
         val extensionMrl = sessions.firstNotNullOfOrNull { s -> runCatching { s.mediaMrl }.getOrNull() }
+        val connection = if (extensionMrl == null && request.image == null) {
+            UsbDrives.byName(app, deviceName)?.let { DriveConnections.open(app, it) }
+        } else null
         /* A disc image: its file, no drive (DiscImage). */
         val mrl = extensionMrl ?: if (request.image != null) {
             DiscImage.streamMrl(request.image)
                 ?: DiscImage.open(app, request.image)?.let { imageFd = it; DiscImage.mrl(request.row, it) }
         } else {
-        val device = UsbDrives.byName(app, deviceName)
-        val connection = device?.let { DriveConnections.open(app, it) }
-        /* From the title asked for, else the demuxer's own start: the
-         * row's "#title" is for a player that does not choose. */
-        connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
-            ?.let { LaserMrl.withTitle(it, request.startTitle) }
+            /* From the title asked for, else the demuxer's own start: the
+             * row's "#title" is for a player that does not choose. A data
+             * disc's file asked for. */
+            if (kind == DiscKind.DATA)
+                connection?.let { c ->
+                    request.files.getOrNull(firstFile)?.let { LaserMrl.dataFile(c.fileDescriptor, it.path) }
+                }
+            else connection?.let { LaserMrl.withFd(request.row.mrl, it.fileDescriptor) }
+                ?.let { LaserMrl.withTitle(it, request.startTitle) }
         }
         if (mrl == null) {
             Log.w(LASER_TAG, "cannot open $deviceName for playback")
@@ -329,12 +431,61 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
 
+        /* A data disc's files: one media each, played one after the other
+         * as a CD's tracks are (subItems), from the one asked for. */
+        if (kind == DiscKind.DATA) {
+            val fd = connection?.fileDescriptor ?: return
+            dataFd = fd
+            val files = request.files.map { file ->
+                Media(app.engine.libVlc, LaserMrl.dataFile(fd, file.path).toUri()).also(::addOptions)
+            }
+            subItems = files
+            player.media = files[firstFile]
+            mediaSet = true
+            if (layout != null) attach(layout)
+            player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
+            player.setEventListener(::onEvent)
+            player.play()
+            Log.d(LASER_TAG, "playing $mrl, ${files.size} file(s)")
+            return
+        }
+
+        val media = Media(app.engine.libVlc, mrl.toUri())
+        addOptions(media)
+        player.media = media
+        media.release()
+        mediaSet = true
+
+        if (layout != null) attach(layout)
+        /* No media title drawn over the first seconds of the picture. */
+        player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
+        player.setEventListener(::onEvent)
+        player.play()
+        Log.d(LASER_TAG, "playing $mrl ${request.options}")
+    }
+
+    /*
+     * Without the menus, the language of the audio track chosen for the
+     * disc, if any: libVLC starts on a track of it, rather than on one of
+     * LMP's language that applyTracks() then replaces - each switch
+     * restarting the decoder, twice at Terminator 2's start. Not with the
+     * menus, where the disc's choice of tracks holds outside the title the
+     * choice was made in.
+     */
+    private fun chosenAudioLanguage(): String? {
+        if (menusPlay) return null
+        val id = request.tracks.audioId ?: return null
+        return request.disc.audioTracks.firstOrNull { it.id == id }?.language
+            ?.takeIf { it.isNotBlank() && it != "und" }
+    }
+
+    /** The options of a playback's [media]. */
+    private fun addOptions(media: Media) {
         /* The extensions' options are the media's (docs/dbz/SOCLE-PATCHES.md). */
         val extensionOptions = sessions.flatMap { s -> runCatching { s.mediaOptions }.getOrDefault(emptyList()) }
         val extensionSoftwareCodecs = extensionOptions.filter { it.startsWith(MEDIACODEC_EXCLUDE) }
             .flatMap { it.removePrefix(MEDIACODEC_EXCLUDE).split(',') }.filter { it.isNotBlank() }
 
-        val media = Media(app.engine.libVlc, mrl.toUri())
         request.options.forEach { media.addOption(it) }
         /* The disc menus, and the audio by default, in LMP's language - the
          * one chosen in its options, which may not be the system's that
@@ -343,15 +494,24 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          *
          * Not the audio of a Blu-ray played with its menus: libVLC's track
          * selection switches to a track of the preferred language as soon as
-         * it appears, over the one bluray.c selects for the disc - the film's
-         * audio picked in the menus was dropped for LMP's language. Empty
-         * rather than absent, which would inherit VlcEngine's --audio-language.
-         * The disc then hears of no preferred audio language - libbluray's
+         * it appears, over the one bluray.c selects for the disc - ignoring
+         * that bluray.c makes the others unselectable. Terminator 2's French
+         * menus picked the French track; the first English one to appear
+         * after it, a commentary, replaced it. "any": every language is
+         * preferred alike, and a track only replaces one of a higher
+         * priority, which bluray.c's are not. Not empty, which libVLC drops
+         * as an invalid value: VlcEngine's --audio-language then applied.
+         * The disc hears of no preferred audio language - libbluray's
          * default, English - and its own menus choose. */
         interfaceLocale().language.takeIf { it.isNotEmpty() }?.let { lang ->
             media.addOption(":menu-language=$lang")
-            media.addOption(if (hasDiscMenu && kind == DiscKind.BLURAY) ":audio-language="
-                            else ":audio-language=$lang")
+            media.addOption(when {
+                hasDiscMenu && kind == DiscKind.BLURAY -> ":audio-language=any"
+                /* A data disc's file: the language the options want, else
+                 * the track the file marks as its default ("any"). */
+                kind == DiscKind.DATA -> ":audio-language=${fileAudioLanguage() ?: "any"}"
+                else -> ":audio-language=${chosenAudioLanguage() ?: lang}"
+            })
         }
         /* Hardware decoding, per video codec, from the options: MediaCodec
          * first - not forced, the software decoder after it - and the codecs
@@ -359,7 +519,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          * mediacodec-exclude, stream by stream. A Blu-ray's H.264 film is
          * then decoded by the device while its MPEG-2 menus are not, which
          * an old device's MPEG-2 decoder may get wrong. */
-        if (kind == DiscKind.VIDEO_CD || kind.isFilm) {
+        if (kind == DiscKind.VIDEO_CD || kind.isFilm || kind == DiscKind.DATA) {
             media.setHWDecoderEnabled(true, false)
             (app.settings.playback.value.softwareCodecs + extensionSoftwareCodecs).distinct().takeIf { it.isNotEmpty() }?.let {
                 media.addOption(":mediacodec-exclude=" + it.joinToString(","))
@@ -373,16 +533,6 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
          * which some drives take seconds to say a disc has none of, is not
          * read again. */
         if (kind == DiscKind.CD_AUDIO) media.addOption(":no-cdda-cdtext")
-        player.media = media
-        media.release()
-        mediaSet = true
-
-        if (layout != null) attach(layout)
-        /* No media title drawn over the first seconds of the picture. */
-        player.setVideoTitleDisplay(MediaPlayer.Position.Disable, 0)
-        player.setEventListener(::onEvent)
-        player.play()
-        Log.d(LASER_TAG, "playing $mrl ${request.options}")
     }
 
     /**
@@ -406,7 +556,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /** Fills the screen with the picture, cropped, or fits it whole; saved
      * for the disc. */
     fun chooseFill(fill: Boolean) {
-        app.resume.saveFillScreen(request.disc, fill)
+        /* Nothing is remembered of a data disc. */
+        if (kind != DiscKind.DATA) app.resume.saveFillScreen(request.disc, fill)
         _state.update { it.copy(fill = fill) }
     }
 
@@ -572,11 +723,18 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun refreshAspect() {
         val track = player.getSelectedTrack(IMedia.Track.Type.Video) as? IMedia.VideoTrack ?: return
         if (track.width <= 0 || track.height <= 0) return
-        Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen}")
         val sar = if (track.sarNum > 0 && track.sarDen > 0) track.sarNum.toFloat() / track.sarDen else 1f
         val aspect = track.width * sar / track.height
         extensionVideo?.onVideoSize(track.width, track.height, aspect)
-        if (aspect != _state.value.videoAspect) _state.update { it.copy(videoAspect = aspect) }
+        val state = _state.value
+        /* A rate libVLC does not know keeps the last one known. */
+        val rate = if (track.frameRateNum > 0 && track.frameRateDen > 0)
+            track.frameRateNum.toFloat() / track.frameRateDen else state.frameRate
+        if (aspect == state.videoAspect && rate == state.frameRate) return
+        /* Logged on a change only: a Blu-ray's every stream is an ESAdded. */
+        Log.d(LASER_TAG, "video ${track.width}x${track.height} sar ${track.sarNum}:${track.sarDen} " +
+              "fps ${track.frameRateNum}/${track.frameRateDen}")
+        _state.update { it.copy(videoAspect = aspect, frameRate = rate) }
     }
 
     /* ---- chapters (video screen) ---------------------------------------- */
@@ -609,11 +767,20 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     /* ---- playlist (audio screen) ---------------------------------------- */
 
+    /** A track picked in the list: a new round of the order starts from it. */
     fun playItem(index: Int) {
         if (finished) return
         val ui = _state.value
         if (index !in ui.playlist.indices) return
+        order.startFrom(index)
+        orderStarted = true
+        goTo(index)
+    }
+
+    /* Plays the playlist's track [index], the order left as it is. */
+    private fun goTo(index: Int) {
         if (playlistByChapter) {
+            chapterTarget = index
             player.chapter = index
             _state.update { it.copy(current = index) }
         } else {
@@ -621,20 +788,130 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         }
     }
 
-    /** Back to the start of the track, or to the previous one when at its
-     * very start. */
+    /** Back to the start of the track, or to the one before it in the order
+     * when at its very start. */
     fun previousItem() {
         val ui = _state.value
-        when {
-            ui.itemTimeMs > RESTART_THRESHOLD_MS || ui.current <= 0 ->
-                seekTo(ui.chapters.getOrNull(ui.current)?.takeIf { ui.byChapter }?.startMs ?: 0L)
-            else -> playItem(ui.current - 1)
-        }
+        val previous = order.previous(ui.current)
+        if (ui.itemTimeMs > RESTART_THRESHOLD_MS || previous == null)
+            seekTo(ui.chapters.getOrNull(ui.current)?.takeIf { ui.byChapter }?.startMs ?: 0L)
+        else goTo(previous)
     }
 
     fun nextItem() {
         val ui = _state.value
-        if (ui.current + 1 in ui.playlist.indices) playItem(ui.current + 1)
+        val next = order.next(ui.current) ?: return
+        order.advance(ui.current)
+        goTo(next)
+    }
+
+    /** The track "next" goes to: the order's, or the list's first again
+     * with repeat; null if none. [ui]: the state shown, for recomposition. */
+    fun nextIndex(ui: PlayerUi): Int? = if (ui.current >= 0) order.next(ui.current) else null
+
+    /** The track "previous" goes back to at a track's very start: the one
+     * before it in the order; null if none. */
+    fun previousIndex(ui: PlayerUi): Int? = order.previous(ui.current)
+
+    /** Whether "next" has a track to go to. */
+    fun hasNext(ui: PlayerUi): Boolean = nextIndex(ui) != null
+
+    /** Whether "previous" has a track to go back to, before the current one
+     * in the order. */
+    fun hasPrevious(ui: PlayerUi): Boolean = previousIndex(ui) != null
+
+    /** Shuffle on or off, and remembered: on, the tracks after the current
+     * one are drawn; off, the disc's order goes on from it. */
+    fun toggleShuffle() {
+        val ui = _state.value
+        val on = !ui.shuffle
+        order.setShuffle(on, ui.current)
+        orderStarted = ui.current >= 0
+        app.settings.setShuffle(on)
+        _state.update { it.copy(shuffle = on) }
+    }
+
+    /** Repeat on or off, and remembered. */
+    fun toggleRepeat() {
+        val on = !_state.value.repeat
+        order.repeat = on
+        app.settings.setRepeat(on)
+        _state.update { it.copy(repeat = on) }
+    }
+
+    /* The playlist's length changed - a CD's tracks listed, a DVD-Audio's
+     * chapters read: the order follows. */
+    private fun syncOrder() {
+        val ui = _state.value
+        if (order.resize(ui.playlist.size, ui.current)) orderStarted = ui.current >= 0
+    }
+
+    /* With shuffle, the track a playback with nothing chosen starts with:
+     * the first of the order's draw, made before any track played. Null
+     * without shuffle: the disc's first. */
+    private fun firstOfOrder(): Int? =
+        if (_state.value.shuffle && !orderStarted) order.next(-1) else null
+
+    /* The first track playing, once known: the order's round starts from it. */
+    private fun noteStart(index: Int) {
+        if (orderStarted || index < 0) return
+        order.startFrom(index)
+        orderStarted = true
+    }
+
+    /*
+     * A DVD-Audio's chapters play one after the other: when playback goes
+     * on into the next one by itself, and the order wants another, it goes
+     * there - or stops, at the order's end. Not after a chapter LMP asked
+     * for and not yet reached, nor after a seek: a chapter entered more
+     * than a moment after its start.
+     */
+    private fun followOrder(before: Int, timeMs: Long) {
+        val ui = _state.value
+        val now = ui.current
+        if (chapterTarget >= 0) {
+            if (now == chapterTarget) chapterTarget = -1
+            return
+        }
+        /* The disc starts at its first chapter: with shuffle, the order's
+         * first goes in its place. */
+        if (!orderStarted && now >= 0) {
+            val first = firstOfOrder()
+            if (first != null) {
+                orderStarted = true
+                if (first != now) goTo(first)
+                return
+            }
+        }
+        noteStart(now)
+        if (before < 0 || now != before + 1 || !ui.playing) return
+        val start = ui.chapters.getOrNull(now)?.startMs ?: return
+        if (timeMs - start > NATURAL_STEP_MS) return
+        val next = order.next(before)
+        if (next == null) {
+            Log.d(LASER_TAG, "track ${before + 1} was the last of the order")
+            player.pause()
+            markEnded()
+            return
+        }
+        order.advance(before)
+        if (next != now) goTo(next)
+    }
+
+    /* A DVD-Audio played to its end: again, from the order's next chapter,
+     * with repeat or shuffle. False when the order ends there too. */
+    private fun restartByChapter(): Boolean {
+        if (!playlistByChapter) return false
+        val current = _state.value.current
+        val next = order.next(current) ?: return false
+        order.advance(current)
+        pendingChapter = next
+        _state.update { it.copy(current = next) }
+        main.post {
+            if (closing || finished) return@post
+            player.play()
+        }
+        return true
     }
 
     /* ---- tracks chosen during playback ------------------------------------ */
@@ -661,6 +938,152 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             it.copy(selected = TrackChoice(choice.audioId ?: shown.audioId, choice.subtitleId,
                                            choice.channel, choice.subtitlesOff))
         }
+    }
+
+    /* ---- a data disc's file's tracks ---------------------------------------- */
+
+    /** Plays the file's audio track [id], or its accompanying file's. Not
+     * remembered. */
+    fun chooseFileAudio(id: String) {
+        if (finished || !fileMode) return
+        player.selectTrack(id)
+        _state.update { it.copy(fileTracks = it.fileTracks?.copy(audioSelected = id)) }
+    }
+
+    /** Shows the subtitle track [id], or none if null. Not remembered. */
+    fun chooseFileSubtitles(id: String?) {
+        if (finished || !fileMode) return
+        if (id == null) player.unselectTrackType(IMedia.Track.Type.Text) else player.selectTrack(id)
+        _state.update { it.copy(fileTracks = it.fileTracks?.copy(subtitleSelected = id)) }
+    }
+
+    /*
+     * Adds the next accompanying file as a slave, once the file plays: the
+     * tracks appearing then are that slave's. libVLC says of a track neither
+     * which file it comes from nor its file's name; its language, an
+     * accompanying file's name gives. With none left, the default tracks.
+     */
+    private fun addNextSlave() {
+        if (finished || closing || slaveAwaited != null) return
+        val next = slavesToAdd.removeFirstOrNull()
+        if (next == null) {
+            applyFileDefaults()
+            return
+        }
+        val type = if (next.audio) IMedia.Track.Type.Audio else IMedia.Track.Type.Text
+        slaveAwaited = next
+        slaveKnown = player.getTracks(type)?.map { it.id }?.toSet().orEmpty()
+        val added = player.addSlave(if (next.audio) IMedia.Slave.Type.Audio else IMedia.Slave.Type.Subtitle,
+                                    LaserMrl.dataFile(dataFd, next.entry.path).toUri(), false)
+        Log.d(LASER_TAG, "${next.entry.name}: added as a slave ($added), language ${next.language}")
+        if (!added) {
+            slaveAwaited = null
+            addNextSlave()
+            return
+        }
+        main.postDelayed(slaveTimeout, SLAVE_TIMEOUT_MS)
+    }
+
+    /* A track appeared: the slave awaited's, if of its type and new. A
+     * VobSub's .idx brings one per language, an .mka several: they are taken
+     * until none comes for a moment. */
+    private fun noteSlaveTracks() {
+        val slave = slaveAwaited ?: return
+        val type = if (slave.audio) IMedia.Track.Type.Audio else IMedia.Track.Type.Text
+        val new = player.getTracks(type)?.map { it.id }?.filter { it !in slaveKnown && it !in slaveTracks }
+            .orEmpty()
+        if (new.isEmpty()) return
+        new.forEach { slaveTracks[it] = slave }
+        main.removeCallbacks(slaveTimeout)
+        main.removeCallbacks(slaveSettled)
+        main.postDelayed(slaveSettled, SLAVE_SETTLE_MS)
+    }
+
+    /* The file's tracks, then its slaves', and those playing. */
+    private fun refreshFileTracks() {
+        if (finished) return
+        fun tracksOf(type: Int): List<FileTrack> {
+            val tracks = player.getTracks(type).orEmpty()
+            val own = tracks.filter { it.id !in slaveTracks }.map { track ->
+                FileTrack(track.id, track.language?.takeIf { it.isNotBlank() && it != "und" },
+                          track.description?.takeIf { it.isNotBlank() })
+            }
+            /* A slave's tracks with its file's language, as LMP read it in
+             * its name: libVLC's subtitle demuxer takes for a language
+             * whatever the name ends with - "XviD-RiVER". A VobSub's and an
+             * audio file's tracks keep theirs when it is one. */
+            val slaves = tracks.filter { it.id in slaveTracks }.map { track ->
+                val slave = slaveTracks.getValue(track.id)
+                val own = track.language?.takeIf { it.isNotBlank() && it != "und" }
+                    ?.takeIf { !slave.textSubtitles && languageCode(it) != null }
+                FileTrack(track.id, own ?: slave.language,
+                          track.description?.takeIf { it.isNotBlank() })
+            }
+            return own + slaves
+        }
+        val audio = tracksOf(IMedia.Track.Type.Audio)
+        val subtitles = tracksOf(IMedia.Track.Type.Text)
+        _state.update {
+            it.copy(fileTracks = FileTracks(audio, subtitles,
+                player.getSelectedTrack(IMedia.Track.Type.Audio)?.id,
+                player.getSelectedTrack(IMedia.Track.Type.Text)?.id))
+        }
+    }
+
+    /* The audio language the options want for a data disc's file: the
+     * interface's, or one chosen; null for the file's own default, which
+     * "original" is - a file has no film to tell its original language. */
+    private fun fileAudioLanguage(): String? = when (val audio = app.settings.playback.value.audio) {
+        TrackPref.ORIGINAL -> null
+        TrackPref.INTERFACE -> interfaceLocale().language.takeIf { it.isNotEmpty() }
+        else -> audio
+    }
+
+    /*
+     * A data disc's file's tracks at start, every slave added, once: the
+     * options' languages, as for a disc (defaultTracks()), else the file's
+     * own defaults, which libVLC took. An accompanying file before the
+     * file's own track of a language. Subtitles: an accompanying file is
+     * shown at start in the language wanted, or, subtitles being wanted,
+     * when it is the only one and names no language - it is there to be
+     * shown. None when the options want none.
+     */
+    private fun applyFileDefaults() {
+        if (fileDefaultsApplied || finished) return
+        fileDefaultsApplied = true
+        refreshFileTracks()
+        val tracks = _state.value.fileTracks ?: return
+        val defaults = app.settings.playback.value
+        val ui = interfaceLocale().language
+
+        fileAudioLanguage()?.let { lang ->
+            val wanted = tracks.audio.filter { it.language?.let { l -> sameLanguage(l, lang) } == true }
+                .minByOrNull { if (it.id in slaveTracks) 0 else 1 }
+            if (wanted != null && wanted.id != tracks.audioSelected) chooseFileAudio(wanted.id)
+        }
+        val audio = _state.value.fileTracks?.let { t -> t.audio.firstOrNull { it.id == t.audioSelected } }
+
+        val language = when (defaults.subtitles) {
+            TrackPref.NONE -> null
+            TrackPref.INTERFACE -> ui
+            else -> defaults.subtitles
+        }?.takeUnless {
+            defaults.noSubtitlesInInterfaceLanguage &&
+                audio?.language?.let { l -> sameLanguage(l, ui) } == true
+        }
+        val external = tracks.subtitles.filter { it.id in slaveTracks }
+        val subtitle = language?.let { lang ->
+            tracks.subtitles.filter { it.language?.let { l -> sameLanguage(l, lang) } == true }
+                .minByOrNull { if (it.id in slaveTracks) 0 else 1 }
+                ?: external.singleOrNull()?.takeIf { it.language == null }
+        }
+        when {
+            subtitle != null -> if (subtitle.id != tracks.subtitleSelected) chooseFileSubtitles(subtitle.id)
+            /* No subtitles wanted: none, whatever the file marks. */
+            language == null && tracks.subtitleSelected != null -> chooseFileSubtitles(null)
+        }
+        Log.d(LASER_TAG, "file tracks: audio ${_state.value.fileTracks?.audioSelected}, " +
+              "subtitles ${_state.value.fileTracks?.subtitleSelected}")
     }
 
     /* ---- lifetime ---------------------------------------------------------- */
@@ -696,8 +1119,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         saveResumePoint()
         /* The tracks that played are the disc's tracks next time, and what
          * the disc screen shows. */
-        if (started && !_state.value.inMenu && kind.isFilm)
+        if (started && !_state.value.inMenu && kind.isFilm) {
             app.resume.saveTrackChoice(request.disc, _state.value.selected)
+            Log.d(LASER_TAG, "tracks saved: ${_state.value.selected}")
+        }
         /* Should libVLC take long - a drive stuck mid-read - the screen is
          * left anyway. */
         main.postDelayed(::notifyStopped, STOP_WAIT_MS)
@@ -729,6 +1154,11 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             MediaPlayer.Event.Playing -> {
                 switching = false
                 playedOnce = true
+                if (pendingChapter >= 0) {
+                    chapterTarget = pendingChapter
+                    player.chapter = pendingChapter
+                    pendingChapter = -1
+                }
                 _state.update { it.copy(playing = true) }
                 selectEpisode()
                 applyResume()
@@ -738,6 +1168,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 applyChannel()
                 refreshSelected()
                 sessions { it.onPlaying() }
+                if (fileMode && !slavesStarted) {
+                    slavesStarted = true
+                    addNextSlave()
+                }
             }
             MediaPlayer.Event.Paused -> {
                 _state.update { it.copy(playing = false) }
@@ -763,6 +1197,13 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 player.title.let { t -> sessions { it.onTitle(t, player.titles?.getOrNull(t)?.isMenu == true) } }
             }
             MediaPlayer.Event.ESAdded, MediaPlayer.Event.ESSelected -> {
+                /* A data disc's file: its tracks, and its slaves'. */
+                if (fileMode) {
+                    if (event.type == MediaPlayer.Event.ESAdded) noteSlaveTracks()
+                    refreshFileTracks()
+                    refreshAspect()
+                    return
+                }
                 if (leftTitle()) return
                 /* A DVD title change shows as new ES: the menu may have gone,
                  * and the chapters are the new title's. */
@@ -773,6 +1214,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 refreshSelected()
                 refreshAspect()
             }
+            MediaPlayer.Event.ESDeleted -> if (fileMode) refreshFileTracks()
             /* The video output is up: the picture's size is known, and the
              * wait is over. */
             MediaPlayer.Event.Vout -> {
@@ -785,13 +1227,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                  * point close() saved must stay. */
                 if (switching || closing) return
                 if (playNextSubItem()) return
-                /* Played to the end: nothing to resume - in the version
-                 * played either. */
-                request.disc.let { app.resume.savePoint(it, ResumePoint(-1, 0, 0)) }
-                playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
-                endWait()
-                _state.update { it.copy(playing = false, ended = true) }
-                sessions { it.onEnded() }
+                if (restartByChapter()) return
+                markEnded()
             }
             MediaPlayer.Event.EncounteredError -> {
                 endWait()
@@ -807,6 +1244,18 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 sessions { it.onEnded() }
             }
         }
+    }
+
+    /* Played to the end: nothing to resume - in the version played either.
+     * A data disc is never resumed. */
+    private fun markEnded() {
+        if (kind != DiscKind.DATA) {
+            request.disc.let { app.resume.savePoint(it, ResumePoint(-1, 0, 0)) }
+            playedVersion?.let { app.resume.savePoint(request.disc, ResumePoint(-1, 0, 0), it) }
+        }
+        endWait()
+        _state.update { it.copy(playing = false, ended = true) }
+        sessions { it.onEnded() }
     }
 
     /**
@@ -880,9 +1329,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      */
     private val speedOption: String? =
         if (!app.settings.playback.value.limitSpeed) null
-        else ":laser-speed=" + when (kind) {
-            DiscKind.CD_AUDIO, DiscKind.VIDEO_CD -> CD_SPEED
-            DiscKind.DVD_VIDEO, DiscKind.DVD_AUDIO, DiscKind.BLURAY -> FILM_SPEED
+        else when (kind) {
+            DiscKind.CD_AUDIO, DiscKind.VIDEO_CD -> ":laser-speed=$CD_SPEED"
+            DiscKind.DVD_VIDEO, DiscKind.DVD_AUDIO, DiscKind.BLURAY -> ":laser-speed=$FILM_SPEED"
+            /* Not a data disc's: a file's bit rate is anyone's guess, a
+             * CD's 4x short of many a video. */
+            DiscKind.DATA -> null
         }
 
     /* ---- the wait for the first picture ---------------------------------- */
@@ -995,14 +1447,17 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                     playlist = playlist,
                     current = if (playlistByChapter) chapterAt(chapters, ui.timeMs) else ui.current)
         }
+        syncOrder()
     }
 
     private fun onTime(timeMs: Long) {
+        val before = _state.value.current
         _state.update { ui ->
             val chapter = chapterAt(ui.chapters, timeMs)
             ui.copy(timeMs = timeMs, chapter = chapter,
                     current = if (playlistByChapter) chapter else ui.current)
         }
+        if (playlistByChapter) followOrder(before, timeMs)
     }
 
     private fun chapterAt(chapters: List<ChapterMark>, timeMs: Long): Int =
@@ -1030,12 +1485,17 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             _state.update { ui ->
                 ui.copy(playlist = namedPlaylist(found.map { it.duration.coerceAtLeast(0) }))
             }
-            /* On a CD, a resume point's title is the track index. */
-            playSubItem(request.resume?.title?.takeIf { it in found.indices } ?: 0)
+            syncOrder()
+            /* On a CD, a resume point's title is the track index. Else the
+             * first track, or with shuffle, the first of the order's draw. */
+            playSubItem(request.resume?.title?.takeIf { it in found.indices }
+                ?: firstOfOrder()?.takeIf { it in found.indices } ?: 0)
             return true
         }
-        val next = _state.value.current + 1
-        if (next !in items.indices) return false
+        /* The order's next track, the list's first again with repeat. */
+        val current = _state.value.current
+        val next = order.next(current)?.takeIf { it in items.indices } ?: return false
+        order.advance(current)
         playSubItem(next)
         return true
     }
@@ -1052,11 +1512,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         }
     }
 
+    /** A data disc's files, named. */
+    private fun filesPlaylist(): List<PlaylistItem> =
+        request.files.map { PlaylistItem(it.name, 0) }
+
     /** Plays the CD's track [index]. The media is changed from a posted
      * message, never from within an event. */
     private fun playSubItem(index: Int) {
         val media = subItems?.getOrNull(index) ?: return
         switching = true
+        noteStart(index)
         _state.update { it.copy(current = index, timeMs = 0, lengthMs = 0) }
         main.post {
             if (closing || finished) return@post
@@ -1121,15 +1586,22 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     }
 
     private fun saveResumePoint() {
-        if (_state.value.ended || _state.value.inMenu) return
         /* Audio - a CD, a DVD's audio part - is not resumed; nor does the
-         * audio part replace the point of the DVD's video part. */
-        if (kind.isAudio) return
+         * audio part replace the point of the DVD's video part. Nor is a
+         * data disc. */
+        if (kind.isAudio || kind == DiscKind.DATA) return
+        if (_state.value.ended || _state.value.inMenu) {
+            Log.d(LASER_TAG, "no resume point: " + if (_state.value.ended) "ended" else "in a menu")
+            return
+        }
         /* The time last shown, which libVLC's TimeChanged gives from what has
          * been played. getTime() is the demuxer's position instead, ahead of
          * it by all that is buffered: on a Blu-ray, some ten seconds. */
         val time = _state.value.timeMs.takeIf { it > 0 } ?: player.time
-        if (time <= 0) return
+        if (time <= 0) {
+            Log.d(LASER_TAG, "no resume point: no time")
+            return
+        }
         /* A Blu-ray's menus number the disc's titles, and a BD-J disc plays
          * its film inside its menu's title: going back to that title shows
          * the menu again, which then decides what plays. So the point is the
@@ -1143,12 +1615,29 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             else -> -1
         }
         val options = if (bdMenus) request.options + ":no-bluray-menu" else request.options
-        /* A version's point is its own, and the version the one shown next. */
-        val version = versionOf(title)
-        app.resume.savePoint(request.disc, ResumePoint(title, time, player.length,
+        /* A version's point is its own, and the version the one shown next:
+         * the disc screen shows the point of the version chosen. */
+        val length = player.length
+        val version = if (bdMenus) versionOfLength(length) else versionOf(title)
+        app.resume.savePoint(request.disc, ResumePoint(title, time, length,
                                                        request.row.mode, options),
                              version)
         if (version != null) app.resume.saveVersion(request.disc, version)
+        Log.d(LASER_TAG, "resume point: title $title at $time of $length ms, version $version")
+    }
+
+    /**
+     * The version of the film lasting [lengthMs], give or take a second, as
+     * laser.c numbers it; null if none does. A Blu-ray played with its menus
+     * shares no title number with the one without them, where the versions
+     * were found: its length tells the version instead.
+     */
+    private fun versionOfLength(lengthMs: Long): Int? {
+        if (lengthMs <= 0) return null
+        /* A localised title is its version's */
+        return request.disc.versions.firstOrNull { v ->
+            (listOf(v) + v.variants).any { kotlin.math.abs(it.lengthMs - lengthMs) <= LENGTH_TOLERANCE_MS }
+        }?.title
     }
 
     /**
@@ -1169,14 +1658,19 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     }
 
     /**
-     * The version of the film a libVLC [title] plays, by its number in the
-     * disc's title table; null if it plays none. dvdnav puts its menu first
-     * and numbers the titles from 1, dvdread from 0.
+     * The version of the film a libVLC [title] plays, as laser.c numbers it;
+     * null if it plays none. On a DVD, by its number in the disc's title
+     * table: dvdnav puts its menu first and numbers the titles from 1,
+     * dvdread from 0. On a Blu-ray without its menus, libVLC's title itself;
+     * with them, the menus number the titles otherwise.
      */
     private fun versionOf(title: Int): Int? {
-        if (kind != DiscKind.DVD_VIDEO || title < 0 || request.disc.versions.isEmpty())
-            return null
-        val number = if (request.row.mode == PlayMode.MENUS) title else title + 1
+        if (title < 0 || request.disc.versions.isEmpty()) return null
+        val number = when (kind) {
+            DiscKind.DVD_VIDEO -> if (request.row.mode == PlayMode.MENUS) title else title + 1
+            DiscKind.BLURAY -> if (":no-bluray-menu" in request.options) title else return null
+            else -> return null
+        }
         /* A localised title is its version's */
         return request.disc.versions.firstOrNull { v ->
             v.title == number || v.variants.any { it.title == number }
@@ -1350,7 +1844,14 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     private companion object {
         const val MENU_WATCH_MS = 500L
+        /* A DVD-Audio chapter entered by playback going on, not by a seek:
+         * this soon after its start. */
+        const val NATURAL_STEP_MS = 1_500L
         const val STOP_WAIT_MS = 3_000L
+        /* An accompanying file's tracks: the first within this, the others
+         * this soon after each other. */
+        const val SLAVE_TIMEOUT_MS = 5_000L
+        const val SLAVE_SETTLE_MS = 300L
         const val LENGTH_TOLERANCE_MS = 1_000L
         const val WAIT_DELAY_MS = 1_000L
         const val WAIT_WATCH_MS = 500L

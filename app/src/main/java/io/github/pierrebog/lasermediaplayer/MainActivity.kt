@@ -1,9 +1,14 @@
 package io.github.pierrebog.lasermediaplayer
 
+import android.app.UiModeManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.usb.UsbManager
 import android.os.Bundle
+import android.util.Log
+import android.view.InputDevice
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -43,6 +48,19 @@ class MainActivity : AppCompatActivity() {
 
     /* A disc image to play, from a VIEW intent (DiscImage; docs/dbz/SOCLE-PATCHES.md). */
     private val imageRequest = mutableStateOf<PlaybackRequest?>(null)
+
+    /* Driven by a remote: a TV, or a box without a touchscreen. The input
+     * devices tell, not the touchscreen feature: some boxes declare one. */
+    private val remoteDriven by lazy {
+        val tv = getSystemService(UiModeManager::class.java)?.currentModeType ==
+                 Configuration.UI_MODE_TYPE_TELEVISION
+        val touchscreen = packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        val touchDevice = InputDevice.getDeviceIds().any {
+            InputDevice.getDevice(it)?.supportsSource(InputDevice.SOURCE_TOUCHSCREEN) == true
+        }
+        Log.d(LASER_TAG, "television $tv, touchscreen $touchscreen, touch input $touchDevice")
+        tv || !touchDevice
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,6 +110,20 @@ class MainActivity : AppCompatActivity() {
                                        onOptions = { options = true })
                 }
             }
+        }
+    }
+
+    /* Out of touch mode from the start where a remote drives the app: a
+     * window in touch mode - some boxes start every window so - shows no
+     * focus, and the first key out of it, OK included, only makes the focus
+     * shown and is dropped (ViewRootImpl): the focused button needed OK
+     * twice. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        val decor = window.decorView
+        if (hasFocus && remoteDriven && decor.isInTouchMode) {
+            Log.d(LASER_TAG, "leaving touch mode")
+            decor.requestFocusFromTouch()
         }
     }
 
