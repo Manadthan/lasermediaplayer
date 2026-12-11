@@ -5,23 +5,37 @@ import io.github.manadthan.lmpplus.catalog.DvdCatalog
 import io.github.manadthan.lmpplus.catalog.PonyCanyonLayout
 
 /**
- * Reconnaissance d'un DVD Dragon Ball Z Pony Canyon (sortie de [PlusPlaybackController.open] pour être testée sans
- * Android, FEAT-006a1 A4) : disque du catalogue (disc_id, puis volume_id), sinon label évoquant DBZ dont on lit un n° de
- * volume. Même règle pour le disque physique, une image ISO locale et un ISO du cloud (étiquette et `discId` de l'index).
+ * FEAT-011 — Reconnaissance d'un DVD décrit par un catalogue (disque physique, ISO local, ISO cloud ou hors-ligne) :
+ * 1. Correspondance directe dans le catalogue fusionné par `disc_id`, puis par `volume_id` (tout DVD, pas seulement DBZ).
+ * 2. Repli DBZ Pony Canyon : label évoquant DBZ dont on lit un n° de volume (`DBZ_VOL_18`, `DRAGONBALL_Z_18`…).
  */
 object CatalogDiscMatch {
     private val DBZ_LABEL = Regex("""(?i)(dbz|dragon[\s_]*ball)""")
 
-    /** [entry] : le disque du catalogue s'il y est ; [volume] : son n° de volume (catalogue, sinon label). */
-    data class Match(val entry: DiscEntry?, val volume: Int?)
+    /**
+     * [entry] : le disque du catalogue s'il y est ; [volume] : son n° de volume (catalogue, sinon label pour DBZ) ;
+     * [isPonyCanyon] : vrai uniquement si la disposition Pony Canyon (Play All, 6 épisodes/volume) s'applique.
+     */
+    data class Match(
+        val entry: DiscEntry?,
+        val volume: Int?,
+        val isPonyCanyon: Boolean = true,
+    )
 
-    /** Le disque DBZ reconnu, ou null si ce n'en est pas un ; [labelVolume] : le n° de volume lu dans le label. */
+    /** Le disque reconnu, ou null s'il n'est dans aucun catalogue et n'évoque pas DBZ. */
     fun find(catalog: DvdCatalog, discLabel: String, discId: String?): Match? {
+        val direct = catalog.findDisc(discId, discLabel)
+        if (direct != null) {
+            val pony = direct.isPonyCanyon
+            val vol = direct.volumeNumber ?: if (pony) labelVolume(discLabel) else null
+            return Match(direct, vol, isPonyCanyon = pony)
+        }
         val volume = labelVolume(discLabel)
-        val entry = catalog.findDisc(discId, discLabel)
-            ?: volume?.takeIf { DBZ_LABEL.containsMatchIn(discLabel) }?.let { catalog.findDiscByVolume(it) }
-        if (entry == null && (volume == null || !DBZ_LABEL.containsMatchIn(discLabel))) return null
-        return Match(entry, entry?.volumeNumber ?: volume)
+        if (volume != null && DBZ_LABEL.containsMatchIn(discLabel)) {
+            val byVol = catalog.findDiscByVolume(volume)
+            return Match(byVol, byVol?.volumeNumber ?: volume, isPonyCanyon = true)
+        }
+        return null
     }
 
     fun labelVolume(discLabel: String): Int? = PonyCanyonLayout.parseVolumeNumber(discLabel)

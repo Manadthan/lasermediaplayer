@@ -25,41 +25,74 @@ class CatalogRepository(private val context: Context) {
     @Volatile
     private var cachedCatalog: DvdCatalog? = null
 
-    fun loadCatalog(flacTreeUri: Uri?): DvdCatalog {
-        // 1. Priorité au fichier pony_canyon_catalog.json placé dans le dossier utilisateur (modifiable sans recompiler)
+    @Volatile
+    var lastErrors: List<String> = emptyList()
+        private set
+
+    @Volatile
+    var loadedSources: List<String> = emptyList()
+        private set
+
+    fun loadCatalog(
+        flacTreeUri: Uri?,
+        extraCatalogs: List<CatalogMerger.CatalogSource> = emptyList(),
+    ): DvdCatalog {
+        val sources = mutableListOf<CatalogMerger.CatalogSource>()
+
+        // 1. Catalogues utilisateur dans le dossier local (prioritaires) : *.catalog.json + pony_canyon_catalog.json
         if (flacTreeUri != null) {
             val root = DocumentFile.fromTreeUri(context, flacTreeUri)
-            val customFile = root?.findFile(CUSTOM_CATALOG_FILENAME)
-            if (customFile != null && customFile.isFile) {
+            val files = root?.listFiles()
+                ?.filter { it.isFile && it.name != null && CatalogMerger.isCatalogFileName(it.name!!) }
+                ?.sortedBy { it.name!!.lowercase() }
+                .orEmpty()
+            for (file in files) {
+                val name = file.name ?: continue
                 try {
-                    context.contentResolver.openInputStream(customFile.uri)?.bufferedReader()?.use { reader ->
-                        val parsed = json.decodeFromString<DvdCatalog>(reader.readText())
-                        cachedCatalog = parsed
-                        Log.i(TAG, "Catalogue utilisateur chargé (${parsed.discs.size} disques)")
-                        return parsed
+                    context.contentResolver.openInputStream(file.uri)?.bufferedReader()?.use { reader ->
+                        sources += CatalogMerger.CatalogSource(
+                            name = "local:$name",
+                            rawJson = reader.readText(),
+                            defaultLayout = CatalogMerger.defaultLayoutForFileName(name),
+                        )
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Erreur lecture $CUSTOM_CATALOG_FILENAME, repli sur le catalogue embarqué", e)
+                    Log.e(TAG, "Erreur lecture $name", e)
                 }
             }
         }
 
-        // 2. Repli sur le catalogue embarqué dans assets/default_catalog.json
-        cachedCatalog?.let { return it }
-        return try {
+        // 2. Catalogues additionnels (cloud FEAT-014, hors-ligne FEAT-016)
+        sources += extraCatalogs
+
+        // 3. Catalogue embarqué dans assets/default_catalog.json (repli DBZ Pony Canyon)
+        try {
             context.assets.open(DEFAULT_ASSET_CATALOG).bufferedReader().use { reader ->
-                val parsed = json.decodeFromString<DvdCatalog>(reader.readText())
-                cachedCatalog = parsed
-                parsed
+                sources += CatalogMerger.CatalogSource(
+                    name = DEFAULT_ASSET_CATALOG,
+                    rawJson = reader.readText(),
+                    defaultLayout = DvdCatalog.LAYOUT_PONY_CANYON,
+                )
             }
         } catch (e: Exception) {
             Log.e(TAG, "Impossible de charger le catalogue embarqué", e)
-            DvdCatalog()
         }
+
+        val merged = CatalogMerger.merge(sources)
+        lastErrors = merged.errors
+        loadedSources = merged.loadedSources
+        if (merged.errors.isNotEmpty()) {
+            merged.errors.forEach { Log.w(TAG, "Catalogue ignoré : $it") }
+        }
+        Log.i(TAG, "Catalogues fusionnés (${merged.loadedSources.joinToString(", ")}) : ${merged.catalog.discs.size} disques")
+        cachedCatalog = merged.catalog
+        return merged.catalog
     }
 
     fun invalidateCache() {
         cachedCatalog = null
+        lastErrors = emptyList()
+        loadedSources = emptyList()
     }
 
     /**

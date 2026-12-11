@@ -7,6 +7,7 @@ import android.os.StatFs
 import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.CatalogRepository
 import io.github.manadthan.lmpplus.catalog.ExternalAudioTrack
 import io.github.manadthan.lmpplus.catalog.PonyCanyonLayout
@@ -529,6 +530,27 @@ internal object OfflineLibrary {
             if (disc.title.trim().lowercase() == normLabel || disc.isoFile.nameWithoutExtension.trim().lowercase() == normLabel) return cover
         }
         return null
+    }
+
+    /** FEAT-011 / FEAT-016 — lit les fichiers `*.catalog.json` embarqués dans les volumes hors-ligne. */
+    fun loadCatalogs(context: Context): List<CatalogMerger.CatalogSource> {
+        val out = mutableListOf<CatalogMerger.CatalogSource>()
+        for (disc in list(context)) {
+            val files = disc.mediaDir.listFiles()
+                ?.filter { it.isFile && CatalogMerger.isCatalogFileName(it.name) }
+                ?.sortedBy { it.name.lowercase() }
+                ?: continue
+            for (f in files) {
+                runCatching {
+                    out += CatalogMerger.CatalogSource(
+                        name = "offline:${disc.id}/${f.name}",
+                        rawJson = f.readText(Charsets.UTF_8),
+                        defaultLayout = CatalogMerger.defaultLayoutForFileName(f.name),
+                    )
+                }
+            }
+        }
+        return out
     }
 
     private class CancelledDownloadException : IOException("Téléchargement annulé")

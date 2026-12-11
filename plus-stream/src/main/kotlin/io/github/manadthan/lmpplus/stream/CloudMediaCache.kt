@@ -158,7 +158,8 @@ class CloudMediaCache(
         val FLAC_EXT = setOf("flac")
         val SUBTITLE_EXT = setOf("srt", "ass", "ssa", "vtt")
         val COVER_EXT = setOf("jpg", "jpeg", "png")
-        val ALL_EXT = FLAC_EXT + SUBTITLE_EXT + COVER_EXT
+        val CATALOG_EXT = setOf("json")
+        val ALL_EXT = FLAC_EXT + SUBTITLE_EXT + COVER_EXT + CATALOG_EXT
 
         private fun norm(s: String): String =
             s.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]+"""), "")

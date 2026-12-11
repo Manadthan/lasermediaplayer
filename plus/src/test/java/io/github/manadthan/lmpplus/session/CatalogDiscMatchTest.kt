@@ -41,5 +41,51 @@ class CatalogDiscMatchTest {
         assertNotNull("étiquette ${index.volumeId} non reconnue", m)
         assertEquals(18, m!!.volume)
         assertEquals(18, m.entry?.volumeNumber)
+        org.junit.Assert.assertTrue(m.isPonyCanyon)
+    }
+
+    @Test fun `FEAT-011 - DVD non-DBZ reconnu par disc_id et volume_id sans layout Pony Canyon`() {
+        val merged = io.github.manadthan.lmpplus.catalog.CatalogMerger.merge(
+            listOf(
+                io.github.manadthan.lmpplus.catalog.CatalogMerger.CatalogSource(
+                    name = "local:saint_seiya.catalog.json",
+                    rawJson = """
+                        {
+                          "schema_version": 1,
+                          "discs": [
+                            {
+                              "disc_id": "deadbeef00112233445566778899aabb",
+                              "volume_id": "SAINT_SEIYA_BOX1_D1",
+                              "title": "Saint Seiya Box 1 Disc 1",
+                              "episodes": [
+                                { "episode": 1, "dvd_title": 1 }
+                              ]
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                ),
+                io.github.manadthan.lmpplus.catalog.CatalogMerger.CatalogSource(
+                    name = "default_catalog.json",
+                    rawJson = File("src/main/assets/default_catalog.json").readText(),
+                    defaultLayout = DvdCatalog.LAYOUT_PONY_CANYON,
+                ),
+            ),
+        ).catalog
+
+        val byId = CatalogDiscMatch.find(merged, "AUTRE_LABEL", "deadbeef00112233445566778899aabb")
+        assertNotNull(byId)
+        org.junit.Assert.assertFalse(byId!!.isPonyCanyon)
+        assertNull(byId.volume)
+        assertEquals("Saint Seiya Box 1 Disc 1", byId.entry?.title)
+
+        val byVolId = CatalogDiscMatch.find(merged, "SAINT_SEIYA_BOX1_D1", null)
+        assertNotNull(byVolId)
+        org.junit.Assert.assertFalse(byVolId!!.isPonyCanyon)
+
+        val dbz = CatalogDiscMatch.find(merged, "DBZ_VOL_18", null)
+        assertNotNull(dbz)
+        org.junit.Assert.assertTrue(dbz!!.isPonyCanyon)
+        assertEquals(18, dbz.volume)
     }
 }

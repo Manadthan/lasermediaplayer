@@ -185,6 +185,7 @@ internal object CloudMediaHost {
         override fun discoverSubtitles(episode: Int) = OfflineLibrary.discoverSubtitles(app, episode)
         override fun fetchSubtitle(subtitle: ExternalSubtitle): File? = OfflineLibrary.findSubtitle(app, subtitle)
         override fun preloadEpisodes(episodes: List<Int>, onProgress: (Int, Int) -> Unit) = 0
+        override fun loadCatalogs() = OfflineLibrary.loadCatalogs(app)
     }
 
     private class ActiveBridge(
@@ -288,6 +289,26 @@ internal object CloudMediaHost {
                 onProgress(done, targets.size)
             }
             return done
+        }
+
+        override fun loadCatalogs(): List<io.github.manadthan.lmpplus.catalog.CatalogMerger.CatalogSource> {
+            val out = OfflineLibrary.loadCatalogs(app).toMutableList()
+            val all = runCatching { cache.listMedia(subfolder) }.getOrDefault(emptyList())
+            val catalogFiles = all
+                .filter { io.github.manadthan.lmpplus.catalog.CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) }
+                .sortedBy { it.path.lowercase() }
+            for (cf in catalogFiles) {
+                val name = cf.path.substringAfterLast('/')
+                runCatching {
+                    val local = cache.fetch(cf, 4L * 1024 * 1024)
+                    out += io.github.manadthan.lmpplus.catalog.CatalogMerger.CatalogSource(
+                        name = "cloud:${cf.path}",
+                        rawJson = local.readText(Charsets.UTF_8),
+                        defaultLayout = io.github.manadthan.lmpplus.catalog.CatalogMerger.defaultLayoutForFileName(name),
+                    )
+                }
+            }
+            return out
         }
     }
 }
