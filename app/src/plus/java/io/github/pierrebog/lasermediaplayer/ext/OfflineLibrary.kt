@@ -13,7 +13,9 @@ import io.github.manadthan.lmpplus.catalog.ExternalAudioTrack
 import io.github.manadthan.lmpplus.catalog.PonyCanyonLayout
 import io.github.manadthan.lmpplus.cover.LocalCoverStore
 import io.github.manadthan.lmpplus.library.CloudLibrary
+import io.github.manadthan.lmpplus.library.OfflineStore
 import io.github.manadthan.lmpplus.session.CatalogDiscMatch
+import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
 import io.github.manadthan.lmpplus.subtitles.ExternalSubtitle
 import io.github.manadthan.lmpplus.subtitles.SubtitleNames
@@ -165,6 +167,35 @@ internal object OfflineLibrary {
         main.post { version.intValue++ }
     }
 
+    /** FEAT-016 — téléchargements partiels (interrompus ou annulés) présents sur l'appareil. */
+    fun listPartials(context: Context): List<OfflineStore.PartialDownload> =
+        OfflineStore.listPartials(allRootDirs(context))
+
+    fun findPartialByKey(context: Context, isoKey: String): OfflineStore.PartialDownload? =
+        listPartials(context).firstOrNull { it.isoKey == isoKey }
+
+    fun partialBytes(context: Context): Long =
+        OfflineStore.partialBytes(allRootDirs(context))
+
+    /** Supprime uniquement les téléchargements partiels (en protégeant celui éventuellement en cours). */
+    fun purgePartials(context: Context): Int {
+        val skip = synchronized(queueLock) {
+            buildSet {
+                activeKey?.let { add(idForKey(it)) }
+                pendingQueue.forEach { add(idForKey(it.item.iso.key)) }
+            }
+        }
+        val count = OfflineStore.purgePartials(allRootDirs(context), skipIds = skip)
+        if (count > 0) main.post { version.intValue++ }
+        return count
+    }
+
+    fun deletePartial(context: Context, id: String): Boolean {
+        val ok = OfflineStore.deletePartial(allRootDirs(context), id)
+        if (ok) main.post { version.intValue++ }
+        return ok
+    }
+
     private data class QueuedDownload(val item: CloudLibrary.Item, val copy: CloudLibrary.Copy)
 
     private val queueLock = Any()
@@ -297,6 +328,7 @@ internal object OfflineLibrary {
                 }
 
                 if (!finalIso.isFile || finalIso.length() != total) {
+                    OfflineStore.writePartial(dir, isoKey, title, partIso.name, total)
                     var pos = if (partIso.isFile && partIso.length() < total) partIso.length() else 0L
                     var lastReport = 0L
                     report("Téléchargement ISO…", pos, forceNotif = true)
@@ -343,53 +375,99 @@ internal object OfflineLibrary {
 
                 if (cancelFlag.get()) throw CancelledDownloadException()
 
-                // 3. FLAC + sous-titres du volume (si volume DBZ reconnu)
+                // 3. FLAC + sous-titres + catalogues génériques (FEAT-011 + FEAT-016)
                 val mediaDir = File(dir, "media").apply { mkdirs() }
                 val volume = CatalogDiscMatch.labelVolume(discLabel) ?: CatalogDiscMatch.labelVolume(title)
                 var flacCount = 0
                 var subCount = 0
-                if (volume != null) {
-                    val episodes = (3..8).mapNotNull { PonyCanyonLayout.episodeNumber(volume, it) }.toSet()
-                    val mediaStore = CloudMediaHost.activeStore(app) ?: store
-                    val subfolder = CloudMediaHost.folder(app)
-                    val listed = runCatching {
-                        mediaStore.listFiles(subfolder, setOf("flac", "srt", "ass", "ssa", "vtt"))
-                    }.getOrDefault(emptyList())
-                    val targets = listed.filter { cf ->
+                val mediaStore = CloudMediaHost.activeStore(app) ?: store
+                val subfolder = CloudMediaHost.folder(app)
+                val listed = runCatching {
+                    mediaStore.listFiles(subfolder, setOf("flac", "srt", "ass", "ssa", "vtt", "json"))
+                }.getOrDefault(emptyList())
+
+                val targets = mutableListOf<CloudFile>()
+                val seenTargetKeys = mutableSetOf<String>()
+                fun addTarget(cf: CloudFile) {
+                    if (seenTargetKeys.add(cf.key)) targets += cf
+                }
+
+                // 3a. Catalogues génériques (*.catalog.json) : télécharger le catalogue qui décrit ce disque + ses pistes
+                val catalogFiles = listed.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) }
+                val genericEpisodes = mutableSetOf<Int>()
+                val genericAudioFiles = mutableListOf<String>()
+                for (cf in catalogFiles) {
+                    if (cancelFlag.get()) throw CancelledDownloadException()
+                    val name = cf.path.substringAfterLast('/')
+                    val tmpCat = File(mediaDir, "$name.tmp")
+                    try {
+                        mediaStore.downloadTo(cf, tmpCat, 4L * 1024 * 1024)
+                        val raw = tmpCat.readText(Charsets.UTF_8)
+                        val merged = CatalogMerger.merge(
+                            listOf(CatalogMerger.CatalogSource(name, raw, CatalogMerger.defaultLayoutForFileName(name))),
+                        ).catalog
+                        val matched = merged.findDisc(discId, discLabel) ?: merged.findDisc(discId, title)
+                        if (matched != null) {
+                            val dstCat = File(mediaDir, name)
+                            if (dstCat.exists()) dstCat.delete()
+                            tmpCat.renameTo(dstCat)
+                            for (ep in matched.episodes) {
+                                genericEpisodes += ep.episode
+                                ep.externalAudioTracks.forEach { genericAudioFiles += it.audioFile }
+                            }
+                        } else {
+                            tmpCat.delete()
+                        }
+                    } catch (_: Exception) {
+                        tmpCat.delete()
+                    }
+                }
+                OfflineStore.catalogAudioTargets(genericAudioFiles, listed).forEach(::addTarget)
+
+                // 3b. Pistes DBZ Pony Canyon (ou épisodes du catalogue générique pour sous-titres)
+                val episodes = buildSet {
+                    addAll(genericEpisodes)
+                    if (volume != null) {
+                        addAll((3..8).mapNotNull { PonyCanyonLayout.episodeNumber(volume, it) })
+                    }
+                }
+                if (episodes.isNotEmpty()) {
+                    for (cf in listed) {
                         val name = cf.path.substringAfterLast('/')
-                        val isFlac = name.endsWith(".flac", ignoreCase = true) &&
+                        val isFlac = volume != null && name.endsWith(".flac", ignoreCase = true) &&
                             episodes.any { CatalogRepository.matchesEpisode(name, it) } &&
                             CatalogRepository.classifyTrack(cf.path) != null
                         val isSub = SubtitleNames.isSubtitle(name) &&
                             episodes.any { SubtitleNames.matchesEpisode(name, it) }
-                        isFlac || isSub
-                    }
-                    var done = 0
-                    for (cf in targets) {
-                        if (cancelFlag.get()) throw CancelledDownloadException()
-                        done++
-                        report("FLAC & sous-titres ($done/${targets.size})…", total, forceNotif = true)
-                        val name = cf.path.substringAfterLast('/')
-                        val dst = File(mediaDir, name)
-                        if (!dst.isFile || (cf.size > 0L && dst.length() != cf.size)) {
-                            val tmp = File(mediaDir, "$name.part")
-                            try {
-                                mediaStore.downloadTo(cf, tmp, CloudMediaCache.MAX_SINGLE_FILE_BYTES)
-                                if (dst.exists()) dst.delete()
-                                tmp.renameTo(dst)
-                            } catch (e: Exception) {
-                                tmp.delete()
-                                Log.w(LASER_TAG, "offline media download failed for $name", e)
-                            }
-                        }
-                        if (dst.isFile) {
-                            if (name.endsWith(".flac", ignoreCase = true)) flacCount++
-                            else if (SubtitleNames.isSubtitle(name)) subCount++
-                        }
+                        if (isFlac || isSub) addTarget(cf)
                     }
                 }
 
-                // 4. Écriture atomique des métadonnées
+                var done = 0
+                for (cf in targets) {
+                    if (cancelFlag.get()) throw CancelledDownloadException()
+                    done++
+                    report("FLAC & sous-titres ($done/${targets.size})…", total, forceNotif = true)
+                    val name = cf.path.substringAfterLast('/')
+                    val dst = File(mediaDir, name)
+                    if (!dst.isFile || (cf.size > 0L && dst.length() != cf.size)) {
+                        val tmp = File(mediaDir, "$name.part")
+                        try {
+                            mediaStore.downloadTo(cf, tmp, CloudMediaCache.MAX_SINGLE_FILE_BYTES)
+                            if (dst.exists()) dst.delete()
+                            tmp.renameTo(dst)
+                        } catch (e: Exception) {
+                            tmp.delete()
+                            Log.w(LASER_TAG, "offline media download failed for $name", e)
+                        }
+                    }
+                    if (dst.isFile) {
+                        if (name.endsWith(".flac", ignoreCase = true)) flacCount++
+                        else if (SubtitleNames.isSubtitle(name)) subCount++
+                    }
+                }
+
+                // 4. Écriture atomique des métadonnées et nettoyage du marqueur partiel
                 val metaTmp = File(dir, "meta.tsv.tmp")
                 val meta = File(dir, "meta.tsv")
                 val lines = listOf(
@@ -405,16 +483,21 @@ internal object OfflineLibrary {
                 metaTmp.writeText(lines.joinToString("\n"), Charsets.UTF_8)
                 if (meta.exists()) meta.delete()
                 metaTmp.renameTo(meta)
+                OfflineStore.clearPartialMeta(dir)
 
                 main.post {
                     download.value = null
                     version.intValue++
                 }
             } catch (_: CancelledDownloadException) {
-                main.post { download.value = null }
+                main.post {
+                    download.value = null
+                    version.intValue++
+                }
             } catch (e: Exception) {
                 Log.w(LASER_TAG, "offline download failed", e)
                 postState(OfflineDownloadState(isoKey, title, "Erreur", 0L, total, error = e.message ?: e.javaClass.simpleName))
+                main.post { version.intValue++ }
             }
     }
 

@@ -187,19 +187,24 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var isoCacheUsed by remember { mutableStateOf("…") }
     var mediaCacheUsed by remember { mutableStateOf("…") }
     var offlineUsed by remember { mutableStateOf("…") }
+    var partialUsed by remember { mutableStateOf("…") }
     LaunchedEffect(cacheRefresh, offlineVersion) {
-        val (isoText, mediaText, offText) = withContext(Dispatchers.IO) {
+        val (isoText, mediaText, offText, partText) = withContext(Dispatchers.IO) {
             val iso = CloudMediaHost.formatBytes(CloudMediaHost.isoCacheBytes(context))
             val mediaBytes = CloudMediaHost.formatBytes(CloudMediaHost.mediaCacheBytes(context))
             val flacs = CloudMediaHost.mediaCacheFlacCount(context)
             val offDiscs = OfflineLibrary.list(context)
             val offBytes = CloudMediaHost.formatBytes(OfflineLibrary.totalBytes(context))
             val off = if (offDiscs.isEmpty()) "Aucun" else "${offDiscs.size} DVD · $offBytes"
-            Triple(iso, if (flacs > 0) "$mediaBytes · $flacs FLAC" else mediaBytes, off)
+            val partials = OfflineLibrary.listPartials(context)
+            val partBytes = CloudMediaHost.formatBytes(OfflineLibrary.partialBytes(context))
+            val part = if (partials.isEmpty()) "Aucun" else "${partials.size} partiel(s) · $partBytes"
+            listOf(iso, if (flacs > 0) "$mediaBytes · $flacs FLAC" else mediaBytes, off, part)
         }
         isoCacheUsed = isoText
         mediaCacheUsed = mediaText
         offlineUsed = offText
+        partialUsed = partText
     }
     val exportLogs = rememberLogExport()
     val deintLabel = DEINT_CHOICES.firstOrNull { it.first == deint }?.second ?: "?"
@@ -386,6 +391,17 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                    withContext(Dispatchers.IO) { OfflineLibrary.deleteAll(context) }
                                    cacheRefresh++
                                    Toast.makeText(context, "Téléchargements hors-ligne supprimés", Toast.LENGTH_SHORT).show()
+                               }
+                           }
+                       }) },
+            { ValueRow("Nettoyer les téléchargements partiels", partialUsed, metrics,
+                       detail = "Supprime uniquement les fichiers .iso.part interrompus ou annulés sans toucher aux DVD complets",
+                       onClick = {
+                           if (partialUsed != "Aucun") {
+                               scope.launch {
+                                   val n = withContext(Dispatchers.IO) { OfflineLibrary.purgePartials(context) }
+                                   cacheRefresh++
+                                   Toast.makeText(context, "$n téléchargement(s) partiel(s) supprimé(s)", Toast.LENGTH_SHORT).show()
                                }
                            }
                        }) },

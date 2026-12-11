@@ -638,7 +638,11 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     val offlineDiscs by produceState<List<OfflineDisc>>(emptyList(), offlineVersion) {
         value = withContext(Dispatchers.IO) { OfflineLibrary.list(context) }
     }
+    val partialDownloads by produceState<List<io.github.manadthan.lmpplus.library.OfflineStore.PartialDownload>>(emptyList(), offlineVersion, activeDownload) {
+        value = withContext(Dispatchers.IO) { OfflineLibrary.listPartials(context) }
+    }
     val offlineByKey = remember(offlineDiscs) { offlineDiscs.associateBy { it.isoKey } }
+    val partialByKey = remember(partialDownloads) { partialDownloads.associateBy { it.isoKey } }
     var pendingLocalResume by remember { mutableStateOf<Triple<PlaybackRequest, ResumePoint, String>?>(null) }
     var offlinePromptForCloud by remember { mutableStateOf<CloudLibrary.Item?>(null) }
     var offlinePromptForDisc by remember { mutableStateOf<OfflineDisc?>(null) }
@@ -689,6 +693,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     val focusedCloudItem = g.items.getOrNull(focusIndex)
     val focusedIsOffline = focusedCloudItem != null && offlineByKey.containsKey(focusedCloudItem.iso.key)
     val focusedIsQueued = focusedCloudItem != null && (queuedKeys.contains(focusedCloudItem.iso.key) || activeDownload?.isoKey == focusedCloudItem.iso.key)
+    val focusedPartial = focusedCloudItem?.let { partialByKey[it.iso.key] }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // retour à l'accueil à l'écran (tactile) : avant, seulement Retour de la manette ou du système (retour RP6)
@@ -699,9 +704,10 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                     when {
                         focusedIsOffline -> "Hors-ligne ✓"
                         focusedIsQueued -> "En file…"
+                        focusedPartial != null -> "Reprendre ${focusedPartial.percent} %"
                         else -> "↓ Télécharger"
                     },
-                    selected = focusedIsOffline || focusedIsQueued,
+                    selected = focusedIsOffline || focusedIsQueued || focusedPartial != null,
                 ) {
                     val existing = offlineByKey[focusedCloudItem.iso.key]
                     if (existing != null) offlinePromptForDisc = existing
@@ -788,6 +794,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                         showSourceBadge,
                         isDownloaded = offlineByKey.containsKey(item.iso.key),
                         isQueued = queuedKeys.contains(item.iso.key) || activeDownload?.isoKey == item.iso.key,
+                        partialPercent = partialByKey[item.iso.key]?.percent,
                         watchedVersion = watchedVersion,
                         modifier = Modifier.then(if (origIdx == focusIndex) Modifier.focusRequester(first) else Modifier),
                         onFocus = { library.focused(origIdx) },
@@ -810,6 +817,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     offlinePromptForCloud?.let { item ->
         val storage = remember(item) { OfflineLibrary.storageSummary(context) }
         val isoSize = CloudMediaHost.formatBytes(item.iso.size)
+        val partial = partialByKey[item.iso.key]
         val prog = LocalIsoLibrary.watchedProgress(context, null, item.title)
         val allWatched = prog != null && prog.first >= prog.second
         val busy = activeDownload != null
@@ -817,21 +825,39 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
             onDismissRequest = { offlinePromptForCloud = null },
             title = { Text(item.title) },
             text = {
-                Text((if (busy) "Ajouter ce DVD à la file de téléchargement hors-ligne" else "Télécharger ce DVD pour le lire hors-ligne") +
-                     " (ISO $isoSize + FLAC + sous-titres + jaquette) ?\nEmplacement : $storage.")
+                val prompt = if (partial != null) {
+                    val doneText = CloudMediaHost.formatBytes(partial.bytesDone)
+                    "Téléchargement partiel à ${partial.percent} % ($doneText / $isoSize). Reprendre là où il s'est arrêté ?\nEmplacement : $storage."
+                } else {
+                    (if (busy) "Ajouter ce DVD à la file de téléchargement hors-ligne" else "Télécharger ce DVD pour le lire hors-ligne") +
+                        " (ISO $isoSize + FLAC + sous-titres + jaquette) ?\nEmplacement : $storage."
+                }
+                Text(prompt)
             },
             confirmButton = {
-                FocusedTextButton(if (busy) "Ajouter à la file" else "Télécharger") {
+                val confirmLabel = when {
+                    partial != null -> if (busy) "Reprendre (file)" else "Reprendre (${partial.percent} %)"
+                    busy -> "Ajouter à la file"
+                    else -> "Télécharger"
+                }
+                FocusedTextButton(confirmLabel) {
                     offlinePromptForCloud = null
                     item.copies.firstOrNull()?.let { copy -> OfflineLibrary.startDownload(context, item, copy) }
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        LocalIsoLibrary.toggleVolumeWatched(context, null, item.title)
-                        offlinePromptForCloud = null
-                    }) { Text(if (allWatched) "Marquer non vu" else "Marquer vu") }
+                    if (partial != null) {
+                        TextButton(onClick = {
+                            offlinePromptForCloud = null
+                            scope.launch(Dispatchers.IO) { OfflineLibrary.deletePartial(context, partial.id) }
+                        }) { Text("Supprimer partiel") }
+                    } else {
+                        TextButton(onClick = {
+                            LocalIsoLibrary.toggleVolumeWatched(context, null, item.title)
+                            offlinePromptForCloud = null
+                        }) { Text(if (allWatched) "Marquer non vu" else "Marquer vu") }
+                    }
                     TextButton(onClick = { offlinePromptForCloud = null }) { Text(stringResource(R.string.cancel)) }
                 }
             },
@@ -1070,7 +1096,7 @@ private fun LocalIsoCell(item: LocalIsoItem, watchedVersion: Int = 0, modifier: 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Boolean, isDownloaded: Boolean,
-                      isQueued: Boolean = false, watchedVersion: Int = 0, modifier: Modifier,
+                      isQueued: Boolean = false, partialPercent: Int? = null, watchedVersion: Int = 0, modifier: Modifier,
                       onFocus: () -> Unit, onClick: () -> Unit, onLongClick: () -> Unit = {}) {
     val context = LocalContext.current
     val loaded by produceState<Triple<CloudLibrary.Cover<File>?, String?, Pair<Int, Int>?>?>(null, item, source, watchedVersion) {
@@ -1129,17 +1155,18 @@ private fun CoverCell(item: CloudLibrary.Item, source: S3Config?, twoSources: Bo
             Text(item.title, color = LaserColors.Text, fontFamily = BodyFamily, fontSize = 14.sp,
                  maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             val watchedLabel = progress?.let { if (it.first >= it.second) "Vu ✓" else "${it.first}/${it.second} vus" }
-            if (twoSources || badge != null || isDownloaded || isQueued || watchedLabel != null) {
+            if (twoSources || badge != null || isDownloaded || isQueued || partialPercent != null || watchedLabel != null) {
                 val s3 = stringResource(R.string.cloud_short_s3)
                 val drive = stringResource(R.string.cloud_short_drive)
                 val srcLabel = if (twoSources) item.copies.joinToString(" + ") { if (it.kind == SourceKind.DRIVE) drive else s3 } else null
                 val dlLabel = when {
                     isDownloaded -> "Hors-ligne ✓"
                     isQueued -> "En file…"
+                    partialPercent != null -> "Partiel $partialPercent %"
                     else -> null
                 }
                 val sub = listOfNotNull(dlLabel, watchedLabel, srcLabel, badge).joinToString(" · ")
-                Text(sub, color = if (isDownloaded || isQueued) LaserColors.Accent else LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp,
+                Text(sub, color = if (isDownloaded || isQueued || partialPercent != null) LaserColors.Accent else LaserColors.Muted, fontFamily = BodyFamily, fontSize = 12.sp,
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
