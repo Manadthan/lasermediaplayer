@@ -73,6 +73,7 @@ import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.CloudLibrary.Problem.Kind
 import io.github.manadthan.lmpplus.library.CloudLibrary.Screen
 import io.github.manadthan.lmpplus.library.Field
+import io.github.manadthan.lmpplus.storage.MediaFolder
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
 import io.github.manadthan.lmpplus.stream.S3Config
@@ -204,15 +205,32 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
 
 @Composable
 private fun CloudLibraryDialog(library: CloudLibrary, screen: Screen, onPlay: (PlaybackRequest) -> Unit) {
-    Dialog(onDismissRequest = { library.back() },
+    var localSourceTab by remember { mutableStateOf(false) }
+    val inSourceSetup = screen is Screen.Setup || screen is Screen.DriveSetup
+    LaunchedEffect(inSourceSetup) { if (!inSourceSetup) localSourceTab = false }
+    Dialog(onDismissRequest = { localSourceTab = false; library.back() },
            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize(), color = LaserColors.Background, contentColor = LaserColors.Text) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
                 when (screen) {
                     Screen.Closed -> {}
                     Screen.Loading -> Centered { DiscSpinner(96.dp); Text(stringResource(R.string.cloud_loading), color = LaserColors.Muted) }
-                    is Screen.Setup -> SourceScreen(library, screen)
-                    is Screen.DriveSetup -> DriveSourceScreen(library, screen)      // FEAT-006b
+                    is Screen.Setup -> if (localSourceTab) {
+                        LocalIsoSourceScreen(
+                            onSelectCloud = { k -> localSourceTab = false; library.chooseKind(k) },
+                            onBack = { localSourceTab = false; library.back() },
+                        )
+                    } else {
+                        SourceScreen(library, screen, onSelectLocal = { localSourceTab = true })
+                    }
+                    is Screen.DriveSetup -> if (localSourceTab) {
+                        LocalIsoSourceScreen(
+                            onSelectCloud = { k -> localSourceTab = false; library.chooseKind(k) },
+                            onBack = { localSourceTab = false; library.back() },
+                        )
+                    } else {
+                        DriveSourceScreen(library, screen, onSelectLocal = { localSourceTab = true })
+                    }
                     is Screen.ChooseSource -> {                                      // FEAT-006b Q3
                         GridBehind(library, onPlay)
                         ChooseSourceDialog(library, screen)
@@ -243,7 +261,7 @@ private fun GridBehind(library: CloudLibrary, onPlay: (PlaybackRequest) -> Unit)
 // ---- S2 : écran « Source » --------------------------------------------------------------------------------------
 
 @Composable
-private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
+private fun SourceScreen(library: CloudLibrary, s: Screen.Setup, onSelectLocal: () -> Unit) {
     val requesters = remember { Field.entries.associateWith { FocusRequester() } }
     val submit = remember { FocusRequester() }
     LaunchedEffect(s.focusField, s.problem) {
@@ -251,7 +269,13 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Title(stringResource(R.string.cloud_source_title))
-        SourceTabs(library, SourceKind.S3, enabled = !s.testing)
+        SourceTabs(
+            current = SourceKind.S3,
+            localSelected = false,
+            enabled = !s.testing,
+            onSelectCloud = { k -> if (k != SourceKind.S3) library.chooseKind(k) },
+            onSelectLocal = onSelectLocal,
+        )
         Text(stringResource(R.string.cloud_source_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
         for (f in Field.entries) {
             if (f == Field.WRITE_KEY_ID)
@@ -299,17 +323,100 @@ private fun SourceScreen(library: CloudLibrary, s: Screen.Setup) {
     }
 }
 
-// ---- FEAT-006b : Google Drive --------------------------------------------------------------------------------------
+// ---- FEAT-006b : Google Drive & ISO locaux -------------------------------------------------------------------------
 
-/** Onglets de l'écran Source : S3 / Backblaze B2, Google Drive. */
+/** Onglets de l'écran Source : S3 / Backblaze B2, Google Drive, ISO locaux. */
 @Composable
-private fun SourceTabs(library: CloudLibrary, current: SourceKind, enabled: Boolean) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun SourceTabs(
+    current: SourceKind?,
+    localSelected: Boolean,
+    enabled: Boolean,
+    onSelectCloud: (SourceKind) -> Unit,
+    onSelectLocal: () -> Unit,
+) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         for (k in SourceKind.entries) {
-            PlayButton(stringResource(kindLabel(k)), primary = k == current, metrics = PhoneMetrics,
-                       onClick = { if (enabled && k != current) library.chooseKind(k) },
+            PlayButton(stringResource(kindLabel(k)), primary = !localSelected && k == current, metrics = PhoneMetrics,
+                       onClick = { if (enabled) onSelectCloud(k) },
                        icon = if (k == SourceKind.DRIVE) R.drawable.ic_download else R.drawable.ic_disc,
-                       modifier = Modifier.width(260.dp))
+                       modifier = Modifier.width(220.dp))
+        }
+        PlayButton("ISO locaux", primary = localSelected, metrics = PhoneMetrics,
+                   onClick = { if (enabled && !localSelected) onSelectLocal() },
+                   icon = R.drawable.ic_disc,
+                   modifier = Modifier.width(200.dp))
+    }
+}
+
+/** Onglet ISO locaux dans l'écran Source : choisir ou retirer le dossier d'ISO locaux affiché dans la bibliothèque. */
+@Composable
+private fun LocalIsoSourceScreen(onSelectCloud: (SourceKind) -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val chooseFocus = remember { FocusRequester() }
+    var folderUri by remember { mutableStateOf(LocalIsoLibrary.folderUri(context)) }
+    val folderName = remember(folderUri) { folderUri?.let { MediaFolder.displayName(context, it) } }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            LocalIsoLibrary.setFolderUri(context, uri)
+            folderUri = uri
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { chooseFocus.requestFocus() } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Title(stringResource(R.string.cloud_source_title))
+        SourceTabs(
+            current = null,
+            localSelected = true,
+            enabled = true,
+            onSelectCloud = onSelectCloud,
+            onSelectLocal = {},
+        )
+        Text(
+            "Affiche vos images ISO locales (stockage interne ou carte microSD) avec jaquettes dans la grille de la bibliothèque, même hors-ligne.",
+            color = LaserColors.Muted,
+            fontFamily = BodyFamily,
+            fontSize = 14.sp,
+        )
+        Text(
+            if (folderName != null) "Dossier actuel : $folderName" else "Aucun dossier configuré.",
+            color = LaserColors.Text,
+            fontFamily = BodyFamily,
+            fontSize = 16.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            PlayButton(
+                if (folderUri == null) "Choisir un dossier" else "Changer de dossier",
+                primary = true,
+                metrics = PhoneMetrics,
+                onClick = { pickFolder.launch(folderUri) },
+                icon = R.drawable.ic_ok,
+                modifier = Modifier.width(280.dp).focusRequester(chooseFocus),
+            )
+            if (folderUri != null) {
+                PlayButton(
+                    "Retirer",
+                    primary = false,
+                    metrics = PhoneMetrics,
+                    onClick = {
+                        LocalIsoLibrary.setFolderUri(context, null)
+                        folderUri = null
+                    },
+                    icon = R.drawable.ic_settings,
+                    modifier = Modifier.width(180.dp),
+                )
+            }
+            PlayButton(
+                stringResource(R.string.back),
+                primary = false,
+                metrics = PhoneMetrics,
+                onClick = onBack,
+                icon = R.drawable.ic_chevron_left,
+                modifier = Modifier.width(180.dp),
+            )
         }
     }
 }
@@ -348,7 +455,7 @@ private fun rememberGoogleSignIn(library: CloudLibrary, onDone: () -> Unit = {})
 
 /** S1 — onglet Google Drive : connexion (navigateur OAuth sans Play Services si ID client renseigné, sinon Play Services) et dossier des ISO. */
 @Composable
-private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
+private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup, onSelectLocal: () -> Unit) {
     val submit = remember { FocusRequester() }
     var clientId by remember { mutableStateOf(GoogleAccount.browserClientId()) }
     var clientSecret by remember { mutableStateOf(GoogleAccount.browserClientSecret()) }
@@ -365,7 +472,13 @@ private fun DriveSourceScreen(library: CloudLibrary, s: Screen.DriveSetup) {
     LaunchedEffect(s.problem) { runCatching { submit.requestFocus() } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Title(stringResource(R.string.cloud_source_title))
-        SourceTabs(library, SourceKind.DRIVE, enabled = !busy)
+        SourceTabs(
+            current = SourceKind.DRIVE,
+            localSelected = false,
+            enabled = !busy,
+            onSelectCloud = { k -> if (k != SourceKind.DRIVE) library.chooseKind(k) },
+            onSelectLocal = onSelectLocal,
+        )
         Text(stringResource(R.string.cloud_drive_hint), color = LaserColors.Muted, fontFamily = BodyFamily, fontSize = 14.sp)
         OutlinedTextField(
             value = s.folder,
@@ -524,13 +637,6 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     var pendingLocalResume by remember { mutableStateOf<Triple<PlaybackRequest, ResumePoint, String>?>(null) }
     var offlinePromptForCloud by remember { mutableStateOf<CloudLibrary.Item?>(null) }
     var offlinePromptForDisc by remember { mutableStateOf<OfflineDisc?>(null) }
-    val pickLocalFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            LocalIsoLibrary.setFolderUri(context, uri)
-            localRefresh++
-        }
-    }
     fun launchUri(uri: Uri, kind: String) {
         scope.launch {
             val req = withContext(Dispatchers.IO) { DiscImage.request(context, uri) } ?: return@launch
@@ -594,11 +700,8 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
                     else offlinePromptForCloud = focusedCloudItem
                 }
             }
-            FilterChip(if (localIsos.isEmpty()) "ISO locaux" else "ISO (${localIsos.size})", selected = localIsos.isNotEmpty()) {
-                pickLocalFolder.launch(LocalIsoLibrary.folderUri(context))
-            }
             CopyDriveDiscButton(Modifier.width(200.dp))   // FEAT-007b (masqué si aucun lecteur USB branché)
-            FilterChip("↻", selected = false) {
+            FilterChip("Rafraîchir", selected = false) {
                 localRefresh++
                 OfflineLibrary.version.intValue++
                 library.retry()
