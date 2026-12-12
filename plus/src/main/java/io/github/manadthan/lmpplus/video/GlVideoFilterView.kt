@@ -21,8 +21,11 @@ private const val TAG = "LmpPlus/GlFilter"
  * Vue OpenGL ES 3.0 multi-passes qui reçoit la sortie vidéo de libVLC via une SurfaceTexture :
  * - Si tous les filtres sont désactivés (passthrough / Puriste) : blit direct OES → écran.
  * - Passe 1 (FBO A, résolution source) : preprocess.frag (Overscan H/V, Deblock 8×8, Deband spatial, Chroma Sharpen).
- * - Passe 2 optionnelle (FBO B) : fsr_easu.frag (AMD FSR 1.0 EASU) ou anime4k_restore.frag (Anime4K léger).
+ * - Passe 2 optionnelle (FBO B) : fsr_easu.frag (AMD FSR 1.0 EASU) ou une chaîne Anime4K (FEAT-022) :
+ *   Restore CNN (M) + CNN ×2 (M), CNN ×2 (M) seul, ou Anime4K léger (anime4k_restore.frag) ; repli automatique
+ *   selon la cadence mesurée ([Anime4kGovernor]) ou en cas d'échec de compilation / FBO flottant.
  * - Passe finale (écran) : enhance.frag (Bicubic / Bicubic AR / 1:1, CAS/RCAS, 3D LUT 17³, Gamut 3×3, Dither, CRT).
+ *   Écran partagé (FEAT-022) : moitié gauche sans Anime4K (Bicubic AR), moitié droite avec, séparées d'un trait.
  */
 class GlVideoFilterView(
     context: Context,
@@ -208,10 +211,24 @@ private class FilterVideoRenderer(
     private val preprocessFbo = FboTarget()
     private val upscaleFbo = FboTarget()
 
-    // Anime4K v3.2 CNN ×2 (M) : 9 passes compilées paresseusement + 8 FBO RGBA16F (RP6 / Adreno 740)
-    private var gpuSupportsCnn = false
+    // Anime4K v3.2 CNN ×2 (M) : 9 passes compilées paresseusement + 8 FBO RGBA16F
+    private var glRendererName: String? = null
     private var cnnInitialized = false
     private var cnnFailed = false
+
+    // FEAT-022 : Anime4K v4.0 Restore CNN (M) : 8 passes (réutilise les FBO RGBA16F du CNN) -> restoreFbo (RGBA8)
+    private var restoreInitialized = false
+    private var restoreFailed = false
+    private val restorePrograms = IntArray(8)
+    private val restoreSourceSizeLocs = IntArray(8) { -1 }
+    private val restoreSingleTexLocs = IntArray(7) { -1 }
+    private val restorePass7TexLocs = IntArray(8) { -1 }
+    private val restoreFbo = FboTarget()
+
+    // FEAT-022 : cadence et repli de la chaîne Anime4K de cette lecture
+    private val governor = Anime4kGovernor()
+    private var lastAnimeFrameNs = 0L
+    private var lastLoggedChain: Anime4kChain? = null
     private val cnnPrograms = IntArray(9)
     private val cnnSourceSizeLocs = IntArray(9) { -1 }
     private val cnnSingleTexLocs = IntArray(7) { -1 }
@@ -276,8 +293,9 @@ private class FilterVideoRenderer(
     override fun onSurfaceCreated(gl: GL10?, eglConfig: EGLConfig?) {
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         val glRenderer = GLES30.glGetString(GLES30.GL_RENDERER)
-        gpuSupportsCnn = GpuTier.supportsAnime4kCnn(glRenderer)
-        Log.i(TAG, "GPU=$glRenderer · Anime4K Auto=${if (gpuSupportsCnn) "CNN x2 (HQ)" else "léger x2"}")
+        glRendererName = glRenderer
+        val auto = GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, glRenderer)
+        Log.i(TAG, "GPU=$glRenderer · Anime4K Auto=${auto?.logName}")
 
         passthroughProgram = buildProgram(VERTEX_SHADER_OES, PASSTHROUGH_FRAGMENT_SHADER)
         if (passthroughProgram != 0) {
@@ -366,7 +384,9 @@ private class FilterVideoRenderer(
             lastBufferWidth = sw
             lastBufferHeight = sh
         }
-        if (frameAvailable.compareAndSet(true, false)) {
+        val frameStartNs = System.nanoTime()
+        val newFrame = frameAvailable.compareAndSet(true, false)
+        if (newFrame) {
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
         }
@@ -396,62 +416,8 @@ private class FilterVideoRenderer(
         GLES30.glUniform1f(preChromaSharpenLoc, cfg.chromaSharpen)
         drawQuad()
 
-        // ---- Passe 2 optionnelle : FSR EASU, Anime4K CNN ×2 (RP6) ou Anime4K léger ×2 (Tab S3) ----
-        val effectiveUpscale = GpuTier.resolveUpscaleMode(cfg.upscaleMode, gpuSupportsCnn)
-        var finalInputTex = preprocessFbo.texId
-        var finalInputW = sw
-        var finalInputH = sh
-        var finalUpscaleMode = when (effectiveUpscale) {
-            UpscaleMode.BILINEAR -> 0
-            UpscaleMode.BICUBIC -> 1
-            UpscaleMode.BICUBIC_AR -> 2
-            UpscaleMode.FSR -> 0       // Fallback bilinéaire si FBO B échoue, sinon 1:1 après EASU
-            UpscaleMode.ANIME4K_AUTO,
-            UpscaleMode.ANIME4K_FAST,
-            UpscaleMode.ANIME4K_CNN -> 2 // Bicubic AR sur l'image 2× (1440×960)
-        }
-        var useRcas = 0
-
-        if (effectiveUpscale == UpscaleMode.FSR && fsrEasuProgram != 0 &&
-            upscaleFbo.ensureSize(rect.width(), rect.height())
-        ) {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, upscaleFbo.fboId)
-            GLES30.glViewport(0, 0, upscaleFbo.width, upscaleFbo.height)
-            GLES30.glUseProgram(fsrEasuProgram)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
-            GLES30.glUniform1i(fsrInputTexLoc, 0)
-            GLES30.glUniform2f(fsrSourceSizeLoc, sw.toFloat(), sh.toFloat())
-            drawQuad()
-
-            finalInputTex = upscaleFbo.texId
-            finalInputW = upscaleFbo.width
-            finalInputH = upscaleFbo.height
-            finalUpscaleMode = 0
-            useRcas = 1
-        } else if (effectiveUpscale == UpscaleMode.ANIME4K_CNN && runAnime4kCnnX2(sw, sh)) {
-            finalInputTex = upscaleFbo.texId
-            finalInputW = upscaleFbo.width
-            finalInputH = upscaleFbo.height
-            finalUpscaleMode = 2
-        } else if ((effectiveUpscale == UpscaleMode.ANIME4K_FAST || effectiveUpscale == UpscaleMode.ANIME4K_CNN) &&
-            anime4kProgram != 0 && upscaleFbo.ensureSize(sw * 2, sh * 2)
-        ) {
-            // Anime4K léger ×2 (Tab S3 / Adreno 530, ou repli automatique si FBO RGBA16F indisponible)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, upscaleFbo.fboId)
-            GLES30.glViewport(0, 0, upscaleFbo.width, upscaleFbo.height)
-            GLES30.glUseProgram(anime4kProgram)
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
-            GLES30.glUniform1i(a4kInputTexLoc, 0)
-            GLES30.glUniform2f(a4kSourceSizeLoc, sw.toFloat(), sh.toFloat())
-            drawQuad()
-
-            finalInputTex = upscaleFbo.texId
-            finalInputW = upscaleFbo.width
-            finalInputH = upscaleFbo.height
-            finalUpscaleMode = 2
-        }
+        // ---- Passe 2 optionnelle : FSR EASU ou chaîne Anime4K (Restore + CNN ×2, CNN ×2, léger ×2) ----
+        val up = runUpscale(cfg, sw, sh, rect)
 
         // ---- Table 3D LUT : toujours liée sur GL_TEXTURE1 (sinon sampler3D et sampler2D partagent l'unité 0 -> GL_INVALID_OPERATION / écran noir) ----
         val useLut = if (cfg.colorLut != ColorLutMode.OFF) {
@@ -462,15 +428,121 @@ private class FilterVideoRenderer(
             0
         }
 
-        // ---- Passe finale : enhance.frag -> écran ----
+        // ---- Passe finale : enhance.frag -> écran (écran partagé FEAT-022 : gauche sans Anime4K, droite avec) ----
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glViewport(rect.left, glBottom, rect.width(), rect.height())
 
+        if (cfg.showsCompareSplit && up.chain != null) {
+            val half = rect.width() / 2
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(rect.left, glBottom, half, rect.height())
+            drawEnhance(cfg, useLut, preprocessFbo.texId, sw, sh, sw, sh, rect, upscaleMode = 2, useRcas = 0)
+            GLES30.glScissor(rect.left + half, glBottom, rect.width() - half, rect.height())
+            drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas)
+            // Trait de séparation (2 px, blanc atténué)
+            GLES30.glScissor(rect.left + half - 1, glBottom, 2, rect.height())
+            GLES30.glClearColor(0.85f, 0.85f, 0.85f, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            GLES30.glClearColor(0f, 0f, 0f, 1f)
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        } else {
+            drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas)
+        }
+
+        // ---- Cadence Anime4K (FEAT-022) : temps de rendu des nouvelles images, repli, bilan logcat ----
+        val chain = up.chain
+        if (chain != null && newFrame) {
+            GLES30.glFinish()
+            val endNs = System.nanoTime()
+            val interval = if (lastAnimeFrameNs != 0L) (frameStartNs - lastAnimeFrameNs) / 1e6 else null
+            lastAnimeFrameNs = frameStartNs
+            for (ev in governor.onFrame(chain, interval, (endNs - frameStartNs) / 1e6)) {
+                when (ev) {
+                    is Anime4kGovernor.Event.Report -> Log.i(TAG, Anime4kGovernor.formatReport(ev))
+                    is Anime4kGovernor.Event.Degrade -> Log.w(TAG, Anime4kGovernor.formatDegrade(ev))
+                }
+            }
+        } else if (chain == null) {
+            lastAnimeFrameNs = 0L
+        }
+    }
+
+    private class UpscaleResult(
+        val tex: Int,
+        val width: Int,
+        val height: Int,
+        val finalMode: Int,
+        val useRcas: Int,
+        /** Chaîne Anime4K réellement utilisée (null : FSR ou upscaling simple). */
+        val chain: Anime4kChain?,
+    )
+
+    /** Passe 2 : FSR EASU ou chaîne Anime4K avec repli (FEAT-022) ; sinon l'image prétraitée telle quelle. */
+    private fun runUpscale(cfg: VideoFilterConfig, sw: Int, sh: Int, rect: Rect): UpscaleResult {
+        val simpleMode = when (cfg.upscaleMode) {
+            UpscaleMode.BILINEAR, UpscaleMode.FSR -> 0  // FSR : repli bilinéaire si le FBO B échoue
+            UpscaleMode.BICUBIC -> 1
+            else -> 2                                   // Bicubic AR (et Anime4K sur l'image ×2)
+        }
+        val plain = UpscaleResult(preprocessFbo.texId, sw, sh, simpleMode, 0, null)
+
+        if (cfg.upscaleMode == UpscaleMode.FSR) {
+            if (fsrEasuProgram == 0 || !upscaleFbo.ensureSize(rect.width(), rect.height())) return plain
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, upscaleFbo.fboId)
+            GLES30.glViewport(0, 0, upscaleFbo.width, upscaleFbo.height)
+            GLES30.glUseProgram(fsrEasuProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
+            GLES30.glUniform1i(fsrInputTexLoc, 0)
+            GLES30.glUniform2f(fsrSourceSizeLoc, sw.toFloat(), sh.toFloat())
+            drawQuad()
+            return UpscaleResult(upscaleFbo.texId, upscaleFbo.width, upscaleFbo.height, 0, 1, null)
+        }
+
+        val requested = GpuTier.initialChain(cfg.upscaleMode, glRendererName) ?: return plain
+        var chain: Anime4kChain? = governor.effective(requested)
+        while (chain != null) {
+            val ok = when (chain) {
+                Anime4kChain.RESTORE_CNN -> runAnime4kRestore(sw, sh) && runAnime4kCnnX2(sw, sh, restoreFbo.texId)
+                Anime4kChain.CNN -> runAnime4kCnnX2(sw, sh, preprocessFbo.texId)
+                Anime4kChain.LIGHT -> runAnime4kLight(sw, sh)
+            }
+            if (ok) break
+            Log.w(TAG, "Anime4K ${chain.logName} indisponible (shader ou FBO RGBA16F), repli")
+            chain = governor.markFailed(chain)
+        }
+        if (chain != lastLoggedChain) {
+            Log.i(TAG, "Anime4K chaîne active=${chain?.logName ?: "aucune (Bicubic AR)"} (demandée=${requested.logName})")
+            lastLoggedChain = chain
+        }
+        if (chain == null) return plain
+        return UpscaleResult(upscaleFbo.texId, upscaleFbo.width, upscaleFbo.height, 2, 0, chain)
+    }
+
+    /** Anime4K léger ×2 (une passe RGBA8) -> upscaleFbo. */
+    private fun runAnime4kLight(sw: Int, sh: Int): Boolean {
+        if (anime4kProgram == 0 || !upscaleFbo.ensureSize(sw * 2, sh * 2)) return false
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, upscaleFbo.fboId)
+        GLES30.glViewport(0, 0, upscaleFbo.width, upscaleFbo.height)
+        GLES30.glUseProgram(anime4kProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
+        GLES30.glUniform1i(a4kInputTexLoc, 0)
+        GLES30.glUniform2f(a4kSourceSizeLoc, sw.toFloat(), sh.toFloat())
+        drawQuad()
+        return true
+    }
+
+    /** Passe finale enhance.frag (le viewport et le scissor sont déjà réglés par l'appelant). */
+    private fun drawEnhance(
+        cfg: VideoFilterConfig, useLut: Int, inputTex: Int, inputW: Int, inputH: Int,
+        sw: Int, sh: Int, rect: Rect, upscaleMode: Int, useRcas: Int,
+    ) {
         GLES30.glUseProgram(enhanceProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, finalInputTex)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTex)
         GLES30.glUniform1i(enhInputTexLoc, 0)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
@@ -478,10 +550,10 @@ private class FilterVideoRenderer(
         GLES30.glUniform1i(enhColorLutLoc, 1)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
 
-        GLES30.glUniform2f(enhInputSizeLoc, finalInputW.toFloat(), finalInputH.toFloat())
+        GLES30.glUniform2f(enhInputSizeLoc, inputW.toFloat(), inputH.toFloat())
         GLES30.glUniform2f(enhSourceSizeLoc, sw.toFloat(), sh.toFloat())
         GLES30.glUniform2f(enhViewportSizeLoc, rect.width().toFloat(), rect.height().toFloat())
-        GLES30.glUniform1i(enhUpscaleModeLoc, finalUpscaleMode)
+        GLES30.glUniform1i(enhUpscaleModeLoc, upscaleMode)
         GLES30.glUniform1f(enhCasStrengthLoc, cfg.casStrength)
         GLES30.glUniform1i(enhUseRcasLoc, useRcas)
         GLES30.glUniform3f(enhColorGainLoc, cfg.redGain, cfg.greenGain, cfg.blueGain)
@@ -594,16 +666,12 @@ private class FilterVideoRenderer(
      * - Passe 7 : convolution 1×1 combinant les 7 couches vers conv2d_last_tf (RGBA16F)
      * - Passe 8 : Depth-to-Space (sub-pixel ×2) vers upscaleFbo (ex. 1440×960 RGBA8)
      */
-    private fun runAnime4kCnnX2(sw: Int, sh: Int): Boolean {
+    private fun runAnime4kCnnX2(sw: Int, sh: Int, inputTexId: Int): Boolean {
         if (!ensureAnime4kCnnInitialized()) return false
-
-        for (i in 0 until 8) {
-            if (!cnnFbos[i].ensureSize(sw, sh, floatingPoint = true)) {
-                Log.w(TAG, "FBO RGBA16F non supporté sur ce GPU, repli sur Anime4K léger ×2")
-                releaseAnime4kCnn()
-                cnnFailed = true
-                return false
-            }
+        if (!ensureCnnFbos(sw, sh)) {
+            releaseAnime4kCnn()
+            cnnFailed = true
+            return false
         }
         if (!upscaleFbo.ensureSize(sw * 2, sh * 2, floatingPoint = false)) return false
 
@@ -612,7 +680,7 @@ private class FilterVideoRenderer(
 
         // Passes 0..6 : 3×3 conv séquentielles à résolution 1×
         for (i in 0 until 7) {
-            val inputTex = if (i == 0) preprocessFbo.texId else cnnFbos[i - 1].texId
+            val inputTex = if (i == 0) inputTexId else cnnFbos[i - 1].texId
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, cnnFbos[i].fboId)
             GLES30.glViewport(0, 0, sw, sh)
             GLES30.glUseProgram(cnnPrograms[i])
@@ -640,7 +708,7 @@ private class FilterVideoRenderer(
         GLES30.glViewport(0, 0, upscaleFbo.width, upscaleFbo.height)
         GLES30.glUseProgram(cnnPrograms[8])
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTexId)
         GLES30.glUniform1i(cnnPass8MainLoc, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cnnFbos[7].texId)
@@ -649,6 +717,100 @@ private class FilterVideoRenderer(
         drawQuad()
 
         return true
+    }
+
+    /** 8 FBO RGBA16F à la résolution source, partagés par le CNN ×2 et le Restore CNN (passes séquentielles). */
+    private fun ensureCnnFbos(sw: Int, sh: Int): Boolean {
+        for (i in 0 until 8) {
+            if (!cnnFbos[i].ensureSize(sw, sh, floatingPoint = true)) {
+                Log.w(TAG, "FBO RGBA16F non supporté sur ce GPU")
+                return false
+            }
+        }
+        return true
+    }
+
+    /** FEAT-022 : compile paresseusement les 8 passes Anime4K v4.0 Restore CNN (M). */
+    private fun ensureAnime4kRestoreInitialized(): Boolean {
+        if (restoreFailed) return false
+        if (restoreInitialized) return true
+        val singleUniforms = arrayOf(
+            "u_MAIN", "u_conv2d_tf", "u_conv2d_1_tf", "u_conv2d_2_tf",
+            "u_conv2d_3_tf", "u_conv2d_4_tf", "u_conv2d_5_tf",
+        )
+        val pass7Uniforms = arrayOf(
+            "u_MAIN", "u_conv2d_tf", "u_conv2d_1_tf", "u_conv2d_2_tf", "u_conv2d_3_tf",
+            "u_conv2d_4_tf", "u_conv2d_5_tf", "u_conv2d_6_tf",
+        )
+        for (i in 0 until 8) {
+            val prog = buildProgram(VERTEX_SHADER_2D, loadShaderAsset("shaders/anime4k_restore_cnn/pass$i.frag"))
+            if (prog == 0) {
+                Log.w(TAG, "Anime4K Restore pass$i introuvable/invalide")
+                releaseAnime4kRestore()
+                restoreFailed = true
+                return false
+            }
+            restorePrograms[i] = prog
+            restoreSourceSizeLocs[i] = GLES30.glGetUniformLocation(prog, "uSourceSize")
+            if (i < 7) {
+                restoreSingleTexLocs[i] = GLES30.glGetUniformLocation(prog, singleUniforms[i])
+            } else {
+                for (j in 0 until 8) restorePass7TexLocs[j] = GLES30.glGetUniformLocation(prog, pass7Uniforms[j])
+            }
+        }
+        restoreInitialized = true
+        Log.i(TAG, "Anime4K v4.0 Restore CNN (M) initialisé (8 passes)")
+        return true
+    }
+
+    /**
+     * FEAT-022 : Anime4K v4.0 Restore CNN (M) à la résolution source :
+     * - Passes 0..6 : convolutions 3×3 RGBA16F (FBO du CNN réutilisés)
+     * - Passe 7 : convolution 1×1 sur les 7 couches + résidu ajouté à l'image prétraitée -> restoreFbo (RGBA8)
+     */
+    private fun runAnime4kRestore(sw: Int, sh: Int): Boolean {
+        if (!ensureAnime4kRestoreInitialized()) return false
+        if (!ensureCnnFbos(sw, sh) || !restoreFbo.ensureSize(sw, sh, floatingPoint = false)) {
+            releaseAnime4kRestore()
+            restoreFailed = true
+            return false
+        }
+        val swf = sw.toFloat()
+        val shf = sh.toFloat()
+        for (i in 0 until 7) {
+            val inputTex = if (i == 0) preprocessFbo.texId else cnnFbos[i - 1].texId
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, cnnFbos[i].fboId)
+            GLES30.glViewport(0, 0, sw, sh)
+            GLES30.glUseProgram(restorePrograms[i])
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inputTex)
+            GLES30.glUniform1i(restoreSingleTexLocs[i], 0)
+            GLES30.glUniform2f(restoreSourceSizeLocs[i], swf, shf)
+            drawQuad()
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, restoreFbo.fboId)
+        GLES30.glViewport(0, 0, sw, sh)
+        GLES30.glUseProgram(restorePrograms[7])
+        for (j in 0 until 8) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + j)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (j == 0) preprocessFbo.texId else cnnFbos[j - 1].texId)
+            GLES30.glUniform1i(restorePass7TexLocs[j], j)
+        }
+        GLES30.glUniform2f(restoreSourceSizeLocs[7], swf, shf)
+        drawQuad()
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        return true
+    }
+
+    private fun releaseAnime4kRestore() {
+        for (i in restorePrograms.indices) {
+            if (restorePrograms[i] != 0) {
+                GLES30.glDeleteProgram(restorePrograms[i])
+                restorePrograms[i] = 0
+            }
+        }
+        restoreFbo.release()
+        restoreInitialized = false
     }
 
     private fun releaseAnime4kCnn() {
@@ -690,7 +852,9 @@ private class FilterVideoRenderer(
         preprocessFbo.release()
         upscaleFbo.release()
         releaseAnime4kCnn()
+        releaseAnime4kRestore()
         cnnFailed = false
+        restoreFailed = false
         listOf(passthroughProgram, preprocessProgram, fsrEasuProgram, anime4kProgram, enhanceProgram).forEach {
             if (it != 0) GLES30.glDeleteProgram(it)
         }

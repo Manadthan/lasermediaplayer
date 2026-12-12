@@ -19,8 +19,13 @@ enum class UpscaleMode(val displayName: String) {
     BICUBIC_AR("Bicubic Anti-Ringing"),
     FSR("AMD FSR 1.0 (Live-Action)"),
     ANIME4K_AUTO("Anime4K ×2 (Auto GPU)"),
-    ANIME4K_FAST("Anime4K léger ×2 (Tab S3)"),
-    ANIME4K_CNN("Anime4K CNN ×2 (RP6 / HQ)");
+    ANIME4K_FAST("Anime4K léger ×2 (GPU modeste)"),
+    ANIME4K_CNN("Anime4K CNN ×2"),
+    ANIME4K_RESTORE_CNN("Anime4K Restore + CNN ×2 (HQ)");  // FEAT-022
+
+    /** Vrai pour tous les modes Anime4K (Auto, léger, CNN, Restore + CNN). */
+    val isAnime4k: Boolean
+        get() = this == ANIME4K_AUTO || this == ANIME4K_FAST || this == ANIME4K_CNN || this == ANIME4K_RESTORE_CNN
 
     companion object {
         fun fromStorageName(raw: String?): UpscaleMode? = when (raw) {
@@ -178,6 +183,8 @@ data class VideoFilterConfig(
     val scanlineStrength: Float = 0.0f,  // Scanlines CRT (0..0.40)
     val crtMaskStrength: Float = 0.0f,   // Masque Aperture Grille CRT (0..0.35)
     val crtHalation: Float = 0.0f,       // Halation / bloom doux CRT (0..0.30)
+    /** FEAT-022 : écran partagé avant/après (moitié gauche = [compareBaseline], droite = cette config). Non mémorisé. */
+    val compareSplit: Boolean = false,
 ) {
     /** Compatibilité ascendante : vrai si un upscaling supérieur au bilinéaire est actif. */
     val useBicubic: Boolean get() = upscaleMode != UpscaleMode.BILINEAR
@@ -191,10 +198,20 @@ data class VideoFilterConfig(
 
     /** Vrai si le mode d'upscaling nécessite une passe intermédiaire FBO (FSR EASU ou Anime4K ×2). */
     val needsMultiPassUpscale: Boolean
-        get() = upscaleMode == UpscaleMode.FSR ||
-            upscaleMode == UpscaleMode.ANIME4K_AUTO ||
-            upscaleMode == UpscaleMode.ANIME4K_FAST ||
-            upscaleMode == UpscaleMode.ANIME4K_CNN
+        get() = upscaleMode == UpscaleMode.FSR || upscaleMode.isAnime4k
+
+    /** FEAT-022 : vrai si l'écran partagé a un sens (un mode Anime4K est actif) et est demandé. */
+    val showsCompareSplit: Boolean
+        get() = compareSplit && upscaleMode.isAnime4k
+
+    /**
+     * FEAT-022 : configuration de la moitié gauche de l'écran partagé : même profil, upscaling Anime4K remplacé par
+     * Bicubic Anti-Ringing, tous les autres filtres identiques.
+     */
+    fun compareBaseline(): VideoFilterConfig = copy(
+        upscaleMode = if (upscaleMode.isAnime4k) UpscaleMode.BICUBIC_AR else upscaleMode,
+        compareSplit = false,
+    )
 
     /** Vrai si aucun traitement visuel n'est actif (rendu identique au flux brut). */
     val isPassthrough: Boolean
@@ -281,6 +298,7 @@ data class VideoFilterConfig(
         scanlineStrength = 0.0f,
         crtMaskStrength = 0.0f,
         crtHalation = 0.0f,
+        compareSplit = false,  // FEAT-022 : clics tactiles exacts dans les menus
     )
 
     companion object {
@@ -326,7 +344,7 @@ data class VideoFilterConfig(
                 gamut = GamutMode.NTSC_SMPTE_C,
                 colorLut = ColorLutMode.DRAGON_BOX_NEUTRAL,
             )
-            // Restauration & upscale ×2 : Anime4K Auto (CNN ×2 sur RP6, léger ×2 sur Tab S3) + LUT Dragon Box Neutral
+            // Restauration & upscale ×2 : Anime4K Auto (Restore + CNN ×2 si le GPU suit, repli CNN puis léger — FEAT-022)
             VideoFilterPreset.ANIME_90S_UPSCALE -> VideoFilterConfig(
                 preset = preset,
                 deinterlace = DeinterlaceMode.YADIF,
