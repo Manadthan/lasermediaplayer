@@ -50,7 +50,7 @@ internal fun OpenIsoHeaderButton(onPlay: (PlaybackRequest) -> Unit, buttonSize: 
         scope.launch {
             when (val choice = withContext(Dispatchers.IO) { choose(context, uri) }) {
                 is IsoImage.Choice.Play -> {
-                    val point = LocalIsoLibrary.resumePoint(context, choice.request)
+                    val point = LocalIsoLibrary.freshResumePoint(context, choice.request)
                     if (point != null) pendingResume = choice.request to point
                     else {
                         LocalIsoLibrary.recordLastPlayed(context, "LOCAL", choice.request.disc.title, uri.toString(), choice.request.disc.discId)

@@ -138,6 +138,7 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     var quickResumeDialog by remember { mutableStateOf<Triple<LocalIsoLibrary.LastPlayed, PlaybackRequest?, ResumePoint?>?>(null) }
     val focus = remember { FocusRequester() }
     var wasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { ProgressSyncHost.onHome(context) }   // FEAT-020b : accueil affiché
 
     if (lastPlayed != null) {
         val badge = remember(lastPlayed, lastVersion) {
@@ -150,14 +151,14 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
                     val offline = withContext(Dispatchers.IO) { OfflineLibrary.findByKey(context, lastPlayed.target) }
                     if (offline != null) {
                         val req = withContext(Dispatchers.IO) { DiscImage.request(context, Uri.fromFile(offline.isoFile)) }
-                        val pt = req?.let { LocalIsoLibrary.resumePoint(context, it) }
+                        val pt = req?.let { LocalIsoLibrary.freshResumePoint(context, it) }
                         if (req != null) quickResumeDialog = Triple(lastPlayed, req, pt) else library.start()
                     } else {
                         quickResumeDialog = Triple(lastPlayed, null, null)
                     }
                 } else {
                     val req = withContext(Dispatchers.IO) { DiscImage.request(context, Uri.parse(lastPlayed.target)) }
-                    val pt = req?.let { LocalIsoLibrary.resumePoint(context, it) }
+                    val pt = req?.let { LocalIsoLibrary.freshResumePoint(context, it) }
                     if (req != null) quickResumeDialog = Triple(lastPlayed, req, pt)
                     else library.start()
                 }
@@ -649,7 +650,7 @@ private fun GridScreen(library: CloudLibrary, g: Screen.Grid, onPlay: (PlaybackR
     fun launchUri(uri: Uri, kind: String) {
         scope.launch {
             val req = withContext(Dispatchers.IO) { DiscImage.request(context, uri) } ?: return@launch
-            val point = LocalIsoLibrary.resumePoint(context, req)
+            val point = LocalIsoLibrary.freshResumePoint(context, req)
             if (point != null) {
                 pendingLocalResume = Triple(req, point, kind)
             } else {
@@ -1194,7 +1195,7 @@ private fun FailureScreen(library: CloudLibrary, f: Screen.Failure, onPlay: (Pla
     fun launchUri(uri: Uri) {
         scope.launch {
             val req = withContext(Dispatchers.IO) { DiscImage.request(context, uri) } ?: return@launch
-            val point = LocalIsoLibrary.resumePoint(context, req)
+            val point = LocalIsoLibrary.freshResumePoint(context, req)
             if (point != null) pendingLocalResume = req to point
             else { library.back(); onPlay(req) }
         }

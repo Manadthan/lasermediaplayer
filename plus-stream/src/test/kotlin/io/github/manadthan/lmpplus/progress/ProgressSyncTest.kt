@@ -207,3 +207,47 @@ class ProgressSyncTest {
         assertTrue(ProgressKeys.isSynced(ProgressKeys.dvd(fromFile)))
     }
 }
+
+/** FEAT-020b — synchro complète avec deux sources (Drive lu seulement, S3 principal), Q4. */
+class ProgressSyncRunTest {
+    private val s3 = FakeS3()
+    private val drive = FakeDrive(pageSize = 50)
+    private val token = drive.Token()
+    @After fun tearDown() { s3.close(); drive.close() }
+
+    private val key = S3ProgressRemote.keyFor("iso")
+    private fun s3Client() = S3Client(s3.config("iso"), clock = { FakeS3.NOW })
+    private fun driveClient() = DriveClient(DriveConfig(""), token, drive.api, timeoutMs = 5_000)
+    private val v18 = ProgressKeys.dvd("27c4b8bc89ac810d18442e8742b3ea7f")
+    private val v42 = ProgressKeys.dvd("0f584fa2fa6f21f47a575cbcaf486a69")
+
+    @Test fun `deux sources - le Drive (lecture seule) nourrit le S3 (principal)`() {
+        // Le Drive contient la progression de la tablette (Vol. 42) ; le S3 est vide.
+        val tabDoc = ProgressDoc(discs = mapOf(v42 to DiscProgress(watched = mapOf("159" to WatchMark(true, 5, "tab")))))
+        drive.file(DriveProgressRemote.NAME, ProgressCodec.encode(tabDoc))
+        val sources = listOf(
+            ProgressSyncRun.Source(DriveProgressRemote(driveClient(), null), canWrite = false, label = "Drive"),
+            ProgressSyncRun.Source(S3ProgressRemote(s3Client(), s3Client(), key), canWrite = true, label = "S3"),
+        )
+        val r = ProgressSyncRun.run(ProgressDoc.EMPTY, mapOf(v18 to DiscValues(watched = setOf(103))), sources, 1_000, "rp6", "RP6")
+        assertEquals(ProgressSync.Status.SENT, r.status)
+        val values = ProgressMerge.values(r.merged!!)
+        assertEquals(setOf(v18, v42), values.keys)
+        val inS3 = ProgressCodec.decode(s3.objects.getValue(key).let { it.read(0, it.size.toInt()) })
+        assertEquals(values, ProgressMerge.values(inS3))
+        assertEquals(mapOf("rp6" to "RP6"), inS3.devices)
+    }
+
+    @Test fun `rien reçu - la base et la progression locale restent`() {
+        s3.force = 500 to "InternalError"
+        val r = ProgressSyncRun.run(ProgressDoc.EMPTY, mapOf(v18 to DiscValues(watched = setOf(1))),
+            listOf(ProgressSyncRun.Source(S3ProgressRemote(s3Client(), s3Client(), key), true, "S3")), 1, "rp6", "RP6")
+        assertEquals(ProgressSync.Status.READ_FAILED, r.status)
+        assertNull(r.merged)
+    }
+
+    @Test fun `jeton d'écriture Drive jamais accordé - reçu sans envoyer`() {
+        assertTrue(DriveProgressRemote(driveClient(), null).isWriteDenied(
+            DriveException(DriveException.Kind.AUTH, null, "resolution", "connexion Google à refaire")))
+    }
+}

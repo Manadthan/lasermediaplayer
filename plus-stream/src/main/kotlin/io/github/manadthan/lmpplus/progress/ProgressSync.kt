@@ -102,8 +102,11 @@ class DriveProgressRemote(
         w.uploadSmall(folder, name, data, "application/json", existing?.key)
     }
 
-    override fun isWriteDenied(e: IOException) =
-        e is DriveException && (e.httpCode == 403 && e.reason in setOf("insufficientPermissions", "forbidden", "insufficientFilePermissions"))
+    /* 403 de portée insuffisante, ou jeton d'écriture jamais accordé sur l'appareil (« resolution » : il faudrait l'écran
+     * de consentement Google, que la synchro n'ouvre jamais d'elle-même — FEAT-020b). */
+    override fun isWriteDenied(e: IOException) = e is DriveException && (
+        (e.httpCode == 403 && e.reason in setOf("insufficientPermissions", "forbidden", "insufficientFilePermissions")) ||
+            (e.kind == DriveException.Kind.AUTH && e.reason == "resolution"))
 
     companion object { const val NAME = "lmpplus-progress.json" }
 }
@@ -155,5 +158,42 @@ class ProgressSync(private val remote: ProgressRemote, private val canWrite: Boo
             if (remote.isWriteDenied(e)) Outcome(Status.RECEIVED_ONLY, merged, "envoi impossible (clé en lecture seule)")
             else Outcome(Status.SEND_FAILED, merged, e.message)
         }
+    }
+}
+
+/**
+ * FEAT-020b — une synchronisation complète d'un appareil : datation de sa progression locale, puis synchro avec chaque
+ * source (la secondaire en lecture seule d'abord, la principale ensuite, Q4), l'état fusionné de l'une nourrissant
+ * l'autre. [status] et [error] : ceux de la source principale (la dernière de la liste).
+ */
+object ProgressSyncRun {
+    data class Source(val remote: ProgressRemote, val canWrite: Boolean, val label: String)
+
+    data class Result(
+        /** Progression à appliquer et nouvelle base ; null = rien reçu (garder la locale et l'ancienne base). */
+        val merged: ProgressDoc?,
+        val status: ProgressSync.Status,
+        val error: String?,
+    )
+
+    fun run(
+        baseline: ProgressDoc,
+        current: Map<String, DiscValues>,
+        sources: List<Source>,
+        nowMs: Long,
+        device: String,
+        deviceName: String,
+    ): Result {
+        require(sources.isNotEmpty()) { "aucune source" }
+        var doc = ProgressMerge.stamp(baseline, current, nowMs, device, deviceName)
+        var received = false
+        var last: ProgressSync.Outcome? = null
+        for (s in sources) {
+            val out = ProgressSync(s.remote, s.canWrite).sync(doc)
+            out.merged?.let { doc = it; received = true }
+            last = out
+        }
+        val main = last!!
+        return Result(if (received) doc else null, main.status, main.error)
     }
 }
