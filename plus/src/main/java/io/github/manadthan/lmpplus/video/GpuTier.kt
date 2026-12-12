@@ -1,9 +1,9 @@
 package io.github.manadthan.lmpplus.video
 
 /**
- * Détection de capacité GPU à partir de la chaîne OpenGL `GL_RENDERER`
- * pour choisir automatiquement entre Anime4K CNN ×2 (RP6 / Adreno 740)
- * et Anime4K léger ×2 (Galaxy Tab S3 / Adreno 530).
+ * Détection de capacité GPU à partir de la chaîne OpenGL `GL_RENDERER` pour choisir la chaîne Anime4K du mode Auto :
+ * Restore CNN + CNN ×2 (FEAT-022) sur tout GPU qui peut l'essayer (Adreno 5xx+, Mali-G récents…), Anime4K léger ×2
+ * sinon. La cadence réelle est ensuite surveillée par [Anime4kGovernor] (repli CNN ×2 puis léger).
  *
  * Pur Kotlin (sans dépendance Android) pour être testable sur JVM.
  */
@@ -48,9 +48,27 @@ object GpuTier {
         return false
     }
 
-    /** Résout [UpscaleMode.ANIME4K_AUTO] vers [UpscaleMode.ANIME4K_CNN] ou [UpscaleMode.ANIME4K_FAST]. */
-    fun resolveUpscaleMode(requested: UpscaleMode, cnnSupported: Boolean): UpscaleMode = when (requested) {
-        UpscaleMode.ANIME4K_AUTO -> if (cnnSupported) UpscaleMode.ANIME4K_CNN else UpscaleMode.ANIME4K_FAST
-        else -> requested
+    /**
+     * FEAT-022 : vrai si le GPU peut **essayer** la chaîne Restore CNN + CNN ×2 (FBO RGBA16F, ~1,6 GFLOP par image
+     * 720×480) : tous les GPU du CNN, plus Adreno 5xx/6xx (ex. Adreno 530 de la Galaxy Tab S3). La cadence est vérifiée
+     * à l'exécution par [Anime4kGovernor], qui redescend vers CNN ×2 puis léger si le GPU ne suit pas.
+     */
+    fun supportsAnime4kRestore(glRenderer: String?): Boolean {
+        if (supportsAnime4kCnn(glRenderer)) return true
+        val r = glRenderer?.trim().orEmpty()
+        ADRENO_REGEX.find(r)?.let { m -> return (m.groupValues[1].toIntOrNull() ?: 0) >= 500 }
+        return false
+    }
+
+    /** Chaîne Anime4K de départ pour un mode d'upscaling (null si le mode n'est pas Anime4K). */
+    fun initialChain(requested: UpscaleMode, glRenderer: String?): Anime4kChain? = when (requested) {
+        UpscaleMode.ANIME4K_AUTO -> when {
+            supportsAnime4kRestore(glRenderer) -> Anime4kChain.RESTORE_CNN
+            else -> Anime4kChain.LIGHT
+        }
+        UpscaleMode.ANIME4K_RESTORE_CNN -> Anime4kChain.RESTORE_CNN
+        UpscaleMode.ANIME4K_CNN -> Anime4kChain.CNN
+        UpscaleMode.ANIME4K_FAST -> Anime4kChain.LIGHT
+        else -> null
     }
 }

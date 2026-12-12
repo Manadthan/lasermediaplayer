@@ -84,6 +84,8 @@ data class PlusSessionState(
     val glShaderActive: Boolean = false,
     val filterToggles: VideoFilterToggles = VideoFilterToggles.ALL_ON,
     val customProfile: CustomVideoProfile = CustomVideoProfile(),
+    /** FEAT-022 : écran partagé avant/après (non mémorisé : désactivé à chaque lecture). */
+    val compareSplit: Boolean = false,
     /** Diagnostic : ce que la session voit (affiché dans le panneau). */
     val discLabel: String = "",
     val inCatalog: Boolean = false,
@@ -159,7 +161,7 @@ class PlusPlaybackController private constructor(
         set(value) { field = value; pushFilterConfig() }
 
     private fun pushFilterConfig() {
-        val v = videoConfig()
+        val v = videoConfig().copy(compareSplit = _state.value.compareSplit)
         filterSink?.invoke(if (inMenu) v.forDvdMenu() else v)
     }
 
@@ -456,6 +458,8 @@ class PlusPlaybackController private constructor(
     /** Revient à l'image de Laser Media Player : aucune option vidéo DBZ. */
     fun useLmpVideo() { videoPrefs.lmpDefaults = true; refreshVideoState() }
     fun setGlShader(on: Boolean) { videoPrefs.glShader = on; refreshVideoState() }
+    /** FEAT-022 : écran partagé avant/après, appliqué à chaud, non mémorisé. */
+    fun setCompareSplit(on: Boolean) { _state.update { it.copy(compareSplit = on) }; pushFilterConfig() }
 
     private fun refreshVideoState() {
         val v = videoConfig()

@@ -81,11 +81,9 @@ class VideoFilterConfigTest {
         assertFalse(GpuTier.supportsAnime4kCnn(null))
         assertFalse(GpuTier.supportsAnime4kCnn(""))
 
-        assertEquals(UpscaleMode.ANIME4K_CNN, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_AUTO, cnnSupported = true))
-        assertEquals(UpscaleMode.ANIME4K_FAST, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_AUTO, cnnSupported = false))
-        // Forçage manuel respecté dans Personnalisé
-        assertEquals(UpscaleMode.ANIME4K_FAST, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_FAST, cnnSupported = true))
-        assertEquals(UpscaleMode.ANIME4K_CNN, GpuTier.resolveUpscaleMode(UpscaleMode.ANIME4K_CNN, cnnSupported = false))
+        // Forçage manuel respecté dans Personnalisé (FEAT-022 : chaînes explicites)
+        assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_FAST, "Adreno (TM) 740"))
+        assertEquals(Anime4kChain.CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_CNN, "Adreno (TM) 530"))
         assertEquals(UpscaleMode.ANIME4K_AUTO, UpscaleMode.fromStorageName("ANIME4K"))
     }
 
@@ -242,5 +240,45 @@ class VideoFilterConfigTest {
                 assertEquals("mode=$mode row=$row white preservation", 1.0f, sum, 0.01f)
             }
         }
+    }
+
+    // ---- FEAT-022 A4 : écran partagé avant/après ----
+
+    @Test
+    fun compareBaselineReplacesOnlyAnime4kUpscale() {
+        val up = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_UPSCALE).copy(compareSplit = true)
+        assertTrue(up.showsCompareSplit)
+        val left = up.compareBaseline()
+        assertEquals(UpscaleMode.BICUBIC_AR, left.upscaleMode)
+        assertFalse(left.compareSplit)
+        // Tout le reste identique
+        assertEquals(up.copy(upscaleMode = UpscaleMode.BICUBIC_AR, compareSplit = false), left)
+
+        for (mode in listOf(UpscaleMode.ANIME4K_AUTO, UpscaleMode.ANIME4K_FAST, UpscaleMode.ANIME4K_CNN, UpscaleMode.ANIME4K_RESTORE_CNN)) {
+            assertTrue(mode.isAnime4k)
+            assertEquals(UpscaleMode.BICUBIC_AR, up.copy(upscaleMode = mode).compareBaseline().upscaleMode)
+        }
+    }
+
+    @Test
+    fun compareSplitInactiveWithoutAnime4kOrInDvdMenu() {
+        val soft = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT).copy(compareSplit = true)
+        assertFalse(soft.showsCompareSplit)
+        assertEquals(soft.upscaleMode, soft.compareBaseline().upscaleMode)
+        val up = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_UPSCALE).copy(compareSplit = true)
+        assertFalse(up.forDvdMenu().compareSplit)
+        assertFalse(up.forDvdMenu().showsCompareSplit)
+        // Interrupteur Upscaling coupé : plus d'Anime4K -> écran partagé sans objet
+        assertFalse(up.applyToggles(VideoFilterToggles(upscale = false)).showsCompareSplit)
+        // Défaut : désactivé (non mémorisé)
+        assertFalse(VideoFilterConfig().compareSplit)
+    }
+
+    @Test
+    fun restoreModeStorageAndPresets() {
+        assertEquals(UpscaleMode.ANIME4K_RESTORE_CNN, UpscaleMode.fromStorageName("ANIME4K_RESTORE_CNN"))
+        assertEquals(UpscaleMode.ANIME4K_AUTO, VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_UPSCALE).upscaleMode)
+        assertTrue(VideoFilterConfig().copy(upscaleMode = UpscaleMode.ANIME4K_RESTORE_CNN).needsMultiPassUpscale)
+        assertFalse(UpscaleMode.FSR.isAnime4k)
     }
 }

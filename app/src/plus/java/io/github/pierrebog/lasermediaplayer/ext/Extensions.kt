@@ -16,6 +16,8 @@ import androidx.compose.foundation.verticalScroll
 import android.content.Context
 import android.view.Surface
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
@@ -603,6 +605,7 @@ private class GenericDvdVideoSession(
     private val togglesState = mutableStateOf(videoPrefs.toggles)
     private val inMenuState = mutableStateOf(true)
     private val panelOpen = mutableStateOf(false)
+    private val compareSplitState = mutableStateOf(false)  // FEAT-022 : non mémorisé
     private var filterSink: ((VideoFilterConfig) -> Unit)? = null
 
     override val mediaOptions: List<String> = run {
@@ -617,7 +620,7 @@ private class GenericDvdVideoSession(
     ) else null
 
     private fun pushConfig() {
-        val cfg = videoPrefs.buildConfig(presetState.value)
+        val cfg = videoPrefs.buildConfig(presetState.value).copy(compareSplit = compareSplitState.value)
         filterSink?.invoke(if (inMenuState.value) cfg.forDvdMenu() else cfg)
     }
 
@@ -661,6 +664,8 @@ private class GenericDvdVideoSession(
                         videoPrefs.toggles = t
                         pushConfig()
                     },
+                    compareSplit = compareSplitState.value,
+                    onCompareSplit = { on -> compareSplitState.value = on; pushConfig() },
                     onDismiss = { panelOpen.value = false },
                 )
             }
@@ -678,6 +683,8 @@ private class GlFilterOutput(
 ) : VideoOutput {
     private var view: GlVideoFilterView? = null
     private var surface: Surface? = null
+    /* FEAT-022 : mentions de l'écran partagé, au-dessus des moitiés gauche et droite de l'image. */
+    private var labels: Pair<TextView, TextView>? = null
 
     override fun createView(context: Context, host: VideoOutputHost): View {
         lateinit var gl: GlVideoFilterView
@@ -688,14 +695,57 @@ private class GlFilterOutput(
         )
         gl.updateSourceSize(720, 480, 4f / 3f)
         view = gl
-        onAttachSink { cfg -> view?.updateFilterConfig(cfg) }
-        return gl
+        val container = FrameLayout(context)
+        container.addView(gl, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        fun label(text: String) = TextView(context).apply {
+            this.text = text
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 14f
+            setShadowLayer(4f, 0f, 1f, android.graphics.Color.BLACK)
+            setBackgroundColor(0x80000000.toInt())
+            val pad = (6 * resources.displayMetrics.density).roundToInt()
+            setPadding(pad * 2, pad, pad * 2, pad)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        val left = label("Sans Anime4K")
+        val right = label("Avec Anime4K")
+        val wrap = FrameLayout.LayoutParams.WRAP_CONTENT
+        container.addView(left, FrameLayout.LayoutParams(wrap, wrap))
+        container.addView(right, FrameLayout.LayoutParams(wrap, wrap))
+        labels = left to right
+        gl.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeLabels() }
+        right.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeLabels() }
+        onAttachSink { cfg ->
+            view?.updateFilterConfig(cfg)
+            container.post {
+                val v = if (cfg.showsCompareSplit) View.VISIBLE else View.GONE
+                labels?.let { (l, r) -> l.visibility = v; r.visibility = v }
+                placeLabels()
+            }
+        }
+        return container
+    }
+
+    /** Place les mentions en haut de chaque moitié de l'image (rectangle vidéo dans la vue GL). */
+    private fun placeLabels() {
+        val gl = view ?: return
+        val (l, r) = labels ?: return
+        val rect = gl.currentVideoRect()
+        if (rect.width() <= 0) return
+        val margin = 12 * gl.resources.displayMetrics.density
+        l.translationX = rect.left + margin
+        l.translationY = rect.top + margin
+        r.translationX = rect.right - margin - r.width
+        r.translationY = rect.top + margin
     }
 
     override fun releaseView(view: View) {
         onDetachSink()
-        (view as? GlVideoFilterView)?.releaseSurface()
+        this.view?.releaseSurface()
         this.view = null
+        labels = null
     }
 
     override fun onVideoSize(width: Int, height: Int, aspectRatio: Float) {
@@ -793,6 +843,7 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
         if (state.glShaderActive) {
             Header("Profil vidéo (shader, immédiat)")
             VideoFilterPreset.entries.forEach { p -> PanelRow(p.displayName, state.videoPreset == p) { c.setVideoPreset(p) } }
+            CompareSplitRow(state.videoPreset, state.customProfile, state.filterToggles, state.compareSplit) { c.setCompareSplit(it) }
             if (state.videoPreset == VideoFilterPreset.CUSTOM) {
                 Header("Réglages du profil Personnalisé")
                 CustomProfileControls(state.customProfile) { c.setCustomProfile(it) }
@@ -934,6 +985,8 @@ private fun GenericVideoPanel(
     onSelectPreset: (VideoFilterPreset) -> Unit,
     onUpdateCustom: (CustomVideoProfile) -> Unit,
     onUpdateToggles: (VideoFilterToggles) -> Unit,
+    compareSplit: Boolean,
+    onCompareSplit: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
@@ -948,6 +1001,7 @@ private fun GenericVideoPanel(
                 modifier = if (i == focusIndex) Modifier.focusRequester(firstFocus) else Modifier,
             ) { onSelectPreset(p) }
         }
+        CompareSplitRow(preset, custom, toggles, compareSplit, onCompareSplit)
         if (preset == VideoFilterPreset.CUSTOM) {
             Header("Réglages du profil Personnalisé")
             CustomProfileControls(custom, onUpdateCustom)
@@ -981,6 +1035,25 @@ private fun GenericVideoPanel(
             }
         }
     }
+}
+
+/**
+ * FEAT-022 : « Comparer avant/après (écran partagé) », proposé seulement si le profil utilise Anime4K.
+ * Moitié gauche sans Anime4K (Bicubic Anti-Ringing), moitié droite avec ; non mémorisé.
+ */
+@Composable
+private fun CompareSplitRow(
+    preset: VideoFilterPreset,
+    custom: CustomVideoProfile,
+    toggles: VideoFilterToggles,
+    on: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val anime4k = remember(preset, custom, toggles) {
+        VideoFilterConfig.fromPreset(preset, custom).applyToggles(toggles).upscaleMode.isAnime4k
+    }
+    if (!anime4k) return
+    PanelRow("Comparer avant/après (écran partagé)", on) { onChange(!on) }
 }
 
 /** Réglages à chaud du profil Personnalisé (cycle en 1 clic, focalisable à la manette). */
