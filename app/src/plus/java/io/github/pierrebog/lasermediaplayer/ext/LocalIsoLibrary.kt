@@ -86,6 +86,12 @@ internal object LocalIsoLibrary {
         (context.applicationContext as LaserApp).resume.resumePoint(request.disc)
             ?.takeIf { it.mode == PlayMode.MENUS && it.title >= 0 && it.timeMs >= EpisodeBookmarkStore.MIN_SAVE_MS }
 
+    /** FEAT-020b — [resumePoint] après une synchro de la progression attendue au plus 2 s (si elle est activée). */
+    suspend fun freshResumePoint(context: Context, request: PlaybackRequest): ResumePoint? {
+        ProgressSyncHost.awaitFresh(context)
+        return resumePoint(context, request)
+    }
+
     /** Marque-page d'épisode DBZ enregistré pour un disque (`discId` prioritaire, sinon `title`). */
     fun bookmark(context: Context, discId: String?, title: String): EpisodeBookmark? {
         val store = EpisodeBookmarkStore(context)

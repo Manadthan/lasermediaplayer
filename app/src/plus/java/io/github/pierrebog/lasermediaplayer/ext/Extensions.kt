@@ -91,7 +91,8 @@ import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 
 /** Laser Media Player Plus (flavor plus) : la piste FLAC synchronisée des DVD Pony Canyon ; réglages « Avancé ». */
-fun playbackExtensions(app: LaserApp): List<PlaybackExtension> = listOf(PlusExtension(app), CloudImage.Extension, BackgroundCopyExtension(app))
+fun playbackExtensions(app: LaserApp): List<PlaybackExtension> =
+    listOf(PlusExtension(app), CloudImage.Extension, BackgroundCopyExtension(app), ProgressSyncExtension(app))   // FEAT-020b
 
 /** Options › Avancé : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> PlusOptionsSection(metrics) }
@@ -162,6 +163,9 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     /* FEAT-017 : même préférence que la vérification amont (coupée en Plus), pour la bannière de mise à jour. */
     val appSettings = remember { (context.applicationContext as io.github.pierrebog.lasermediaplayer.LaserApp).settings }
     val checkUpdates by appSettings.checkUpdates.collectAsState()
+    /* FEAT-020b : synchro de la progression. */
+    var syncOn by remember { mutableStateOf(ProgressSyncHost.isEnabled(context)) }
+    val syncStatus by ProgressSyncHost.statusText
     var bgCopyDest by remember { mutableStateOf(prefs.backgroundCopyDestination) }
     var copySubfolder by remember { mutableStateOf(prefs.copySubfolder) }
     var editCopySubfolder by remember { mutableStateOf(false) }
@@ -412,6 +416,13 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                        detail = "Bannière « Version N disponible » à l'accueil ; mise à jour en deux clics " +
                                 "(téléchargement vérifié, installation par-dessus sans perdre les réglages)",
                        onClick = { appSettings.setCheckUpdates(!checkUpdates) }) },
+            { ValueRow("Synchroniser la progression", syncStatus, metrics,
+                       detail = "Reprises, épisodes en cours et déjà vus partagés entre vos appareils par la source cloud " +
+                                "(fichier de progression dans S3 ou Google Drive)",
+                       onClick = { syncOn = !syncOn; ProgressSyncHost.setEnabled(context, syncOn) }) },
+            { ValueRow("Synchroniser maintenant", if (syncOn) "Lancer" else "Synchro désactivée", metrics,
+                       detail = "Envoie et reçoit la progression tout de suite",
+                       onClick = { if (syncOn) ProgressSyncHost.syncNow(context) }) },
             { ValueRow("Copier les DVD dans le cloud pendant la lecture", if (autoBgCopy) "Activé" else "Désactivé", metrics,
                        detail = "Lance automatiquement la copie déchiffrée du DVD vers la bibliothèque cloud pendant le visionnage " +
                                 "(également activable depuis l'OSD du lecteur)",

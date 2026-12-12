@@ -63,6 +63,11 @@ préférence `check_updates` amont est réutilisée (Options › Avancé). Manif
 FEAT-020a (moteur de synchro de la progression) : aucun fichier du socle ; code JVM dans `plus-stream`
 (`progress/`), clé de disque = `DiscInfo.key` amont (`DVD_VIDEO|<discId>`), lue sans modification.
 
+FEAT-020b (synchro de la progression dans l'appli) : aucun fichier du socle. Les préférences `discs` de `ResumeStore`
+(amont) sont lues et réécrites **avec leur format actuel** (`<DiscInfo.key>[|v<n>]|time|title|length|mode|options`) par
+`plus-stream/progress/ProgressPrefs.kt` : **à revérifier à chaque intégration amont** si `ResumeStore` change de clés.
+Suivi des lectures par une `PlaybackExtension` du flavor (`ProgressSyncExtension`).
+
 ## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
 Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
 entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à
