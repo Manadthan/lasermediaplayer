@@ -55,6 +55,11 @@ point d'extension FEAT-002 existant (`DiscCoverHint`, flavor `plus`) ; le lecteu
 publiques `DriveConnections.fd` et `DriveRepository.startPlayback`/`endPlayback`. Build : `plus/build.gradle.kts`
 (module Plus) gagne NDK + CMake (bibliothèque native `plusdisc`) ; la CI `dbz-android-ci.yml` les installe.
 
+FEAT-017 (mise à jour dans l'appli) : aucun fichier du socle. La vérification amont reste coupée en Plus
+(`UPDATE_CHECK = false`, bloc `versions Plus` ci-dessus) ; la bannière Plus passe par `HeaderExtras` (FEAT-012), la
+préférence `check_updates` amont est réutilisée (Options › Avancé). Manifeste du flavor `plus` : permission
+`REQUEST_INSTALL_PACKAGES` et récepteur `PlusUpdateReceiver` (non exporté) ; `stock` inchangé.
+
 ## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
 Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
 entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à

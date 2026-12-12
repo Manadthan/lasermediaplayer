@@ -159,6 +159,9 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
     /* FEAT-015 : copie automatique des DVD dans le cloud pendant la lecture. */
     var autoBgCopy by remember { mutableStateOf(prefs.autoBackgroundCopy) }
+    /* FEAT-017 : même préférence que la vérification amont (coupée en Plus), pour la bannière de mise à jour. */
+    val appSettings = remember { (context.applicationContext as io.github.pierrebog.lasermediaplayer.LaserApp).settings }
+    val checkUpdates by appSettings.checkUpdates.collectAsState()
     var bgCopyDest by remember { mutableStateOf(prefs.backgroundCopyDestination) }
     var copySubfolder by remember { mutableStateOf(prefs.copySubfolder) }
     var editCopySubfolder by remember { mutableStateOf(false) }
@@ -405,6 +408,10 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                }
                            }
                        }) },
+            { ValueRow("Vérifier les mises à jour", if (checkUpdates) "Activé" else "Désactivé", metrics,
+                       detail = "Bannière « Version N disponible » à l'accueil ; mise à jour en deux clics " +
+                                "(téléchargement vérifié, installation par-dessus sans perdre les réglages)",
+                       onClick = { appSettings.setCheckUpdates(!checkUpdates) }) },
             { ValueRow("Copier les DVD dans le cloud pendant la lecture", if (autoBgCopy) "Activé" else "Désactivé", metrics,
                        detail = "Lance automatiquement la copie déchiffrée du DVD vers la bibliothèque cloud pendant le visionnage " +
                                 "(également activable depuis l'OSD du lecteur)",

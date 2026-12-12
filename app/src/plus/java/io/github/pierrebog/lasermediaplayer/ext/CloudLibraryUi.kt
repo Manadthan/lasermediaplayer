@@ -139,6 +139,8 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     val focus = remember { FocusRequester() }
     var wasOpen by remember { mutableStateOf(false) }
 
+    PlusUpdateBanner(buttonSize)   // FEAT-017 : « Version N disponible », mise à jour en deux clics
+
     if (lastPlayed != null) {
         val badge = remember(lastPlayed, lastVersion) {
             LocalIsoLibrary.bookmarkBadge(context, lastPlayed.discId, lastPlayed.title)
