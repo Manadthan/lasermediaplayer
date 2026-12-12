@@ -189,18 +189,196 @@
               "label": "Français (VF FLAC)",
               "lang": "fr",
               "audio_file": "DBZ_103_FR_dragon_box_synced_Team_Mirolo.flac",
-              "offset_ms": -55,
+              "offset_ms": -30,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 170150,
+                  "offset_ms": -37
+                },
+                {
+                  "from_video_ms": 312650,
+                  "offset_ms": -140
+                },
+                {
+                  "from_video_ms": 343100,
+                  "offset_ms": -40
+                },
+                {
+                  "from_video_ms": 442300,
+                  "offset_ms": -12
+                },
+                {
+                  "from_video_ms": 472400,
+                  "offset_ms": 12
+                },
+                {
+                  "from_video_ms": 528450,
+                  "offset_ms": 104
+                },
+                {
+                  "from_video_ms": 566850,
+                  "offset_ms": -22
+                },
+                {
+                  "from_video_ms": 580300,
+                  "offset_ms": -64
+                },
+                {
+                  "from_video_ms": 640650,
+                  "offset_ms": -176
+                },
+                {
+                  "from_video_ms": 653200,
+                  "offset_ms": -8
+                },
+                {
+                  "from_video_ms": 663000,
+                  "offset_ms": -40
+                },
+                {
+                  "from_video_ms": 704550,
+                  "offset_ms": 80
+                },
+                {
+                  "from_video_ms": 730100,
+                  "offset_ms": -8
+                },
+                {
+                  "from_video_ms": 760400,
+                  "offset_ms": -52
+                },
+                {
+                  "from_video_ms": 860400,
+                  "offset_ms": -58
+                },
+                {
+                  "from_video_ms": 878050,
+                  "offset_ms": -72
+                },
+                {
+                  "from_video_ms": 891750,
+                  "offset_ms": -44
+                },
+                {
+                  "from_video_ms": 909250,
+                  "offset_ms": -24
+                },
+                {
+                  "from_video_ms": 953950,
+                  "offset_ms": -36
+                },
+                {
+                  "from_video_ms": 1018350,
+                  "offset_ms": 16
+                },
+                {
+                  "from_video_ms": 1033400,
+                  "offset_ms": -40
+                },
+                {
+                  "from_video_ms": 1071300,
+                  "offset_ms": 8
+                },
+                {
+                  "from_video_ms": 1115300,
+                  "offset_ms": -64
+                },
+                {
+                  "from_video_ms": 1122050,
+                  "offset_ms": 12
+                },
+                {
+                  "from_video_ms": 1133100,
+                  "offset_ms": -44
+                },
+                {
+                  "from_video_ms": 1157050,
+                  "offset_ms": -64
+                },
+                {
+                  "from_video_ms": 1173150,
+                  "offset_ms": -120
+                },
+                {
+                  "from_video_ms": 1207150,
+                  "offset_ms": -68
+                },
+                {
+                  "from_video_ms": 1223900,
+                  "offset_ms": -116
+                },
+                {
+                  "from_video_ms": 1242950,
+                  "offset_ms": -72
+                },
+                {
+                  "from_video_ms": 1262550,
+                  "offset_ms": -116
+                },
+                {
+                  "from_video_ms": 1298000,
+                  "offset_ms": -72
+                },
+                {
+                  "from_video_ms": 1352685,
+                  "offset_ms": -180
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -24
+                }
+              ]
             },
             {
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
               "audio_file": "DBZ 103 - Fuji - R2J DVD video synced - HKB.flac",
-              "offset_ms": -180,
+              "offset_ms": -30,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -164
+                },
+                {
+                  "from_video_ms": 320600,
+                  "offset_ms": -172
+                },
+                {
+                  "from_video_ms": 409350,
+                  "offset_ms": -164
+                },
+                {
+                  "from_video_ms": 484650,
+                  "offset_ms": -172
+                },
+                {
+                  "from_video_ms": 523300,
+                  "offset_ms": -158
+                },
+                {
+                  "from_video_ms": 704650,
+                  "offset_ms": -164
+                },
+                {
+                  "from_video_ms": 761427,
+                  "offset_ms": -176
+                },
+                {
+                  "from_video_ms": 852250,
+                  "offset_ms": -184
+                },
+                {
+                  "from_video_ms": 1071400,
+                  "offset_ms": -176
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -24
+                }
+              ]
             }
           ]
         },
@@ -215,18 +393,140 @@
               "label": "Français (VF FLAC)",
               "lang": "fr",
               "audio_file": "DBZ_104_FR_dragon_box_synced_Team_Mirolo.flac",
-              "offset_ms": -55,
+              "offset_ms": 0,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": 9
+                },
+                {
+                  "from_video_ms": 141600,
+                  "offset_ms": 2
+                },
+                {
+                  "from_video_ms": 159050,
+                  "offset_ms": 20
+                },
+                {
+                  "from_video_ms": 244250,
+                  "offset_ms": 32
+                },
+                {
+                  "from_video_ms": 309900,
+                  "offset_ms": 24
+                },
+                {
+                  "from_video_ms": 363300,
+                  "offset_ms": 32
+                },
+                {
+                  "from_video_ms": 478800,
+                  "offset_ms": 24
+                },
+                {
+                  "from_video_ms": 705850,
+                  "offset_ms": 16
+                },
+                {
+                  "from_video_ms": 763400,
+                  "offset_ms": 8
+                },
+                {
+                  "from_video_ms": 770436,
+                  "offset_ms": -16
+                },
+                {
+                  "from_video_ms": 770436,
+                  "offset_ms": 19
+                },
+                {
+                  "from_video_ms": 843800,
+                  "offset_ms": 14
+                },
+                {
+                  "from_video_ms": 1000650,
+                  "offset_ms": 36
+                },
+                {
+                  "from_video_ms": 1035750,
+                  "offset_ms": 64
+                },
+                {
+                  "from_video_ms": 1052750,
+                  "offset_ms": 56
+                },
+                {
+                  "from_video_ms": 1064650,
+                  "offset_ms": 12
+                },
+                {
+                  "from_video_ms": 1092700,
+                  "offset_ms": 36
+                },
+                {
+                  "from_video_ms": 1248250,
+                  "offset_ms": 29
+                },
+                {
+                  "from_video_ms": 1352351,
+                  "offset_ms": -160
+                },
+                {
+                  "from_video_ms": 1448447,
+                  "offset_ms": 11
+                }
+              ]
             },
             {
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
               "audio_file": "DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac",
-              "offset_ms": -180,
+              "offset_ms": 0,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -179
+                },
+                {
+                  "from_video_ms": 520500,
+                  "offset_ms": -188
+                },
+                {
+                  "from_video_ms": 555300,
+                  "offset_ms": -180
+                },
+                {
+                  "from_video_ms": 683600,
+                  "offset_ms": -188
+                },
+                {
+                  "from_video_ms": 770436,
+                  "offset_ms": -160
+                },
+                {
+                  "from_video_ms": 860650,
+                  "offset_ms": -168
+                },
+                {
+                  "from_video_ms": 919900,
+                  "offset_ms": -162
+                },
+                {
+                  "from_video_ms": 1259950,
+                  "offset_ms": -172
+                },
+                {
+                  "from_video_ms": 1284400,
+                  "offset_ms": -160
+                },
+                {
+                  "from_video_ms": 1448447,
+                  "offset_ms": 11
+                }
+              ]
             }
           ]
         },
@@ -241,18 +541,108 @@
               "label": "Français (VF FLAC)",
               "lang": "fr",
               "audio_file": "DBZ_105_FR_dragon_box_synced_Team_Mirolo.flac",
-              "offset_ms": -55,
+              "offset_ms": -30,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 128000,
+                  "offset_ms": -20
+                },
+                {
+                  "from_video_ms": 167250,
+                  "offset_ms": -36
+                },
+                {
+                  "from_video_ms": 183300,
+                  "offset_ms": -4
+                },
+                {
+                  "from_video_ms": 399500,
+                  "offset_ms": -9
+                },
+                {
+                  "from_video_ms": 582900,
+                  "offset_ms": -16
+                },
+                {
+                  "from_video_ms": 686200,
+                  "offset_ms": -52
+                },
+                {
+                  "from_video_ms": 694694,
+                  "offset_ms": -26
+                },
+                {
+                  "from_video_ms": 753750,
+                  "offset_ms": -36
+                },
+                {
+                  "from_video_ms": 838600,
+                  "offset_ms": -140
+                },
+                {
+                  "from_video_ms": 868500,
+                  "offset_ms": -128
+                },
+                {
+                  "from_video_ms": 924400,
+                  "offset_ms": -41
+                },
+                {
+                  "from_video_ms": 1353018,
+                  "offset_ms": -208
+                },
+                {
+                  "from_video_ms": 1449114,
+                  "offset_ms": -17
+                }
+              ]
             },
             {
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
               "audio_file": "DBZ 105 - Tokai - R2J DVD video synced - Team Mirolo.flac",
-              "offset_ms": -180,
+              "offset_ms": -30,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -208
+                },
+                {
+                  "from_video_ms": 211900,
+                  "offset_ms": -214
+                },
+                {
+                  "from_video_ms": 416650,
+                  "offset_ms": -220
+                },
+                {
+                  "from_video_ms": 443200,
+                  "offset_ms": -209
+                },
+                {
+                  "from_video_ms": 603300,
+                  "offset_ms": -216
+                },
+                {
+                  "from_video_ms": 964400,
+                  "offset_ms": -224
+                },
+                {
+                  "from_video_ms": 1028200,
+                  "offset_ms": -216
+                },
+                {
+                  "from_video_ms": 1208650,
+                  "offset_ms": -208
+                },
+                {
+                  "from_video_ms": 1449114,
+                  "offset_ms": -17
+                }
+              ]
             }
           ]
         },
@@ -267,18 +657,80 @@
               "label": "Français (VF FLAC)",
               "lang": "fr",
               "audio_file": "DBZ_106_FR_dragon_box_synced_Team_Mirolo.flac",
-              "offset_ms": -55,
+              "offset_ms": -31,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 512650,
+                  "offset_ms": -37
+                },
+                {
+                  "from_video_ms": 688354,
+                  "offset_ms": -12
+                },
+                {
+                  "from_video_ms": 1020250,
+                  "offset_ms": -23
+                },
+                {
+                  "from_video_ms": 1267300,
+                  "offset_ms": 8
+                },
+                {
+                  "from_video_ms": 1283700,
+                  "offset_ms": -196
+                },
+                {
+                  "from_video_ms": 1300850,
+                  "offset_ms": 100
+                },
+                {
+                  "from_video_ms": 1314000,
+                  "offset_ms": -192
+                },
+                {
+                  "from_video_ms": 1352685,
+                  "offset_ms": -168
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -20
+                }
+              ]
             },
             {
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
               "audio_file": "DBZ 106 - Fuji - R2J DVD video synced - HKB.flac",
-              "offset_ms": -180,
+              "offset_ms": -30,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -174
+                },
+                {
+                  "from_video_ms": 568950,
+                  "offset_ms": -168
+                },
+                {
+                  "from_video_ms": 1055950,
+                  "offset_ms": -173
+                },
+                {
+                  "from_video_ms": 1251400,
+                  "offset_ms": -180
+                },
+                {
+                  "from_video_ms": 1273900,
+                  "offset_ms": -171
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -21
+                }
+              ]
             }
           ]
         },
@@ -293,18 +745,104 @@
               "label": "Français (VF FLAC)",
               "lang": "fr",
               "audio_file": "DBZ_107_FR_dragon_box_synced_Team_Mirolo.flac",
-              "offset_ms": -55,
+              "offset_ms": 0,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -36
+                },
+                {
+                  "from_video_ms": 183600,
+                  "offset_ms": -42
+                },
+                {
+                  "from_video_ms": 279150,
+                  "offset_ms": -45
+                },
+                {
+                  "from_video_ms": 499050,
+                  "offset_ms": -54
+                },
+                {
+                  "from_video_ms": 612400,
+                  "offset_ms": -100
+                },
+                {
+                  "from_video_ms": 661327,
+                  "offset_ms": -28
+                },
+                {
+                  "from_video_ms": 699250,
+                  "offset_ms": -6
+                },
+                {
+                  "from_video_ms": 1248650,
+                  "offset_ms": -14
+                },
+                {
+                  "from_video_ms": 1352685,
+                  "offset_ms": -140
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -20
+                }
+              ]
             },
             {
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
               "audio_file": "DBZ 107 - Fuji - R2J DVD video synced - Team Mirolo.flac",
-              "offset_ms": -180,
+              "offset_ms": 0,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -144
+                },
+                {
+                  "from_video_ms": 313550,
+                  "offset_ms": -152
+                },
+                {
+                  "from_video_ms": 329200,
+                  "offset_ms": -140
+                },
+                {
+                  "from_video_ms": 504200,
+                  "offset_ms": -147
+                },
+                {
+                  "from_video_ms": 661327,
+                  "offset_ms": -140
+                },
+                {
+                  "from_video_ms": 856600,
+                  "offset_ms": -148
+                },
+                {
+                  "from_video_ms": 895450,
+                  "offset_ms": -136
+                },
+                {
+                  "from_video_ms": 1052650,
+                  "offset_ms": -144
+                },
+                {
+                  "from_video_ms": 1260450,
+                  "offset_ms": -152
+                },
+                {
+                  "from_video_ms": 1297400,
+                  "offset_ms": -140
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -20
+                }
+              ]
             }
           ]
         },
@@ -319,18 +857,84 @@
               "label": "Français (VF FLAC)",
               "lang": "fr",
               "audio_file": "DBZ_108_FR_dragon_box_synced_Team_Mirolo.flac",
-              "offset_ms": -55,
+              "offset_ms": -29,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 193350,
+                  "offset_ms": -40
+                },
+                {
+                  "from_video_ms": 306750,
+                  "offset_ms": -48
+                },
+                {
+                  "from_video_ms": 520200,
+                  "offset_ms": -50
+                },
+                {
+                  "from_video_ms": 687353,
+                  "offset_ms": -36
+                },
+                {
+                  "from_video_ms": 687353,
+                  "offset_ms": -21
+                },
+                {
+                  "from_video_ms": 852050,
+                  "offset_ms": -26
+                },
+                {
+                  "from_video_ms": 1036300,
+                  "offset_ms": -32
+                },
+                {
+                  "from_video_ms": 1177300,
+                  "offset_ms": -42
+                },
+                {
+                  "from_video_ms": 1352685,
+                  "offset_ms": -208
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -20
+                }
+              ]
             },
             {
               "id": "jp_broadcast_tv",
               "label": "Japonais Broadcast TV (FLAC)",
               "lang": "ja",
               "audio_file": "DBZ 108 - Fuji - R2J DVD video synced - HKB.flac",
-              "offset_ms": -180,
+              "offset_ms": -30,
               "rate_factor": 1.0,
-              "segment_offsets": []
+              "segment_offsets": [
+                {
+                  "from_video_ms": 109109,
+                  "offset_ms": -156
+                },
+                {
+                  "from_video_ms": 319400,
+                  "offset_ms": -161
+                },
+                {
+                  "from_video_ms": 687353,
+                  "offset_ms": -208
+                },
+                {
+                  "from_video_ms": 771850,
+                  "offset_ms": -201
+                },
+                {
+                  "from_video_ms": 835900,
+                  "offset_ms": -210
+                },
+                {
+                  "from_video_ms": 1448781,
+                  "offset_ms": -20
+                }
+              ]
             }
           ]
         }
