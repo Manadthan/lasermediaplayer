@@ -55,15 +55,32 @@ object PonyCanyonLayout {
     /** Durée de l'opening "Cha-La Head-Cha-La" (chapitre 1 de chaque titre épisode). */
     const val OPENING_MS = 109_000L
 
+    /**
+     * Volumes de 5 épisodes (FEAT-021) : 6 épisodes par disque sauf les Vol. 23 (133-137), 24 (138-142) et 25 (143-147) ;
+     * 291 épisodes en 49 volumes, Vol. 42 = 244-249 (kanzenshuu.com/home-video/jp/dbz/, PCBC-50781 à 50829).
+     */
+    val FIVE_EPISODE_VOLUMES = setOf(23, 24, 25)
+
+    /** Nombre d'épisodes du volume (5 ou 6), 0 si le volume est hors 1..49. */
+    fun episodesInVolume(volumeNumber: Int): Int = when (volumeNumber) {
+        !in 1..TOTAL_VOLUMES -> 0
+        in FIVE_EPISODE_VOLUMES -> EPISODES_PER_VOLUME - 1
+        else -> EPISODES_PER_VOLUME
+    }
+
+    /** Premier épisode du volume (Vol. 18 -> 103, Vol. 26 -> 148, Vol. 42 -> 244). */
+    fun firstEpisode(volumeNumber: Int): Int =
+        (volumeNumber - 1) * EPISODES_PER_VOLUME + 1 - FIVE_EPISODE_VOLUMES.count { it < volumeNumber }
+
     /** Index 1..6 de l'épisode sur le disque, ou null pour Play All / Marathon / menus. */
     fun episodeIndexForTitle(dvdTitle: Int): Int? =
         (dvdTitle - FIRST_EPISODE_TITLE + 1).takeIf { it in 1..EPISODES_PER_VOLUME }
 
-    /** Ex: Vol. 18, Title 3 -> épisode 103. */
+    /** Ex: Vol. 18, Title 3 -> épisode 103 ; Vol. 42, Title 3 -> épisode 244. */
     fun episodeNumber(volumeNumber: Int, dvdTitle: Int): Int? {
         if (volumeNumber !in 1..TOTAL_VOLUMES) return null
-        val idx = episodeIndexForTitle(dvdTitle) ?: return null
-        return ((volumeNumber - 1) * EPISODES_PER_VOLUME + idx).takeIf { it in 1..TOTAL_EPISODES }
+        val idx = episodeIndexForTitle(dvdTitle)?.takeIf { it <= episodesInVolume(volumeNumber) } ?: return null
+        return (firstEpisode(volumeNumber) + idx - 1).takeIf { it in 1..TOTAL_EPISODES }
     }
 
     /** Chapitres d'un épisode dans Play All (OP, partie A, partie B, ED, aperçu). Mesuré sur le Vol. 18 : 32 chapitres = 6 × 5 + 2 de fin. */
@@ -78,14 +95,15 @@ object PonyCanyonLayout {
      */
     fun playAllEpisode(volumeNumber: Int, chapterStartsMs: List<Long>, timeMs: Long): EpisodeMapping? {
         if (volumeNumber !in 1..TOTAL_VOLUMES) return null
-        if (chapterStartsMs.size < EPISODES_PER_VOLUME * PLAY_ALL_CHAPTERS_PER_EPISODE) return null
-        val starts = (0 until EPISODES_PER_VOLUME).map { chapterStartsMs[it * PLAY_ALL_CHAPTERS_PER_EPISODE] }
+        val n = episodesInVolume(volumeNumber)
+        if (chapterStartsMs.size < n * PLAY_ALL_CHAPTERS_PER_EPISODE) return null
+        val starts = (0 until n).map { chapterStartsMs[it * PLAY_ALL_CHAPTERS_PER_EPISODE] }
         if (starts.zipWithNext().any { (a, b) -> b <= a }) return null
         val k = starts.indexOfLast { timeMs >= it }.coerceAtLeast(0)
-        val episode = (volumeNumber - 1) * EPISODES_PER_VOLUME + k + 1
+        val episode = firstEpisode(volumeNumber) + k
         if (episode !in 1..TOTAL_EPISODES) return null
         val end = chapterStartsMs.getOrNull((k + 1) * PLAY_ALL_CHAPTERS_PER_EPISODE)
-            ?.takeIf { k + 1 < EPISODES_PER_VOLUME }
+            ?.takeIf { k + 1 < n }
         return EpisodeMapping(episode = episode, dvdTitle = PLAY_ALL_TITLE, titleStartMs = starts[k], titleEndMs = end)
     }
 
