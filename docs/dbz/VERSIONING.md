@@ -34,3 +34,11 @@ runner et ne publie pas de release. Empreinte SHA-256 du certificat stable, vér
 - **Releases** : chaque push sur `dbz/main` (ou lancement manuel du workflow sur `dbz/main`) signé avec la clé stable
   publie la release publique `plus-<versionName>` de `Manadthan/lasermediaplayer` (pré-release), avec l'APK du flavor
   `dbz` et son `.sha256`. Dans le laboratoire : `./lab.sh fetch-apk <versionCode>` la télécharge.
+
+## Mise à jour depuis l'appli (FEAT-017)
+L'appli Plus (arm64) lit la liste des releases du fork (`api.github.com/repos/Manadthan/lasermediaplayer/releases`,
+pré-releases comprises, sans jeton) au démarrage puis une fois par jour, si Options › Avancé › « Vérifier les mises à
+jour » est activé. Une release `plus-…-plus.<N>-…` avec `N` > `versionCode` installé affiche la bannière « Version N
+disponible » à l'accueil. Un clic télécharge l'APK dans le cache, compare son SHA-256 au `.sha256` de la release, vérifie
+paquet et certificat, puis ouvre l'installateur Android (`PackageInstaller`) : l'appli est remplacée, ses données
+gardées. **La CI doit donc continuer à publier l'APK et son `.sha256` sous ces noms.** Journal : tag `LmpPlus/Update`.

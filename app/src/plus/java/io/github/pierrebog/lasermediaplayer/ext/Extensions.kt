@@ -160,6 +160,9 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
     /* FEAT-015 : copie automatique des DVD dans le cloud pendant la lecture. */
     var autoBgCopy by remember { mutableStateOf(prefs.autoBackgroundCopy) }
+    /* FEAT-017 : même préférence que la vérification amont (coupée en Plus), pour la bannière de mise à jour. */
+    val appSettings = remember { (context.applicationContext as io.github.pierrebog.lasermediaplayer.LaserApp).settings }
+    val checkUpdates by appSettings.checkUpdates.collectAsState()
     /* FEAT-020b : synchro de la progression. */
     var syncOn by remember { mutableStateOf(ProgressSyncHost.isEnabled(context)) }
     val syncStatus by ProgressSyncHost.statusText
@@ -409,6 +412,10 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                                }
                            }
                        }) },
+            { ValueRow("Vérifier les mises à jour", if (checkUpdates) "Activé" else "Désactivé", metrics,
+                       detail = "Bannière « Version N disponible » à l'accueil ; mise à jour en deux clics " +
+                                "(téléchargement vérifié, installation par-dessus sans perdre les réglages)",
+                       onClick = { appSettings.setCheckUpdates(!checkUpdates) }) },
             { ValueRow("Synchroniser la progression", syncStatus, metrics,
                        detail = "Reprises, épisodes en cours et déjà vus partagés entre vos appareils par la source cloud " +
                                 "(fichier de progression dans S3 ou Google Drive)",

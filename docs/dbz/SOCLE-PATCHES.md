@@ -55,6 +55,11 @@ point d'extension FEAT-002 existant (`DiscCoverHint`, flavor `plus`) ; le lecteu
 publiques `DriveConnections.fd` et `DriveRepository.startPlayback`/`endPlayback`. Build : `plus/build.gradle.kts`
 (module Plus) gagne NDK + CMake (bibliothèque native `plusdisc`) ; la CI `dbz-android-ci.yml` les installe.
 
+FEAT-017 (mise à jour dans l'appli) : aucun fichier du socle. La vérification amont reste coupée en Plus
+(`UPDATE_CHECK = false`, bloc `versions Plus` ci-dessus) ; la bannière Plus passe par `HeaderExtras` (FEAT-012), la
+préférence `check_updates` amont est réutilisée (Options › Avancé). Manifeste du flavor `plus` : permission
+`REQUEST_INSTALL_PACKAGES` et récepteur `PlusUpdateReceiver` (non exporté) ; `stock` inchangé.
+
 FEAT-020a (moteur de synchro de la progression) : aucun fichier du socle ; code JVM dans `plus-stream`
 (`progress/`), clé de disque = `DiscInfo.key` amont (`DVD_VIDEO|<discId>`), lue sans modification.
 
