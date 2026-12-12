@@ -18,6 +18,31 @@ class PonyCanyonLayoutTest {
     }
 
     @Test
+    fun `FEAT-021 - volumes de 5 épisodes (23-25) décalent la suite - Vol 42 = 244-249`() {
+        assertEquals(121, PonyCanyonLayout.episodeNumber(21, 3))
+        assertEquals(133, PonyCanyonLayout.episodeNumber(23, 3))
+        assertEquals(137, PonyCanyonLayout.episodeNumber(23, 7))
+        assertNull(PonyCanyonLayout.episodeNumber(23, 8))           // pas de 6e épisode
+        assertEquals(143, PonyCanyonLayout.episodeNumber(25, 3))
+        assertEquals(148, PonyCanyonLayout.episodeNumber(26, 3))
+        assertEquals(244, PonyCanyonLayout.episodeNumber(42, 3))
+        assertEquals(249, PonyCanyonLayout.episodeNumber(42, 8))
+        assertEquals(291, PonyCanyonLayout.episodeNumber(49, 8))
+        assertEquals(291, (1..49).sumOf { PonyCanyonLayout.episodesInVolume(it) })
+    }
+
+    @Test
+    fun `FEAT-021 - Play All du Vol 42 commence à l'ép 244, Vol 24 compte 5 épisodes`() {
+        val chapters = (0 until 32).map { it * 60_000L }
+        assertEquals(244, PonyCanyonLayout.playAllEpisode(42, chapters, 0L)!!.episode)
+        assertEquals(249, PonyCanyonLayout.playAllEpisode(42, chapters, 1_600_000L)!!.episode)
+        val five = (0 until 27).map { it * 60_000L }
+        val last = PonyCanyonLayout.playAllEpisode(24, five, 1_500_000L)!!
+        assertEquals(142, last.episode)
+        assertNull(last.titleEndMs)
+    }
+
+    @Test
     fun parsesVolumeNumberFromLabels() {
         assertEquals(18, PonyCanyonLayout.parseVolumeNumber("DRAGON_BALL_Z_18"))
         assertEquals(18, PonyCanyonLayout.parseVolumeNumber("Dragonball Z 18.iso"))

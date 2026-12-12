@@ -68,6 +68,11 @@ FEAT-020b (synchro de la progression dans l'appli) : aucun fichier du socle. Les
 `plus-stream/progress/ProgressPrefs.kt` : **à revérifier à chaque intégration amont** si `ResumeStore` change de clés.
 Suivi des lectures par une `PlaybackExtension` du flavor (`ProgressSyncExtension`).
 
+FEAT-021 (recalage des FLAC passage par passage) : aucun fichier du socle ni du moteur FlacSync. Données seulement :
+`plus/src/main/assets/default_catalog.json` (Vol. 18 : `offset_ms` et `segment_offsets` des pistes `fr_vf` et
+`jp_broadcast_tv`, mesurés au labo par `tools/vf_offsets.py`) ; les autres volumes arrivent par un `<ISO>.catalog.json`
+déposé à côté de l'ISO dans la bibliothèque cloud (FEAT-011/014).
+
 ## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
 Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
 entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à
