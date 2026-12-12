@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- FEAT-017 : mise à jour de l'appli depuis l'accueil (PackageInstaller), flavor plus seulement. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application>
         <activity android:name="io.github.pierrebog.lasermediaplayer.MainActivity" android:exported="true">
@@ -23,5 +25,9 @@
             android:name="io.github.pierrebog.lasermediaplayer.ext.OfflineDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- FEAT-017 : statut de la session d'installation (intention explicite de l'appli). -->
+        <receiver
+            android:name="io.github.pierrebog.lasermediaplayer.ext.PlusUpdateReceiver"
+            android:exported="false" />
     </application>
 </manifest>

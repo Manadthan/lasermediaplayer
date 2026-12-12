@@ -34,7 +34,7 @@ dependencies {
 }
 
 tasks.test {
-    for (p in listOf("plus.stream.iso", "plus.stream.expected")) {
+    for (p in listOf("plus.stream.iso", "plus.stream.expected", "plus.update.live")) {   // plus.update.live : FEAT-017 A3
         (findProperty(p) as String?)?.let { systemProperty(p, it) }
     }
     testLogging { events("failed", "skipped"); showStandardStreams = false }

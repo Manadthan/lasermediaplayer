@@ -1,0 +1,97 @@
+[
+ {
+  "tag_name": "plus-0.2.2-plus.209-cc3b96b-debug",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/Manadthan/lasermediaplayer/releases/tag/plus-0.2.2-plus.209-cc3b96b-debug",
+  "assets": [
+   {
+    "name": "LaserMediaPlayerPlus-0.2.2-plus.209-cc3b96b-debug.apk",
+    "size": 39939031,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.2-plus.209-cc3b96b-debug/LaserMediaPlayerPlus-0.2.2-plus.209-cc3b96b-debug.apk"
+   },
+   {
+    "name": "LaserMediaPlayerPlus-0.2.2-plus.209-cc3b96b-debug.apk.sha256",
+    "size": 120,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.2-plus.209-cc3b96b-debug/LaserMediaPlayerPlus-0.2.2-plus.209-cc3b96b-debug.apk.sha256"
+   }
+  ]
+ },
+ {
+  "tag_name": "plus-0.2.1-plus.181-7916034-debug",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/Manadthan/lasermediaplayer/releases/tag/plus-0.2.1-plus.181-7916034-debug",
+  "assets": [
+   {
+    "name": "LaserMediaPlayerPlus-0.2.1-plus.181-7916034-debug.apk",
+    "size": 38655531,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.1-plus.181-7916034-debug/LaserMediaPlayerPlus-0.2.1-plus.181-7916034-debug.apk"
+   },
+   {
+    "name": "LaserMediaPlayerPlus-0.2.1-plus.181-7916034-debug.apk.sha256",
+    "size": 120,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.1-plus.181-7916034-debug/LaserMediaPlayerPlus-0.2.1-plus.181-7916034-debug.apk.sha256"
+   }
+  ]
+ },
+ {
+  "tag_name": "plus-0.2.1-plus.179-72e401d-debug",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/Manadthan/lasermediaplayer/releases/tag/plus-0.2.1-plus.179-72e401d-debug",
+  "assets": [
+   {
+    "name": "LaserMediaPlayerPlus-0.2.1-plus.179-72e401d-debug.apk",
+    "size": 38652119,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.1-plus.179-72e401d-debug/LaserMediaPlayerPlus-0.2.1-plus.179-72e401d-debug.apk"
+   },
+   {
+    "name": "LaserMediaPlayerPlus-0.2.1-plus.179-72e401d-debug.apk.sha256",
+    "size": 120,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.1-plus.179-72e401d-debug/LaserMediaPlayerPlus-0.2.1-plus.179-72e401d-debug.apk.sha256"
+   }
+  ]
+ },
+ {
+  "tag_name": "libvlc-aar-2cc07e8-39160dd-d10103b-p851b48f",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/Manadthan/lasermediaplayer/releases/tag/libvlc-aar-2cc07e8-39160dd-d10103b-p851b48f",
+  "assets": [
+   {
+    "name": "bdj-jars.zip",
+    "size": 741743,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/libvlc-aar-2cc07e8-39160dd-d10103b-p851b48f/bdj-jars.zip"
+   },
+   {
+    "name": "libvlc-release-arm64.aar",
+    "size": 18566262,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/libvlc-aar-2cc07e8-39160dd-d10103b-p851b48f/libvlc-release-arm64.aar"
+   },
+   {
+    "name": "libvlc-release-x86_64.aar",
+    "size": 21439329,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/libvlc-aar-2cc07e8-39160dd-d10103b-p851b48f/libvlc-release-x86_64.aar"
+   }
+  ]
+ },
+ {
+  "tag_name": "plus-0.2.1-plus.177-d05b046-debug",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/Manadthan/lasermediaplayer/releases/tag/plus-0.2.1-plus.177-d05b046-debug",
+  "assets": [
+   {
+    "name": "LaserMediaPlayerPlus-0.2.1-plus.177-d05b046-debug.apk",
+    "size": 38643056,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.1-plus.177-d05b046-debug/LaserMediaPlayerPlus-0.2.1-plus.177-d05b046-debug.apk"
+   },
+   {
+    "name": "LaserMediaPlayerPlus-0.2.1-plus.177-d05b046-debug.apk.sha256",
+    "size": 120,
+    "browser_download_url": "https://github.com/Manadthan/lasermediaplayer/releases/download/plus-0.2.1-plus.177-d05b046-debug/LaserMediaPlayerPlus-0.2.1-plus.177-d05b046-debug.apk.sha256"
+   }
+  ]
+ }
+]
