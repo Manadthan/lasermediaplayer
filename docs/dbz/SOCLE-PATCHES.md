@@ -55,6 +55,9 @@ point d'extension FEAT-002 existant (`DiscCoverHint`, flavor `plus`) ; le lecteu
 publiques `DriveConnections.fd` et `DriveRepository.startPlayback`/`endPlayback`. Build : `plus/build.gradle.kts`
 (module Plus) gagne NDK + CMake (bibliothèque native `plusdisc`) ; la CI `dbz-android-ci.yml` les installe.
 
+FEAT-020a (moteur de synchro de la progression) : aucun fichier du socle ; code JVM dans `plus-stream`
+(`progress/`), clé de disque = `DiscInfo.key` amont (`DVD_VIDEO|<discId>`), lue sans modification.
+
 ## Patchs des sources libVLC (`external/dbz-patches/vlc/`)
 Appliqués par `dbz-libvlc-aar.yml` sur `external/vlc` (sous-module amont non modifié) avant le build ; leur empreinte
 entre dans le nom de la release (`libvlc-aar-<vlc>-<jni>-<liblaser>-p<sha7>`). À revérifier (`git apply --check`) à
