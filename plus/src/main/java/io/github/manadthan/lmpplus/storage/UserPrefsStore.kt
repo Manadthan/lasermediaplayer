@@ -39,9 +39,9 @@ class UserPrefsStore(context: Context) {
 
     var videoPreset: VideoFilterPreset
         get() {
-            val raw = prefs.getString(KEY_VIDEO_PRESET, VideoFilterPreset.ANIME_90S_SOFT.name)
+            val raw = prefs.getString(KEY_VIDEO_PRESET, null)
             return VideoFilterPreset.fromStorageName(raw)
-                ?: VideoFilterPreset.ANIME_90S_SOFT
+                ?: VideoFilterPreset.defaultFor(isDbz = true)
         }
         set(value) {
             // FEAT-025 (§8 Q2) : un changement de profil par l'utilisateur efface la chaîne Anime4K mémorisée

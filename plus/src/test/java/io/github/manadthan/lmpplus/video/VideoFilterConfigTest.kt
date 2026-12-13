@@ -281,4 +281,15 @@ class VideoFilterConfigTest {
         assertTrue(VideoFilterConfig().copy(upscaleMode = UpscaleMode.ANIME4K_RESTORE_CNN).needsMultiPassUpscale)
         assertFalse(UpscaleMode.FSR.isAnime4k)
     }
+
+    @Test
+    fun dbzDefaultPresetIsPurist() {
+        // FEAT-025 (demande du PE, 2026-12-13) : Puriste par défaut pour les DVD DBZ, sur tous les appareils
+        assertEquals(VideoFilterPreset.PURIST, VideoFilterPreset.defaultFor(isDbz = true))
+        assertEquals(VideoFilterPreset.TV_SERIES, VideoFilterPreset.defaultFor(isDbz = false))
+        assertTrue(VideoFilterConfig.fromPreset(VideoFilterPreset.defaultFor(isDbz = true)).isPassthrough)
+        // Un profil déjà choisi reste lu tel quel (migration des anciens noms inchangée)
+        assertEquals(VideoFilterPreset.ANIME_90S_SOFT, VideoFilterPreset.fromStorageName("ANIME_90S_SOFT"))
+        assertEquals(null, VideoFilterPreset.fromStorageName(null))
+    }
 }

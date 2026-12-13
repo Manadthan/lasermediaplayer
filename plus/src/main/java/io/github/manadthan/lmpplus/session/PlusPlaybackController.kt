@@ -74,7 +74,7 @@ data class PlusSessionState(
     val selectedSubtitleId: String? = null,
     val subtitleOffsetMs: Long = 0L,
     /** Vidéo (M6) : réglages actuels, et ceux de la lecture en cours (appliqués à l'ouverture du média). */
-    val videoPreset: VideoFilterPreset = VideoFilterPreset.ANIME_90S_SOFT,
+    val videoPreset: VideoFilterPreset = VideoFilterPreset.defaultFor(isDbz = true),
     val deinterlace: DeinterlaceMode = DeinterlaceMode.YADIF,
     val softwareMpeg2: Boolean = true,
     /** Aucune option vidéo : image identique à Laser Media Player (défaut). */

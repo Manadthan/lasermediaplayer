@@ -143,8 +143,9 @@ enum class VideoFilterPreset(val displayName: String, val isDbzSpecific: Boolean
     CUSTOM("Personnalisé");
 
     companion object {
+        /** Profil par défaut tant que l'utilisateur n'en a pas choisi : DBZ = Puriste (FEAT-025, demande du PE). */
         fun defaultFor(isDbz: Boolean): VideoFilterPreset =
-            if (isDbz) ANIME_90S_SOFT else TV_SERIES
+            if (isDbz) PURIST else TV_SERIES
 
         /** Résout un nom stocké en SharedPreferences avec migration douce des anciens profils. */
         fun fromStorageName(raw: String?): VideoFilterPreset? = when (raw) {
