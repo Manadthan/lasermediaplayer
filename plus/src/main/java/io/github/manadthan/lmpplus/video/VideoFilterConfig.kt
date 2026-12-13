@@ -143,8 +143,9 @@ enum class VideoFilterPreset(val displayName: String, val isDbzSpecific: Boolean
     CUSTOM("Personnalisé");
 
     companion object {
+        /** Profil par défaut tant que l'utilisateur n'en a pas choisi : DBZ = Puriste (FEAT-025, demande du PE). */
         fun defaultFor(isDbz: Boolean): VideoFilterPreset =
-            if (isDbz) ANIME_90S_SOFT else TV_SERIES
+            if (isDbz) PURIST else TV_SERIES
 
         /** Résout un nom stocké en SharedPreferences avec migration douce des anciens profils. */
         fun fromStorageName(raw: String?): VideoFilterPreset? = when (raw) {
@@ -185,6 +186,8 @@ data class VideoFilterConfig(
     val crtHalation: Float = 0.0f,       // Halation / bloom doux CRT (0..0.30)
     /** FEAT-022 : écran partagé avant/après (moitié gauche = [compareBaseline], droite = cette config). Non mémorisé. */
     val compareSplit: Boolean = false,
+    /** FEAT-027 : rognage SMPTE (6 colonnes de chaque côté d'une source de 720, [SmpteCrop]) ; coupé dans les menus. */
+    val smpteCrop: Boolean = false,
 ) {
     /** Compatibilité ascendante : vrai si un upscaling supérieur au bilinéaire est actif. */
     val useBicubic: Boolean get() = upscaleMode != UpscaleMode.BILINEAR
@@ -299,6 +302,7 @@ data class VideoFilterConfig(
         crtMaskStrength = 0.0f,
         crtHalation = 0.0f,
         compareSplit = false,  // FEAT-022 : clics tactiles exacts dans les menus
+        smpteCrop = false,     // FEAT-027 S3 : menus entiers, toucher inchangé
     )
 
     companion object {

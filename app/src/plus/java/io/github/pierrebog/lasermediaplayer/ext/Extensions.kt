@@ -120,7 +120,7 @@ private fun advancedInfo(context: Context): String = buildString {
     val prefs = UserPrefsStore(context); val video = VideoPrefs(context)
     appendLine("filtre de position vidéo : ${if (prefs.videoClockFilter) "activé" else "désactivé"}")
     appendLine("vidéo : ${if (video.lmpDefaults) "comme Laser Media Player" else "désentrelacement ${video.deinterlace}, MPEG-2 logiciel ${video.softwareMpeg2}"}" +
-               " · shader GL ${video.glShader} · DBZ ${prefs.videoPreset} · autres DVD ${video.genericPreset} · filtres ${video.toggles}")
+               " · shader GL ${video.glShader} · proportions SMPTE ${video.smpteCrop} · DBZ ${prefs.videoPreset} · autres DVD ${video.genericPreset} · filtres ${video.toggles}")
     appendLine("piste préférée : ${prefs.preferredTrackId} · dossier : ${prefs.flacTreeUri?.let { MediaFolder.displayName(context, it) } ?: "aucun"} · cloud : ${CloudMediaHost.source(context).label}")
     appendLine("dernière lecture : ${SessionLog.summary(context) ?: "aucune"}")
 }
@@ -156,6 +156,7 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var deint by remember { mutableStateOf(if (video.lmpDefaults) null else video.deinterlace) }
     var soft by remember { mutableStateOf(video.softwareMpeg2) }
     var gl by remember { mutableStateOf(video.glShader) }
+    var smpteCrop by remember { mutableStateOf(video.smpteCrop) }
     var preset by remember { mutableStateOf(prefs.videoPreset) }
     var genericPreset by remember { mutableStateOf(video.genericPreset) }
     var custom by remember { mutableStateOf(video.customProfile) }
@@ -261,6 +262,9 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
             AdvancedRow.GL_SHADER -> ValueRow(r.text, if (gl) "Activé" else "Désactivé", metrics,
                            detail = "Filtres GPU (Anime 90s Soft/Upscale, TV Series, Personnalisé) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
                            onClick = { gl = !gl; video.glShader = gl })
+            AdvancedRow.SMPTE_CROP -> ValueRow(r.text, if (smpteCrop) "Activé" else "Désactivé", metrics,
+                           detail = "Rogne les 6 colonnes de bord masquées par les téléviseurs (DVD 720 px) : proportions du master. À la prochaine lecture",
+                           onClick = { smpteCrop = !smpteCrop; video.smpteCrop = smpteCrop })
             AdvancedRow.PRESET_DBZ -> ValueRow(r.text, preset.displayName, metrics,
                            detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture",
                            onClick = {

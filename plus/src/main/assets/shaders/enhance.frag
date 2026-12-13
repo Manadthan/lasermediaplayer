@@ -27,6 +27,9 @@ uniform float uDitherStrength;    // 0.0 .. 1.0 (dithering triangulaire anti-qua
 uniform float uScanlineStrength;  // 0.0 .. 0.40
 uniform float uCrtMaskStrength;   // 0.0 .. 0.35 (Aperture Grille)
 uniform float uCrtHalation;       // 0.0 .. 0.30 (halation / bloom doux hautes lumières)
+// FEAT-025b : 0 = passe unique (tout à la définition de l'écran) ; 1 = passe source (CAS + couleur, sans mise à
+// l'échelle, viewport = taille de uInputTex) ; 2 = passe écran après la passe source (mise à l'échelle, dithering, CRT)
+uniform int uPassMode;
 
 in vec2 vTexCoord;
 out vec4 fragColor;
@@ -176,9 +179,11 @@ vec3 applyCrt(vec2 uv, vec3 col) {
 }
 
 void main() {
-    // 1. Upscaling (ou lecture 1:1 si FSR a déjà mis à l'échelle)
+    // 1. Upscaling (ou lecture 1:1 si FSR a déjà mis à l'échelle ; passe source FEAT-025b : texel exact)
     vec3 col;
-    if (uUpscaleMode == 1) {
+    if (uPassMode == 1) {
+        col = texture(uInputTex, vTexCoord).rgb;
+    } else if (uUpscaleMode == 1) {
         col = sampleBicubic(vTexCoord, false);
     } else if (uUpscaleMode == 2) {
         col = sampleBicubic(vTexCoord, true);
@@ -186,13 +191,18 @@ void main() {
         col = texture(uInputTex, vTexCoord).rgb;
     }
 
-    // 2. Netteté adaptative CAS / RCAS
-    if (uCasStrength > 0.001) {
-        col = applyCAS(vTexCoord, col, uCasStrength, uUseRcas != 0);
+    // 2. Netteté adaptative CAS / RCAS, 3. pipeline couleur (point noir, gain, 3D LUT, gamut 3x3, gamma, saturation) :
+    //    déjà faits par la passe source en mode 2 (FEAT-025b)
+    if (uPassMode != 2) {
+        if (uCasStrength > 0.001) {
+            col = applyCAS(vTexCoord, col, uCasStrength, uUseRcas != 0);
+        }
+        col = applyColorPipeline(col);
+        if (uPassMode == 1) {
+            fragColor = vec4(col, 1.0);
+            return;
+        }
     }
-
-    // 3. Pipeline couleur (point noir, gain, 3D LUT, gamut 3x3, gamma, saturation)
-    col = applyColorPipeline(col);
 
     // 4. Dithering triangulaire anti-quantification 8-bit
     if (uDitherStrength > 0.001) {

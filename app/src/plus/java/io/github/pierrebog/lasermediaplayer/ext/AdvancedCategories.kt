@@ -28,6 +28,7 @@ internal enum class AdvancedRow(val category: AdvancedCategory, val label: Strin
     DEINTERLACE(AdvancedCategory.VIDEO, "Désentrelacement"),
     SOFTWARE_MPEG2(AdvancedCategory.VIDEO, "Décodage MPEG-2 logiciel"),
     GL_SHADER(AdvancedCategory.VIDEO, "Shader d'image GL"),
+    SMPTE_CROP(AdvancedCategory.VIDEO, "Proportions exactes (SMPTE)"),  // FEAT-027
     PRESET_DBZ(AdvancedCategory.VIDEO, "Profil vidéo (DBZ)"),
     PRESET_GENERIC(AdvancedCategory.VIDEO, "Profil vidéo (autres DVD)"),
     CUSTOM_UPSCALE(AdvancedCategory.VIDEO, "Personnalisé · Upscaling"),

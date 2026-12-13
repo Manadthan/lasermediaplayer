@@ -62,8 +62,10 @@ object GpuTier {
 
     /** Chaîne Anime4K de départ pour un mode d'upscaling (null si le mode n'est pas Anime4K). */
     fun initialChain(requested: UpscaleMode, glRenderer: String?): Anime4kChain? = when (requested) {
+        // FEAT-025 : Restore+CNN ×2 seulement si le GPU tient le CNN ; Adreno 5xx/6xx (Tab S3 : Restore seul 36-45 ms,
+        // mesuré) et GPU inconnus partent du léger
         UpscaleMode.ANIME4K_AUTO -> when {
-            supportsAnime4kRestore(glRenderer) -> Anime4kChain.RESTORE_CNN
+            supportsAnime4kCnn(glRenderer) -> Anime4kChain.RESTORE_CNN
             else -> Anime4kChain.LIGHT
         }
         UpscaleMode.ANIME4K_RESTORE_CNN -> Anime4kChain.RESTORE_CNN

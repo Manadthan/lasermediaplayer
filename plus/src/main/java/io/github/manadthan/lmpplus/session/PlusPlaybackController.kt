@@ -21,6 +21,7 @@ import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.subtitles.ExternalSubtitle
 import io.github.manadthan.lmpplus.video.CustomVideoProfile
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
+import io.github.manadthan.lmpplus.video.SmpteCrop
 import io.github.manadthan.lmpplus.video.VideoFilterConfig
 import io.github.manadthan.lmpplus.video.VideoFilterPreset
 import io.github.manadthan.lmpplus.video.VideoFilterToggles
@@ -74,7 +75,7 @@ data class PlusSessionState(
     val selectedSubtitleId: String? = null,
     val subtitleOffsetMs: Long = 0L,
     /** Vidéo (M6) : réglages actuels, et ceux de la lecture en cours (appliqués à l'ouverture du média). */
-    val videoPreset: VideoFilterPreset = VideoFilterPreset.ANIME_90S_SOFT,
+    val videoPreset: VideoFilterPreset = VideoFilterPreset.defaultFor(isDbz = true),
     val deinterlace: DeinterlaceMode = DeinterlaceMode.YADIF,
     val softwareMpeg2: Boolean = true,
     /** Aucune option vidéo : image identique à Laser Media Player (défaut). */
@@ -151,10 +152,8 @@ class PlusPlaybackController private constructor(
      * les surbrillances des menus DVD et les sous-titres ; décodées par MediaCodec, ces incrustations exigeraient
      * une surface séparée, non alignée sur l'image du shader.
      */
-    private fun mediaOptionsOf(v: VideoFilterConfig, lmp: Boolean, gl: Boolean): List<String> {
-        val base = if (lmp) emptyList() else v.toVlcMediaOptions(limitDriveSpeed2x = false)
-        return if (gl && base.none { it.startsWith(":mediacodec-exclude=") && "mpgv" in it }) base + ":mediacodec-exclude=mpgv" else base
-    }
+    private fun mediaOptionsOf(v: VideoFilterConfig, lmp: Boolean, gl: Boolean): List<String> =
+        Companion.mediaOptionsOf(v, lmp, gl)
 
     /** Reçoit la configuration du shader (préréglage ; réglage sûr dans les menus) : la vue GL de la lecture. */
     var filterSink: ((VideoFilterConfig) -> Unit)? = null
@@ -844,6 +843,16 @@ class PlusPlaybackController private constructor(
     }
 
     companion object {
+        /**
+         * Options libVLC d'une lecture (logique pure, testée) : réglages vidéo DBZ sauf « comme Laser Media Player »,
+         * MPEG-2 logiciel imposé par le shader, et FEAT-027 : rognage SMPTE par libVLC quand le shader ne le fait pas.
+         */
+        internal fun mediaOptionsOf(v: VideoFilterConfig, lmp: Boolean, gl: Boolean): List<String> {
+            val base = if (lmp) emptyList() else v.toVlcMediaOptions(limitDriveSpeed2x = false)
+            val withGl = if (gl && base.none { it.startsWith(":mediacodec-exclude=") && "mpgv" in it }) base + ":mediacodec-exclude=mpgv" else base
+            return withGl + listOfNotNull(SmpteCrop.vlcMediaOption(v.smpteCrop, gl))
+        }
+
         /**
          * La session Avancé d'un DVD, ou null s'il n'est décrit par aucun catalogue (local, cloud, hors-ligne ou
          * embarqué) et n'évoque pas un DVD DBZ Pony Canyon.
