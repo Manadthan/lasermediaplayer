@@ -39,7 +39,15 @@ class FlacSyncEngine(context: Context) {
                 // entendues) suivaient tous un changement de vitesse de 0,1 à 0,6 s. Le tampon
                 // AudioTrack est aussi dimensionné pour la vitesse max (plus de marge).
                 DefaultRenderersFactory(appContext).setEnableAudioTrackPlaybackParams(true),
-            ).build(),
+            )
+                // media3 >= 1.11 active par défaut l'ordonnancement dynamique : en lecture audio seule, la
+                // boucle de travail ne tourne plus qu'environ une fois par seconde (réveil plafonné à
+                // 1000 ms) et currentPosition avance par paliers d'une seconde. FlacSync mesurait alors
+                // une dérive de ±500 ms qui n'existait pas, faisait varier la vitesse (0,97-1,03) et des
+                // seeks durs : VF décalée sur RP6 depuis l'APK 209 (media3-session 1.11.1 de l'amont
+                // v0.2.2 aligne media3-exoplayer sur 1.11.1). Boucle à intervalle fixe comme en 1.5.1.
+                .experimentalSetDynamicSchedulingEnabled(false)
+                .build(),
         ),
         mainHandler = MainHandler(Handler(Looper.getMainLooper())),
         SystemClock = { SystemClock.elapsedRealtime() },

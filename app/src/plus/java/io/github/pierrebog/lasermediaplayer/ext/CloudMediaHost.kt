@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.manadthan.lmpplus.catalog.CatalogRepository
 import io.github.manadthan.lmpplus.catalog.ExternalAudioTrack
 import io.github.manadthan.lmpplus.session.CloudMediaBridge
+import io.github.manadthan.lmpplus.storage.SessionLog
 import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
 import io.github.manadthan.lmpplus.stream.RemoteStore
@@ -23,6 +24,8 @@ internal object CloudMediaHost {
     private const val KEY_FOLDER = "folder"
     private const val KEY_ISO_CACHE_MB = "iso_cache_max_mb"
     private const val KEY_MEDIA_CACHE_MB = "media_cache_max_mb"
+    /** Attente maximale des catalogues cloud à l'ouverture d'un disque (thread principal, sous le seuil ANR). */
+    private const val CATALOG_WAIT_MS = 3000L
 
     val ISO_CACHE_CHOICES_MB = listOf(1024L, 2048L, 4096L)
     val MEDIA_CACHE_CHOICES_MB = listOf(512L, 1024L, 2048L, 4096L)
@@ -291,7 +294,29 @@ internal object CloudMediaHost {
             return done
         }
 
+        /**
+         * Appelé à l'ouverture du lecteur, donc sur le thread principal : Android y interdit le réseau
+         * (NetworkOnMainThreadException, avalée jusqu'ici → catalogues cloud jamais chargés pour un disque).
+         * Liste + téléchargement sur un thread dédié, attente bornée ; au-delà, catalogues hors-ligne seuls,
+         * et le thread finit de remplir le cache (liste en mémoire, fichiers sur disque) pour l'ouverture suivante.
+         */
         override fun loadCatalogs(): List<io.github.manadthan.lmpplus.catalog.CatalogMerger.CatalogSource> {
+            val task = java.util.concurrent.FutureTask { loadCatalogsBlocking() }
+            Thread(task, "plus-cloud-catalogs").apply { isDaemon = true }.start()
+            return try {
+                task.get(CATALOG_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS).also { list ->
+                    SessionLog.i(app, "catalogues cloud : ${list.count { it.name.startsWith("cloud:") }} lu(s)")
+                }
+            } catch (e: java.util.concurrent.TimeoutException) {
+                SessionLog.i(app, "catalogues cloud : délai de ${CATALOG_WAIT_MS} ms dépassé, prêts à la prochaine ouverture")
+                OfflineLibrary.loadCatalogs(app)
+            } catch (e: Exception) {
+                SessionLog.e(app, "catalogues cloud", e)
+                OfflineLibrary.loadCatalogs(app)
+            }
+        }
+
+        private fun loadCatalogsBlocking(): List<io.github.manadthan.lmpplus.catalog.CatalogMerger.CatalogSource> {
             val out = OfflineLibrary.loadCatalogs(app).toMutableList()
             val all = runCatching { cache.listMedia(subfolder) }.getOrDefault(emptyList())
             val catalogFiles = all
@@ -306,7 +331,7 @@ internal object CloudMediaHost {
                         rawJson = local.readText(Charsets.UTF_8),
                         defaultLayout = io.github.manadthan.lmpplus.catalog.CatalogMerger.defaultLayoutForFileName(name),
                     )
-                }
+                }.onFailure { SessionLog.e(app, "catalogue cloud ${cf.path}", it) }
             }
             return out
         }

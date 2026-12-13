@@ -132,6 +132,10 @@ Options › **Avancé** (onglet dédié en paysage/TV, entre « Affiches » et �
 logiciel, shader d'image GL, préréglage d'image), « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
 sous-dossier, Android refuse la racine du stockage et de Download) et « Piste audio préférée » (VF, JP TV, DVD
 original). Pris en compte à la prochaine lecture. Le bouton « Dossier DBZ » du lecteur reste disponible.
+Depuis FEAT-024 (2026-12-12), Avancé n'affiche qu'une ligne par catégorie — **Audio et sous-titres**, **Vidéo**,
+**Bibliothèque et cloud**, **Stockage et hors-ligne**, **Application**, **Débogage** — avec un résumé ; une catégorie
+ouverte (« Avancé › Vidéo ») n'affiche que ses réglages, Retour (ou « ‹ Avancé ») revient à la liste, focus sur la
+catégorie quittée. Table des réglages par catégorie : `app/src/plus/.../ext/AdvancedCategories.kt` (aucun fichier amont).
 
 Depuis le déplacement des réglages vidéo dans les options : le panneau DBZ du lecteur ne garde que le **préréglage
 d'image quand le shader est actif** (appliqué immédiatement).
