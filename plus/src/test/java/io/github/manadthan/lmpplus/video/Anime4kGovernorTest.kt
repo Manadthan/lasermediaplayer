@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** FEAT-022 A3 : choix de la chaîne Anime4K par GPU et logique de repli (cadence, échec). */
+/** FEAT-022 A3 / FEAT-022b A2 : choix de la chaîne Anime4K par GPU et logique de repli (cadence, échec). */
 class Anime4kGovernorTest {
 
     @Test
@@ -32,11 +32,16 @@ class Anime4kGovernorTest {
 
     @Test
     fun chainOrderAndCap() {
-        assertEquals(Anime4kChain.CNN, Anime4kChain.RESTORE_CNN.lower())
+        // FEAT-022b : Restore+CNN -> Restore seul -> léger ; le CNN ×2 seul (effet faible) n'est jamais un repli
+        assertEquals(Anime4kChain.RESTORE, Anime4kChain.RESTORE_CNN.lower())
+        assertEquals(Anime4kChain.LIGHT, Anime4kChain.RESTORE.lower())
         assertEquals(Anime4kChain.LIGHT, Anime4kChain.CNN.lower())
         assertNull(Anime4kChain.LIGHT.lower())
-        assertEquals(Anime4kChain.CNN, Anime4kChain.RESTORE_CNN.cappedBy(Anime4kChain.CNN))
-        assertEquals(Anime4kChain.LIGHT, Anime4kChain.LIGHT.cappedBy(Anime4kChain.CNN))
+        assertEquals(Anime4kChain.RESTORE, Anime4kChain.RESTORE_CNN.cappedBy(Anime4kChain.RESTORE))
+        // Plafond Restore : un CNN choisi dans Personnalisé (coût comparable) reste permis
+        assertEquals(Anime4kChain.CNN, Anime4kChain.CNN.cappedBy(Anime4kChain.RESTORE))
+        assertEquals(Anime4kChain.LIGHT, Anime4kChain.LIGHT.cappedBy(Anime4kChain.RESTORE))
+        assertEquals(Anime4kChain.LIGHT, Anime4kChain.RESTORE.cappedBy(Anime4kChain.LIGHT))
     }
 
     @Test
@@ -53,15 +58,19 @@ class Anime4kGovernorTest {
         repeat(119) { assertTrue(g.onFrame(Anime4kChain.RESTORE_CNN, 45.0, 42.0).none { it is Anime4kGovernor.Event.Degrade }) }
         val ev = g.onFrame(Anime4kChain.RESTORE_CNN, 45.0, 42.0).filterIsInstance<Anime4kGovernor.Event.Degrade>()
         assertEquals(1, ev.size)
-        assertEquals(Anime4kChain.CNN, ev[0].to)
+        assertEquals(Anime4kChain.RESTORE, ev[0].to)
         assertEquals(42.0, ev[0].medianRenderMs, 1e-9)
-        assertEquals(Anime4kChain.CNN, g.effective(Anime4kChain.RESTORE_CNN))
-        // CNN tient la cadence : pas de nouvel essai de Restore dans la même lecture
-        repeat(600) { degrades += g.onFrame(Anime4kChain.CNN, 33.4, 20.0).count { it is Anime4kGovernor.Event.Degrade } }
+        assertEquals(Anime4kChain.RESTORE, g.effective(Anime4kChain.RESTORE_CNN))
+        assertEquals(
+            "Anime4K repli Restore+CNN x2 -> Restore : rendu médian 42.0 ms > seuil (lecture en cours)",
+            Anime4kGovernor.formatDegrade(ev[0]),
+        )
+        // Restore seul tient la cadence : pas de nouvel essai de Restore+CNN dans la même lecture
+        repeat(600) { degrades += g.onFrame(Anime4kChain.RESTORE, 33.4, 20.0).count { it is Anime4kGovernor.Event.Degrade } }
         assertEquals(0, degrades)
-        assertEquals(Anime4kChain.CNN, g.effective(Anime4kChain.RESTORE_CNN))
-        // CNN trop lent aussi : léger ; léger ne redescend jamais
-        repeat(120) { degrades += g.onFrame(Anime4kChain.CNN, 40.0, 35.0).count { it is Anime4kGovernor.Event.Degrade } }
+        assertEquals(Anime4kChain.RESTORE, g.effective(Anime4kChain.RESTORE_CNN))
+        // Restore trop lent aussi : léger ; léger ne redescend jamais
+        repeat(120) { degrades += g.onFrame(Anime4kChain.RESTORE, 40.0, 35.0).count { it is Anime4kGovernor.Event.Degrade } }
         assertEquals(1, degrades)
         assertEquals(Anime4kChain.LIGHT, g.effective(Anime4kChain.RESTORE_CNN))
         repeat(500) { degrades += g.onFrame(Anime4kChain.LIGHT, 40.0, 35.0).count { it is Anime4kGovernor.Event.Degrade } }
@@ -78,12 +87,17 @@ class Anime4kGovernorTest {
 
     @Test
     fun failureCapsBelowFailedChain() {
+        // CNN ×2 indisponible dans Restore+CNN : Restore seul ; Restore indisponible ensuite : léger
         val g = Anime4kGovernor()
-        assertEquals(Anime4kChain.CNN, g.markFailed(Anime4kChain.RESTORE_CNN))
-        assertEquals(Anime4kChain.CNN, g.effective(Anime4kChain.RESTORE_CNN))
-        assertEquals(Anime4kChain.LIGHT, g.markFailed(Anime4kChain.CNN))
-        assertEquals(Anime4kChain.LIGHT, g.effective(Anime4kChain.CNN))
+        assertEquals(Anime4kChain.RESTORE, g.markFailed(Anime4kChain.RESTORE_CNN))
+        assertEquals(Anime4kChain.RESTORE, g.effective(Anime4kChain.RESTORE_CNN))
+        assertEquals(Anime4kChain.LIGHT, g.markFailed(Anime4kChain.RESTORE))
+        assertEquals(Anime4kChain.LIGHT, g.effective(Anime4kChain.RESTORE_CNN))
         assertNull(g.markFailed(Anime4kChain.LIGHT))
+        // Mode CNN de Personnalisé : repli direct vers léger
+        val h = Anime4kGovernor()
+        assertEquals(Anime4kChain.LIGHT, h.markFailed(Anime4kChain.CNN))
+        assertEquals(Anime4kChain.LIGHT, h.effective(Anime4kChain.CNN))
     }
 
     @Test

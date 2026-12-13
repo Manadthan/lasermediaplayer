@@ -22,7 +22,7 @@ private const val TAG = "LmpPlus/GlFilter"
  * - Si tous les filtres sont désactivés (passthrough / Puriste) : blit direct OES → écran.
  * - Passe 1 (FBO A, résolution source) : preprocess.frag (Overscan H/V, Deblock 8×8, Deband spatial, Chroma Sharpen).
  * - Passe 2 optionnelle (FBO B) : fsr_easu.frag (AMD FSR 1.0 EASU) ou une chaîne Anime4K (FEAT-022) :
- *   Restore CNN (M) + CNN ×2 (M), CNN ×2 (M) seul, ou Anime4K léger (anime4k_restore.frag) ; repli automatique
+ *   Restore CNN (M) + CNN ×2 (M), Restore seul (FEAT-022b), CNN ×2 (M) seul, ou Anime4K léger ; repli automatique
  *   selon la cadence mesurée ([Anime4kGovernor]) ou en cas d'échec de compilation / FBO flottant.
  * - Passe finale (écran) : enhance.frag (Bicubic / Bicubic AR / 1:1, CAS/RCAS, 3D LUT 17³, Gamut 3×3, Dither, CRT).
  *   Écran partagé (FEAT-022) : moitié gauche sans Anime4K (Bicubic AR), moitié droite avec, séparées d'un trait.
@@ -506,6 +506,7 @@ private class FilterVideoRenderer(
         while (chain != null) {
             val ok = when (chain) {
                 Anime4kChain.RESTORE_CNN -> runAnime4kRestore(sw, sh) && runAnime4kCnnX2(sw, sh, restoreFbo.texId)
+                Anime4kChain.RESTORE -> runAnime4kRestore(sw, sh)
                 Anime4kChain.CNN -> runAnime4kCnnX2(sw, sh, preprocessFbo.texId)
                 Anime4kChain.LIGHT -> runAnime4kLight(sw, sh)
             }
@@ -518,6 +519,8 @@ private class FilterVideoRenderer(
             lastLoggedChain = chain
         }
         if (chain == null) return plain
+        // Restore seul (FEAT-022b) : image restaurée à la résolution source, agrandie par la passe finale (Bicubic AR)
+        if (chain == Anime4kChain.RESTORE) return UpscaleResult(restoreFbo.texId, sw, sh, 2, 0, chain)
         return UpscaleResult(upscaleFbo.texId, upscaleFbo.width, upscaleFbo.height, 2, 0, chain)
     }
 

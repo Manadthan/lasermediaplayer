@@ -1,18 +1,24 @@
 package io.github.manadthan.lmpplus.video
 
 /**
- * FEAT-022 : chaînes Anime4K, de la plus coûteuse à la plus légère.
+ * FEAT-022 : chaînes Anime4K, de la plus coûteuse à la plus légère (ordre des constantes = coût décroissant).
  * - [RESTORE_CNN] : Anime4K v4.0 Restore CNN (M) à la résolution source, puis Anime4K v3.2 CNN ×2 (M)
- * - [CNN] : Anime4K v3.2 CNN ×2 (M) seul
+ * - [RESTORE] : Restore CNN (M) seul, puis Bicubic AR (FEAT-022b : ~90 % de l'effet visible, ~moitié du calcul)
+ * - [CNN] : Anime4K v3.2 CNN ×2 (M) seul (effet faible : choix explicite de Personnalisé, jamais un repli)
  * - [LIGHT] : Anime4K léger ×2 (une passe RGBA8, `anime4k_restore.frag`)
  */
 enum class Anime4kChain(val logName: String) {
     RESTORE_CNN("Restore+CNN x2"),
+    RESTORE("Restore"),
     CNN("CNN x2"),
     LIGHT("léger x2");
 
-    /** Chaîne immédiatement inférieure (null pour [LIGHT]). */
-    fun lower(): Anime4kChain? = entries.getOrNull(ordinal + 1)
+    /** Chaîne de repli (null pour [LIGHT]) : Restore+CNN → Restore → léger ; CNN → léger (FEAT-022b). */
+    fun lower(): Anime4kChain? = when (this) {
+        RESTORE_CNN -> RESTORE
+        RESTORE, CNN -> LIGHT
+        LIGHT -> null
+    }
 
     /** La plus légère des deux chaînes. */
     fun cappedBy(cap: Anime4kChain): Anime4kChain = if (ordinal >= cap.ordinal) this else cap
