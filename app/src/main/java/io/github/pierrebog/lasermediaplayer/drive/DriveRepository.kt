@@ -55,6 +55,11 @@ sealed interface DriveStatus {
     /** The drive did not answer: what it holds is unknown. */
     data object NotResponding : DriveStatus
 
+    /** The drive did not answer its classification, most likely still
+     * waking - spinning up behind a bridge that answers nothing meanwhile:
+     * classified again once it answers ready. */
+    data object Waking : DriveStatus
+
     data class Ready(val disc: DiscInfo) : DriveStatus
 }
 
@@ -126,8 +131,8 @@ class DriveRepository(
     private val notDrives = HashSet<String>()
     /** Drives that did not answer their classification: most likely still
      * waking - a drive behind a slow bridge may answer nothing for longer
-     * than liblaser waits. Classified once more as soon as a poll gets an
-     * answer. */
+     * than liblaser waits. Classified once more as soon as a poll reports a
+     * disc, or the drive answers ready. */
     private val waking = HashSet<String>()
     /** Drives classified again for that once already: not again, until a
      * disc is found or the drive reports a change. */
@@ -305,10 +310,14 @@ class DriveRepository(
                 val status = withContext(Dispatchers.IO) { LaserDrive.poll(fd) } ?: continue
                 /* It answers now: what it holds can be read. Only once it
                  * reports a disc, as liblaser's readiness check expects -
-                 * any answer to the poll is too early. */
-                val answers = status.medium == LaserDrive.Medium.PRESENT ||
-                    status.event == LaserDrive.Event.NEW
-                if (answers && deviceName in waking && !DriveConnections.isPlaying(deviceName)) {
+                 * any answer to the poll is too early - or says it is ready:
+                 * a drive with media events reports no medium, and the new
+                 * disc's event may have been lost while it said nothing. */
+                val waits = deviceName in waking && !DriveConnections.isPlaying(deviceName)
+                val answers = waits && (status.medium == LaserDrive.Medium.PRESENT ||
+                    status.event == LaserDrive.Event.NEW ||
+                    withContext(Dispatchers.IO) { LaserDrive.unitReady(fd) })
+                if (answers) {
                     waking -= deviceName
                     Log.i(LASER_TAG, "$deviceName answers now, classifying it again")
                     wakeRetried += deviceName
@@ -374,6 +383,7 @@ class DriveRepository(
             status.event == LaserDrive.Event.REMOVED || status.trayOpen ||
                 status.medium == LaserDrive.Medium.ABSENT ->
                 if (current is DriveStatus.Ready || current == DriveStatus.NotResponding ||
+                    current == DriveStatus.Waking ||
                     current == DriveStatus.NoDisc || current == DriveStatus.TrayOpen)
                     setStatus(deviceName,
                               if (status.trayOpen) DriveStatus.TrayOpen else DriveStatus.NoDisc)
@@ -511,11 +521,14 @@ class DriveRepository(
         /* The drive did not answer, which liblaser tells from an empty one:
          * tried again once it answers (see watch), once. */
         val silent = status == DriveStatus.NotResponding
+        /* Shown waking the first time: it is followed until it answers.
+         * Silent again after that, it is not responding. */
+        val wakes = silent && name !in wakeRetried
         /* What the classification found not to read: the count a playback
          * starts from. Noted before the disc is shown, and can be played. */
         claims[name]?.let { noteUnreadable(name, it) }
-        setStatus(device.deviceName, status)
-        if (silent && name !in wakeRetried) {
+        setStatus(device.deviceName, if (wakes) DriveStatus.Waking else status)
+        if (wakes) {
             Log.i(LASER_TAG, "$name did not answer, to be classified again once it does")
             waking += name
         } else {

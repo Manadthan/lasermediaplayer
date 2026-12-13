@@ -1,6 +1,8 @@
 2026-12-XX: Version 0.2.3
     - Add Romanian as a possible default audio and subtitle language (issue #5)
     - Open a Blu-ray's Pop-up menu from playback (issue #6)
+    - Improve handling of a waking up drive (again)
+    - Update liblaser to version 0.4.1
 
 2026-12-10: Version 0.2.2
     - Try to match the display's refresh rate to the video's frame rate

@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Plaats een disc en sluit de lade.</string>
     <string name="state_not_responding">Disc niet herkend</string>
     <string name="state_not_responding_hint">Het station reageerde niet op tijd.</string>
+    <string name="state_waking">Het station wordt wakker</string>
+    <string name="state_waking_hint">De disc wordt herkend zodra het reageert.</string>
     <string name="state_permission">Toegang tot het station geweigerd</string>
     <string name="state_permission_hint">Geef toegang om de discs in dit station te lezen.</string>
     <string name="allow_access">Toegang geven</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Leeg</string>
     <string name="drive_identifying">Herkennen…</string>
     <string name="drive_not_responding">Reageert niet</string>
+    <string name="drive_waking">Wordt wakker…</string>
     <string name="drive_tray_open">Lade open</string>
 
     <!-- Play buttons -->

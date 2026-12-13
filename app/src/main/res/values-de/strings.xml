@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Lege eine Disc ein und schließe die Schublade.</string>
     <string name="state_not_responding">Disc nicht erkannt</string>
     <string name="state_not_responding_hint">Das Laufwerk hat nicht rechtzeitig geantwortet.</string>
+    <string name="state_waking">Das Laufwerk wacht auf</string>
+    <string name="state_waking_hint">Die Disc wird erkannt, sobald es antwortet.</string>
     <string name="state_permission">Zugriff auf das Laufwerk verweigert</string>
     <string name="state_permission_hint">Erlaube den Zugriff, um die Discs in diesem Laufwerk zu lesen.</string>
     <string name="allow_access">Zugriff erlauben</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Leer</string>
     <string name="drive_identifying">Wird erkannt…</string>
     <string name="drive_not_responding">Antwortet nicht</string>
+    <string name="drive_waking">Wacht auf…</string>
     <string name="drive_tray_open">Schublade offen</string>
 
     <!-- Play buttons -->

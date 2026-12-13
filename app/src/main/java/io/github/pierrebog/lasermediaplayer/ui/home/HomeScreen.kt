@@ -185,6 +185,11 @@ fun HomeScreen(vm: HomeViewModel, onPlay: (PlaybackRequest) -> Unit, onOptions: 
                     DriveStatus.NotResponding ->
                         StateMessage(stringResource(R.string.state_not_responding),
                                      stringResource(R.string.state_not_responding_hint))
+                    /* No refresh button either: it is classified again on
+                     * its own, once it answers. */
+                    DriveStatus.Waking ->
+                        StateMessage(stringResource(R.string.state_waking),
+                                     stringResource(R.string.state_waking_hint), busy = true)
                     DriveStatus.PermissionDenied ->
                         StateMessage(stringResource(R.string.state_permission),
                                      stringResource(R.string.state_permission_hint),
@@ -362,6 +367,7 @@ private fun DriveChips(drives: List<Drive>, selected: Drive?, onSelect: (Drive) 
                 is DriveStatus.Ready -> discTitle(s.disc)
                 DriveStatus.Identifying -> stringResource(R.string.drive_identifying)
                 DriveStatus.NotResponding -> stringResource(R.string.drive_not_responding)
+                DriveStatus.Waking -> stringResource(R.string.drive_waking)
                 DriveStatus.TrayOpen -> stringResource(R.string.drive_tray_open)
                 else -> stringResource(R.string.drive_empty)
             }

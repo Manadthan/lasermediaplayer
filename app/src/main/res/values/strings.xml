@@ -19,6 +19,8 @@
     <string name="state_tray_open_hint">Insert a disc and close the tray.</string>
     <string name="state_not_responding">Disc not identified</string>
     <string name="state_not_responding_hint">The drive did not respond in time.</string>
+    <string name="state_waking">The drive is waking up</string>
+    <string name="state_waking_hint">The disc will be identified as soon as it answers.</string>
     <string name="state_permission">Access to the drive was refused</string>
     <string name="state_permission_hint">Allow access to read the discs in this drive.</string>
     <string name="allow_access">Allow access</string>
@@ -33,6 +35,7 @@
     <string name="drive_empty">Empty</string>
     <string name="drive_identifying">Identifying…</string>
     <string name="drive_not_responding">Not responding</string>
+    <string name="drive_waking">Waking up…</string>
     <string name="drive_tray_open">Tray open</string>
 
     <!-- Play buttons -->

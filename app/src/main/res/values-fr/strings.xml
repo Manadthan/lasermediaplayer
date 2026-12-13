@@ -16,6 +16,8 @@
     <string name="state_tray_open_hint">Insérez un disque et fermez le tiroir.</string>
     <string name="state_not_responding">Disque non identifié</string>
     <string name="state_not_responding_hint">Le lecteur n\'a pas répondu à temps.</string>
+    <string name="state_waking">Le lecteur sort de veille</string>
+    <string name="state_waking_hint">Le disque sera identifié dès qu\'il répondra.</string>
     <string name="state_permission">L\'accès au lecteur a été refusé</string>
     <string name="state_permission_hint">Autorisez l\'accès pour lire les disques de ce lecteur.</string>
     <string name="allow_access">Autoriser l\'accès</string>
@@ -29,6 +31,7 @@
     <string name="drive_empty">Vide</string>
     <string name="drive_identifying">Identification…</string>
     <string name="drive_not_responding">Ne répond pas</string>
+    <string name="drive_waking">Sortie de veille…</string>
     <string name="drive_tray_open">Tiroir ouvert</string>
 
     <string name="play">Lire</string>

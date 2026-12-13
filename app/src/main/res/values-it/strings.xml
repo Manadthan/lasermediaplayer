@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Inserisci un disco e chiudi il cassetto.</string>
     <string name="state_not_responding">Disco non identificato</string>
     <string name="state_not_responding_hint">L\'unità non ha risposto in tempo.</string>
+    <string name="state_waking">L\'unità si sta riattivando</string>
+    <string name="state_waking_hint">Il disco verrà identificato appena risponde.</string>
     <string name="state_permission">Accesso all\'unità negato</string>
     <string name="state_permission_hint">Consenti l\'accesso per leggere i dischi in questa unità.</string>
     <string name="allow_access">Consenti l\'accesso</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Vuota</string>
     <string name="drive_identifying">Identificazione…</string>
     <string name="drive_not_responding">Non risponde</string>
+    <string name="drive_waking">Riattivazione…</string>
     <string name="drive_tray_open">Cassetto aperto</string>
 
     <!-- Play buttons -->

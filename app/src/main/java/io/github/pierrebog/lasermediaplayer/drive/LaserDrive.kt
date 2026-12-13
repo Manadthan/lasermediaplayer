@@ -73,20 +73,20 @@ object LaserDrive {
      */
     fun unreadable(fd: Int): Int = nativeUnreadable(fd)
 
+    /**
+     * Whether the drive answers ready now (laser_unit_ready()): one command,
+     * no wait - for a drive whose classification found it silent, still
+     * waking. False when it is not ready, busy, or answers nothing. [fd]
+     * must be claimed.
+     */
+    fun unitReady(fd: Int): Boolean = nativeUnitReady(fd) == 1
+
     /** Locks the tray, its button then only asking ([Event.EJECT_REQUEST]),
      * or unlocks it. */
     fun lock(fd: Int, locked: Boolean): Boolean = nativeLock(fd, locked) == 0
 
     /** Opens the tray; it must be unlocked. */
     fun eject(fd: Int): Boolean = nativeEject(fd) == 0
-
-    /**
-     * Debug builds' sector test: one READ(10) of [count] blocks at [lba],
-     * straight to the drive - not chunked, nothing recorded, the blocks known
-     * not to read asked for all the same. The bytes read, or a negative
-     * laser_status_t. [fd] must be claimed.
-     */
-    fun readRaw(fd: Int, lba: Int, count: Int): Int = nativeReadRaw(fd, lba, count)
 
     /* laser.h's laser_status_t. */
     private const val LASER_ERR_NOT_OPTICAL = -11
@@ -95,7 +95,7 @@ object LaserDrive {
     @JvmStatic private external fun nativeRelease(fd: Int)
     @JvmStatic private external fun nativePoll(fd: Int): Int
     @JvmStatic private external fun nativeUnreadable(fd: Int): Int
+    @JvmStatic private external fun nativeUnitReady(fd: Int): Int
     @JvmStatic private external fun nativeLock(fd: Int, locked: Boolean): Int
     @JvmStatic private external fun nativeEject(fd: Int): Int
-    @JvmStatic private external fun nativeReadRaw(fd: Int, lba: Int, count: Int): Int
 }

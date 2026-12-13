@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Insira um disco e feche a bandeja.</string>
     <string name="state_not_responding">Disco não identificado</string>
     <string name="state_not_responding_hint">A unidade não respondeu a tempo.</string>
+    <string name="state_waking">A unidade está sendo ativada</string>
+    <string name="state_waking_hint">O disco será identificado assim que ela responder.</string>
     <string name="state_permission">O acesso à unidade foi negado</string>
     <string name="state_permission_hint">Permita o acesso para ler os discos desta unidade.</string>
     <string name="allow_access">Permitir o acesso</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Vazia</string>
     <string name="drive_identifying">Identificando…</string>
     <string name="drive_not_responding">Não responde</string>
+    <string name="drive_waking">Ativando…</string>
     <string name="drive_tray_open">Bandeja aberta</string>
 
     <!-- Play buttons -->
