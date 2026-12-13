@@ -8,6 +8,7 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.util.Log
 import android.view.Surface
+import io.github.manadthan.lmpplus.storage.SessionLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -143,6 +144,10 @@ private class FilterVideoRenderer(
 ) : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
 
     var onFrameAvailableCallback: (() -> Unit)? = null
+
+    /** FEAT-022c : logcat `LmpPlus/GlFilter` + dbz.log (export des journaux sans PC). Lignes rares seulement. */
+    private fun diag(priority: Int, msg: String, t: Throwable? = null) =
+        SessionLog.tagged(context, TAG, priority, msg, t)
 
     @Volatile private var config: VideoFilterConfig = VideoFilterConfig()
     @Volatile private var sourceWidth: Int = 720
@@ -294,8 +299,9 @@ private class FilterVideoRenderer(
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         val glRenderer = GLES30.glGetString(GLES30.GL_RENDERER)
         glRendererName = glRenderer
+        SessionLog.saveGpu(context, glRenderer)
         val auto = GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, glRenderer)
-        Log.i(TAG, "GPU=$glRenderer · Anime4K Auto=${auto?.logName}")
+        diag(Log.INFO, "GPU=$glRenderer · Anime4K Auto=${auto?.logName}")
 
         passthroughProgram = buildProgram(VERTEX_SHADER_OES, PASSTHROUGH_FRAGMENT_SHADER)
         if (passthroughProgram != 0) {
@@ -460,8 +466,8 @@ private class FilterVideoRenderer(
             lastAnimeFrameNs = frameStartNs
             for (ev in governor.onFrame(chain, interval, (endNs - frameStartNs) / 1e6)) {
                 when (ev) {
-                    is Anime4kGovernor.Event.Report -> Log.i(TAG, Anime4kGovernor.formatReport(ev))
-                    is Anime4kGovernor.Event.Degrade -> Log.w(TAG, Anime4kGovernor.formatDegrade(ev))
+                    is Anime4kGovernor.Event.Report -> diag(Log.INFO, Anime4kGovernor.formatReport(ev))
+                    is Anime4kGovernor.Event.Degrade -> diag(Log.WARN, Anime4kGovernor.formatDegrade(ev))
                 }
             }
         } else if (chain == null) {
@@ -511,11 +517,11 @@ private class FilterVideoRenderer(
                 Anime4kChain.LIGHT -> runAnime4kLight(sw, sh)
             }
             if (ok) break
-            Log.w(TAG, "Anime4K ${chain.logName} indisponible (shader ou FBO RGBA16F), repli")
+            diag(Log.WARN, "Anime4K ${chain.logName} indisponible (shader ou FBO RGBA16F), repli")
             chain = governor.markFailed(chain)
         }
         if (chain != lastLoggedChain) {
-            Log.i(TAG, "Anime4K chaîne active=${chain?.logName ?: "aucune (Bicubic AR)"} (demandée=${requested.logName})")
+            diag(Log.INFO, "Anime4K chaîne active=${chain?.logName ?: "aucune (Bicubic AR)"} (demandée=${requested.logName})")
             lastLoggedChain = chain
         }
         if (chain == null) return plain
@@ -640,7 +646,7 @@ private class FilterVideoRenderer(
         for (i in 0 until 9) {
             val prog = buildProgram(VERTEX_SHADER_2D, loadShaderAsset("shaders/anime4k_cnn/pass$i.frag"))
             if (prog == 0) {
-                Log.w(TAG, "Anime4K CNN pass$i introuvable/invalide, repli sur Anime4K léger ×2")
+                diag(Log.WARN, "Anime4K CNN pass$i introuvable/invalide, repli sur Anime4K léger ×2")
                 releaseAnime4kCnn()
                 cnnFailed = true
                 return false
@@ -659,7 +665,7 @@ private class FilterVideoRenderer(
             }
         }
         cnnInitialized = true
-        Log.i(TAG, "Anime4K v3.2 CNN ×2 (M) initialisé (9 passes)")
+        diag(Log.INFO, "Anime4K v3.2 CNN ×2 (M) initialisé (9 passes)")
         return true
     }
 
@@ -726,7 +732,7 @@ private class FilterVideoRenderer(
     private fun ensureCnnFbos(sw: Int, sh: Int): Boolean {
         for (i in 0 until 8) {
             if (!cnnFbos[i].ensureSize(sw, sh, floatingPoint = true)) {
-                Log.w(TAG, "FBO RGBA16F non supporté sur ce GPU")
+                diag(Log.WARN, "FBO RGBA16F non supporté sur ce GPU")
                 return false
             }
         }
@@ -748,7 +754,7 @@ private class FilterVideoRenderer(
         for (i in 0 until 8) {
             val prog = buildProgram(VERTEX_SHADER_2D, loadShaderAsset("shaders/anime4k_restore_cnn/pass$i.frag"))
             if (prog == 0) {
-                Log.w(TAG, "Anime4K Restore pass$i introuvable/invalide")
+                diag(Log.WARN, "Anime4K Restore pass$i introuvable/invalide")
                 releaseAnime4kRestore()
                 restoreFailed = true
                 return false
@@ -762,7 +768,7 @@ private class FilterVideoRenderer(
             }
         }
         restoreInitialized = true
-        Log.i(TAG, "Anime4K v4.0 Restore CNN (M) initialisé (8 passes)")
+        diag(Log.INFO, "Anime4K v4.0 Restore CNN (M) initialisé (8 passes)")
         return true
     }
 
@@ -881,7 +887,7 @@ private class FilterVideoRenderer(
     private fun loadShaderAsset(path: String): String = try {
         context.assets.open(path).bufferedReader().use { it.readText() }
     } catch (e: Exception) {
-        Log.e(TAG, "Asset shader $path illisible", e)
+        diag(Log.ERROR, "Asset shader $path illisible", e)
         ""
     }
 
@@ -905,7 +911,7 @@ private class FilterVideoRenderer(
         GLES30.glDeleteShader(fShader)
 
         if (linkStatus[0] == 0) {
-            Log.e(TAG, "Link shader échoué : ${GLES30.glGetProgramInfoLog(program)}")
+            diag(Log.ERROR, "Link shader échoué : ${GLES30.glGetProgramInfoLog(program)}")
             GLES30.glDeleteProgram(program)
             return 0
         }
@@ -919,7 +925,7 @@ private class FilterVideoRenderer(
         val compiled = IntArray(1)
         GLES30.glGetShaderiv(shader, GLES30.GL_COMPILE_STATUS, compiled, 0)
         if (compiled[0] == 0) {
-            Log.e(TAG, "Compilation shader échouée : ${GLES30.glGetShaderInfoLog(shader)}")
+            diag(Log.ERROR, "Compilation shader échouée : ${GLES30.glGetShaderInfoLog(shader)}")
             GLES30.glDeleteShader(shader)
             return 0
         }

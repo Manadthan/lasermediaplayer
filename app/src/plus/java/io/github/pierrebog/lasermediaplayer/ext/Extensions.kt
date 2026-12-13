@@ -116,6 +116,7 @@ private val TRACK_CHOICES = listOf(
 /** info.txt de l'export : application, appareil, réglages Avancé, dernière lecture. */
 private fun advancedInfo(context: Context): String = buildString {
     append(DiagnosticLogs.deviceInfo(context))
+    appendLine("GPU : ${SessionLog.gpu(context) ?: "inconnu (aucune lecture avec shader GL)"}")
     val prefs = UserPrefsStore(context); val video = VideoPrefs(context)
     appendLine("filtre de position vidéo : ${if (prefs.videoClockFilter) "activé" else "désactivé"}")
     appendLine("vidéo : ${if (video.lmpDefaults) "comme Laser Media Player" else "désentrelacement ${video.deinterlace}, MPEG-2 logiciel ${video.softwareMpeg2}"}" +
