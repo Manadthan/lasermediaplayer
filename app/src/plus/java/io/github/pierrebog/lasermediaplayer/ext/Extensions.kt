@@ -244,226 +244,235 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
         coverFolder?.let { if (LocalCoverStore.inaccessible(context, it)) coverInaccessible
                            else MediaFolder.displayName(context, it) } ?: coverNone
     }
-    Section("Avancé", metrics,
-            footer = "FLAC et sous-titres (.srt, .ass, .ssa, .vtt) reconnus au numéro d'épisode dans le nom du fichier ; " +
-                     "sous-dossiers lus sur 2 niveaux. Réglages pris en compte à la prochaine lecture.") {
-        Rows(
-            { ValueRow("Désentrelacement", deintLabel, metrics,
-                       detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
-                       onClick = {
-                           val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
-                           deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
-                           deint.let { m -> if (m == null) video.lmpDefaults = true else { video.deinterlace = m; video.lmpDefaults = false } }
-                       }) },
-            { ValueRow("Décodage MPEG-2 logiciel", if (deint == null && !gl) "Selon Laser Media Player" else if (soft || gl) "Oui" else "Non",
-                       metrics, detail = "Nécessaire au désentrelacement de libVLC ; imposé par le shader",
-                       onClick = { soft = !soft; video.softwareMpeg2 = soft; video.lmpDefaults = false; deint = video.deinterlace }) },
-            { ValueRow("Shader d'image GL", if (gl) "Activé" else "Désactivé", metrics,
-                       detail = "Filtres GPU (Anime 90s Soft/Upscale, TV Series, Personnalisé) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
-                       onClick = { gl = !gl; video.glShader = gl }) },
-            { ValueRow("Profil vidéo (DBZ)", preset.displayName, metrics,
-                       detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture",
-                       onClick = {
-                           val all = VideoFilterPreset.entries
-                           preset = all[(all.indexOf(preset) + 1) % all.size]
-                           prefs.videoPreset = preset
-                       }) },
-            { ValueRow("Profil vidéo (autres DVD)", genericPreset.displayName, metrics,
-                       detail = "Utilisé pour tout autre DVD (ex. Spin City, films, séries) ; modifiable à chaud pendant la lecture",
-                       onClick = {
-                           val all = VideoFilterPreset.entries
-                           genericPreset = all[(all.indexOf(genericPreset) + 1) % all.size]
-                           video.genericPreset = genericPreset
-                       }) },
-            { ValueRow("Personnalisé · Upscaling", custom.upscaleMode.displayName, metrics,
-                       detail = "Utilisé quand le profil « Personnalisé » est choisi",
-                       onClick = {
-                           val all = UpscaleMode.entries
-                           updateCustom(custom.copy(upscaleMode = all[(all.indexOf(custom.upscaleMode) + 1) % all.size]))
-                       }) },
-            { ValueRow("Personnalisé · Table 3D LUT", custom.colorLut.displayName, metrics,
-                       detail = "Correction couleur du profil « Personnalisé »",
-                       onClick = {
-                           val all = ColorLutMode.entries
-                           updateCustom(custom.copy(colorLut = all[(all.indexOf(custom.colorLut) + 1) % all.size]))
-                       }) },
-            { ValueRow("Personnalisé · Gamut", custom.gamut.displayName, metrics,
-                       detail = "Conversion des primaires SD → sRGB du profil « Personnalisé »",
-                       onClick = {
-                           val all = GamutMode.entries
-                           updateCustom(custom.copy(gamut = all[(all.indexOf(custom.gamut) + 1) % all.size]))
-                       }) },
-            { ValueRow("Personnalisé · Effet CRT 90s", if (custom.crtEnabled) "Activé" else "Désactivé", metrics,
-                       detail = "Scanlines, masque Aperture Grille et halation dans le profil « Personnalisé »",
-                       onClick = { updateCustom(custom.copy(crtEnabled = !custom.crtEnabled)) }) },
-            { ValueRow("Filtre · Upscaling (FSR / Anime4K / Bicubic)", if (toggles.upscale) "Activé" else "Désactivé", metrics,
-                       detail = "Désactivé : repli en bilinéaire natif",
-                       onClick = { updateToggles(toggles.copy(upscale = !toggles.upscale)) }) },
-            { ValueRow("Filtre · Anti-Ringing (Bicubic)", if (toggles.antiRinging) "Activé" else "Désactivé", metrics,
-                       detail = "Supprime les halos clairs autour des contours contrastés",
-                       onClick = { updateToggles(toggles.copy(antiRinging = !toggles.antiRinging)) }) },
-            { ValueRow("Filtre · Netteté CAS / RCAS", if (toggles.cas) "Activé" else "Désactivé", metrics,
-                       detail = "Netteté adaptative sans amplifier le grain",
-                       onClick = { updateToggles(toggles.copy(cas = !toggles.cas)) }) },
-            { ValueRow("Filtre · Debanding spatial + dithering", if (toggles.deband) "Activé" else "Désactivé", metrics,
-                       detail = "Lisse les marches de couleur MPEG-2 dans les ciels, auras et scènes sombres",
-                       onClick = { updateToggles(toggles.copy(deband = !toggles.deband)) }) },
-            { ValueRow("Filtre · Deblocking MPEG-2 (8×8)", if (toggles.deblock) "Activé" else "Désactivé", metrics,
-                       detail = "Atténue les macroblocs de compression des DVD chargés (séries TV, sitcoms)",
-                       onClick = { updateToggles(toggles.copy(deblock = !toggles.deblock)) }) },
-            { ValueRow("Filtre · Netteté Chroma 4:2:0", if (toggles.chromaSharpen) "Activé" else "Désactivé", metrics,
-                       detail = "Réduit le débordement des couleurs (rouges/bleus) sur les contours",
-                       onClick = { updateToggles(toggles.copy(chromaSharpen = !toggles.chromaSharpen)) }) },
-            { ValueRow("Filtre · Table couleur 3D LUT", if (toggles.colorLut) "Activé" else "Désactivé", metrics,
-                       detail = "Correction Dragon Box Neutral / Broadcast ou profil Cinéma D65",
-                       onClick = { updateToggles(toggles.copy(colorLut = !toggles.colorLut)) }) },
-            { ValueRow("Filtre · Conversion Gamut (SD → sRGB)", if (toggles.gamut) "Activé" else "Désactivé", metrics,
-                       detail = "Corrige les primaires NTSC (SMPTE-C) et PAL (EBU) sur dalle AMOLED",
-                       onClick = { updateToggles(toggles.copy(gamut = !toggles.gamut)) }) },
-            { ValueRow("Filtre · Recadrage Overscan (H/V)", if (toggles.overscan) "Activé" else "Désactivé", metrics,
-                       detail = "Masque les bords vidéo sales (toujours désactivé dans les menus DVD)",
-                       onClick = { updateToggles(toggles.copy(overscan = !toggles.overscan)) }) },
-            { ValueRow("Filtre · Effets CRT", if (toggles.crt) "Activé" else "Désactivé", metrics,
-                       detail = "Scanlines, masque Aperture Grille et halation (preset CRT 90s)",
-                       onClick = { updateToggles(toggles.copy(crt = !toggles.crt)) }) },
-            { ValueRow("Dossier des FLAC et sous-titres", folderName, metrics, onClick = { pick.launch(folder) }) },
-            { ValueRow(stringResource(R.string.cover_folder), coverFolderName, metrics,
-                       detail = stringResource(R.string.cover_folder_detail),
-                       onClick = { pickCovers.launch(coverFolder) }) },
-            { ValueRow("Dossier des ISO locaux (bibliothèque)", localIsoFolderName, metrics,
-                       detail = "Affiche vos ISO locaux avec jaquettes dans la grille de la bibliothèque (même hors-ligne)",
-                       onClick = { pickLocalIsos.launch(localIsoFolder) }) },
-            { ValueRow("Médias auxiliaires dans le cloud", cloudSource.label, metrics,
-                       detail = "FLAC, sous-titres et jaquettes sur S3 ou Google Drive (utilisés même avec un ISO local ou un disque physique ; le local reste prioritaire)",
-                       onClick = {
-                           val all = CloudMediaHost.Source.entries
-                           cloudSource = all[(all.indexOf(cloudSource) + 1) % all.size]
-                           CloudMediaHost.setSource(context, cloudSource)
-                       }) },
-            { ValueRow("Dossier cloud (FLAC, sous-titres, jaquettes)",
-                       if (cloudSource == CloudMediaHost.Source.NONE) "Désactivé" else cloudFolder.ifBlank { "Racine de la source" },
-                       metrics,
-                       detail = "Sous-dossier ou préfixe dans la source cloud choisie (ex. Flac) ; laisser vide pour la racine",
-                       onClick = { if (cloudSource != CloudMediaHost.Source.NONE) editCloudFolder = true }) },
-            { ValueRow("Taille max du cache ISO cloud", CloudMediaHost.formatMaxMb(isoCacheMaxMb), metrics,
-                       detail = "Plafond LRU des blocs d'ISO cloud en cache sur l'appareil (appliqué à la prochaine ouverture)",
-                       onClick = {
-                           val all = CloudMediaHost.ISO_CACHE_CHOICES_MB
-                           isoCacheMaxMb = all[(all.indexOf(isoCacheMaxMb) + 1) % all.size]
-                           CloudMediaHost.setIsoCacheMaxMb(context, isoCacheMaxMb)
-                       }) },
-            { ValueRow("Vider le cache ISO cloud", isoCacheUsed, metrics,
-                       detail = "Supprime les blocs et index d'ISO cloud en cache local",
-                       onClick = {
-                           scope.launch {
-                               withContext(Dispatchers.IO) { CloudMediaHost.clearIsoCache(context) }
-                               cacheRefresh++
-                               Toast.makeText(context, "Cache ISO vidé", Toast.LENGTH_SHORT).show()
-                           }
-                       }) },
-            { ValueRow("Taille max du cache FLAC / médias cloud", CloudMediaHost.formatMaxMb(mediaCacheMaxMb), metrics,
-                       detail = "Plafond LRU des FLAC, sous-titres et jaquettes cloud conservés hors-ligne",
-                       onClick = {
-                           val all = CloudMediaHost.MEDIA_CACHE_CHOICES_MB
-                           mediaCacheMaxMb = all[(all.indexOf(mediaCacheMaxMb) + 1) % all.size]
-                           CloudMediaHost.setMediaCacheMaxMb(context, mediaCacheMaxMb)
-                       }) },
-            { ValueRow("Vider le cache FLAC / médias cloud", mediaCacheUsed, metrics,
-                       detail = "Supprime les FLAC, sous-titres et jaquettes téléchargés depuis le cloud",
-                       onClick = {
-                           scope.launch {
-                               withContext(Dispatchers.IO) { CloudMediaHost.clearMediaCache(context) }
-                               cacheRefresh++
-                               Toast.makeText(context, "Cache FLAC / médias vidé", Toast.LENGTH_SHORT).show()
-                           }
-                       }) },
-            { ValueRow("Emplacement des téléchargements hors-ligne",
-                       remember(cacheRefresh, offlineVersion) { OfflineLibrary.storageSummary(context) },
-                       metrics,
-                       detail = "Stockage interne ou carte microSD amovible pour les volumes téléchargés hors-ligne",
-                       onClick = {
-                           if (!OfflineLibrary.hasSdCard(context)) {
-                               Toast.makeText(context, "Aucune carte microSD détectée", Toast.LENGTH_SHORT).show()
-                           } else {
-                               val next = if (OfflineLibrary.storageLocation(context) == OfflineLibrary.StorageLocation.SDCARD) {
-                                   OfflineLibrary.StorageLocation.INTERNAL
-                               } else OfflineLibrary.StorageLocation.SDCARD
-                               OfflineLibrary.setStorageLocation(context, next)
-                               cacheRefresh++
-                           }
-                       }) },
-            { ValueRow("Téléchargements hors-ligne (ISO + FLAC)", offlineUsed, metrics,
-                       detail = "Volumes téléchargés depuis la bibliothèque cloud pour une lecture 100 % hors-ligne (cliquer pour tout supprimer)",
-                       onClick = {
-                           if (offlineUsed != "Aucun") {
+    /* FEAT-024 : Avancé = une ligne par catégorie ; une catégorie ouverte n'affiche que ses réglages. */
+    val row: @Composable (AdvancedRow) -> Unit = { r ->
+        when (r) {
+            AdvancedRow.DEINTERLACE -> ValueRow(r.text, deintLabel, metrics,
+                           detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
+                           onClick = {
+                               val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
+                               deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
+                               deint.let { m -> if (m == null) video.lmpDefaults = true else { video.deinterlace = m; video.lmpDefaults = false } }
+                           })
+            AdvancedRow.SOFTWARE_MPEG2 -> ValueRow(r.text, if (deint == null && !gl) "Selon Laser Media Player" else if (soft || gl) "Oui" else "Non",
+                           metrics, detail = "Nécessaire au désentrelacement de libVLC ; imposé par le shader",
+                           onClick = { soft = !soft; video.softwareMpeg2 = soft; video.lmpDefaults = false; deint = video.deinterlace })
+            AdvancedRow.GL_SHADER -> ValueRow(r.text, if (gl) "Activé" else "Désactivé", metrics,
+                           detail = "Filtres GPU (Anime 90s Soft/Upscale, TV Series, Personnalisé) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
+                           onClick = { gl = !gl; video.glShader = gl })
+            AdvancedRow.PRESET_DBZ -> ValueRow(r.text, preset.displayName, metrics,
+                           detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture",
+                           onClick = {
+                               val all = VideoFilterPreset.entries
+                               preset = all[(all.indexOf(preset) + 1) % all.size]
+                               prefs.videoPreset = preset
+                           })
+            AdvancedRow.PRESET_GENERIC -> ValueRow(r.text, genericPreset.displayName, metrics,
+                           detail = "Utilisé pour tout autre DVD (ex. Spin City, films, séries) ; modifiable à chaud pendant la lecture",
+                           onClick = {
+                               val all = VideoFilterPreset.entries
+                               genericPreset = all[(all.indexOf(genericPreset) + 1) % all.size]
+                               video.genericPreset = genericPreset
+                           })
+            AdvancedRow.CUSTOM_UPSCALE -> ValueRow(r.text, custom.upscaleMode.displayName, metrics,
+                           detail = "Utilisé quand le profil « Personnalisé » est choisi",
+                           onClick = {
+                               val all = UpscaleMode.entries
+                               updateCustom(custom.copy(upscaleMode = all[(all.indexOf(custom.upscaleMode) + 1) % all.size]))
+                           })
+            AdvancedRow.CUSTOM_LUT -> ValueRow(r.text, custom.colorLut.displayName, metrics,
+                           detail = "Correction couleur du profil « Personnalisé »",
+                           onClick = {
+                               val all = ColorLutMode.entries
+                               updateCustom(custom.copy(colorLut = all[(all.indexOf(custom.colorLut) + 1) % all.size]))
+                           })
+            AdvancedRow.CUSTOM_GAMUT -> ValueRow(r.text, custom.gamut.displayName, metrics,
+                           detail = "Conversion des primaires SD → sRGB du profil « Personnalisé »",
+                           onClick = {
+                               val all = GamutMode.entries
+                               updateCustom(custom.copy(gamut = all[(all.indexOf(custom.gamut) + 1) % all.size]))
+                           })
+            AdvancedRow.CUSTOM_CRT -> ValueRow(r.text, if (custom.crtEnabled) "Activé" else "Désactivé", metrics,
+                           detail = "Scanlines, masque Aperture Grille et halation dans le profil « Personnalisé »",
+                           onClick = { updateCustom(custom.copy(crtEnabled = !custom.crtEnabled)) })
+            AdvancedRow.FILTER_UPSCALE -> ValueRow(r.text, if (toggles.upscale) "Activé" else "Désactivé", metrics,
+                           detail = "Désactivé : repli en bilinéaire natif",
+                           onClick = { updateToggles(toggles.copy(upscale = !toggles.upscale)) })
+            AdvancedRow.FILTER_ANTI_RINGING -> ValueRow(r.text, if (toggles.antiRinging) "Activé" else "Désactivé", metrics,
+                           detail = "Supprime les halos clairs autour des contours contrastés",
+                           onClick = { updateToggles(toggles.copy(antiRinging = !toggles.antiRinging)) })
+            AdvancedRow.FILTER_CAS -> ValueRow(r.text, if (toggles.cas) "Activé" else "Désactivé", metrics,
+                           detail = "Netteté adaptative sans amplifier le grain",
+                           onClick = { updateToggles(toggles.copy(cas = !toggles.cas)) })
+            AdvancedRow.FILTER_DEBAND -> ValueRow(r.text, if (toggles.deband) "Activé" else "Désactivé", metrics,
+                           detail = "Lisse les marches de couleur MPEG-2 dans les ciels, auras et scènes sombres",
+                           onClick = { updateToggles(toggles.copy(deband = !toggles.deband)) })
+            AdvancedRow.FILTER_DEBLOCK -> ValueRow(r.text, if (toggles.deblock) "Activé" else "Désactivé", metrics,
+                           detail = "Atténue les macroblocs de compression des DVD chargés (séries TV, sitcoms)",
+                           onClick = { updateToggles(toggles.copy(deblock = !toggles.deblock)) })
+            AdvancedRow.FILTER_CHROMA -> ValueRow(r.text, if (toggles.chromaSharpen) "Activé" else "Désactivé", metrics,
+                           detail = "Réduit le débordement des couleurs (rouges/bleus) sur les contours",
+                           onClick = { updateToggles(toggles.copy(chromaSharpen = !toggles.chromaSharpen)) })
+            AdvancedRow.FILTER_LUT -> ValueRow(r.text, if (toggles.colorLut) "Activé" else "Désactivé", metrics,
+                           detail = "Correction Dragon Box Neutral / Broadcast ou profil Cinéma D65",
+                           onClick = { updateToggles(toggles.copy(colorLut = !toggles.colorLut)) })
+            AdvancedRow.FILTER_GAMUT -> ValueRow(r.text, if (toggles.gamut) "Activé" else "Désactivé", metrics,
+                           detail = "Corrige les primaires NTSC (SMPTE-C) et PAL (EBU) sur dalle AMOLED",
+                           onClick = { updateToggles(toggles.copy(gamut = !toggles.gamut)) })
+            AdvancedRow.FILTER_OVERSCAN -> ValueRow(r.text, if (toggles.overscan) "Activé" else "Désactivé", metrics,
+                           detail = "Masque les bords vidéo sales (toujours désactivé dans les menus DVD)",
+                           onClick = { updateToggles(toggles.copy(overscan = !toggles.overscan)) })
+            AdvancedRow.FILTER_CRT -> ValueRow(r.text, if (toggles.crt) "Activé" else "Désactivé", metrics,
+                           detail = "Scanlines, masque Aperture Grille et halation (preset CRT 90s)",
+                           onClick = { updateToggles(toggles.copy(crt = !toggles.crt)) })
+            AdvancedRow.FLAC_FOLDER -> ValueRow(r.text, folderName, metrics, onClick = { pick.launch(folder) })
+            AdvancedRow.COVER_FOLDER -> ValueRow(stringResource(R.string.cover_folder), coverFolderName, metrics,
+                           detail = stringResource(R.string.cover_folder_detail),
+                           onClick = { pickCovers.launch(coverFolder) })
+            AdvancedRow.LOCAL_ISO_FOLDER -> ValueRow(r.text, localIsoFolderName, metrics,
+                           detail = "Affiche vos ISO locaux avec jaquettes dans la grille de la bibliothèque (même hors-ligne)",
+                           onClick = { pickLocalIsos.launch(localIsoFolder) })
+            AdvancedRow.CLOUD_SOURCE -> ValueRow(r.text, cloudSource.label, metrics,
+                           detail = "FLAC, sous-titres et jaquettes sur S3 ou Google Drive (utilisés même avec un ISO local ou un disque physique ; le local reste prioritaire)",
+                           onClick = {
+                               val all = CloudMediaHost.Source.entries
+                               cloudSource = all[(all.indexOf(cloudSource) + 1) % all.size]
+                               CloudMediaHost.setSource(context, cloudSource)
+                           })
+            AdvancedRow.CLOUD_FOLDER -> ValueRow(r.text,
+                           if (cloudSource == CloudMediaHost.Source.NONE) "Désactivé" else cloudFolder.ifBlank { "Racine de la source" },
+                           metrics,
+                           detail = "Sous-dossier ou préfixe dans la source cloud choisie (ex. Flac) ; laisser vide pour la racine",
+                           onClick = { if (cloudSource != CloudMediaHost.Source.NONE) editCloudFolder = true })
+            AdvancedRow.ISO_CACHE_MAX -> ValueRow(r.text, CloudMediaHost.formatMaxMb(isoCacheMaxMb), metrics,
+                           detail = "Plafond LRU des blocs d'ISO cloud en cache sur l'appareil (appliqué à la prochaine ouverture)",
+                           onClick = {
+                               val all = CloudMediaHost.ISO_CACHE_CHOICES_MB
+                               isoCacheMaxMb = all[(all.indexOf(isoCacheMaxMb) + 1) % all.size]
+                               CloudMediaHost.setIsoCacheMaxMb(context, isoCacheMaxMb)
+                           })
+            AdvancedRow.ISO_CACHE_CLEAR -> ValueRow(r.text, isoCacheUsed, metrics,
+                           detail = "Supprime les blocs et index d'ISO cloud en cache local",
+                           onClick = {
                                scope.launch {
-                                   withContext(Dispatchers.IO) { OfflineLibrary.deleteAll(context) }
+                                   withContext(Dispatchers.IO) { CloudMediaHost.clearIsoCache(context) }
                                    cacheRefresh++
-                                   Toast.makeText(context, "Téléchargements hors-ligne supprimés", Toast.LENGTH_SHORT).show()
+                                   Toast.makeText(context, "Cache ISO vidé", Toast.LENGTH_SHORT).show()
                                }
-                           }
-                       }) },
-            { ValueRow("Nettoyer les téléchargements partiels", partialUsed, metrics,
-                       detail = "Supprime uniquement les fichiers .iso.part interrompus ou annulés sans toucher aux DVD complets",
-                       onClick = {
-                           if (partialUsed != "Aucun") {
+                           })
+            AdvancedRow.MEDIA_CACHE_MAX -> ValueRow(r.text, CloudMediaHost.formatMaxMb(mediaCacheMaxMb), metrics,
+                           detail = "Plafond LRU des FLAC, sous-titres et jaquettes cloud conservés hors-ligne",
+                           onClick = {
+                               val all = CloudMediaHost.MEDIA_CACHE_CHOICES_MB
+                               mediaCacheMaxMb = all[(all.indexOf(mediaCacheMaxMb) + 1) % all.size]
+                               CloudMediaHost.setMediaCacheMaxMb(context, mediaCacheMaxMb)
+                           })
+            AdvancedRow.MEDIA_CACHE_CLEAR -> ValueRow(r.text, mediaCacheUsed, metrics,
+                           detail = "Supprime les FLAC, sous-titres et jaquettes téléchargés depuis le cloud",
+                           onClick = {
                                scope.launch {
-                                   val n = withContext(Dispatchers.IO) { OfflineLibrary.purgePartials(context) }
+                                   withContext(Dispatchers.IO) { CloudMediaHost.clearMediaCache(context) }
                                    cacheRefresh++
-                                   Toast.makeText(context, "$n téléchargement(s) partiel(s) supprimé(s)", Toast.LENGTH_SHORT).show()
+                                   Toast.makeText(context, "Cache FLAC / médias vidé", Toast.LENGTH_SHORT).show()
                                }
-                           }
-                       }) },
-            { ValueRow("Vérifier les mises à jour", if (checkUpdates) "Activé" else "Désactivé", metrics,
-                       detail = "Bannière « Version N disponible » à l'accueil ; mise à jour en deux clics " +
-                                "(téléchargement vérifié, installation par-dessus sans perdre les réglages)",
-                       onClick = { appSettings.setCheckUpdates(!checkUpdates) }) },
-            { ValueRow("Synchroniser la progression", syncStatus, metrics,
-                       detail = "Reprises, épisodes en cours et déjà vus partagés entre vos appareils par la source cloud " +
-                                "(fichier de progression dans S3 ou Google Drive)",
-                       onClick = { syncOn = !syncOn; ProgressSyncHost.setEnabled(context, syncOn) }) },
-            { ValueRow("Synchroniser maintenant", if (syncOn) "Lancer" else "Synchro désactivée", metrics,
-                       detail = "Envoie et reçoit la progression tout de suite",
-                       onClick = { if (syncOn) ProgressSyncHost.syncNow(context) }) },
-            { ValueRow("Copier les DVD dans le cloud pendant la lecture", if (autoBgCopy) "Activé" else "Désactivé", metrics,
-                       detail = "Lance automatiquement la copie déchiffrée du DVD vers la bibliothèque cloud pendant le visionnage " +
-                                "(également activable depuis l'OSD du lecteur)",
-                       onClick = { autoBgCopy = !autoBgCopy; prefs.autoBackgroundCopy = autoBgCopy }) },
-            { ValueRow("Destination de la copie en fond", BackgroundCopyExtension.destinationLabel(context, bgCopyDest), metrics,
-                       detail = "Source cloud utilisée pour la copie pendant la lecture (si S3 et Google Drive sont configurés)",
-                       onClick = {
-                           val avail = BackgroundCopyExtension.availableDestinations()
-                           if (avail.size > 1) {
-                               val cur = BackgroundCopyExtension.resolveDestination(bgCopyDest, avail)
-                               val next = avail[(avail.indexOf(cur) + 1) % avail.size]
-                               bgCopyDest = next.name
-                               prefs.backgroundCopyDestination = bgCopyDest
-                           }
-                       }) },
-            { ValueRow("Sous-dossier de copie des DVD",
-                       copySubfolder.ifBlank { "Racine de la source" },
-                       metrics,
-                       detail = "Sous-dossier dans Google Drive ou S3 où enregistrer les DVD copiés (ex. iso) ; laisser vide pour la racine",
-                       onClick = { editCopySubfolder = true }) },
-            { ValueRow("Piste audio préférée", TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
-                       detail = "Choisie automatiquement dans un épisode quand le fichier existe",
-                       onClick = {
-                           val i = TRACK_CHOICES.indexOfFirst { it.first == track }
-                           track = TRACK_CHOICES[(i + 1) % TRACK_CHOICES.size].first
-                           prefs.preferredTrackId = track
-                       }) },
-            { ValueRow("Filtre de la position vidéo (synchro FLAC)", if (clockFilter) "Activé" else "Désactivé", metrics,
-                       detail = "Ignore les positions figées ou aberrantes du lecteur USB (moins de corrections de vitesse). " +
-                                "Désactivé : comportement FlacSync V2.1 d'origine, pour comparer",
-                       onClick = { clockFilter = !clockFilter; prefs.videoClockFilter = clockFilter }) },
-            { ValueRow("Dernière lecture Avancé", "", metrics,
-                       detail = remember { SessionLog.summary(context) } ?: "Aucune lecture d'un DVD reconnu pour l'instant",
-                       onClick = {}) },
-            { ValueRow("Exporter les journaux", "Partager", metrics,
-                       detail = "dbz.log, sync.log, version et réglages dans un zip : Téléchargements/LaserMediaPlayerPlus, " +
-                                "puis partage (Drive, messagerie…)",
-                       onClick = exportLogs) },
-        )
+                           })
+            AdvancedRow.OFFLINE_LOCATION -> ValueRow(r.text,
+                           remember(cacheRefresh, offlineVersion) { OfflineLibrary.storageSummary(context) },
+                           metrics,
+                           detail = "Stockage interne ou carte microSD amovible pour les volumes téléchargés hors-ligne",
+                           onClick = {
+                               if (!OfflineLibrary.hasSdCard(context)) {
+                                   Toast.makeText(context, "Aucune carte microSD détectée", Toast.LENGTH_SHORT).show()
+                               } else {
+                                   val next = if (OfflineLibrary.storageLocation(context) == OfflineLibrary.StorageLocation.SDCARD) {
+                                       OfflineLibrary.StorageLocation.INTERNAL
+                                   } else OfflineLibrary.StorageLocation.SDCARD
+                                   OfflineLibrary.setStorageLocation(context, next)
+                                   cacheRefresh++
+                               }
+                           })
+            AdvancedRow.OFFLINE_DOWNLOADS -> ValueRow(r.text, offlineUsed, metrics,
+                           detail = "Volumes téléchargés depuis la bibliothèque cloud pour une lecture 100 % hors-ligne (cliquer pour tout supprimer)",
+                           onClick = {
+                               if (offlineUsed != "Aucun") {
+                                   scope.launch {
+                                       withContext(Dispatchers.IO) { OfflineLibrary.deleteAll(context) }
+                                       cacheRefresh++
+                                       Toast.makeText(context, "Téléchargements hors-ligne supprimés", Toast.LENGTH_SHORT).show()
+                                   }
+                               }
+                           })
+            AdvancedRow.OFFLINE_PARTIALS -> ValueRow(r.text, partialUsed, metrics,
+                           detail = "Supprime uniquement les fichiers .iso.part interrompus ou annulés sans toucher aux DVD complets",
+                           onClick = {
+                               if (partialUsed != "Aucun") {
+                                   scope.launch {
+                                       val n = withContext(Dispatchers.IO) { OfflineLibrary.purgePartials(context) }
+                                       cacheRefresh++
+                                       Toast.makeText(context, "$n téléchargement(s) partiel(s) supprimé(s)", Toast.LENGTH_SHORT).show()
+                                   }
+                               }
+                           })
+            AdvancedRow.CHECK_UPDATES -> ValueRow(r.text, if (checkUpdates) "Activé" else "Désactivé", metrics,
+                           detail = "Bannière « Version N disponible » à l'accueil ; mise à jour en deux clics " +
+                                    "(téléchargement vérifié, installation par-dessus sans perdre les réglages)",
+                           onClick = { appSettings.setCheckUpdates(!checkUpdates) })
+            AdvancedRow.PROGRESS_SYNC -> ValueRow(r.text, syncStatus, metrics,
+                           detail = "Reprises, épisodes en cours et déjà vus partagés entre vos appareils par la source cloud " +
+                                    "(fichier de progression dans S3 ou Google Drive)",
+                           onClick = { syncOn = !syncOn; ProgressSyncHost.setEnabled(context, syncOn) })
+            AdvancedRow.PROGRESS_SYNC_NOW -> ValueRow(r.text, if (syncOn) "Lancer" else "Synchro désactivée", metrics,
+                           detail = "Envoie et reçoit la progression tout de suite",
+                           onClick = { if (syncOn) ProgressSyncHost.syncNow(context) })
+            AdvancedRow.AUTO_BG_COPY -> ValueRow(r.text, if (autoBgCopy) "Activé" else "Désactivé", metrics,
+                           detail = "Lance automatiquement la copie déchiffrée du DVD vers la bibliothèque cloud pendant le visionnage " +
+                                    "(également activable depuis l'OSD du lecteur)",
+                           onClick = { autoBgCopy = !autoBgCopy; prefs.autoBackgroundCopy = autoBgCopy })
+            AdvancedRow.BG_COPY_DESTINATION -> ValueRow(r.text, BackgroundCopyExtension.destinationLabel(context, bgCopyDest), metrics,
+                           detail = "Source cloud utilisée pour la copie pendant la lecture (si S3 et Google Drive sont configurés)",
+                           onClick = {
+                               val avail = BackgroundCopyExtension.availableDestinations()
+                               if (avail.size > 1) {
+                                   val cur = BackgroundCopyExtension.resolveDestination(bgCopyDest, avail)
+                                   val next = avail[(avail.indexOf(cur) + 1) % avail.size]
+                                   bgCopyDest = next.name
+                                   prefs.backgroundCopyDestination = bgCopyDest
+                               }
+                           })
+            AdvancedRow.COPY_SUBFOLDER -> ValueRow(r.text,
+                           copySubfolder.ifBlank { "Racine de la source" },
+                           metrics,
+                           detail = "Sous-dossier dans Google Drive ou S3 où enregistrer les DVD copiés (ex. iso) ; laisser vide pour la racine",
+                           onClick = { editCopySubfolder = true })
+            AdvancedRow.PREFERRED_TRACK -> ValueRow(r.text, TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track, metrics,
+                           detail = "Choisie automatiquement dans un épisode quand le fichier existe",
+                           onClick = {
+                               val i = TRACK_CHOICES.indexOfFirst { it.first == track }
+                               track = TRACK_CHOICES[(i + 1) % TRACK_CHOICES.size].first
+                               prefs.preferredTrackId = track
+                           })
+            AdvancedRow.VIDEO_CLOCK_FILTER -> ValueRow(r.text, if (clockFilter) "Activé" else "Désactivé", metrics,
+                           detail = "Ignore les positions figées ou aberrantes du lecteur USB (moins de corrections de vitesse). " +
+                                    "Désactivé : comportement FlacSync V2.1 d'origine, pour comparer",
+                           onClick = { clockFilter = !clockFilter; prefs.videoClockFilter = clockFilter })
+            AdvancedRow.LAST_SESSION -> ValueRow(r.text, "", metrics,
+                           detail = remember { SessionLog.summary(context) } ?: "Aucune lecture d'un DVD reconnu pour l'instant",
+                           onClick = {})
+            AdvancedRow.EXPORT_LOGS -> ValueRow(r.text, "Partager", metrics,
+                           detail = "dbz.log, sync.log, version et réglages dans un zip : Téléchargements/LaserMediaPlayerPlus, " +
+                                    "puis partage (Drive, messagerie…)",
+                           onClick = exportLogs)
+        }
+    }
+    AdvancedCategories(metrics, row) { c ->
+        when (c) {
+            AdvancedCategory.AUDIO -> "${TRACK_CHOICES.firstOrNull { it.first == track }?.second ?: track} · $folderName"
+            AdvancedCategory.VIDEO -> if (gl) "Shader activé · ${preset.displayName}" else "Shader désactivé · $deintLabel"
+            AdvancedCategory.LIBRARY -> if (cloudSource == CloudMediaHost.Source.NONE) "Cloud désactivé" else cloudSource.label
+            AdvancedCategory.STORAGE -> "Hors-ligne : $offlineUsed"
+            AdvancedCategory.APP -> if (checkUpdates) "Mises à jour activées" else "Mises à jour désactivées"
+            AdvancedCategory.DEBUG -> "Journaux"
+        }
     }
     if (editCloudFolder) {
         var draft by remember(cloudFolder) { mutableStateOf(cloudFolder) }
