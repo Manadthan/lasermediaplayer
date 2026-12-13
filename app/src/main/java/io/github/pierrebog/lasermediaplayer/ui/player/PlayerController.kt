@@ -44,16 +44,12 @@ data class ChapterMark(val startMs: Long, val durationMs: Long, val name: String
 data class PlaylistItem(val title: String?, val durationMs: Long)
 
 /** What a playback is waiting for before its first picture, as far as can be
- * told. */
+ * told. A disc's first playback slower than the next ones - a Blu-ray's menus
+ * in Java, a DVD the drive's region forbids - the disc screen warns of
+ * before (DiscWarnings): not said again here. */
 enum class Wait {
     /** Nothing known to be slow. */
     LOADING,
-    /** A Blu-ray's menus written in Java, whose classes are converted for the
-     * first time. */
-    MENUS,
-    /** A DVD the drive's region forbids, whose keys are cracked for the first
-     * time. */
-    KEYS,
     /** The drive is finding sectors it cannot read - as some copy
      * protections put on a disc on purpose - each costing it retries. */
     UNREADABLE,
@@ -1258,16 +1254,14 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * What is slow after it - a DVD's keys cracked as its menu leads into the
      * film - is not said.
      *
-     * Whether this playback has a cache to fill, the caches tell
-     * (PlaybackCaches): it fills them on a disc's first playback. Whether the
-     * drive is finding sectors it cannot read, the count of such blocks the
-     * drive's polls take does (DriveRepository.unreadable): rising, it is.
+     * Whether the drive is finding sectors it cannot read, the count of such
+     * blocks the drive's polls take says (DriveRepository.unreadable): rising,
+     * it is. The caches this playback may fill (PlaybackCaches) are noted
+     * too, for the disc screen's warnings: recorded once it has played.
      */
     private val caches = PlaybackCaches(app, app.resume)
     /* The cache this playback may fill, as it was before; null if none. */
     private var cacheBefore: PlaybackCaches.Snapshot? = null
-    /* What the caches say will be slow. */
-    private var expectedWait = Wait.LOADING
     /* The disc's blocks found not to read when playback started - by its
      * classification, or an earlier playback; null until a poll says. */
     private var unreadableAtStart: Int? = null
@@ -1277,7 +1271,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * then what the disc needs, not what was begun and given up. */
     private var pictured = false
 
-    /** Before libVLC starts: the cache as it is, and what it says. */
+    /** Before libVLC starts: the cache as it is. */
     private fun prepareWait() {
         if (kind.isAudio) return
         /* Every DVD's keys are recorded, for a drive whose region forbids
@@ -1287,16 +1281,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             DiscKind.DVD_VIDEO -> PlaybackCaches.Cache.DVDCSS
             else -> null
         }
-        if (cache != null) {
-            cacheBefore = caches.snapshot(cache)
-            val cold = caches.cold(request.disc, cache)
-            expectedWait = when {
-                !cold -> Wait.LOADING
-                cache == PlaybackCaches.Cache.DEX && request.disc.bdj -> Wait.MENUS
-                cache == PlaybackCaches.Cache.DVDCSS && request.disc.region != null -> Wait.KEYS
-                else -> Wait.LOADING
-            }
-        }
+        if (cache != null) cacheBefore = caches.snapshot(cache)
         unreadableAtStart = app.drives.unreadable.value[deviceName]
         main.postDelayed(waitWatch, WAIT_DELAY_MS)
     }
@@ -1311,7 +1296,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             val start = unreadableAtStart
             if (start == null) unreadableAtStart = count
             else if (count != null && count > start) unreadableSeen = true
-            val wait = if (unreadableSeen) Wait.UNREADABLE else expectedWait
+            val wait = if (unreadableSeen) Wait.UNREADABLE else Wait.LOADING
             if (_state.value.waiting != wait) _state.update { it.copy(waiting = wait) }
             main.postDelayed(this, WAIT_WATCH_MS)
         }

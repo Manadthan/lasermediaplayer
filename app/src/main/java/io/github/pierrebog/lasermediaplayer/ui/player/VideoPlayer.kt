@@ -397,8 +397,6 @@ private fun Video(controller: PlayerController, modifier: Modifier) {
 private fun WaitMessage(wait: Wait, compact: Boolean) {
     val (title, hint) = when (wait) {
         Wait.LOADING -> R.string.player_wait_loading to null
-        Wait.MENUS -> R.string.player_wait_menus to R.string.player_wait_menus_hint
-        Wait.KEYS -> R.string.player_wait_keys to R.string.player_wait_keys_hint
         Wait.UNREADABLE -> R.string.player_wait_unreadable to R.string.player_wait_unreadable_hint
     }
     Column(
