@@ -6,24 +6,34 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** FEAT-022 A3 / FEAT-022b A2 : choix de la chaîne Anime4K par GPU et logique de repli (cadence, échec). */
+/**
+ * FEAT-022 A3 / FEAT-022b A2 / FEAT-025 A1-A5 : chaîne Anime4K par GPU, repli selon le budget d'image de la source,
+ * échec de compilation, plafond de départ mémorisé.
+ */
 class Anime4kGovernorTest {
+
+    private fun ok(budget: Double = 33.4, render: Double = 15.0, late: Int = 0, counted: Boolean = true) =
+        FrameSample(render, budget, late, counted)
+
+    /** [n] images de [chain] ; renvoie les replis. */
+    private fun feed(g: Anime4kGovernor, chain: Anime4kChain, n: Int, s: (Int) -> FrameSample): List<Anime4kGovernor.Event.Degrade> =
+        (0 until n).flatMap { g.onFrame(chain, s(it)) }.filterIsInstance<Anime4kGovernor.Event.Degrade>()
 
     @Test
     fun autoChainPerGpu() {
-        // Galaxy Tab S3 (Adreno 530) : Restore + CNN ×2 essayé (FEAT-022), plus le léger d'office
-        assertEquals(Anime4kChain.RESTORE_CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Adreno (TM) 530"))
-        // RP6 (Adreno 740), Mali-G710, Adreno 650
+        // FEAT-025 A4 : Adreno 5xx/6xx (Galaxy Tab S3 : Restore seul mesuré à 36-45 ms) -> léger d'emblée
+        assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Adreno (TM) 530"))
+        assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Adreno (TM) 650"))
+        // RP6 (Adreno 740), Mali-G710 : Restore + CNN ×2
         assertEquals(Anime4kChain.RESTORE_CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Adreno (TM) 740"))
         assertEquals(Anime4kChain.RESTORE_CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Mali-G710"))
-        assertEquals(Anime4kChain.RESTORE_CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Adreno (TM) 650"))
-        // Inconnu, anciens Adreno/Mali, rendu logiciel : léger
+        // Inconnu, anciens Adreno/Mali, rendu logiciel : léger (inchangé)
         assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, null))
         assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Adreno (TM) 430"))
         assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "Mali-G57"))
         assertEquals(Anime4kChain.LIGHT, GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, "PowerVR Rogue GE8320"))
         // Modes explicites et non-Anime4K
-        assertEquals(Anime4kChain.RESTORE_CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_RESTORE_CNN, null))
+        assertEquals(Anime4kChain.RESTORE_CNN, GpuTier.initialChain(UpscaleMode.ANIME4K_RESTORE_CNN, "Adreno (TM) 530"))
         assertNull(GpuTier.initialChain(UpscaleMode.FSR, "Adreno (TM) 740"))
         assertNull(GpuTier.initialChain(UpscaleMode.BICUBIC_AR, "Adreno (TM) 740"))
         assertTrue(GpuTier.supportsAnime4kRestore("Adreno (TM) 530"))
@@ -32,89 +42,137 @@ class Anime4kGovernorTest {
 
     @Test
     fun chainOrderAndCap() {
-        // FEAT-022b : Restore+CNN -> Restore seul -> léger ; le CNN ×2 seul (effet faible) n'est jamais un repli
+        // FEAT-022b / FEAT-025 : Restore+CNN -> Restore -> léger -> aucune ; le CNN ×2 seul n'est jamais un repli
         assertEquals(Anime4kChain.RESTORE, Anime4kChain.RESTORE_CNN.lower())
         assertEquals(Anime4kChain.LIGHT, Anime4kChain.RESTORE.lower())
         assertEquals(Anime4kChain.LIGHT, Anime4kChain.CNN.lower())
-        assertNull(Anime4kChain.LIGHT.lower())
+        assertEquals(Anime4kChain.NONE, Anime4kChain.LIGHT.lower())
+        assertNull(Anime4kChain.NONE.lower())
         assertEquals(Anime4kChain.RESTORE, Anime4kChain.RESTORE_CNN.cappedBy(Anime4kChain.RESTORE))
-        // Plafond Restore : un CNN choisi dans Personnalisé (coût comparable) reste permis
         assertEquals(Anime4kChain.CNN, Anime4kChain.CNN.cappedBy(Anime4kChain.RESTORE))
         assertEquals(Anime4kChain.LIGHT, Anime4kChain.LIGHT.cappedBy(Anime4kChain.RESTORE))
-        assertEquals(Anime4kChain.LIGHT, Anime4kChain.RESTORE.cappedBy(Anime4kChain.LIGHT))
+        assertEquals(Anime4kChain.NONE, Anime4kChain.RESTORE_CNN.cappedBy(Anime4kChain.NONE))
+        assertEquals(Anime4kChain.LIGHT, Anime4kChain.fromStorageName("LIGHT"))
+        assertNull(Anime4kChain.fromStorageName("inconnue"))
+    }
+
+    @Test
+    fun thresholdIsRelativeToSourceBudget() {
+        // A1 : pour 33,4 / 41,7 / 16,7 ms, rendu médian 0,75 × budget -> repli ; 0,65 × budget -> non
+        for (budget in listOf(33.4, 41.7, 16.7)) {
+            val slow = Anime4kGovernor(warmupFrames = 0)
+            val d = feed(slow, Anime4kChain.RESTORE_CNN, 30) { ok(budget, 0.75 * budget) }
+            assertEquals("budget $budget", 1, d.size)
+            assertEquals(budget, d[0].budgetMs, 1e-9)
+            val fine = Anime4kGovernor(warmupFrames = 0)
+            assertTrue("budget $budget", feed(fine, Anime4kChain.RESTORE_CNN, 300) { ok(budget, 0.65 * budget) }.isEmpty())
+        }
+    }
+
+    @Test
+    fun lateFramesAlsoTriggerDegrade() {
+        // A1 : 2 images en retard sur 30 (6,7 %) -> repli ; 1 sur 30 (3,3 %) -> non (rendu rapide dans les deux cas)
+        val g = Anime4kGovernor(warmupFrames = 0)
+        val d = feed(g, Anime4kChain.RESTORE_CNN, 30) { i -> ok(late = if (i == 3 || i == 17) 1 else 0) }
+        assertEquals(1, d.size)
+        assertEquals(6.7, d[0].latePercent, 0.05)
+        val h = Anime4kGovernor(warmupFrames = 0)
+        assertTrue(feed(h, Anime4kChain.RESTORE_CNN, 30) { i -> ok(late = if (i == 3) 1 else 0) }.isEmpty())
+        // Une image sautée compte autant de retards que d'images perdues
+        val k = Anime4kGovernor(warmupFrames = 0)
+        assertEquals(1, feed(k, Anime4kChain.RESTORE_CNN, 30) { i -> ok(late = if (i == 5) 2 else 0) }.size)
+    }
+
+    @Test
+    fun degradesOneStepPerWindowDownToNone() {
+        // A2 : décision en 30 images (+ échauffement), un cran par fenêtre, Restore -> léger -> aucune
+        val g = Anime4kGovernor(windowFrames = 30, warmupFrames = 15)
+        g.start(Anime4kChain.RESTORE)
+        assertTrue(feed(g, Anime4kChain.RESTORE, 44) { ok(render = 40.0) }.isEmpty())   // 15 d'échauffement + 29
+        val d1 = feed(g, Anime4kChain.RESTORE, 1) { ok(render = 40.0) }
+        assertEquals(listOf(Anime4kChain.LIGHT), d1.map { it.to })
+        assertEquals(Anime4kChain.LIGHT, g.effective(Anime4kChain.RESTORE_CNN))
+        // Une fenêtre ne compte que la chaîne courante : le léger repart de l'échauffement
+        val d2 = feed(g, Anime4kChain.LIGHT, 45) { ok(render = 32.0) }
+        assertEquals(listOf(Anime4kChain.NONE), d2.map { it.to })
+        assertEquals(Anime4kChain.NONE, g.effective(Anime4kChain.RESTORE_CNN))
+        assertEquals(Anime4kChain.NONE, g.cadenceCap)
+        assertEquals(
+            "Anime4K repli léger x2 -> aucune (Bicubic AR) : rendu médian 32.0 ms > seuil (lecture en cours) · budget 33.4 ms, retard 0.0 %",
+            Anime4kGovernor.formatDegrade(d2[0]),
+        )
     }
 
     @Test
     fun fastGpuNeverDegrades() {
+        // S5 : RP6, cadence tenue
         val g = Anime4kGovernor()
-        repeat(1000) { assertTrue(g.onFrame(Anime4kChain.RESTORE_CNN, 33.4, 18.0).none { it is Anime4kGovernor.Event.Degrade }) }
+        assertTrue(feed(g, Anime4kChain.RESTORE_CNN, 3000) { ok(render = 18.0) }.isEmpty())
         assertEquals(Anime4kChain.RESTORE_CNN, g.effective(Anime4kChain.RESTORE_CNN))
+        assertNull(g.cadenceCap)
     }
 
     @Test
-    fun slowGpuDegradesStepByStepWithoutRetry() {
-        val g = Anime4kGovernor(windowFrames = 120, thresholdMs = 30.0)
-        var degrades = 0
-        repeat(119) { assertTrue(g.onFrame(Anime4kChain.RESTORE_CNN, 45.0, 42.0).none { it is Anime4kGovernor.Event.Degrade }) }
-        val ev = g.onFrame(Anime4kChain.RESTORE_CNN, 45.0, 42.0).filterIsInstance<Anime4kGovernor.Event.Degrade>()
-        assertEquals(1, ev.size)
-        assertEquals(Anime4kChain.RESTORE, ev[0].to)
-        assertEquals(42.0, ev[0].medianRenderMs, 1e-9)
-        assertEquals(Anime4kChain.RESTORE, g.effective(Anime4kChain.RESTORE_CNN))
-        assertEquals(
-            "Anime4K repli Restore+CNN x2 -> Restore : rendu médian 42.0 ms > seuil (lecture en cours)",
-            Anime4kGovernor.formatDegrade(ev[0]),
-        )
-        // Restore seul tient la cadence : pas de nouvel essai de Restore+CNN dans la même lecture
-        repeat(600) { degrades += g.onFrame(Anime4kChain.RESTORE, 33.4, 20.0).count { it is Anime4kGovernor.Event.Degrade } }
-        assertEquals(0, degrades)
-        assertEquals(Anime4kChain.RESTORE, g.effective(Anime4kChain.RESTORE_CNN))
-        // Restore trop lent aussi : léger ; léger ne redescend jamais
-        repeat(120) { degrades += g.onFrame(Anime4kChain.RESTORE, 40.0, 35.0).count { it is Anime4kGovernor.Event.Degrade } }
-        assertEquals(1, degrades)
-        assertEquals(Anime4kChain.LIGHT, g.effective(Anime4kChain.RESTORE_CNN))
-        repeat(500) { degrades += g.onFrame(Anime4kChain.LIGHT, 40.0, 35.0).count { it is Anime4kGovernor.Event.Degrade } }
-        assertEquals(1, degrades)
+    fun warmupIgnoresStartupSpikes() {
+        // Compilation des shaders, premiers FBO : 15 images lentes au début ne déclenchent rien
+        val g = Anime4kGovernor()
+        assertTrue(feed(g, Anime4kChain.RESTORE_CNN, 300) { i -> if (i < 15) ok(render = 200.0, late = 3) else ok(render = 18.0) }.isEmpty())
     }
 
     @Test
-    fun medianNotMeanDrivesDegrade() {
-        val g = Anime4kGovernor(windowFrames = 120, thresholdMs = 30.0)
-        // 10 pics de 200 ms (rechargement, saut) sur 120 : médiane 20 ms -> pas de repli
-        val events = (0 until 120).flatMap { i -> g.onFrame(Anime4kChain.RESTORE_CNN, 33.0, if (i % 12 == 0) 200.0 else 20.0) }
-        assertTrue(events.none { it is Anime4kGovernor.Event.Degrade })
+    fun pausesAreNotCounted() {
+        // A3 : images non comptées (pause, menu, saut) : ni dans la fenêtre, ni dans le retard
+        val g = Anime4kGovernor(warmupFrames = 0)
+        assertTrue(feed(g, Anime4kChain.RESTORE_CNN, 100) { ok(render = 90.0, late = 5, counted = false) }.isEmpty())
+        val r = g.flushReport()
+        assertNull(r)
     }
 
     @Test
-    fun failureCapsBelowFailedChain() {
-        // CNN ×2 indisponible dans Restore+CNN : Restore seul ; Restore indisponible ensuite : léger
+    fun failureCapsBelowFailedChainButIsNotRemembered() {
+        // S6 : CNN ×2 indisponible dans Restore+CNN : Restore seul ; puis léger ; puis aucune ; jamais mémorisé
         val g = Anime4kGovernor()
         assertEquals(Anime4kChain.RESTORE, g.markFailed(Anime4kChain.RESTORE_CNN))
         assertEquals(Anime4kChain.RESTORE, g.effective(Anime4kChain.RESTORE_CNN))
         assertEquals(Anime4kChain.LIGHT, g.markFailed(Anime4kChain.RESTORE))
-        assertEquals(Anime4kChain.LIGHT, g.effective(Anime4kChain.RESTORE_CNN))
-        assertNull(g.markFailed(Anime4kChain.LIGHT))
-        // Mode CNN de Personnalisé : repli direct vers léger
+        assertEquals(Anime4kChain.NONE, g.markFailed(Anime4kChain.LIGHT))
+        assertNull(g.markFailed(Anime4kChain.NONE))
+        assertNull(g.cadenceCap)
         val h = Anime4kGovernor()
         assertEquals(Anime4kChain.LIGHT, h.markFailed(Anime4kChain.CNN))
         assertEquals(Anime4kChain.LIGHT, h.effective(Anime4kChain.CNN))
     }
 
     @Test
+    fun startCapFromMemory() {
+        // A5 / S2 : Auto démarre sur la chaîne mémorisée ; S3 : un mode explicite repart de sa chaîne
+        assertEquals(Anime4kChain.LIGHT, Anime4kStartPolicy.startCap(UpscaleMode.ANIME4K_AUTO, Anime4kChain.RESTORE_CNN, Anime4kChain.LIGHT))
+        assertEquals(Anime4kChain.RESTORE_CNN, Anime4kStartPolicy.startCap(UpscaleMode.ANIME4K_AUTO, Anime4kChain.RESTORE_CNN, null))
+        // La mémoire ne relève jamais la chaîne du GPU
+        assertEquals(Anime4kChain.LIGHT, Anime4kStartPolicy.startCap(UpscaleMode.ANIME4K_AUTO, Anime4kChain.LIGHT, Anime4kChain.RESTORE_CNN))
+        assertEquals(Anime4kChain.RESTORE_CNN,
+            Anime4kStartPolicy.startCap(UpscaleMode.ANIME4K_RESTORE_CNN, Anime4kChain.RESTORE_CNN, Anime4kChain.NONE))
+        // Clé : GPU + mode, sans caractères spéciaux
+        assertEquals("a4k_cap_Adreno_TM_530_ANIME4K_AUTO", Anime4kStartPolicy.key("Adreno (TM) 530", UpscaleMode.ANIME4K_AUTO))
+        assertTrue(Anime4kStartPolicy.key(null, UpscaleMode.ANIME4K_CNN).startsWith(Anime4kMemory.PREFIX))
+        // Lecture suivante : le gouverneur part du plafond mémorisé
+        val g = Anime4kGovernor()
+        g.start(Anime4kChain.NONE)
+        assertEquals(Anime4kChain.NONE, g.effective(Anime4kChain.LIGHT))
+        assertNull(g.cadenceCap)
+    }
+
+    @Test
     fun reportCountsLateFramesAndIgnoresPauses() {
-        val g = Anime4kGovernor(reportEvery = 300, lateMs = 50.0, pauseMs = 1000.0)
+        val g = Anime4kGovernor(reportEvery = 300)
         val reports = ArrayList<Anime4kGovernor.Event.Report>()
-        // 1re image sans intervalle, une pause de 5 s (ignorée), 3 images en retard (60 ms), le reste à 33 ms
-        reports += g.onFrame(Anime4kChain.RESTORE_CNN, null, 15.0).filterIsInstance<Anime4kGovernor.Event.Report>()
-        reports += g.onFrame(Anime4kChain.RESTORE_CNN, 5000.0, 15.0).filterIsInstance<Anime4kGovernor.Event.Report>()
-        repeat(3) { reports += g.onFrame(Anime4kChain.RESTORE_CNN, 60.0, 15.0).filterIsInstance<Anime4kGovernor.Event.Report>() }
-        repeat(296) { reports += g.onFrame(Anime4kChain.RESTORE_CNN, 33.4, 15.0).filterIsInstance<Anime4kGovernor.Event.Report>() }
+        reports += g.onFrame(Anime4kChain.RESTORE_CNN, ok(counted = false)).filterIsInstance<Anime4kGovernor.Event.Report>()
+        repeat(3) { reports += g.onFrame(Anime4kChain.RESTORE_CNN, ok(late = 1)).filterIsInstance<Anime4kGovernor.Event.Report>() }
+        repeat(297) { reports += g.onFrame(Anime4kChain.RESTORE_CNN, ok()).filterIsInstance<Anime4kGovernor.Event.Report>() }
         assertEquals(1, reports.size)
         val r = reports[0]
         assertEquals(300, r.frames)
         assertEquals(3, r.lateFrames)
-        assertEquals(1.0, r.latePercent, 1e-9)
-        assertEquals(15.0, r.medianRenderMs, 1e-9)
         assertEquals(
             "Anime4K bilan chaîne=Restore+CNN x2 images=300 retard=3 (1.0 %) rendu_médian=15.0 ms",
             Anime4kGovernor.formatReport(r),
@@ -124,8 +182,8 @@ class Anime4kGovernorTest {
     @Test
     fun chainChangeFlushesPartialReport() {
         val g = Anime4kGovernor(reportEvery = 300)
-        repeat(50) { g.onFrame(Anime4kChain.RESTORE_CNN, 33.0, 10.0) }
-        val ev = g.onFrame(Anime4kChain.CNN, 33.0, 10.0).filterIsInstance<Anime4kGovernor.Event.Report>()
+        repeat(50) { g.onFrame(Anime4kChain.RESTORE_CNN, ok(render = 10.0)) }
+        val ev = g.onFrame(Anime4kChain.CNN, ok(render = 10.0)).filterIsInstance<Anime4kGovernor.Event.Report>()
         assertEquals(1, ev.size)
         assertEquals(Anime4kChain.RESTORE_CNN, ev[0].chain)
         assertEquals(50, ev[0].frames)

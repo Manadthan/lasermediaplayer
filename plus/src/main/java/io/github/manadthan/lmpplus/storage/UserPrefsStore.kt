@@ -2,6 +2,7 @@ package io.github.manadthan.lmpplus.storage
 
 import android.content.Context
 import android.net.Uri
+import io.github.manadthan.lmpplus.video.Anime4kMemory
 import io.github.manadthan.lmpplus.video.VideoFilterPreset
 
 /**
@@ -14,6 +15,7 @@ import io.github.manadthan.lmpplus.video.VideoFilterPreset
  */
 class UserPrefsStore(context: Context) {
 
+    private val appContext = context.applicationContext
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     var flacTreeUri: Uri?
@@ -42,6 +44,8 @@ class UserPrefsStore(context: Context) {
                 ?: VideoFilterPreset.ANIME_90S_SOFT
         }
         set(value) {
+            // FEAT-025 (§8 Q2) : un changement de profil par l'utilisateur efface la chaîne Anime4K mémorisée
+            if (value != videoPreset) Anime4kMemory.clear(appContext)
             prefs.edit().putString(KEY_VIDEO_PRESET, value.name).apply()
         }
 

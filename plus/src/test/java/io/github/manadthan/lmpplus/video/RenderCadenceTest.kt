@@ -1,0 +1,137 @@
+package io.github.manadthan.lmpplus.video
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** FEAT-025 A1/A3/A10 : cadence de la source (télécinéma logiciel), retard, images sautées, bilan de rendu S7. */
+class RenderCadenceTest {
+
+    /** Intervalles d'un DVD DBZ en télécinéma logiciel affiché à 60 Hz : images de 2 puis 3 trames. */
+    private val softTelecine = listOf(1000.0 * 2 / 59.94, 1000.0 * 3 / 59.94)
+
+    /** Rend chaque image [renderMs] après son arrivée ; renvoie les mesures. */
+    private fun play(c: SourceCadence, n: Int, renderMs: Double, start: Double = 0.0): List<FrameSample> {
+        var t = start
+        return (0 until n).map { i ->
+            t += softTelecine[i % 2]
+            c.onArrival(t)
+            c.onRendered(t, t + renderMs)
+        }
+    }
+
+    @Test
+    fun budgetIsTheShortFrameOfSoftTelecine() {
+        val c = SourceCadence()
+        assertEquals(1000.0 * 1001 / 30000, c.budgetMs(), 1e-9)   // défaut avant 8 intervalles
+        val s = play(c, 200, renderMs = 12.0)
+        assertEquals(33.4, c.budgetMs(), 0.05)
+        // Les images de 3 trames (50,05 ms) ne sont pas des retards (≠ seuil fixe de 50 ms de FEAT-022)
+        assertTrue(s.drop(1).all { it.counted && it.late == 0 })
+        assertFalse(s.first().counted)
+        assertEquals(12.0, s.last().renderMs, 1e-9)
+    }
+
+    @Test
+    fun budgetFollowsYadif2xCadence() {
+        val c = SourceCadence()
+        var t = 0.0
+        repeat(100) { t += 1000.0 / 59.94; c.onArrival(t); c.onRendered(t, t + 5.0) }
+        assertEquals(16.7, c.budgetMs(), 0.05)
+    }
+
+    @Test
+    fun skippedFramesCountAsLate() {
+        // Le GPU ne suit pas : 2 images arrivent avant le rendu suivant -> 1 image sautée
+        val c = SourceCadence()
+        play(c, 20, renderMs = 10.0)
+        var t = (0 until 20).sumOf { softTelecine[it % 2] }
+        t += 33.4; c.onArrival(t)
+        t += 50.0; c.onArrival(t)
+        val s = c.onRendered(t, t + 10.0)
+        assertTrue(s.counted)
+        assertEquals(1, s.late)
+    }
+
+    @Test
+    fun frameShownMoreThanOneRefreshLateIsLate() {
+        val c = SourceCadence()
+        val s = play(c, 20, renderMs = 10.0)
+        assertTrue(s.last().late == 0)
+        // Image suivante arrivée 33,4 ms après, rendue 60 ms plus tard que prévu (> 1 trame)
+        val lastArrival = (0 until 20).sumOf { softTelecine[it % 2] }
+        val a = lastArrival + 33.4
+        c.onArrival(a)
+        val late = c.onRendered(a + 50.0, a + 70.0)   // fin 60 ms après la fin précédente + 33,4
+        assertEquals(1, late.late)
+    }
+
+    @Test
+    fun pauseIsNotCounted() {
+        // A3 : 5 s sans image (pause, menu, saut) -> image suivante non comptée, budget inchangé
+        val c = SourceCadence()
+        play(c, 50, renderMs = 10.0)
+        val before = c.budgetMs()
+        c.onArrival(100_000.0)
+        val s = c.onRendered(100_000.0, 100_010.0)
+        assertFalse(s.counted)
+        assertEquals(before, c.budgetMs(), 1e-9)
+        c.reset()
+        c.onArrival(200_000.0)
+        assertFalse(c.onRendered(200_000.0, 200_010.0).counted)
+    }
+
+    @Test
+    fun renderReportEvery300FramesAndOnLabelChange() {
+        // A10 : bilan toutes les 300 images comptées, clos au changement de profil
+        val r = RenderReport(every = 300)
+        val soft = "profil=ANIME_90S_SOFT upscale=BICUBIC_AR filtres=cas,deband"
+        assertTrue(r.onFrame(soft, FrameSample(5.0, 33.4, 0, counted = false)).isEmpty())
+        val out = ArrayList<RenderReport.Summary>()
+        repeat(299) { i -> out += r.onFrame(soft, FrameSample(if (i % 10 == 0) 30.0 else 20.0, 33.4, if (i < 6) 1 else 0)) }
+        assertTrue(out.isEmpty())
+        out += r.onFrame(soft, FrameSample(20.0, 33.4, 0))
+        assertEquals(1, out.size)
+        val s = out[0]
+        assertEquals(300, s.frames)
+        assertEquals(6, s.late)
+        assertEquals(2.0, s.latePercent, 1e-9)
+        assertEquals(20.0, s.medianRenderMs, 1e-9)
+        assertEquals(30.0, s.p95RenderMs, 1e-9)
+        assertEquals(
+            "Rendu bilan profil=ANIME_90S_SOFT upscale=BICUBIC_AR filtres=cas,deband images=300 retard=6 (2.0 %) " +
+                "rendu_médian=20.0 ms rendu_p95=30.0 ms budget=33.4 ms",
+            RenderReport.format(s),
+        )
+        // Changement de profil à chaud : le bilan partiel est clos, un nouveau commence
+        repeat(40) { r.onFrame(soft, FrameSample(21.0, 33.4, 0)) }
+        val closed = r.onFrame("profil=PURIST upscale=BILINEAR filtres=aucun", FrameSample(3.0, 33.4, 0))
+        assertEquals(1, closed.size)
+        assertEquals(40, closed[0].frames)
+        assertEquals(soft, closed[0].label)
+        val tail = r.flush()
+        assertEquals(1, tail?.frames)
+        assertNull(r.flush())
+    }
+
+    @Test
+    fun reportLabelListsActiveFiltersAndChain() {
+        val soft = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT)
+        val l = RenderReport.label(soft, null)
+        assertTrue(l, l.startsWith("profil=ANIME_90S_SOFT upscale=BICUBIC_AR filtres="))
+        assertTrue(l, l.contains("deband") && l.contains("lut") && !l.contains("crt"))
+        val up = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_UPSCALE)
+        assertTrue(RenderReport.label(up, Anime4kChain.LIGHT).contains("upscale=ANIME4K_AUTO[léger x2]"))
+        assertTrue(RenderReport.label(up, Anime4kChain.NONE).contains("upscale=ANIME4K_AUTO[aucune (Bicubic AR)]"))
+        assertEquals("profil=PURIST upscale=BILINEAR filtres=aucun",
+            RenderReport.label(VideoFilterConfig.fromPreset(VideoFilterPreset.PURIST), null))
+    }
+
+    @Test
+    fun percentileHelper() {
+        assertEquals(0.0, RenderReport.percentile(emptyList(), 0.95), 1e-9)
+        assertEquals(95.0, RenderReport.percentile((1..100).map { it.toDouble() }, 0.95), 1e-9)
+    }
+}

@@ -10,6 +10,7 @@ import android.content.Context
  * - interrupteurs individuels pour chaque filtre (tout reste désactivable)
  */
 class VideoPrefs(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.applicationContext.getSharedPreferences("dbz_video", Context.MODE_PRIVATE)
     private val defaults = VideoFilterConfig()
 
@@ -59,6 +60,8 @@ class VideoPrefs(context: Context) {
             crtEnabled = prefs.getBoolean("custom_crt", false),
         )
         set(value) {
+            // FEAT-025 (§8 Q2) : un autre mode d'upscaling choisi par l'utilisateur efface la chaîne Anime4K mémorisée
+            if (value.upscaleMode != customProfile.upscaleMode) Anime4kMemory.clear(appContext)
             prefs.edit()
                 .putString("custom_upscale", value.upscaleMode.name)
                 .putString("custom_lut", value.colorLut.name)

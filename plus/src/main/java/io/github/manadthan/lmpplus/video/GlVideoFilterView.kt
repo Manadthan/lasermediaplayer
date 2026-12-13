@@ -232,8 +232,13 @@ private class FilterVideoRenderer(
 
     // FEAT-022 : cadence et repli de la chaîne Anime4K de cette lecture
     private val governor = Anime4kGovernor()
-    private var lastAnimeFrameNs = 0L
     private var lastLoggedChain: Anime4kChain? = null
+
+    // FEAT-025 : cadence de la source (arrivées libVLC), bilan de rendu de tout profil, chaîne mémorisée par appareil
+    private val cadence = SourceCadence()
+    private val renderReport = RenderReport()
+    private val chainMemory = Anime4kMemory(context)
+    private var governorKey: String? = null
     private val cnnPrograms = IntArray(9)
     private val cnnSourceSizeLocs = IntArray(9) { -1 }
     private val cnnSingleTexLocs = IntArray(7) { -1 }
@@ -381,8 +386,37 @@ private class FilterVideoRenderer(
         viewHeight = height.coerceAtLeast(1)
     }
 
+    /** Ce qu'une passe de rendu a dessiné (FEAT-025 : mesure du rendu pour tout profil). */
+    private class Drawn(val newFrame: Boolean, val cfg: VideoFilterConfig, val chain: Anime4kChain?)
+
     override fun onDrawFrame(gl: GL10?) {
-        val st = surfaceTexture ?: return
+        val frameStartNs = System.nanoTime()
+        val drawn = drawFrame() ?: return
+        if (!drawn.newFrame) return
+        // FEAT-025 : temps de rendu de chaque nouvelle image (tout profil), retard par rapport à la source
+        GLES30.glFinish()
+        val endNs = System.nanoTime()
+        val sample = cadence.onRendered(frameStartNs / 1e6, endNs / 1e6)
+        for (r in renderReport.onFrame(RenderReport.label(drawn.cfg, drawn.chain), sample)) {
+            diag(Log.INFO, RenderReport.format(r))
+        }
+        val chain = drawn.chain ?: return
+        if (chain == Anime4kChain.NONE) return
+        for (ev in governor.onFrame(chain, sample)) {
+            when (ev) {
+                is Anime4kGovernor.Event.Report -> diag(Log.INFO, Anime4kGovernor.formatReport(ev))
+                is Anime4kGovernor.Event.Degrade -> {
+                    diag(Log.WARN, Anime4kGovernor.formatDegrade(ev))
+                    val key = governorKey
+                    val cap = governor.cadenceCap
+                    if (key != null && cap != null) chainMemory.save(key, cap)
+                }
+            }
+        }
+    }
+
+    private fun drawFrame(): Drawn? {
+        val st = surfaceTexture ?: return null
         val sw = sourceWidth.coerceAtLeast(1)
         val sh = sourceHeight.coerceAtLeast(1)
         if (sw != lastBufferWidth || sh != lastBufferHeight) {
@@ -390,7 +424,6 @@ private class FilterVideoRenderer(
             lastBufferWidth = sw
             lastBufferHeight = sh
         }
-        val frameStartNs = System.nanoTime()
         val newFrame = frameAvailable.compareAndSet(true, false)
         if (newFrame) {
             st.updateTexImage()
@@ -404,7 +437,7 @@ private class FilterVideoRenderer(
         // Chemin rapide sans FBO quand tous les filtres sont désactivés (Puriste) ou si un shader manque
         if (cfg.isPassthrough || preprocessProgram == 0 || enhanceProgram == 0 || !preprocessFbo.ensureSize(sw, sh)) {
             drawPassthrough(rect, glBottom)
-            return
+            return Drawn(newFrame, cfg, null)
         }
 
         // ---- Passe 1 : Prétraitement OES -> FBO A (résolution source) ----
@@ -440,7 +473,7 @@ private class FilterVideoRenderer(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glViewport(rect.left, glBottom, rect.width(), rect.height())
 
-        if (cfg.showsCompareSplit && up.chain != null) {
+        if (cfg.showsCompareSplit && up.chain != null && up.chain != Anime4kChain.NONE) {
             val half = rect.width() / 2
             GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
             GLES30.glScissor(rect.left, glBottom, half, rect.height())
@@ -457,22 +490,7 @@ private class FilterVideoRenderer(
             drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas)
         }
 
-        // ---- Cadence Anime4K (FEAT-022) : temps de rendu des nouvelles images, repli, bilan logcat ----
-        val chain = up.chain
-        if (chain != null && newFrame) {
-            GLES30.glFinish()
-            val endNs = System.nanoTime()
-            val interval = if (lastAnimeFrameNs != 0L) (frameStartNs - lastAnimeFrameNs) / 1e6 else null
-            lastAnimeFrameNs = frameStartNs
-            for (ev in governor.onFrame(chain, interval, (endNs - frameStartNs) / 1e6)) {
-                when (ev) {
-                    is Anime4kGovernor.Event.Report -> diag(Log.INFO, Anime4kGovernor.formatReport(ev))
-                    is Anime4kGovernor.Event.Degrade -> diag(Log.WARN, Anime4kGovernor.formatDegrade(ev))
-                }
-            }
-        } else if (chain == null) {
-            lastAnimeFrameNs = 0L
-        }
+        return Drawn(newFrame, cfg, up.chain)
     }
 
     private class UpscaleResult(
@@ -481,7 +499,7 @@ private class FilterVideoRenderer(
         val height: Int,
         val finalMode: Int,
         val useRcas: Int,
-        /** Chaîne Anime4K réellement utilisée (null : FSR ou upscaling simple). */
+        /** Chaîne Anime4K réellement utilisée (null : FSR ou upscaling simple ; NONE : repli FEAT-025 sans Anime4K). */
         val chain: Anime4kChain?,
     )
 
@@ -508,6 +526,16 @@ private class FilterVideoRenderer(
         }
 
         val requested = GpuTier.initialChain(cfg.upscaleMode, glRendererName) ?: return plain
+        // FEAT-025 S2/S3 : au premier passage d'un mode, plafond de départ = chaîne mémorisée (Auto) ou demandée
+        val key = Anime4kStartPolicy.key(glRendererName, cfg.upscaleMode)
+        if (key != governorKey) {
+            val remembered = chainMemory.load(key)
+            governor.start(Anime4kStartPolicy.startCap(cfg.upscaleMode, requested, remembered))
+            governorKey = key
+            if (remembered != null && cfg.upscaleMode == UpscaleMode.ANIME4K_AUTO) {
+                diag(Log.INFO, "Anime4K plafond mémorisé=${remembered.logName} (${cfg.upscaleMode.name})")
+            }
+        }
         var chain: Anime4kChain? = governor.effective(requested)
         while (chain != null) {
             val ok = when (chain) {
@@ -515,6 +543,7 @@ private class FilterVideoRenderer(
                 Anime4kChain.RESTORE -> runAnime4kRestore(sw, sh)
                 Anime4kChain.CNN -> runAnime4kCnnX2(sw, sh, preprocessFbo.texId)
                 Anime4kChain.LIGHT -> runAnime4kLight(sw, sh)
+                Anime4kChain.NONE -> true
             }
             if (ok) break
             diag(Log.WARN, "Anime4K ${chain.logName} indisponible (shader ou FBO RGBA16F), repli")
@@ -525,6 +554,7 @@ private class FilterVideoRenderer(
             lastLoggedChain = chain
         }
         if (chain == null) return plain
+        if (chain == Anime4kChain.NONE) return UpscaleResult(plain.tex, sw, sh, 2, 0, chain)
         // Restore seul (FEAT-022b) : image restaurée à la résolution source, agrandie par la passe finale (Bicubic AR)
         if (chain == Anime4kChain.RESTORE) return UpscaleResult(restoreFbo.texId, sw, sh, 2, 0, chain)
         return UpscaleResult(upscaleFbo.texId, upscaleFbo.width, upscaleFbo.height, 2, 0, chain)
@@ -849,11 +879,15 @@ private class FilterVideoRenderer(
     }
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
+        cadence.onArrival(System.nanoTime() / 1e6)
         frameAvailable.set(true)
         onFrameAvailableCallback?.invoke()
     }
 
     fun release() {
+        renderReport.flush()?.let { diag(Log.INFO, RenderReport.format(it)) }
+        governor.flushReport()?.let { diag(Log.INFO, Anime4kGovernor.formatReport(it)) }
+        cadence.reset()
         surface?.release()
         surface = null
         surfaceTexture?.release()
