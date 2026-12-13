@@ -36,6 +36,15 @@ class VideoPrefs(context: Context) {
         get() = prefs.getBoolean("gl_shader", false)
         set(value) = prefs.edit().putBoolean("gl_shader", value).apply()
 
+    /**
+     * FEAT-027 : proportions exactes des DVD (rognage SMPTE des 6 colonnes de bord, [SmpteCrop]) ; activé par défaut
+     * (§8 Q1 : c'est la proportion du master, pas un filtre). Avec le shader : appliqué par la matrice de texture ;
+     * sans : option libVLC fixée à l'ouverture.
+     */
+    var smpteCrop: Boolean
+        get() = prefs.getBoolean("smpte_crop", true)
+        set(value) = prefs.edit().putBoolean("smpte_crop", value).apply()
+
     var softwareMpeg2: Boolean
         get() = prefs.getBoolean("software_mpeg2", defaults.softwareMpeg2)
         set(value) = prefs.edit().putBoolean("software_mpeg2", value).apply()
@@ -102,6 +111,6 @@ class VideoPrefs(context: Context) {
     /** Construit la configuration effective (profil + custom + désentrelacement + interrupteurs). */
     fun buildConfig(preset: VideoFilterPreset): VideoFilterConfig =
         VideoFilterConfig.fromPreset(preset, customProfile)
-            .copy(deinterlace = deinterlace, softwareMpeg2 = softwareMpeg2)
+            .copy(deinterlace = deinterlace, softwareMpeg2 = softwareMpeg2, smpteCrop = smpteCrop)
             .applyToggles(toggles)
 }

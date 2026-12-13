@@ -19,17 +19,21 @@ data class FrameSample(val renderMs: Double, val budgetMs: Double, val late: Int
  * `onFrameAvailable` de la SurfaceTexture, appelé par libVLC au moment où il présente l'image, quel que soit le
  * retard du GPU) et des instants de fin de rendu. Logique pure (horloge en ms fournie), testée sur JVM.
  *
- * Le budget est le 10e centile des intervalles d'arrivée récents (les images courtes du télécinéma logiciel : 33,4 ms
- * sur un DVD DBZ ; 16,7 ms en Yadif 2×), [defaultBudgetMs] tant qu'il y a moins de 8 intervalles.
+ * Budget (FEAT-025b S3) : l'intervalle **moyen** des arrivées récentes, arrondi au multiple inférieur de la trame
+ * d'écran (au moins une trame) — la plus courte durée d'affichage d'une image : 24 i/s sur 60 Hz → 2 trames = 33,3 ms
+ * (images de 2 ou 3 trames du télécinéma logiciel), 60 i/s → 16,7 ms, 24 i/s sur 120 Hz → 5 trames = 41,7 ms.
+ * La moyenne résiste à la gigue des arrivées (décodage logiciel de la Tab S3 : 10e centile mesuré à 20-29 ms pour
+ * une source à 24 i/s, APK 238). [defaultBudgetMs] tant qu'il y a moins de 8 intervalles.
  */
 class SourceCadence(
     private val pauseMs: Double = 1000.0,
-    /** Une trame d'écran (60 Hz) : marge avant de compter une image comme montrée en retard. */
-    private val refreshMs: Double = 1000.0 / 60.0,
+    /** Une trame d'écran : marge avant de compter une image comme montrée en retard, et pas d'arrondi du budget. */
+    refreshMs: Double = 1000.0 / 60.0,
     private val defaultBudgetMs: Double = 1000.0 * 1001.0 / 30000.0,
     private val historySize: Int = 120,
 ) {
     private val lock = Any()
+    @Volatile private var refreshMs: Double = refreshMs
     private var arrivalsSinceRender = 0
     private var lastArrivalMs = Double.NaN
     private val arrivalDeltas = ArrayDeque<Double>()
@@ -55,8 +59,20 @@ class SourceCadence(
 
     private fun budgetLocked(): Double {
         if (arrivalDeltas.size < 8) return defaultBudgetMs
-        val s = arrivalDeltas.sorted()
-        return s[(s.size - 1) / 10]
+        return budgetFor(arrivalDeltas.average(), refreshMs)
+    }
+
+    /** Période d'écran courante (la fréquence peut changer pendant la lecture : RP6 sur secteur à 120 Hz). */
+    fun setRefreshMs(ms: Double) {
+        if (ms in 2.0..100.0) refreshMs = ms
+    }
+
+    companion object {
+        /** FEAT-025b S3 : intervalle moyen arrondi au multiple inférieur de la trame (tolérance 5 %), ≥ 1 trame. */
+        fun budgetFor(meanIntervalMs: Double, refreshMs: Double): Double {
+            val frames = kotlin.math.floor(meanIntervalMs / refreshMs + 0.05).coerceAtLeast(1.0)
+            return frames * refreshMs
+        }
     }
 
     /**

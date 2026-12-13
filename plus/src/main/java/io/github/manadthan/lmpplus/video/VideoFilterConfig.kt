@@ -186,6 +186,8 @@ data class VideoFilterConfig(
     val crtHalation: Float = 0.0f,       // Halation / bloom doux CRT (0..0.30)
     /** FEAT-022 : écran partagé avant/après (moitié gauche = [compareBaseline], droite = cette config). Non mémorisé. */
     val compareSplit: Boolean = false,
+    /** FEAT-027 : rognage SMPTE (6 colonnes de chaque côté d'une source de 720, [SmpteCrop]) ; coupé dans les menus. */
+    val smpteCrop: Boolean = false,
 ) {
     /** Compatibilité ascendante : vrai si un upscaling supérieur au bilinéaire est actif. */
     val useBicubic: Boolean get() = upscaleMode != UpscaleMode.BILINEAR
@@ -300,6 +302,7 @@ data class VideoFilterConfig(
         crtMaskStrength = 0.0f,
         crtHalation = 0.0f,
         compareSplit = false,  // FEAT-022 : clics tactiles exacts dans les menus
+        smpteCrop = false,     // FEAT-027 S3 : menus entiers, toucher inchangé
     )
 
     companion object {

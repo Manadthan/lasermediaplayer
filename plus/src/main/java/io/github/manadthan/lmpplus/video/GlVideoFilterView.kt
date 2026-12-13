@@ -3,10 +3,12 @@ package io.github.manadthan.lmpplus.video
 import android.content.Context
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.hardware.display.DisplayManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.util.Log
+import android.view.Display
 import android.view.Surface
 import io.github.manadthan.lmpplus.storage.SessionLog
 import java.nio.ByteBuffer
@@ -208,6 +210,7 @@ private class FilterVideoRenderer(
     private var enhScanlineStrengthLoc = -1
     private var enhCrtMaskStrengthLoc = -1
     private var enhCrtHalationLoc = -1
+    private var enhPassModeLoc = -1
 
     // Textures & FBOs
     private var oesTextureId = 0
@@ -215,6 +218,9 @@ private class FilterVideoRenderer(
     private var loadedLutMode: ColorLutMode? = null
     private val preprocessFbo = FboTarget()
     private val upscaleFbo = FboTarget()
+    /** FEAT-025b : sortie de la passe source (CAS + couleur) à la définition de l'entrée de la passe écran. */
+    private val colorFbo = FboTarget()
+    private var colorPassWarned = false
 
     // Anime4K v3.2 CNN ×2 (M) : 9 passes compilées paresseusement + 8 FBO RGBA16F
     private var glRendererName: String? = null
@@ -239,6 +245,13 @@ private class FilterVideoRenderer(
     private val renderReport = RenderReport()
     private val chainMemory = Anime4kMemory(context)
     private var governorKey: String? = null
+
+    // FEAT-025b : repli des filtres coûteux (sans Anime4K), fréquence réelle de l'écran pour le budget
+    private val filterGovernor = FilterGovernor()
+    private var framesSinceRefreshCheck = 0
+
+    // FEAT-027 : matrice de texture avec rognage SMPTE (texMatrix × recadrage)
+    private val drawTexMatrix = FloatArray(16)
     private val cnnPrograms = IntArray(9)
     private val cnnSourceSizeLocs = IntArray(9) { -1 }
     private val cnnSingleTexLocs = IntArray(7) { -1 }
@@ -270,8 +283,12 @@ private class FilterVideoRenderer(
         }
 
     fun updateConfig(newConfig: VideoFilterConfig) {
+        // FEAT-025b S5 : un autre profil ou interrupteur choisi par l'utilisateur rétablit les filtres coupés
+        if (newConfig != config) filterGovernorResetPending = true
         config = newConfig
     }
+
+    @Volatile private var filterGovernorResetPending = false
 
     fun updateSourceSize(width: Int, height: Int, aspect: Float) {
         if (width > 0 && height > 0) {
@@ -358,6 +375,7 @@ private class FilterVideoRenderer(
             enhScanlineStrengthLoc = GLES30.glGetUniformLocation(enhanceProgram, "uScanlineStrength")
             enhCrtMaskStrengthLoc = GLES30.glGetUniformLocation(enhanceProgram, "uCrtMaskStrength")
             enhCrtHalationLoc = GLES30.glGetUniformLocation(enhanceProgram, "uCrtHalation")
+            enhPassModeLoc = GLES30.glGetUniformLocation(enhanceProgram, "uPassMode")
         }
 
         val textures = IntArray(1)
@@ -384,6 +402,15 @@ private class FilterVideoRenderer(
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewWidth = width.coerceAtLeast(1)
         viewHeight = height.coerceAtLeast(1)
+        updateRefreshRate()
+    }
+
+    /** FEAT-025b S3 : période réelle de l'écran (le RP6 passe à 120 Hz sur secteur, MatchDisplayRate). */
+    private fun updateRefreshRate() {
+        val hz = runCatching {
+            (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate
+        }.getOrNull() ?: return
+        if (hz > 10f) cadence.setRefreshMs(1000.0 / hz)
     }
 
     /** Ce qu'une passe de rendu a dessiné (FEAT-025 : mesure du rendu pour tout profil). */
@@ -399,6 +426,12 @@ private class FilterVideoRenderer(
         val sample = cadence.onRendered(frameStartNs / 1e6, endNs / 1e6)
         for (r in renderReport.onFrame(RenderReport.label(drawn.cfg, drawn.chain), sample)) {
             diag(Log.INFO, RenderReport.format(r))
+        }
+        if (++framesSinceRefreshCheck >= 120) { framesSinceRefreshCheck = 0; updateRefreshRate() }
+        // FEAT-025b S4 : sans Anime4K (ou Anime4K replié sur « aucune »), dernier recours sur les filtres coûteux
+        val noAnime4k = drawn.chain == null || drawn.chain == Anime4kChain.NONE
+        if (!drawn.cfg.isPassthrough) {
+            filterGovernor.onFrame(drawn.cfg, noAnime4k, sample)?.let { diag(Log.WARN, FilterGovernor.format(it)) }
         }
         val chain = drawn.chain ?: return
         if (chain == Anime4kChain.NONE) return
@@ -432,7 +465,16 @@ private class FilterVideoRenderer(
 
         val rect = videoRect()
         val glBottom = viewHeight - rect.bottom
-        val cfg = config
+        if (filterGovernorResetPending) { filterGovernorResetPending = false; filterGovernor.reset() }
+        val cfg = filterGovernor.apply(config)
+
+        // FEAT-027 : rognage SMPTE composé à la matrice de la SurfaceTexture (passthrough et prétraitement)
+        val crop = SmpteCrop.sideFraction(cfg.smpteCrop, sw, sh, targetAspect)
+        if (crop > 0f) {
+            android.opengl.Matrix.multiplyMM(drawTexMatrix, 0, texMatrix, 0, SmpteCrop.cropMatrix(crop), 0)
+        } else {
+            System.arraycopy(texMatrix, 0, drawTexMatrix, 0, 16)
+        }
 
         // Chemin rapide sans FBO quand tous les filtres sont désactivés (Puriste) ou si un shader manque
         if (cfg.isPassthrough || preprocessProgram == 0 || enhanceProgram == 0 || !preprocessFbo.ensureSize(sw, sh)) {
@@ -447,7 +489,7 @@ private class FilterVideoRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         GLES30.glUniform1i(preTexLoc, 0)
-        if (preTexMatrixLoc >= 0) GLES30.glUniformMatrix4fv(preTexMatrixLoc, 1, false, texMatrix, 0)
+        if (preTexMatrixLoc >= 0) GLES30.glUniformMatrix4fv(preTexMatrixLoc, 1, false, drawTexMatrix, 0)
         GLES30.glUniform2f(preSourceSizeLoc, sw.toFloat(), sh.toFloat())
         GLES30.glUniform2f(preOverscanLoc, cfg.overscanX, cfg.overscanY)
         GLES30.glUniform1f(preDeblockLoc, cfg.deblockStrength)
@@ -467,13 +509,28 @@ private class FilterVideoRenderer(
             0
         }
 
+        // ---- FEAT-025b : passe source (CAS + couleur à la définition de l'entrée), sauf FSR / écran partagé / FBO refusé ----
+        val compareShown = cfg.showsCompareSplit && up.chain != null && up.chain != Anime4kChain.NONE
+        val wantsTwoPass = PipelinePlan.choose(cfg, compareShown, colorFboOk = true) == PipelinePath.TWO_PASS
+        val colorOk = wantsTwoPass && colorFbo.ensureSize(up.width, up.height)
+        if (wantsTwoPass && !colorOk && !colorPassWarned) {
+            colorPassWarned = true
+            diag(Log.WARN, "Passe source (FEAT-025b) indisponible : FBO ${up.width}x${up.height} refusé, passe unique")
+        }
+        val path = PipelinePlan.choose(cfg, compareShown, colorOk)
+        if (path == PipelinePath.TWO_PASS) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, colorFbo.fboId)
+            GLES30.glViewport(0, 0, colorFbo.width, colorFbo.height)
+            drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas, passMode = 1)
+        }
+
         // ---- Passe finale : enhance.frag -> écran (écran partagé FEAT-022 : gauche sans Anime4K, droite avec) ----
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glViewport(rect.left, glBottom, rect.width(), rect.height())
 
-        if (cfg.showsCompareSplit && up.chain != null && up.chain != Anime4kChain.NONE) {
+        if (compareShown) {
             val half = rect.width() / 2
             GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
             GLES30.glScissor(rect.left, glBottom, half, rect.height())
@@ -486,6 +543,8 @@ private class FilterVideoRenderer(
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
             GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        } else if (path == PipelinePath.TWO_PASS) {
+            drawEnhance(cfg, useLut, colorFbo.texId, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas, passMode = 2)
         } else {
             drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas)
         }
@@ -577,7 +636,7 @@ private class FilterVideoRenderer(
     /** Passe finale enhance.frag (le viewport et le scissor sont déjà réglés par l'appelant). */
     private fun drawEnhance(
         cfg: VideoFilterConfig, useLut: Int, inputTex: Int, inputW: Int, inputH: Int,
-        sw: Int, sh: Int, rect: Rect, upscaleMode: Int, useRcas: Int,
+        sw: Int, sh: Int, rect: Rect, upscaleMode: Int, useRcas: Int, passMode: Int = 0,
     ) {
         GLES30.glUseProgram(enhanceProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -609,6 +668,7 @@ private class FilterVideoRenderer(
         GLES30.glUniform1f(enhScanlineStrengthLoc, cfg.scanlineStrength)
         GLES30.glUniform1f(enhCrtMaskStrengthLoc, cfg.crtMaskStrength)
         GLES30.glUniform1f(enhCrtHalationLoc, cfg.crtHalation)
+        if (enhPassModeLoc >= 0) GLES30.glUniform1i(enhPassModeLoc, passMode)
 
         drawQuad()
     }
@@ -623,7 +683,7 @@ private class FilterVideoRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         GLES30.glUniform1i(ptTexLoc, 0)
-        if (ptTexMatrixLoc >= 0) GLES30.glUniformMatrix4fv(ptTexMatrixLoc, 1, false, texMatrix, 0)
+        if (ptTexMatrixLoc >= 0) GLES30.glUniformMatrix4fv(ptTexMatrixLoc, 1, false, drawTexMatrix, 0)
         drawQuad()
     }
 
@@ -894,6 +954,9 @@ private class FilterVideoRenderer(
         surfaceTexture = null
         preprocessFbo.release()
         upscaleFbo.release()
+        colorFbo.release()
+        colorPassWarned = false
+        filterGovernor.reset()
         releaseAnime4kCnn()
         releaseAnime4kRestore()
         cnnFailed = false

@@ -52,13 +52,18 @@ class AdvancedCategoriesTest {
         "Exporter les journaux",
     )
 
+    /** Réglages ajoutés depuis FEAT-024, chacun avec sa feature. */
+    private val added = listOf(
+        "Proportions exactes (SMPTE)",  // FEAT-027
+    )
+
     private fun AdvancedRow.key() = label ?: "@string/cover_folder"
 
     @Test fun `chaque réglage d'avant est dans exactement une catégorie`() {
         val after = AdvancedCategory.entries.flatMap { c -> c.rows.map { it.key() } }
         assertEquals("aucun réglage doublé", after.size, after.toSet().size)
-        assertEquals("ni perdu ni ajouté", before.sorted(), after.sorted())
-        assertEquals(41, after.size)
+        assertEquals("ni perdu ni ajouté hors ajouts recensés", (before + added).sorted(), after.sorted())
+        assertEquals(42, after.size)
     }
 
     @Test fun `aucune catégorie vide et ordre des catégories`() {
@@ -69,7 +74,7 @@ class AdvancedCategoriesTest {
 
     @Test fun `répartition de la spec`() {
         assertEquals(2, AdvancedCategory.AUDIO.rows.size)
-        assertEquals(19, AdvancedCategory.VIDEO.rows.size)
+        assertEquals(20, AdvancedCategory.VIDEO.rows.size)  // + FEAT-027
         assertEquals(7, AdvancedCategory.LIBRARY.rows.size)
         assertEquals(7, AdvancedCategory.STORAGE.rows.size)
         assertEquals(3, AdvancedCategory.APP.rows.size)
