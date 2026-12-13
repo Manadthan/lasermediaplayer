@@ -333,6 +333,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         override var volume
             get() = player.volume
             set(value) { player.volume = value }
+        override fun setAudioOutput(name: String) = player.setAudioOutput(name)
         override fun addSubtitle(file: java.io.File, select: Boolean) =
             player.addSlave(IMedia.Slave.Type.Subtitle, android.net.Uri.fromFile(file), select)
         override fun hideSubtitles() = player.unselectTrackType(IMedia.Track.Type.Text)

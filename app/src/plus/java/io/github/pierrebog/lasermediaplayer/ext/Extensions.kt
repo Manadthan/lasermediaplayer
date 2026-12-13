@@ -530,6 +530,14 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
 }
 
 private class PlusExtension(private val app: LaserApp) : PlaybackExtension {
+    /** Son du DVD coupé par le volume pendant un FLAC : sortie AudioTrack là où AAudio l'ignore (Tab S3). */
+    private fun forceReliableAudioOutput(player: PlayerAccess) {
+        val aout = try { io.github.manadthan.lmpplus.session.AudioOutputChoice.choose(app) } catch (e: Exception) { null }
+        val applied = aout != null && try { player.setAudioOutput(aout) } catch (e: Exception) { false }
+        SessionLog.i(app, "sortie audio : ${aout ?: "choix de libVLC"} (Android ${android.os.Build.VERSION.SDK_INT}" +
+            (if (aout != null) ", appliquée=$applied" else "") + ")")
+    }
+
     override fun open(request: PlaybackRequest, player: PlayerAccess): PlaybackSession? {
         if (request.row.kind != DiscKind.DVD_VIDEO) return null
         val controller = try { PlusPlaybackController.open(
@@ -554,7 +562,10 @@ private class PlusExtension(private val app: LaserApp) : PlaybackExtension {
             SessionLog.saveSummary(app, "Erreur à l'ouverture de la session Avancé : ${e.javaClass.simpleName}: ${e.message}")
             null
         }
-        if (controller != null) return PlusSession(controller)
+        if (controller != null) {
+            forceReliableAudioOutput(player)
+            return PlusSession(controller)
+        }
 
         // Tout autre DVD (ex. Spin City, films, séries) : actif uniquement si le shader GL ou un réglage
         // vidéo personnalisé est activé ; sinon chemin 100 % stock de Laser Media Player.

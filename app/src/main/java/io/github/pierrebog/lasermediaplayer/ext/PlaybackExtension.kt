@@ -31,6 +31,10 @@ interface PlayerAccess {
     val chapterStartsMs: List<Long> get() = emptyList()
     /** libVLC's output volume, 0..100 (100 by default). */
     var volume: Int
+    /** Forces libVLC's audio output module (e.g. "audiotrack"), before
+     * playback starts; false if refused. Plus: volume 0 ignored by AAudio
+     * on some devices (docs/dbz/SOCLE-PATCHES.md). */
+    fun setAudioOutput(name: String): Boolean = false
     /** Adds a subtitle file to the playback (libVLC's slave), shown at once
      * if [select]; false if libVLC refused it. */
     fun addSubtitle(file: java.io.File, select: Boolean): Boolean
