@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** FEAT-025 A1/A3/A10, FEAT-025b A2 : cadence de la source (télécinéma logiciel), retard, images sautées, bilan de rendu S7. */
+/** FEAT-025 A1/A3/A10, FEAT-025b A2, FEAT-028 A2 : cadence de la source (télécinéma logiciel), retard, images sautées, bilan de rendu S7. */
 class RenderCadenceTest {
 
     /** Intervalles d'un DVD DBZ en télécinéma logiciel affiché à 60 Hz : images de 2 puis 3 trames. */
@@ -102,7 +102,7 @@ class RenderCadenceTest {
         assertEquals(30.0, s.p95RenderMs, 1e-9)
         assertEquals(
             "Rendu bilan profil=ANIME_90S_SOFT upscale=BICUBIC_AR filtres=cas,deband images=300 retard=6 (2.0 %) " +
-                "rendu_médian=20.0 ms rendu_p95=30.0 ms budget=33.4 ms",
+                "rendu_médian=20.0 ms rendu_p95=30.0 ms budget=33.4 ms gpu=indisponible cpu_gl=? source=?",
             RenderReport.format(s),
         )
         // Changement de profil à chaud : le bilan partiel est clos, un nouveau commence
@@ -177,5 +177,48 @@ class RenderCadenceTest {
         assertEquals(33.33, c.budgetMs(), 0.05)
         c.setRefreshMs(1000.0 / 120)
         assertEquals(41.67, c.budgetMs(), 0.05)
+    }
+
+    @Test
+    fun diagnosticsCpuAndSourceRateFeat028() {
+        // FEAT-028 A2 : source à 23,976 i/s avec une pause de 5 s (exclue), temps processeur du thread GL
+        val c = SourceCadence()
+        val r = RenderReport(every = 300)
+        r.gpuSupported = true
+        val label = "profil=PURIST upscale=BILINEAR filtres=aucun"
+        val period = 1000.0 * 1001.0 / 24000.0
+        var t = 0.0
+        val out = ArrayList<RenderReport.Summary>()
+        repeat(302) { i ->
+            t += if (i == 150) 5000.0 else period
+            c.onArrival(t)
+            out += r.onFrame(label, c.onRendered(t, t + 6.0, cpuMs = 4.0 + (i % 3), cpuSubmitMs = 1.5))
+        }
+        assertEquals(1, out.size)
+        val s = out[0]
+        assertEquals(23.976, s.sourceFps, 0.01)
+        assertEquals(5.0, s.medianCpuMs, 1e-9)
+        assertEquals(1.5, s.medianCpuSubmitMs, 1e-9)
+        assertTrue(RenderReport.format(s), RenderReport.format(s).endsWith(
+            "budget=33.3 ms gpu=aucune mesure cpu_gl=5.0 ms (soumission 1.5) source=24.0 i/s"))
+        // Le début de la ligne est inchangé (lu par les rp6-report de FEAT-025)
+        assertTrue(RenderReport.format(s).startsWith("Rendu bilan $label images=300 retard=0 (0.0 %) rendu_médian=6.0 ms"))
+    }
+
+    @Test
+    fun gpuMediansPerPassAndOtherLabelIgnoredFeat028() {
+        val r = RenderReport(every = 4)
+        r.gpuSupported = true
+        val soft = "profil=ANIME_90S_SOFT upscale=BICUBIC_AR filtres=cas"
+        r.onFrame(soft, FrameSample(30.0, 33.4, 0))
+        r.onGpu(GpuFrame(soft, mapOf(GpuPass.PRE to 2.0, GpuPass.SOURCE to 3.0, GpuPass.SCREEN to 20.0)))
+        r.onGpu(GpuFrame(soft, mapOf(GpuPass.PRE to 2.4, GpuPass.SOURCE to 3.2, GpuPass.SCREEN to 22.0)))
+        r.onGpu(GpuFrame(soft, mapOf(GpuPass.PRE to 2.2, GpuPass.SOURCE to 3.4, GpuPass.SCREEN to 21.0)))
+        r.onGpu(GpuFrame("profil=PURIST upscale=BILINEAR filtres=aucun", mapOf(GpuPass.DIRECT to 1.0)))
+        repeat(2) { r.onFrame(soft, FrameSample(30.0, 33.4, 0)) }
+        val s = r.onFrame(soft, FrameSample(30.0, 33.4, 0)).single()
+        assertEquals(26.6, s.gpu!!.totalMs, 1e-9)
+        assertTrue(RenderReport.format(s), RenderReport.format(s).contains(
+            "budget=33.4 ms gpu=26.6 ms (pré 2.2 · source 3.2 · écran 21.0) cpu_gl=? source=?"))
     }
 }
