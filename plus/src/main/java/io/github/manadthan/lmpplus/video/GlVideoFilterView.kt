@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.Debug
 import android.util.Log
 import android.view.Display
 import android.view.Surface
@@ -250,6 +251,10 @@ private class FilterVideoRenderer(
     private val filterGovernor = FilterGovernor()
     private var framesSinceRefreshCheck = 0
 
+    // FEAT-028 : temps GPU par passe (requêtes asynchrones), null si l'extension manque
+    private var gpuTimings: GpuPassTimings? = null
+    private var gpuTiming = false
+
     // FEAT-027 : matrice de texture avec rognage SMPTE (texMatrix × recadrage)
     private val drawTexMatrix = FloatArray(16)
     private val cnnPrograms = IntArray(9)
@@ -324,6 +329,15 @@ private class FilterVideoRenderer(
         SessionLog.saveGpu(context, glRenderer)
         val auto = GpuTier.initialChain(UpscaleMode.ANIME4K_AUTO, glRenderer)
         diag(Log.INFO, "GPU=$glRenderer · Anime4K Auto=${auto?.logName}")
+        // FEAT-028 S5 : temps GPU par passe si le GPU offre les requêtes de temps
+        gpuTimings?.release()
+        gpuTimings = if (GlTimerQueries.supported(GLES30.glGetString(GLES30.GL_EXTENSIONS))) {
+            GpuPassTimings(GlTimerQueries())
+        } else {
+            diag(Log.INFO, "Temps GPU par passe indisponible (${GlTimerQueries.EXTENSION} absente) : bilans « gpu=indisponible »")
+            null
+        }
+        renderReport.gpuSupported = gpuTimings != null
 
         passthroughProgram = buildProgram(VERTEX_SHADER_OES, PASSTHROUGH_FRAGMENT_SHADER)
         if (passthroughProgram != 0) {
@@ -418,13 +432,23 @@ private class FilterVideoRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         val frameStartNs = System.nanoTime()
+        val cpuStartNs = Debug.threadCpuTimeNanos()
+        // FEAT-028 S4 : résultats GPU des images précédentes déjà prêts (jamais d'attente)
+        gpuTimings?.poll()?.forEach(renderReport::onGpu)
         val drawn = drawFrame() ?: return
         if (!drawn.newFrame) return
+        val cpuSubmitNs = Debug.threadCpuTimeNanos()
         // FEAT-025 : temps de rendu de chaque nouvelle image (tout profil), retard par rapport à la source
         GLES30.glFinish()
         val endNs = System.nanoTime()
-        val sample = cadence.onRendered(frameStartNs / 1e6, endNs / 1e6)
-        for (r in renderReport.onFrame(RenderReport.label(drawn.cfg, drawn.chain), sample)) {
+        val cpuEndNs = Debug.threadCpuTimeNanos()
+        val sample = cadence.onRendered(
+            frameStartNs / 1e6, endNs / 1e6,
+            cpuMs = (cpuEndNs - cpuStartNs) / 1e6, cpuSubmitMs = (cpuSubmitNs - cpuStartNs) / 1e6,
+        )
+        val label = RenderReport.label(drawn.cfg, drawn.chain)
+        if (sample.counted) gpuTimings?.endFrame(label) else gpuTimings?.abandonFrame()
+        for (r in renderReport.onFrame(label, sample)) {
             diag(Log.INFO, RenderReport.format(r))
         }
         if (++framesSinceRefreshCheck >= 120) { framesSinceRefreshCheck = 0; updateRefreshRate() }
@@ -462,6 +486,9 @@ private class FilterVideoRenderer(
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
         }
+        // FEAT-028 : seules les nouvelles images sont mesurées
+        gpuTiming = newFrame && gpuTimings != null
+        if (gpuTiming) gpuTimings?.beginFrame()
 
         val rect = videoRect()
         val glBottom = viewHeight - rect.bottom
@@ -478,11 +505,14 @@ private class FilterVideoRenderer(
 
         // Chemin rapide sans FBO quand tous les filtres sont désactivés (Puriste) ou si un shader manque
         if (cfg.isPassthrough || preprocessProgram == 0 || enhanceProgram == 0 || !preprocessFbo.ensureSize(sw, sh)) {
+            gpuBegin(GpuPass.DIRECT)
             drawPassthrough(rect, glBottom)
+            gpuEnd()
             return Drawn(newFrame, cfg, null)
         }
 
         // ---- Passe 1 : Prétraitement OES -> FBO A (résolution source) ----
+        gpuBegin(GpuPass.PRE)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, preprocessFbo.fboId)
         GLES30.glViewport(0, 0, sw, sh)
         GLES30.glUseProgram(preprocessProgram)
@@ -496,9 +526,14 @@ private class FilterVideoRenderer(
         GLES30.glUniform1f(preDebandLoc, cfg.debandStrength)
         GLES30.glUniform1f(preChromaSharpenLoc, cfg.chromaSharpen)
         drawQuad()
+        gpuEnd()
 
         // ---- Passe 2 optionnelle : FSR EASU ou chaîne Anime4K (Restore + CNN ×2, CNN ×2, léger ×2) ----
+        gpuBegin(GpuPass.ANIME4K)
         val up = runUpscale(cfg, sw, sh, rect)
+        gpuEnd()
+        // FEAT-028 : upscaling simple ou Anime4K replié sur « aucune » : rien dessiné, pas de ligne « anime4k »
+        if (up.tex == preprocessFbo.texId) gpuTimings?.dropPass(GpuPass.ANIME4K)
 
         // ---- Table 3D LUT : toujours liée sur GL_TEXTURE1 (sinon sampler3D et sampler2D partagent l'unité 0 -> GL_INVALID_OPERATION / écran noir) ----
         val useLut = if (cfg.colorLut != ColorLutMode.OFF) {
@@ -521,10 +556,13 @@ private class FilterVideoRenderer(
         if (path == PipelinePath.TWO_PASS) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, colorFbo.fboId)
             GLES30.glViewport(0, 0, colorFbo.width, colorFbo.height)
+            gpuBegin(GpuPass.SOURCE)
             drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas, passMode = 1)
+            gpuEnd()
         }
 
         // ---- Passe finale : enhance.frag -> écran (écran partagé FEAT-022 : gauche sans Anime4K, droite avec) ----
+        gpuBegin(GpuPass.SCREEN)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, viewWidth, viewHeight)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -548,9 +586,13 @@ private class FilterVideoRenderer(
         } else {
             drawEnhance(cfg, useLut, up.tex, up.width, up.height, sw, sh, rect, up.finalMode, up.useRcas)
         }
+        gpuEnd()
 
         return Drawn(newFrame, cfg, up.chain)
     }
+
+    private fun gpuBegin(pass: GpuPass) { if (gpuTiming) gpuTimings?.begin(pass) }
+    private fun gpuEnd() { if (gpuTiming) gpuTimings?.end() }
 
     private class UpscaleResult(
         val tex: Int,
@@ -957,6 +999,9 @@ private class FilterVideoRenderer(
         colorFbo.release()
         colorPassWarned = false
         filterGovernor.reset()
+        gpuTimings?.release()
+        gpuTimings = null
+        gpuTiming = false
         releaseAnime4kCnn()
         releaseAnime4kRestore()
         cnnFailed = false

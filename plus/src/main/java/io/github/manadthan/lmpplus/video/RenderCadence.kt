@@ -10,9 +10,21 @@ import java.util.Locale
  *   logiciel : images de 2 ou 3 trames) — mesuré sur les arrivées, pas sur le rendu ;
  * - [late] : nombre d'images en retard pour cette image : images arrivées mais jamais rendues (remplacées avant le
  *   rendu), plus 1 si cette image a été montrée plus d'une trame d'écran après l'intervalle prévu ;
- * - [counted] : faux pour la première image et après une pause, un menu ou un saut (intervalle > pause).
+ * - [counted] : faux pour la première image et après une pause, un menu ou un saut (intervalle > pause) ;
+ * - FEAT-028 : [cpuMs] temps processeur du thread GL pendant `onDrawFrame` (NaN si inconnu), [cpuSubmitMs] la part
+ *   avant `glFinish` ; [arrivalIntervals] / [arrivalSpanMs] intervalles d'arrivée de la source depuis le rendu
+ *   précédent (pauses exclues), pour la cadence réelle de la source.
  */
-data class FrameSample(val renderMs: Double, val budgetMs: Double, val late: Int, val counted: Boolean = true)
+data class FrameSample(
+    val renderMs: Double,
+    val budgetMs: Double,
+    val late: Int,
+    val counted: Boolean = true,
+    val cpuMs: Double = Double.NaN,
+    val cpuSubmitMs: Double = Double.NaN,
+    val arrivalIntervals: Int = 0,
+    val arrivalSpanMs: Double = 0.0,
+)
 
 /**
  * FEAT-025 : cadence de la source et retard du rendu, à partir des instants d'**arrivée** des images (rappel
@@ -35,6 +47,8 @@ class SourceCadence(
     private val lock = Any()
     @Volatile private var refreshMs: Double = refreshMs
     private var arrivalsSinceRender = 0
+    private var intervalsSinceRender = 0
+    private var spanSinceRender = 0.0
     private var lastArrivalMs = Double.NaN
     private val arrivalDeltas = ArrayDeque<Double>()
 
@@ -45,6 +59,7 @@ class SourceCadence(
     fun onArrival(nowMs: Double) = synchronized(lock) {
         if (!lastArrivalMs.isNaN()) {
             val d = nowMs - lastArrivalMs
+            if (d > 0.0 && d <= pauseMs) { intervalsSinceRender++; spanSinceRender += d }
             if (d in 1.0..pauseMs) {
                 arrivalDeltas.addLast(d)
                 if (arrivalDeltas.size > historySize) arrivalDeltas.removeFirst()
@@ -77,15 +92,25 @@ class SourceCadence(
 
     /**
      * La dernière image arrivée vient d'être rendue (thread GL) : [startMs] = début de `onDrawFrame`,
-     * [endMs] = fin de `glFinish`.
+     * [endMs] = fin de `glFinish` ; FEAT-028 : [cpuMs] / [cpuSubmitMs] temps processeur du thread GL (total / avant
+     * `glFinish`).
      */
-    fun onRendered(startMs: Double, endMs: Double): FrameSample = synchronized(lock) {
+    fun onRendered(
+        startMs: Double,
+        endMs: Double,
+        cpuMs: Double = Double.NaN,
+        cpuSubmitMs: Double = Double.NaN,
+    ): FrameSample = synchronized(lock) {
         val arrival = lastArrivalMs
         val skipped = (arrivalsSinceRender - 1).coerceAtLeast(0)
         arrivalsSinceRender = 0
+        val intervals = intervalsSinceRender
+        val span = spanSinceRender
+        intervalsSinceRender = 0
+        spanSinceRender = 0.0
         val budget = budgetLocked()
         val renderMs = endMs - startMs
-        val sample = if (prevRenderedArrivalMs.isNaN() || arrival.isNaN() || arrival - prevRenderedArrivalMs > pauseMs ||
+        val base = if (prevRenderedArrivalMs.isNaN() || arrival.isNaN() || arrival - prevRenderedArrivalMs > pauseMs ||
             endMs - prevRenderEndMs > pauseMs
         ) {
             FrameSample(renderMs, budget, 0, counted = false)
@@ -93,6 +118,7 @@ class SourceCadence(
             val shownLate = (endMs - prevRenderEndMs) - (arrival - prevRenderedArrivalMs) > refreshMs
             FrameSample(renderMs, budget, skipped + if (shownLate) 1 else 0)
         }
+        val sample = base.copy(cpuMs = cpuMs, cpuSubmitMs = cpuSubmitMs, arrivalIntervals = intervals, arrivalSpanMs = span)
         prevRenderedArrivalMs = arrival
         prevRenderEndMs = endMs
         sample
@@ -101,6 +127,8 @@ class SourceCadence(
     /** Saut, changement de titre, nouvelle surface : on repart sans historique d'intervalle. */
     fun reset() = synchronized(lock) {
         arrivalsSinceRender = 0
+        intervalsSinceRender = 0
+        spanSinceRender = 0.0
         lastArrivalMs = Double.NaN
         prevRenderedArrivalMs = Double.NaN
         prevRenderEndMs = Double.NaN
@@ -119,6 +147,11 @@ class RenderReport(private val every: Int = 300) {
         val medianRenderMs: Double,
         val p95RenderMs: Double,
         val budgetMs: Double,
+        /** FEAT-028 : null = extension absente ; sinon médianes par passe et du total (vides : aucune mesure prête). */
+        val gpu: GpuSummary? = null,
+        val medianCpuMs: Double = Double.NaN,
+        val medianCpuSubmitMs: Double = Double.NaN,
+        val sourceFps: Double = Double.NaN,
     ) {
         val latePercent: Double get() = if (frames == 0) 0.0 else 100.0 * late / frames
     }
@@ -127,15 +160,37 @@ class RenderReport(private val every: Int = 300) {
     private val render = ArrayList<Double>(every)
     private var late = 0
     private var budget = 0.0
+    private val cpu = ArrayList<Double>(every)
+    private val cpuSubmit = ArrayList<Double>(every)
+    private var intervals = 0
+    private var spanMs = 0.0
+    private val gpuTotal = ArrayList<Double>(every)
+    private val gpuPass = HashMap<GpuPass, ArrayList<Double>>()
+
+    /** FEAT-028 S5 : faux si le GPU n'offre pas les requêtes de temps (`gpu=indisponible`). */
+    @Volatile var gpuSupported: Boolean = false
+
+    data class GpuSummary(val totalMs: Double, val passMs: Map<GpuPass, Double>)
+
+    /** FEAT-028 : temps GPU d'une image, arrivé une à plusieurs images plus tard ; ignoré si elle est d'un autre bilan. */
+    fun onGpu(frame: GpuFrame) {
+        if (frame.tag != label) return
+        gpuTotal.add(frame.totalMs)
+        for ((p, ms) in frame.passMs) gpuPass.getOrPut(p) { ArrayList() }.add(ms)
+    }
 
     /** Une image rendue ; renvoie le bilan clos (changement de [label] ou [every] images atteintes), sinon null. */
     fun onFrame(label: String, sample: FrameSample): List<Summary> {
         val out = ArrayList<Summary>(2)
         if (label != this.label) { flush()?.let(out::add); this.label = label }
+        intervals += sample.arrivalIntervals
+        spanMs += sample.arrivalSpanMs
         if (sample.counted) {
             render.add(sample.renderMs)
             late += sample.late
             budget = sample.budgetMs
+            if (!sample.cpuMs.isNaN()) cpu.add(sample.cpuMs)
+            if (!sample.cpuSubmitMs.isNaN()) cpuSubmit.add(sample.cpuSubmitMs)
         }
         if (render.size >= every) flush()?.let(out::add)
         return out
@@ -145,8 +200,20 @@ class RenderReport(private val every: Int = 300) {
     fun flush(): Summary? {
         val l = label ?: return null
         if (render.isEmpty()) return null
-        val s = Summary(l, render.size, late, Anime4kGovernor.median(render), percentile(render, 0.95), budget)
+        val gpu = if (!gpuSupported) null else GpuSummary(
+            if (gpuTotal.isEmpty()) Double.NaN else Anime4kGovernor.median(gpuTotal),
+            GpuPass.entries.mapNotNull { p -> gpuPass[p]?.takeIf { it.isNotEmpty() }?.let { p to Anime4kGovernor.median(it) } }.toMap(),
+        )
+        val s = Summary(
+            l, render.size, late, Anime4kGovernor.median(render), percentile(render, 0.95), budget,
+            gpu = gpu,
+            medianCpuMs = if (cpu.isEmpty()) Double.NaN else Anime4kGovernor.median(cpu),
+            medianCpuSubmitMs = if (cpuSubmit.isEmpty()) Double.NaN else Anime4kGovernor.median(cpuSubmit),
+            sourceFps = if (intervals == 0 || spanMs <= 0.0) Double.NaN else intervals * 1000.0 / spanMs,
+        )
         render.clear(); late = 0
+        cpu.clear(); cpuSubmit.clear(); intervals = 0; spanMs = 0.0
+        gpuTotal.clear(); gpuPass.clear()
         return s
     }
 
@@ -179,6 +246,27 @@ class RenderReport(private val every: Int = 300) {
         fun format(s: Summary): String =
             "Rendu bilan ${s.label} images=${s.frames} retard=${s.late} " +
                 "(${"%.1f".format(Locale.ROOT, s.latePercent)} %) rendu_médian=${"%.1f".format(Locale.ROOT, s.medianRenderMs)} ms " +
-                "rendu_p95=${"%.1f".format(Locale.ROOT, s.p95RenderMs)} ms budget=${"%.1f".format(Locale.ROOT, s.budgetMs)} ms"
+                "rendu_p95=${"%.1f".format(Locale.ROOT, s.p95RenderMs)} ms budget=${"%.1f".format(Locale.ROOT, s.budgetMs)} ms" +
+                formatDiagnostics(s)
+
+        private fun f1(v: Double) = "%.1f".format(Locale.ROOT, v)
+
+        /**
+         * FEAT-028 : champs ajoutés **à la fin** de la ligne (le début reste lisible par les anciens `rp6-report`) :
+         * `gpu=<total> ms (pré … · source … · écran …)` ou `gpu=indisponible` / `gpu=aucune mesure`,
+         * `cpu_gl=<total> ms (soumission <avant glFinish>)`, `source=<i/s> i/s`.
+         */
+        fun formatDiagnostics(s: Summary): String {
+            val gpu = when {
+                s.gpu == null -> "gpu=indisponible"
+                s.gpu.totalMs.isNaN() -> "gpu=aucune mesure"
+                else -> "gpu=${f1(s.gpu.totalMs)} ms (" +
+                    s.gpu.passMs.entries.joinToString(" · ") { "${it.key.logName} ${f1(it.value)}" } + ")"
+            }
+            val cpu = if (s.medianCpuMs.isNaN()) "cpu_gl=?" else "cpu_gl=${f1(s.medianCpuMs)} ms" +
+                (if (s.medianCpuSubmitMs.isNaN()) "" else " (soumission ${f1(s.medianCpuSubmitMs)})")
+            val src = if (s.sourceFps.isNaN()) "source=?" else "source=${f1(s.sourceFps)} i/s"
+            return " $gpu $cpu $src"
+        }
     }
 }
