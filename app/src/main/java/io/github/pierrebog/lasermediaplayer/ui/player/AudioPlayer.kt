@@ -317,8 +317,8 @@ private fun TrackTransport(ui: PlayerUi, controller: PlayerController, small: Dp
 
 /**
  * A round on/off button, smaller than the transport's: outlined and muted
- * when off; on, the accent's ring, tint and icon. The focus (remote) is the
- * light ring of the other buttons.
+ * when off; on, the accent's ring, tint and icon. The focus (remote) shows
+ * it in negative, as the other buttons: filled light, the icon dark.
  */
 @Composable
 private fun ToggleCircle(@DrawableRes icon: Int, description: String, on: Boolean, size: Dp,
@@ -329,8 +329,12 @@ private fun ToggleCircle(@DrawableRes icon: Int, description: String, on: Boolea
         Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (on) LaserColors.Accent.copy(alpha = 0.14f) else Color.Transparent)
-            .border(if (focused) 3.dp else 1.dp,
+            .background(when {
+                focused -> LaserColors.Text
+                on -> LaserColors.Accent.copy(alpha = 0.14f)
+                else -> Color.Transparent
+            })
+            .border(1.dp,
                     when {
                         focused -> LaserColors.Text
                         on -> LaserColors.Accent
@@ -342,7 +346,11 @@ private fun ToggleCircle(@DrawableRes icon: Int, description: String, on: Boolea
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = null,
-             tint = if (on) LaserColors.Accent else LaserColors.Muted,
+             tint = when {
+                 focused -> LaserColors.Background
+                 on -> LaserColors.Accent
+                 else -> LaserColors.Muted
+             },
              modifier = Modifier.size(size * 0.45f))
     }
 }

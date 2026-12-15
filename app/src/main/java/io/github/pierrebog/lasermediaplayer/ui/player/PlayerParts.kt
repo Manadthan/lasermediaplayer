@@ -90,6 +90,7 @@ import io.github.pierrebog.lasermediaplayer.ui.theme.LaserType
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Date
+import kotlin.time.Duration.Companion.milliseconds
 
 /* Pieces shared by the audio and video players - "Lecture audio" and
  * "Lecture vidéo" in the C′ mockups. */
@@ -127,7 +128,7 @@ fun Clock(size: TextUnit, modifier: Modifier = Modifier, shadow: Boolean = false
         while (true) {
             now = System.currentTimeMillis()
             /* To the next minute: every time zone is whole minutes off UTC. */
-            delay(MINUTE_MS - now % MINUTE_MS)
+            delay((MINUTE_MS - now % MINUTE_MS).milliseconds)
         }
     }
     val text = DateFormat.getTimeFormat(context).format(Date(now))
@@ -169,7 +170,7 @@ fun Transport(
                          enabled = previous.enabled)
         CircleButton(if (playing) R.drawable.ic_pause else R.drawable.ic_play,
                      stringResource(if (playing) R.string.player_pause else R.string.player_play),
-                     big, onClick = onTogglePause, primary = true,
+                     big, onClick = onTogglePause, translucent = translucent,
                      modifier = Modifier.focusRequester(playFocus))
         if (next != null)
             CircleButton(R.drawable.ic_skip_next, next.description, small,
@@ -179,9 +180,10 @@ fun Transport(
 }
 
 /**
- * A round button. [primary]: the play/pause button, filled light. The focus
- * (remote) is a light ring, the mockups' "focus télécommande". A disabled
- * button is faded, and can be neither tapped nor focused.
+ * A round button, the play/pause button included - set apart by its size
+ * only. The focus (remote) shows it in negative, as the other buttons:
+ * filled light, the icon dark. A disabled button is faded, and can be
+ * neither tapped nor focused.
  */
 @Composable
 fun CircleButton(
@@ -190,7 +192,6 @@ fun CircleButton(
     size: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    primary: Boolean = false,
     outlined: Boolean = false,
     translucent: Boolean = false,
     enabled: Boolean = true,
@@ -198,7 +199,7 @@ fun CircleButton(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val background = when {
-        primary -> LaserColors.Text
+        focused -> LaserColors.Text
         outlined -> Color.Transparent
         translucent -> LaserColors.Surface.copy(alpha = 0.85f)
         else -> LaserColors.Surface
@@ -209,10 +210,9 @@ fun CircleButton(
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .clip(CircleShape)
             .background(background)
-            .border(if (focused) 3.dp else 1.dp,
+            .border(1.dp,
                     when {
-                        focused -> if (primary) LaserColors.Accent else LaserColors.Text
-                        primary -> LaserColors.Text
+                        focused -> LaserColors.Text
                         else -> LaserColors.Border
                     }, CircleShape)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled,
@@ -221,7 +221,7 @@ fun CircleButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = null,
-             tint = if (primary) LaserColors.Background else LaserColors.Text,
+             tint = if (focused) LaserColors.Background else LaserColors.Text,
              modifier = Modifier.size(size * 0.42f))
     }
 }
