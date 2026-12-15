@@ -2,6 +2,7 @@
     - Add Romanian as a possible default audio and subtitle language (issue #5)
     - Open a Blu-ray's Pop-up menu from playback (issue #6)
     - Improve handling of a waking up drive (again)
+    - Show a tooltip with the time when seeking from the progress bar
     - Update liblaser to version 0.4.1
 
 2026-12-10: Version 0.2.2
