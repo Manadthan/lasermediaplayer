@@ -62,6 +62,17 @@ object CloudImage {
     }
 
     /**
+     * Annonces d'avant-menu : le démuxeur dvdnav de libVLC saute par défaut (`dvdnav-menu`) le programme « first
+     * play » du disque (avertissements, bandes-annonces) pour ouvrir le menu principal. Lancé depuis le début, l'ISO
+     * cloud le joue comme un lecteur de salon (et VLC iOS) ; repris ou ouvert sur un épisode, on garde le saut direct
+     * (sinon les annonces s'afficheraient un instant avant le titre repris).
+     */
+    internal fun firstPlayOptions(resume: ResumePoint?): List<String> =
+        if (resume == null) listOf(NO_DVDNAV_MENU) else emptyList()
+
+    internal const val NO_DVDNAV_MENU = ":no-dvdnav-menu"
+
+    /**
      * Ferme le serveur quand le lecteur se ferme (FEAT-006a1 S5). FEAT-006a2 S7 : réseau perdu → « Connexion perdue,
      * nouvel essai… » par-dessus le lecteur ; pas revenu en 30 s → le lecteur se ferme, la grille affiche le message.
      */
@@ -79,6 +90,7 @@ object CloudImage {
             }
             playback.link.listen(listener)
             return object : PlaybackSession {
+                override val mediaOptions: List<String> = firstPlayOptions(request.resume)
                 override val screen: (@Composable () -> Unit) = { if (link.value == LinkWatch.State.RETRYING) RetryBanner() }
                 override fun close() {
                     playback.link.unlisten(listener)
