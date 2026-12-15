@@ -115,7 +115,9 @@ import org.videolan.libvlc.util.VLCVideoLayout
  * move between them; while a disc menu shows, the arrows and OK go to it.
  * Media keys work at any time, and so do the Menu key (see
  * PlayerController.menuKey()), the audio track and captions keys, which
- * open the audio and subtitle choices.
+ * open the audio and subtitle choices. Pausing with the remote brings the
+ * controls up, as a tap does - a Blu-ray's own pause bar is never shown,
+ * see bluray.c.
  *
  * The menu button opens a DVD's root menu, a Blu-ray's pop-up. Back closes
  * the pop-up, and in a DVD's menu opened over the film goes back to it.
@@ -336,7 +338,13 @@ private fun handleKey(key: Key, ui: PlayerUi, controller: PlayerController,
                       controlsShown: Boolean, showControls: () -> Unit,
                       openSheet: (TrackSheetKind) -> Boolean): Boolean {
     when (key) {
-        Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> { controller.togglePause(); return true }
+        Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
+            /* Paused, the controls show; not over a disc's menu. */
+            val pausing = ui.playing && !ui.inMenu
+            controller.togglePause()
+            if (pausing) showControls()
+            return true
+        }
         Key.MediaNext -> { controller.nextChapter(); return true }
         Key.MediaPrevious -> { controller.previousChapter(); return true }
         Key.MediaFastForward -> { controller.seekBy(SEEK_STEP_MS); showControls(); return true }
