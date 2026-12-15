@@ -78,6 +78,13 @@ class UserPrefsStore(context: Context) {
             prefs.edit().putBoolean(KEY_AUTO_BG_COPY, value).apply()
         }
 
+    /** ISO cloud lancé depuis le début : jouer les annonces d'avant-menu du disque (first play) ; activé par défaut. */
+    var discIntros: Boolean
+        get() = prefs.getBoolean(KEY_DISC_INTROS, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DISC_INTROS, value).apply()
+        }
+
     /** FEAT-015 : destination préférée pour la copie en fond ("S3" ou "DRIVE" ; null = défaut). */
     var backgroundCopyDestination: String?
         get() = prefs.getString(KEY_BG_COPY_DEST, null)
@@ -113,6 +120,7 @@ class UserPrefsStore(context: Context) {
         private const val KEY_LIMIT_SPEED_2X = "limit_drive_speed_2x"
         private const val KEY_VIDEO_CLOCK_FILTER = "video_clock_filter"
         private const val KEY_AUTO_BG_COPY = "auto_bg_copy"
+        private const val KEY_DISC_INTROS = "disc_intros"
         private const val KEY_BG_COPY_DEST = "bg_copy_dest"
         private const val KEY_COPY_SUBFOLDER = "copy_subfolder"
     }

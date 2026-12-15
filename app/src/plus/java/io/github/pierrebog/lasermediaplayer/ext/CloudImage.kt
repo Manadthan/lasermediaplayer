@@ -2,6 +2,7 @@ package io.github.pierrebog.lasermediaplayer.ext
 
 import android.content.Context
 import android.net.Uri
+import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
 import io.github.manadthan.lmpplus.stream.LinkWatch
@@ -28,15 +29,19 @@ import java.io.File
  */
 object CloudImage {
     private val playbacks = HashMap<String, CloudPlayback>()
+    /** Contexte de l'appli, gardé à l'ouverture de l'ISO ([opener]) : le réglage des annonces est lu au lancement. */
+    @Volatile private var appContext: Context? = null
 
     /** L'ouvreur de l'appli : index et blocs dans son stockage privé, clés libdvdcss dans `DVDCSS_CACHE`. */
-    fun opener(context: Context, client: RemoteStore): CloudOpener =
-        CloudOpener(
+    fun opener(context: Context, client: RemoteStore): CloudOpener {
+        appContext = context.applicationContext
+        return CloudOpener(
             client,
             File(context.filesDir, "cloud"),
             cacheMaxBytes = CloudMediaHost.isoCacheMaxMb(context) * 1024L * 1024L,
             dvdcssRoot = File(context.cacheDir, "dvdcss"),
         )
+    }
 
     private val row = DiscRow("dvd://", DiscKind.DVD_VIDEO, PlayMode.MENUS)
 
@@ -65,10 +70,11 @@ object CloudImage {
      * Annonces d'avant-menu : le démuxeur dvdnav de libVLC saute par défaut (`dvdnav-menu`) le programme « first
      * play » du disque (avertissements, bandes-annonces) pour ouvrir le menu principal. Lancé depuis le début, l'ISO
      * cloud le joue comme un lecteur de salon (et VLC iOS) ; repris ou ouvert sur un épisode, on garde le saut direct
-     * (sinon les annonces s'afficheraient un instant avant le titre repris).
+     * (sinon les annonces s'afficheraient un instant avant le titre repris). Réglage Options › Avancé ›
+     * Bibliothèque et cloud › « Annonces avant le menu » ([intros], activé par défaut).
      */
-    internal fun firstPlayOptions(resume: ResumePoint?): List<String> =
-        if (resume == null) listOf(NO_DVDNAV_MENU) else emptyList()
+    internal fun firstPlayOptions(resume: ResumePoint?, intros: Boolean): List<String> =
+        if (intros && resume == null) listOf(NO_DVDNAV_MENU) else emptyList()
 
     internal const val NO_DVDNAV_MENU = ":no-dvdnav-menu"
 
@@ -90,7 +96,7 @@ object CloudImage {
             }
             playback.link.listen(listener)
             return object : PlaybackSession {
-                override val mediaOptions: List<String> = firstPlayOptions(request.resume)
+                override val mediaOptions: List<String> = firstPlayOptions(request.resume, appContext?.let { UserPrefsStore(it).discIntros } ?: true)
                 override val screen: (@Composable () -> Unit) = { if (link.value == LinkWatch.State.RETRYING) RetryBanner() }
                 override fun close() {
                     playback.link.unlisten(listener)
