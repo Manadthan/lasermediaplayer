@@ -76,6 +76,7 @@ import io.github.manadthan.lmpplus.session.PlusPlaybackController
 import io.github.manadthan.lmpplus.session.DiscPlayer
 import io.github.manadthan.lmpplus.video.ColorLutMode
 import io.github.manadthan.lmpplus.video.CustomVideoProfile
+import io.github.manadthan.lmpplus.video.DeinterlaceAdvice
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
 import io.github.manadthan.lmpplus.video.GamutMode
 import io.github.manadthan.lmpplus.video.GlVideoFilterView
@@ -252,7 +253,8 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     val row: @Composable (AdvancedRow) -> Unit = { r ->
         when (r) {
             AdvancedRow.DEINTERLACE -> ValueRow(r.text, deintLabel, metrics,
-                           detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
+                           detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique" +
+                               (DeinterlaceAdvice.forDbz(deint)?.let { " · $it" } ?: ""),  // FEAT-029 S9
                            onClick = {
                                val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
                                deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
@@ -262,13 +264,14 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
                            metrics, detail = "Nécessaire au désentrelacement de libVLC ; imposé par le shader",
                            onClick = { soft = !soft; video.softwareMpeg2 = soft; video.lmpDefaults = false; deint = video.deinterlace })
             AdvancedRow.GL_SHADER -> ValueRow(r.text, if (gl) "Activé" else "Désactivé", metrics,
-                           detail = "Filtres GPU (Anime 90s Soft/Upscale, TV Series, Personnalisé) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
+                           detail = "Filtres GPU (Anime 90s Léger/Soft/Upscale, TV Series, Personnalisé) sur DBZ et tout autre DVD. Désactivé : image de Laser Media Player",
                            onClick = { gl = !gl; video.glShader = gl })
             AdvancedRow.SMPTE_CROP -> ValueRow(r.text, if (smpteCrop) "Activé" else "Désactivé", metrics,
                            detail = "Rogne les 6 colonnes de bord masquées par les téléviseurs (DVD 720 px) : proportions du master. À la prochaine lecture",
                            onClick = { smpteCrop = !smpteCrop; video.smpteCrop = smpteCrop })
             AdvancedRow.PRESET_DBZ -> ValueRow(r.text, preset.displayName, metrics,
-                           detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture",
+                           detail = "Utilisé pour les DVD Dragon Ball Z ; modifiable à chaud pendant la lecture" +
+                               (if (preset == VideoFilterPreset.ANIME_90S_LIGHT) " · Léger : une seule passe GPU, pour les tablettes modestes (Tab S3)" else ""),
                            onClick = {
                                val all = VideoFilterPreset.entries
                                preset = all[(all.indexOf(preset) + 1) % all.size]
@@ -883,7 +886,9 @@ private fun PlusPanel(c: PlusPlaybackController, onPickFolder: () -> Unit, onDis
             val applicable = remember(state.videoPreset, state.customProfile) {
                 VideoFilterConfig.fromPreset(state.videoPreset, state.customProfile).applicableToggles()
             }
-            FilterTogglesList(state.filterToggles, applicable) { c.setFilterToggles(it) }
+            FilterTogglesList(state.filterToggles, applicable, light = state.videoPreset == VideoFilterPreset.ANIME_90S_LIGHT) {
+                c.setFilterToggles(it)
+            }
         }
         // Autres réglages vidéo : Options › Avancé (appliqués à la lecture suivante).
 
@@ -1043,7 +1048,7 @@ private fun GenericVideoPanel(
         val applicable = remember(preset, custom) {
             VideoFilterConfig.fromPreset(preset, custom).applicableToggles()
         }
-        FilterTogglesList(toggles, applicable, onUpdateToggles)
+        FilterTogglesList(toggles, applicable, light = preset == VideoFilterPreset.ANIME_90S_LIGHT, onChange = onUpdateToggles)
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1115,6 +1120,8 @@ private fun CustomProfileControls(custom: CustomVideoProfile, onChange: (CustomV
 private fun FilterTogglesList(
     toggles: VideoFilterToggles,
     applicable: VideoFilterToggles,
+    /** FEAT-029 : profil Léger (une passe) : netteté légère de la luminance et couleur sans LUT 3D. */
+    light: Boolean = false,
     onChange: (VideoFilterToggles) -> Unit,
 ) {
     val antiRingingApplicable = applicable.antiRinging && toggles.upscale
@@ -1124,7 +1131,7 @@ private fun FilterTogglesList(
     PanelRow("Anti-Ringing (Bicubic)", antiRingingApplicable && toggles.antiRinging, enabled = antiRingingApplicable) {
         onChange(toggles.copy(antiRinging = !toggles.antiRinging))
     }
-    PanelRow("Netteté adaptative (CAS / RCAS)", applicable.cas && toggles.cas, enabled = applicable.cas) {
+    PanelRow(if (light) "Netteté légère (luminance)" else "Netteté adaptative (CAS / RCAS)", applicable.cas && toggles.cas, enabled = applicable.cas) {
         onChange(toggles.copy(cas = !toggles.cas))
     }
     PanelRow("Debanding spatial + dithering", applicable.deband && toggles.deband, enabled = applicable.deband) {
@@ -1136,7 +1143,7 @@ private fun FilterTogglesList(
     PanelRow("Netteté Chroma 4:2:0", applicable.chromaSharpen && toggles.chromaSharpen, enabled = applicable.chromaSharpen) {
         onChange(toggles.copy(chromaSharpen = !toggles.chromaSharpen))
     }
-    PanelRow("Table couleur 3D LUT", applicable.colorLut && toggles.colorLut, enabled = applicable.colorLut) {
+    PanelRow(if (light) "Couleur (noirs, gamma, saturation)" else "Table couleur 3D LUT", applicable.colorLut && toggles.colorLut, enabled = applicable.colorLut) {
         onChange(toggles.copy(colorLut = !toggles.colorLut))
     }
     PanelRow("Conversion Gamut (SD → sRGB)", applicable.gamut && toggles.gamut, enabled = applicable.gamut) {

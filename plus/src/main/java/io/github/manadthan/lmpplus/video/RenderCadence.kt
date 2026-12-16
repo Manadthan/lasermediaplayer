@@ -232,7 +232,8 @@ class RenderReport(private val every: Int = 300) {
                 if (t.deband) add("deband")
                 if (t.deblock) add("deblock")
                 if (t.chromaSharpen) add("chroma")
-                if (t.colorLut) add("lut")
+                // FEAT-029 : en Léger, l'interrupteur couleur ne porte pas de LUT 3D
+                if (t.colorLut) add(if (cfg.isSinglePass && cfg.colorLut == ColorLutMode.OFF) "couleur" else "lut")
                 if (t.gamut) add("gamut")
                 if (t.overscan) add("overscan")
                 if (t.crt) add("crt")

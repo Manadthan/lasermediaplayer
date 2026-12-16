@@ -2,6 +2,7 @@ package io.github.manadthan.lmpplus.video
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -291,5 +292,92 @@ class VideoFilterConfigTest {
         // Un profil déjà choisi reste lu tel quel (migration des anciens noms inchangée)
         assertEquals(VideoFilterPreset.ANIME_90S_SOFT, VideoFilterPreset.fromStorageName("ANIME_90S_SOFT"))
         assertEquals(null, VideoFilterPreset.fromStorageName(null))
+    }
+
+    // ---- FEAT-029 A1 : profil « Anime 90s Léger » (une seule passe) ----
+
+    @Test
+    fun lightPresetIsStoredAndReadBackUnderItsNameFeat029() {
+        assertEquals("ANIME_90S_LIGHT", VideoFilterPreset.ANIME_90S_LIGHT.name)
+        assertEquals(VideoFilterPreset.ANIME_90S_LIGHT, VideoFilterPreset.fromStorageName("ANIME_90S_LIGHT"))
+        assertEquals("Anime 90s Léger", VideoFilterPreset.ANIME_90S_LIGHT.displayName)
+        assertTrue(VideoFilterPreset.ANIME_90S_LIGHT.isDbzSpecific)
+        // Un nom inconnu (ex. un profil d'un APK plus récent lu par un ancien) reste null -> profil par défaut
+        assertNull(VideoFilterPreset.fromStorageName("ANIME_90S_PROFIL_INCONNU"))
+        // FEAT-025 S8 inchangé : défaut des DVD DBZ = Puriste
+        assertEquals(VideoFilterPreset.PURIST, VideoFilterPreset.defaultFor(isDbz = true))
+        assertEquals(VideoFilterPreset.TV_SERIES, VideoFilterPreset.defaultFor(isDbz = false))
+    }
+
+    @Test
+    fun lightPresetValuesAreFixedAndOnePassFeat029() {
+        val l = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_LIGHT)
+        assertTrue(l.isSinglePass)
+        assertFalse(l.isPassthrough)
+        assertFalse(l.needsPreprocessPass)
+        assertFalse(l.needsMultiPassUpscale)
+        // Filtres du Léger
+        assertEquals(0.40f, l.casStrength, 1e-6f)
+        assertEquals(1.02f, l.gamma, 1e-6f)
+        assertEquals(-0.01f, l.blackLift, 1e-6f)
+        assertEquals(1.03f, l.saturation, 1e-6f)
+        assertEquals(1f, l.redGain, 0f)
+        assertEquals(1f, l.greenGain, 0f)
+        assertEquals(1f, l.blueGain, 0f)
+        assertEquals(GamutMode.NTSC_SMPTE_C, l.gamut)
+        assertEquals(0.02f, l.overscanX, 1e-6f)
+        assertEquals(0.02f, l.overscanY, 1e-6f)
+        // Filtres absents (S5)
+        assertEquals(UpscaleMode.BILINEAR, l.upscaleMode)
+        assertEquals(0f, l.debandStrength, 0f)
+        assertEquals(0f, l.deblockStrength, 0f)
+        assertEquals(0f, l.chromaSharpen, 0f)
+        assertEquals(ColorLutMode.OFF, l.colorLut)
+        assertEquals(0f, l.scanlineStrength, 0f)
+        assertEquals(0f, l.crtMaskStrength, 0f)
+        assertEquals(0f, l.crtHalation, 0f)
+        // DVD DBZ progressifs (FEAT-026) : pas de désentrelacement propre au profil
+        assertEquals(DeinterlaceMode.OFF, l.deinterlace)
+        // Seul le Léger est en une passe
+        VideoFilterPreset.entries.filter { it != VideoFilterPreset.ANIME_90S_LIGHT }
+            .forEach { assertFalse(it.name, VideoFilterConfig.fromPreset(it).isSinglePass) }
+    }
+
+    @Test
+    fun lightPresetTogglesFeat029S4S5() {
+        val l = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_LIGHT)
+        // Interrupteurs proposés : netteté (CAS), couleur (LUT), gamut, overscan ; les autres grisés
+        assertEquals(
+            VideoFilterToggles(
+                upscale = false, antiRinging = false, cas = true, deband = false, deblock = false,
+                chromaSharpen = false, colorLut = true, gamut = true, overscan = true, crt = false,
+            ),
+            l.applicableToggles(),
+        )
+        assertEquals(l, l.applyToggles(VideoFilterToggles.ALL_ON))
+        // Couleur coupée : point noir, gamma, saturation neutres ; le reste intact
+        val noColor = l.applyToggles(VideoFilterToggles.ALL_ON.copy(colorLut = false))
+        assertEquals(1f, noColor.gamma, 0f)
+        assertEquals(0f, noColor.blackLift, 0f)
+        assertEquals(1f, noColor.saturation, 0f)
+        assertEquals(GamutMode.NTSC_SMPTE_C, noColor.gamut)
+        assertEquals(0.40f, noColor.casStrength, 1e-6f)
+        assertFalse(noColor.isPassthrough)
+        // Tout coupé : rendu identique à Puriste
+        assertTrue(l.applyToggles(VideoFilterToggles.ALL_OFF).isPassthrough)
+    }
+
+    @Test
+    fun otherPresetsTogglesUnchangedByFeat029S7() {
+        // La couleur coupée ne neutralise gamma/saturation que dans le Léger (comportement d'avant FEAT-029 ailleurs)
+        val softNoColor = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT)
+            .applyToggles(VideoFilterToggles.ALL_ON.copy(colorLut = false))
+        assertEquals(1.02f, softNoColor.gamma, 1e-6f)
+        assertEquals(1.02f, softNoColor.saturation, 1e-6f)
+        assertFalse(VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT)
+            .applyToggles(VideoFilterToggles.ALL_OFF).isPassthrough)
+        // TV Series : gamma 1,01 sans LUT ni gain -> interrupteur couleur toujours grisé
+        assertFalse(VideoFilterConfig.fromPreset(VideoFilterPreset.TV_SERIES).applicableToggles().colorLut)
+        assertFalse(VideoFilterConfig.fromPreset(VideoFilterPreset.CUSTOM, CustomVideoProfile()).applicableToggles().colorLut)
     }
 }

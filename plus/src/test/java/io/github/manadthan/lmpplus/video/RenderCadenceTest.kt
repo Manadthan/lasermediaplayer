@@ -130,6 +130,17 @@ class RenderCadenceTest {
     }
 
     @Test
+    fun reportLabelOfTheLightProfileFeat029() {
+        val light = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_LIGHT)
+        assertEquals("profil=ANIME_90S_LIGHT upscale=BILINEAR filtres=cas,couleur,gamut,overscan",
+            RenderReport.label(light, null))
+        assertEquals("profil=ANIME_90S_LIGHT upscale=BILINEAR filtres=cas,gamut",
+            RenderReport.label(light.applyToggles(VideoFilterToggles.ALL_ON.copy(colorLut = false, overscan = false)), null))
+        // Les autres profils gardent « lut » (format lu par rp6-report)
+        assertTrue(RenderReport.label(VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_SOFT), null).contains(",lut,"))
+    }
+
+    @Test
     fun percentileHelper() {
         assertEquals(0.0, RenderReport.percentile(emptyList(), 0.95), 1e-9)
         assertEquals(95.0, RenderReport.percentile((1..100).map { it.toDouble() }, 0.95), 1e-9)

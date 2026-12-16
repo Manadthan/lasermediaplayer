@@ -130,6 +130,8 @@ data class CustomVideoProfile(
 /**
  * Profils vidéo cohérents à la volée (Étage 1 libVLC + Étage 2 shader GLSL) :
  * - [PURIST] : aucun filtre (passthrough direct)
+ * - [ANIME_90S_LIGHT] : FEAT-029, une seule passe GPU sans FBO (netteté légère de la luminance, couleur, gamut, overscan)
+ *   pour les GPU modestes (Galaxy Tab S3, Adreno 530)
  * - [ANIME_90S_SOFT] : fidèle 16 mm (grain préservé, Bicubic Anti-Ringing, deband spatial, LUT Dragon Box)
  * - [ANIME_90S_UPSCALE] : traits restaurés haute définition (Anime4K léger + Bicubic AR, LUT Dragon Box)
  * - [TV_SERIES] : live-action & sitcoms 90s/2000s (ex. Spin City : neutre, YADIF 2×, AMD FSR 1.0, deblock 8×8)
@@ -137,6 +139,7 @@ data class CustomVideoProfile(
  */
 enum class VideoFilterPreset(val displayName: String, val isDbzSpecific: Boolean = false) {
     PURIST("Puriste (Original)"),
+    ANIME_90S_LIGHT("Anime 90s Léger", isDbzSpecific = true),  // FEAT-029
     ANIME_90S_SOFT("Anime 90s Soft", isDbzSpecific = true),
     ANIME_90S_UPSCALE("Anime 90s Upscale", isDbzSpecific = true),
     TV_SERIES("TV Series"),
@@ -216,6 +219,17 @@ data class VideoFilterConfig(
         compareSplit = false,
     )
 
+    /**
+     * FEAT-029 : profil rendu en **une seule passe** (texture de libVLC → écran, sans FBO) par `light.frag` : netteté
+     * légère de la luminance ([casStrength]), point noir, gain RVB, gamma, saturation, gamut, overscan (matrice de
+     * texture) et dithering calculé. Les autres filtres (deband, deblock, chroma, LUT 3D, CRT, upscaling) y sont absents.
+     */
+    val isSinglePass: Boolean get() = preset == VideoFilterPreset.ANIME_90S_LIGHT
+
+    /** FEAT-029 : réglages de couleur sans LUT (point noir, gamma, saturation) différents du neutre. */
+    private val hasColorAdjust: Boolean
+        get() = gamma != 1.0f || blackLift != 0.0f || saturation != 1.0f
+
     /** Vrai si aucun traitement visuel n'est actif (rendu identique au flux brut). */
     val isPassthrough: Boolean
         get() = upscaleMode == UpscaleMode.BILINEAR &&
@@ -238,7 +252,9 @@ data class VideoFilterConfig(
         deband = debandStrength > 0.001f,
         deblock = deblockStrength > 0.001f,
         chromaSharpen = chromaSharpen > 0.001f,
-        colorLut = colorLut != ColorLutMode.OFF || redGain != 1.0f || greenGain != 1.0f || blueGain != 1.0f,
+        // FEAT-029 S4 : en Léger, l'interrupteur « couleur » porte aussi point noir, gamma et saturation (pas de LUT 3D)
+        colorLut = colorLut != ColorLutMode.OFF || redGain != 1.0f || greenGain != 1.0f || blueGain != 1.0f ||
+            (isSinglePass && hasColorAdjust),
         gamut = gamut != GamutMode.OFF,
         overscan = overscanX > 0.0001f || overscanY > 0.0001f,
         crt = scanlineStrength > 0.001f || crtMaskStrength > 0.001f || crtHalation > 0.001f,
@@ -254,6 +270,8 @@ data class VideoFilterConfig(
             !toggles.antiRinging && upscaleMode == UpscaleMode.BICUBIC_AR -> UpscaleMode.BICUBIC
             else -> upscaleMode
         }
+        // FEAT-029 S4 : Léger avec la couleur coupée -> point noir, gamma, saturation neutres (tout coupé = Puriste)
+        val neutralColor = isSinglePass && !toggles.colorLut
         return copy(
             upscaleMode = effectiveUpscale,
             casStrength = if (toggles.cas) casStrength else 0f,
@@ -264,6 +282,9 @@ data class VideoFilterConfig(
             redGain = if (toggles.colorLut) redGain else 1f,
             greenGain = if (toggles.colorLut) greenGain else 1f,
             blueGain = if (toggles.colorLut) blueGain else 1f,
+            gamma = if (neutralColor) 1f else gamma,
+            blackLift = if (neutralColor) 0f else blackLift,
+            saturation = if (neutralColor) 1f else saturation,
             gamut = if (toggles.gamut) gamut else GamutMode.OFF,
             overscanX = if (toggles.overscan) overscanX else 0f,
             overscanY = if (toggles.overscan) overscanY else 0f,
@@ -326,6 +347,30 @@ data class VideoFilterConfig(
                 deblockStrength = 0.0f,
                 chromaSharpen = 0.0f,
                 gamut = GamutMode.OFF,
+                colorLut = ColorLutMode.OFF,
+                scanlineStrength = 0.0f,
+                crtMaskStrength = 0.0f,
+                crtHalation = 0.0f,
+            )
+            // FEAT-029 : une seule passe (Tab S3) — netteté légère de la luminance, couleur proche d'Anime 90s Soft sans
+            // LUT 3D, gamut SMPTE-C, overscan ; DVD DBZ en télécinéma logiciel (images progressives) : pas de
+            // désentrelacement (le réglage de l'utilisateur, appliqué par VideoPrefs.buildConfig, reste prioritaire)
+            VideoFilterPreset.ANIME_90S_LIGHT -> VideoFilterConfig(
+                preset = preset,
+                deinterlace = DeinterlaceMode.OFF,
+                upscaleMode = UpscaleMode.BILINEAR,
+                overscanX = 0.02f,
+                overscanY = 0.02f,
+                // Netteté 0,40 (spec : départ 0,25) : au banc, 0,25 ne change que 0,7 % des composantes (seuil Q5 : 1 %),
+                // 0,40 en change 1,9 %, sans halo (bornage à l'enveloppe des 5 échantillons)
+                casStrength = 0.40f,
+                gamma = 1.02f,
+                blackLift = -0.01f,
+                saturation = 1.03f,
+                debandStrength = 0.0f,
+                deblockStrength = 0.0f,
+                chromaSharpen = 0.0f,
+                gamut = GamutMode.NTSC_SMPTE_C,
                 colorLut = ColorLutMode.OFF,
                 scanlineStrength = 0.0f,
                 crtMaskStrength = 0.0f,

@@ -127,6 +127,13 @@ sous-titres compris) ; le **préréglage** change à chaud ; dans les menus, ré
 pour que les touches tombent juste). Le recadrage « plein écran » de LMP ne s'applique pas à cette sortie (image 4:3
 centrée). Shaders validés hors ligne (glslang, GLSL ES 3.00).
 
+Profil **« Anime 90s Léger »** (FEAT-029, 2026-12-16) : pour les GPU modestes (Galaxy Tab S3, Adreno 530), l'image est
+rendue en **une seule passe** (`light.frag` : texture de libVLC → écran, sans FBO), comme Puriste, avec netteté légère
+de la luminance (5 lectures de texture, bornée : pas de halo), point noir, gamma, saturation, gamut SMPTE-C → sRGB,
+overscan (matrice de texture) et dithering calculé. Pas de LUT 3D, deband, deblock, netteté chroma, CRT ni Anime4K.
+Interrupteurs : « Netteté légère », « Couleur », « Gamut », « Overscan » ; tout coupé = Puriste. Mesure sur l'appareil :
+ligne `Rendu bilan profil=ANIME_90S_LIGHT … gpu=… (direct …)`.
+
 ## Dossier DBZ dans les options (flavor `plus`)
 Options › **Avancé** (onglet dédié en paysage/TV, entre « Affiches » et « À propos » ; en portrait, section avant « À propos ») : réglages vidéo (désentrelacement — défaut « Comme Laser Media Player » —, MPEG-2
 logiciel, shader d'image GL, préréglage d'image), « Dossier des FLAC et sous-titres » (sélecteur de dossier Android ; choisir un
