@@ -176,6 +176,21 @@ class CatalogRepository(private val context: Context) {
         const val DEFAULT_FR_VF_OFFSET_MS = -55L
         const val DEFAULT_JP_TV_OFFSET_MS = -180L
 
+        /**
+         * Pistes d'un épisode : celles du catalogue d'abord (noms et décalages calibrés), puis celles trouvées dans le
+         * dossier local puis dans le cloud dont le type ([ExternalAudioTrack.id]) manque au catalogue. Un catalogue qui ne
+         * déclare que la VF (Vol. 21, 42) ne masque donc plus la piste JP présente à côté (retour Tab S3, ép. 246).
+         */
+        fun mergeTracks(
+            catalog: List<ExternalAudioTrack>,
+            local: List<ExternalAudioTrack>,
+            cloud: List<ExternalAudioTrack>,
+        ): List<ExternalAudioTrack> {
+            val out = catalog.toMutableList()
+            for (t in local + cloud) if (out.none { it.id == t.id }) out += t
+            return out
+        }
+
         /** "DBZ_103_..." ou "DBZ 103 - ..." : numéro isolé (pas 1103, ni le "2" de R2J). */
         fun matchesEpisode(fileName: String, episodeNumber: Int): Boolean {
             val re = Regex("""(?<![0-9A-Za-z])0*$episodeNumber(?![0-9])""")
