@@ -205,6 +205,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /* A DVD-Audio chapter asked for, not reached yet: the chapter changes
      * before it are not playback going on. */
     private var chapterTarget = -1
+    /* The DVD-Audio time at which its current chapter was entered; -1 after
+     * a jump, until the time comes. */
+    private var chapterEnteredMs = -1L
     /* A DVD-Audio played to its end, started again: the chapter to go to
      * once it plays. */
     private var pendingChapter = -1
@@ -707,6 +710,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun goTo(index: Int) {
         if (playlistByChapter) {
             chapterTarget = index
+            chapterEnteredMs = -1L
             player.chapter = index
             _state.update { it.copy(current = index) }
         } else {
@@ -790,11 +794,15 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * on into the next one by itself, and the order wants another, it goes
      * there - or stops, at the order's end. Not after a chapter LMP asked
      * for and not yet reached, nor after a seek: a chapter entered more
-     * than a moment after its start.
+     * than a moment after its start. Nor when the one before was only
+     * entered a moment earlier: the time settling after a jump, which can
+     * fall back just before the chapter reached, then enter it again.
      */
     private fun followOrder(before: Int, timeMs: Long) {
         val ui = _state.value
         val now = ui.current
+        val entered = chapterEnteredMs
+        if (now != before || entered < 0) chapterEnteredMs = timeMs
         if (chapterTarget >= 0) {
             if (now == chapterTarget) chapterTarget = -1
             return
@@ -813,6 +821,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (before < 0 || now != before + 1 || !ui.playing) return
         val start = ui.chapters.getOrNull(now)?.startMs ?: return
         if (timeMs - start > NATURAL_STEP_MS) return
+        val played = start - entered
+        val length = start - (ui.chapters.getOrNull(before)?.startMs ?: return)
+        if (entered < 0 || played < minOf(NATURAL_STEP_MS, length / 2)) {
+            Log.d(LASER_TAG, "track ${before + 1} left after $played ms: not its end")
+            return
+        }
         val next = order.next(before)
         if (next == null) {
             Log.d(LASER_TAG, "track ${before + 1} was the last of the order")
@@ -820,6 +834,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             markEnded()
             return
         }
+        Log.d(LASER_TAG, "track ${before + 1} ended after $played ms, next ${next + 1}")
         order.advance(before)
         if (next != now) goTo(next)
     }
