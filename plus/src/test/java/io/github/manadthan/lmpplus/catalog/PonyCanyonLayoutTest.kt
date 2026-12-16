@@ -65,6 +65,22 @@ class PonyCanyonLayoutTest {
     }
 
     @Test
+    fun catalogWithOnlyVfKeepsDiscoveredJpTrack() {
+        // Retour Tab S3, Vol. 42 ép. 246 : catalogue = VF seule, JP TV présente sur le Drive → les deux pistes proposées.
+        val vfCat = ExternalAudioTrack("fr_vf", "Français (VF FLAC)", "fr", "DBZ_246_FR_dragon_box_synced_Team_Mirolo.flac", -20L)
+        val vfCloud = ExternalAudioTrack("fr_vf", "Français (VF FLAC · cloud)", "fr", "VF/DBZ_246_FR_dragon_box_synced_Team_Mirolo.flac", -55L)
+        val jpCloud = ExternalAudioTrack("jp_broadcast_tv", "Japonais Broadcast TV (FLAC · cloud)", "ja",
+            "JP/DBZ 246 - Fuji - R2J DVD video synced - Team Mirolo.flac", -180L)
+        val merged = CatalogRepository.mergeTracks(listOf(vfCat), emptyList(), listOf(vfCloud, jpCloud))
+        assertEquals(listOf("fr_vf", "jp_broadcast_tv"), merged.map { it.id })
+        assertEquals(vfCat, merged[0]) // la piste du catalogue (décalage calibré) l'emporte
+        // Local avant cloud ; sans catalogue, découverte seule (comportement d'avant).
+        val jpLocal = jpCloud.copy(label = "Japonais Broadcast TV (FLAC)", audioFile = "DBZ 246 - Fuji - R2J DVD video synced - Team Mirolo.flac")
+        assertEquals(jpLocal, CatalogRepository.mergeTracks(listOf(vfCat), listOf(jpLocal), listOf(jpCloud))[1])
+        assertEquals(listOf(vfCloud, jpCloud), CatalogRepository.mergeTracks(emptyList(), emptyList(), listOf(vfCloud, jpCloud)))
+    }
+
+    @Test
     fun classifiesJpTracksSyncedByTeamMirolo() {
         // Les pistes JP portent aussi « Team Mirolo » (équipe de synchro, comme la VF) : retour RP6 ép. 104, JP introuvable.
         for (jp in listOf(

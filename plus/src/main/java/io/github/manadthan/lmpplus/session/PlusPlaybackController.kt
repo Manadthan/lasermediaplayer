@@ -197,7 +197,7 @@ class PlusPlaybackController private constructor(
     private var closed = false
 
     /** Cache de l'auto-découverte FLAC par (titre, épisode) (scan SAF hors de chaque TimeChanged, cf. v4.0.2). */
-    private var autoDiscoveryCache: Pair<Pair<Int, Int>, EpisodeMapping?>? = null
+    private var autoDiscoveryCache: Pair<Pair<Int, Int>, List<ExternalAudioTrack>>? = null
     /** Chapitres du titre Play All, lus une fois par titre (appel JNI hors de chaque TimeChanged). */
     private var chaptersCache: Pair<Int, List<Long>>? = null
     /** Dernière situation journalisée (titre DVD, épisode, FLAC) : une ligne par changement. */
@@ -706,23 +706,31 @@ class PlusPlaybackController private constructor(
         return PonyCanyonLayout.episodeNumber(volume, dvdTitle)?.let { EpisodeMapping(episode = it, dvdTitle = dvdTitle) }
     }
 
-    /** [episodeAt] avec ses pistes FLAC : catalogue, puis dossier local, puis cloud (FEAT-014). */
+    /**
+     * [episodeAt] avec ses pistes FLAC : catalogue, complété par le dossier local puis le cloud (FEAT-014) pour les types
+     * de piste que le catalogue ne déclare pas (ex. JP TV absente des catalogues des Vol. 21 et 42).
+     */
     private fun resolveWithTracks(dvdTitle: Int, timeMs: Long): EpisodeMapping? {
         val ep = episodeAt(dvdTitle, timeMs) ?: return null
         scheduleCloudDiscovery(ep.episode)
-        if (ep.externalAudioTracks.isNotEmpty()) return ep
         val key = dvdTitle to ep.episode
-        autoDiscoveryCache?.let { (k, mapping) -> if (k == key) return mapping?.copy(titleStartMs = ep.titleStartMs, titleEndMs = ep.titleEndMs) }
+        autoDiscoveryCache?.let { (k, tracks) -> if (k == key) return ep.copy(externalAudioTracks = tracks).takeIf { tracks.isNotEmpty() } }
         // Play All : mêmes pistes (et décalages calibrés) que l'épisode seul du catalogue.
-        val localTracks = discEntry?.episodes?.firstOrNull { it.episode == ep.episode && it.externalAudioTracks.isNotEmpty() }
-            ?.externalAudioTracks
-            ?: catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, ep.episode)
-        val cloudTracks = cloudDiscoveredFlacs[ep.episode].orEmpty()
-        val seenIds = localTracks.map { it.id }.toSet()
-        val tracks = localTracks + cloudTracks.filter { it.id !in seenIds }
-        val mapping = ep.copy(externalAudioTracks = tracks).takeIf { tracks.isNotEmpty() }
-        autoDiscoveryCache = key to mapping
-        return mapping
+        val catalogTracks = ep.externalAudioTracks.ifEmpty {
+            discEntry?.episodes?.firstOrNull { it.episode == ep.episode && it.externalAudioTracks.isNotEmpty() }
+                ?.externalAudioTracks.orEmpty()
+        }
+        val tracks = CatalogRepository.mergeTracks(
+            catalog = catalogTracks,
+            local = catalogRepository.discoverTracksForEpisode(prefs.flacTreeUri, ep.episode),
+            cloud = cloudDiscoveredFlacs[ep.episode].orEmpty(),
+        )
+        if (tracks.size > catalogTracks.size && catalogTracks.isNotEmpty()) {
+            SessionLog.i(appContext, "ép. ${ep.episode} : piste(s) hors catalogue ajoutée(s) : " +
+                tracks.drop(catalogTracks.size).joinToString { it.id })
+        }
+        autoDiscoveryCache = key to tracks
+        return ep.copy(externalAudioTracks = tracks).takeIf { tracks.isNotEmpty() }
     }
 
     private fun refreshAvailableTracksForCurrentEpisode() {
