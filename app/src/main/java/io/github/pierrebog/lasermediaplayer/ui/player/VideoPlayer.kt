@@ -3,6 +3,7 @@ package io.github.pierrebog.lasermediaplayer.ui.player
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -687,7 +688,16 @@ private fun FullScreen() {
         insets?.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insets?.hide(WindowInsetsCompat.Type.systemBars())
-        onDispose { insets?.show(WindowInsetsCompat.Type.systemBars()) }
+        /* A window over the player - a dialog, a system prompt - takes the focus:
+        the bars then come back and stay. Hidden again once the player has the focus back. */
+        val refocus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (focused) insets?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        view.viewTreeObserver.addOnWindowFocusChangeListener(refocus)
+        onDispose {
+            view.viewTreeObserver.removeOnWindowFocusChangeListener(refocus)
+            insets?.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 }
 
