@@ -50,6 +50,7 @@ internal enum class AdvancedRow(val category: AdvancedCategory, val label: Strin
     LOCAL_ISO_FOLDER(AdvancedCategory.LIBRARY, "Dossier des ISO locaux (bibliothèque)"),
     CLOUD_SOURCE(AdvancedCategory.LIBRARY, "Médias auxiliaires dans le cloud"),
     CLOUD_FOLDER(AdvancedCategory.LIBRARY, "Dossier cloud (FLAC, sous-titres, jaquettes)"),
+    DISC_INTROS(AdvancedCategory.LIBRARY, "Annonces avant le menu (ISO cloud)"),
     AUTO_BG_COPY(AdvancedCategory.LIBRARY, "Copier les DVD dans le cloud pendant la lecture"),
     BG_COPY_DESTINATION(AdvancedCategory.LIBRARY, "Destination de la copie en fond"),
     COPY_SUBFOLDER(AdvancedCategory.LIBRARY, "Sous-dossier de copie des DVD"),

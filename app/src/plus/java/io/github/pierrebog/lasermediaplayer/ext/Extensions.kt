@@ -164,6 +164,8 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     var clockFilter by remember { mutableStateOf(prefs.videoClockFilter) }
     /* FEAT-015 : copie automatique des DVD dans le cloud pendant la lecture. */
     var autoBgCopy by remember { mutableStateOf(prefs.autoBackgroundCopy) }
+    /* Annonces d'avant-menu des ISO cloud (first play du DVD). */
+    var discIntros by remember { mutableStateOf(prefs.discIntros) }
     /* FEAT-017 : même préférence que la vérification amont (coupée en Plus), pour la bannière de mise à jour. */
     val appSettings = remember { (context.applicationContext as io.github.pierrebog.lasermediaplayer.LaserApp).settings }
     val checkUpdates by appSettings.checkUpdates.collectAsState()
@@ -429,6 +431,10 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
             AdvancedRow.PROGRESS_SYNC_NOW -> ValueRow(r.text, if (syncOn) "Lancer" else "Synchro désactivée", metrics,
                            detail = "Envoie et reçoit la progression tout de suite",
                            onClick = { if (syncOn) ProgressSyncHost.syncNow(context) })
+            AdvancedRow.DISC_INTROS -> ValueRow(r.text, if (discIntros) "Activé" else "Désactivé", metrics,
+                           detail = "Un ISO de la bibliothèque cloud lancé depuis le début joue ses avertissements et annonces " +
+                                    "comme une platine ; désactivé, il s'ouvre directement sur le menu (jamais lors d'une reprise)",
+                           onClick = { discIntros = !discIntros; prefs.discIntros = discIntros })
             AdvancedRow.AUTO_BG_COPY -> ValueRow(r.text, if (autoBgCopy) "Activé" else "Désactivé", metrics,
                            detail = "Lance automatiquement la copie déchiffrée du DVD vers la bibliothèque cloud pendant le visionnage " +
                                     "(également activable depuis l'OSD du lecteur)",
