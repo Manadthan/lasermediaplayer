@@ -272,6 +272,7 @@ class PlusPlaybackController private constructor(
 
     fun onPaused() {
         if (closed) return
+        SessionLog.i(appContext, "lecture fermée (retour, fin ou éjection) à ${player.timeMs} ms")
         saveBookmark(player.timeMs.coerceAtLeast(0L), force = true)
         flushTimeTrace()
         resetClockFilter()
@@ -387,6 +388,7 @@ class PlusPlaybackController private constructor(
 
     fun close() {
         if (closed) return
+        SessionLog.i(appContext, "lecture fermée (retour, fin ou éjection) à ${player.timeMs} ms")
         saveBookmark(player.timeMs.coerceAtLeast(0L), force = true)
         closed = true
         flushTimeTrace()

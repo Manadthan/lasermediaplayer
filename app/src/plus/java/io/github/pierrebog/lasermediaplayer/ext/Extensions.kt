@@ -94,8 +94,10 @@ import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.player.PillButton
 
 /** Laser Media Player Plus (flavor plus) : la piste FLAC synchronisée des DVD Pony Canyon ; réglages « Avancé ». */
-fun playbackExtensions(app: LaserApp): List<PlaybackExtension> =
-    listOf(PlusExtension(app), CloudImage.Extension, BackgroundCopyExtension(app), ProgressSyncExtension(app))   // FEAT-020b
+fun playbackExtensions(app: LaserApp): List<PlaybackExtension> {
+    DiagnosticLogs.installCrashLog(app)   // une app qui se ferme seule : la cause dans dbz.log
+    return listOf(PlusExtension(app), CloudImage.Extension, BackgroundCopyExtension(app), ProgressSyncExtension(app))   // FEAT-020b
+}
 
 /** Options › Avancé : dossier des FLAC et sous-titres, réglages vidéo, piste préférée. */
 internal fun optionsSections(): List<@Composable (OptionsMetrics) -> Unit> = listOf { metrics -> PlusOptionsSection(metrics) }

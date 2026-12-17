@@ -77,6 +77,7 @@ import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.CloudLibrary.Problem.Kind
 import io.github.manadthan.lmpplus.library.CloudLibrary.Screen
 import io.github.manadthan.lmpplus.library.Field
+import io.github.manadthan.lmpplus.storage.SessionLog
 import io.github.manadthan.lmpplus.storage.MediaFolder
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
@@ -138,7 +139,10 @@ internal fun HeaderExtras(onPlay: (PlaybackRequest) -> Unit, buttonSize: Dp) {
     var quickResumeDialog by remember { mutableStateOf<Triple<LocalIsoLibrary.LastPlayed, PlaybackRequest?, ResumePoint?>?>(null) }
     val focus = remember { FocusRequester() }
     var wasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { ProgressSyncHost.onHome(context) }   // FEAT-020b : accueil affiché
+    LaunchedEffect(Unit) {
+        SessionLog.i(context, "accueil affiché")   // diagnostic : retour du lecteur arrivé à l'accueil (ou non)
+        ProgressSyncHost.onHome(context)          // FEAT-020b : accueil affiché
+    }
 
     PlusUpdateBanner(buttonSize)   // FEAT-017 : « Version N disponible », mise à jour en deux clics
 
