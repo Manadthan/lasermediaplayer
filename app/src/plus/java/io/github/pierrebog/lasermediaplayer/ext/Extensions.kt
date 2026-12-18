@@ -715,6 +715,7 @@ private class GlFilterOutput(
 ) : VideoOutput {
     private var view: GlVideoFilterView? = null
     private var surface: Surface? = null
+    private var host: VideoOutputHost? = null
     /* FEAT-022 : mentions de l'écran partagé, au-dessus des moitiés gauche et droite de l'image. */
     private var labels: Pair<TextView, TextView>? = null
 
@@ -726,6 +727,9 @@ private class GlFilterOutput(
             onSurfaceDestroyed = { surface?.let { host.surfaceGone(it) }; surface = null },
         )
         gl.updateSourceSize(720, 480, 4f / 3f)
+        // libVLC remplit le tampon 720×480 sans le recadrer : le shader seul donne les proportions (ronds ovales sinon)
+        host.surfaceSize(720, 480)
+        this.host = host
         view = gl
         val container = FrameLayout(context)
         container.addView(gl, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -777,11 +781,13 @@ private class GlFilterOutput(
         onDetachSink()
         this.view?.releaseSurface()
         this.view = null
+        host = null
         labels = null
     }
 
     override fun onVideoSize(width: Int, height: Int, aspectRatio: Float) {
         view?.updateSourceSize(width, height, aspectRatio)
+        host?.surfaceSize(width, height)
     }
 
     override fun menuPoint(windowX: Float, windowY: Float): Pair<Int, Int>? {
