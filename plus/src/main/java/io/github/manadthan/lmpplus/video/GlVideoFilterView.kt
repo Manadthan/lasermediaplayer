@@ -319,6 +319,14 @@ private class FilterVideoRenderer(
 
     @Volatile private var filterGovernorResetPending = false
 
+    // Dernière géométrie journalisée (thread GL seulement)
+    private var geoSw = -1
+    private var geoSh = -1
+    private var geoAspect = -1f
+    private var geoVw = -1
+    private var geoVh = -1
+    private var geoCrop = -1f
+
     fun updateSourceSize(width: Int, height: Int, aspect: Float) {
         if (width > 0 && height > 0) {
             sourceWidth = width
@@ -550,6 +558,12 @@ private class FilterVideoRenderer(
             android.opengl.Matrix.multiplyMM(drawTexMatrix, 0, texMatrix, 0, SmpteCrop.cropMatrix(crop), 0)
         } else {
             System.arraycopy(texMatrix, 0, drawTexMatrix, 0, 16)
+        }
+        // Diagnostic des proportions : une ligne à chaque changement de source, de vue, de rapport ou de rognage
+        if (sw != geoSw || sh != geoSh || targetAspect != geoAspect || viewWidth != geoVw || viewHeight != geoVh || crop != geoCrop) {
+            geoSw = sw; geoSh = sh; geoAspect = targetAspect; geoVw = viewWidth; geoVh = viewHeight; geoCrop = crop
+            diag(Log.INFO, FrameGeometry.describe(sw, sh, targetAspect, viewWidth, viewHeight,
+                rect.left, rect.top, rect.width(), rect.height(), crop))
         }
 
         // Chemin rapide sans FBO : Puriste (tous les filtres désactivés), profil Léger en une passe (FEAT-029), ou si un

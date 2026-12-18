@@ -76,7 +76,6 @@ import io.github.manadthan.lmpplus.session.PlusPlaybackController
 import io.github.manadthan.lmpplus.session.DiscPlayer
 import io.github.manadthan.lmpplus.video.ColorLutMode
 import io.github.manadthan.lmpplus.video.CustomVideoProfile
-import io.github.manadthan.lmpplus.video.DeinterlaceAdvice
 import io.github.manadthan.lmpplus.video.DeinterlaceMode
 import io.github.manadthan.lmpplus.video.GamutMode
 import io.github.manadthan.lmpplus.video.GlVideoFilterView
@@ -253,8 +252,7 @@ private fun PlusOptionsSection(metrics: OptionsMetrics) {
     val row: @Composable (AdvancedRow) -> Unit = { r ->
         when (r) {
             AdvancedRow.DEINTERLACE -> ValueRow(r.text, deintLabel, metrics,
-                           detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique" +
-                               (DeinterlaceAdvice.forDbz(deint)?.let { " · $it" } ?: ""),  // FEAT-029 S9
+                           detail = "Vidéo DVD 480i/576i. « Comme Laser Media Player » : aucun réglage avancé, image identique",
                            onClick = {
                                val i = DEINT_CHOICES.indexOfFirst { it.first == deint }
                                deint = DEINT_CHOICES[(i + 1) % DEINT_CHOICES.size].first
