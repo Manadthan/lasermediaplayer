@@ -135,6 +135,70 @@ class CloudMediaCacheTest {
         }
     }
 
+    @Test fun `liste relue apres expiration - sous-titre depose sur Drive pendant que l'appli tourne`() {
+        FakeDrive().use { drive ->
+            drive.valid.add("tok")
+            val flacDir = drive.folder("FLAC")
+            drive.file("DBZ_103_FR.flac", ByteArray(1024) { 7 }, parent = flacDir)
+            val token = object : GoogleToken {
+                override fun get() = "tok"
+                override fun refresh() = "tok"
+            }
+            var now = 1_000_000L
+            val cache = CloudMediaCache(DriveClient(DriveConfig(""), token, api = drive.api),
+                tmp.newFolder("drive-ttl"), clock = { now })
+
+            assertEquals(listOf("DBZ_103_FR.flac"), cache.listMedia("FLAC").map { it.path })
+
+            // L'utilisateur dépose des sous-titres dans FLAC/SUBTITLE/ (constat Tab S3, APK 249)
+            val subDir = drive.folder("SUBTITLE", parent = flacDir)
+            drive.file("DBZ_103_FR.srt", "1\n00:00:01,000 --> 00:00:02,000\nSalut\n".toByteArray(), parent = subDir)
+
+            // Même lecture, moins de 10 min : liste en mémoire (une découverte par épisode)
+            now += 30_000L
+            assertEquals(1, cache.listMedia("FLAC").size)
+
+            // Nouvelle lecture plus d'une minute après la liste : relue, le sous-titre apparaît
+            now += 31_000L
+            cache.expireListsOlderThan(CloudMediaCache.SESSION_LIST_MAX_AGE_MS)
+            assertEquals(listOf("DBZ_103_FR.flac", "SUBTITLE/DBZ_103_FR.srt"), cache.listMedia("FLAC").map { it.path })
+
+            // Nouvelle lecture juste après : pas de relecture inutile
+            drive.file("DBZ_104_FR.srt", "x".toByteArray(), parent = subDir)
+            now += 5_000L
+            cache.expireListsOlderThan(CloudMediaCache.SESSION_LIST_MAX_AGE_MS)
+            assertEquals(2, cache.listMedia("FLAC").size)
+
+            // Sans nouvelle lecture, la liste expire d'elle-même après 10 min
+            now += CloudMediaCache.LIST_MAX_AGE_MS + 1
+            assertEquals(3, cache.listMedia("FLAC").size)
+        }
+    }
+
+    @Test fun `liste expiree et reseau coupe - l'ancienne liste reste servie`() {
+        var fail = false
+        var files = listOf(CloudFile("k1", "DBZ_103_FR.flac", 10L, "e1"))
+        val store = object : RemoteStore {
+            override val storeId = "ttl-store"
+            override fun rangeSource(iso: CloudIso) = error("unused")
+            override fun get(key: String, maxBytes: Long) = error("unused")
+            override fun listFiles(subfolder: String, extensions: Set<String>): List<CloudFile> {
+                if (fail) throw IOException("offline")
+                return files
+            }
+            override fun downloadTo(file: CloudFile, dest: java.io.File, maxBytes: Long) = error("unused")
+        }
+        var now = 0L
+        val cache = CloudMediaCache(store, tmp.newFolder("ttl-offline"), clock = { now })
+        assertEquals(1, cache.listMedia("Flac").size)
+        fail = true
+        now += CloudMediaCache.LIST_MAX_AGE_MS + 1
+        assertEquals(1, cache.listMedia("Flac").size)
+        fail = false
+        files = files + CloudFile("k2", "DBZ_103_FR.srt", 5L, "e2")
+        assertEquals(2, cache.listMedia("Flac").size)
+    }
+
     @Test fun `A3 erreur reseau sur fichier non en cache leve une IOException propre`() {
         val store = object : RemoteStore {
             override val storeId = "err-store"
