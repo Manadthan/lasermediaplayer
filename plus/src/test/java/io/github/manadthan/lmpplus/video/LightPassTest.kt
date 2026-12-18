@@ -3,7 +3,6 @@ package io.github.manadthan.lmpplus.video
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -170,16 +169,5 @@ class LightPassTest {
                          "uUseGamut", "uGamutMatrix", "uDitherStrength")) {
             assertTrue(u, Regex("""uniform\s+\w+\s+$u\s*;""").containsMatchIn(code))
         }
-    }
-
-    // ---- S9 : conseil de désentrelacement ----
-
-    @Test
-    fun deinterlaceAdviceOnlyWhenADeinterlacerIsForced() {
-        assertEquals(DeinterlaceAdvice.DBZ_PROGRESSIVE, DeinterlaceAdvice.forDbz(DeinterlaceMode.YADIF))
-        assertEquals(DeinterlaceAdvice.DBZ_PROGRESSIVE, DeinterlaceAdvice.forDbz(DeinterlaceMode.YADIF_2X))
-        assertEquals(DeinterlaceAdvice.DBZ_PROGRESSIVE, DeinterlaceAdvice.forDbz(DeinterlaceMode.IVTC))
-        assertNull(DeinterlaceAdvice.forDbz(DeinterlaceMode.OFF))
-        assertNull("« Comme Laser Media Player »", DeinterlaceAdvice.forDbz(null))
     }
 }

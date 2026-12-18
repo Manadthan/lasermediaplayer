@@ -105,14 +105,3 @@ data class LightPassParams(
         }
     }
 }
-
-/** FEAT-029 S9 : conseil affiché sous le réglage Désentrelacement (le réglage lui-même n'est jamais changé). */
-object DeinterlaceAdvice {
-    const val DBZ_PROGRESSIVE = "DVD DBZ : images progressives, Aucun recommandé"
-
-    /** Conseil si un désentrelacement est imposé (les DVD DBZ sont en télécinéma logiciel, FEAT-026), sinon null. */
-    fun forDbz(mode: DeinterlaceMode?): String? = when (mode) {
-        DeinterlaceMode.YADIF, DeinterlaceMode.YADIF_2X, DeinterlaceMode.IVTC -> DBZ_PROGRESSIVE
-        else -> null
-    }
-}

@@ -44,3 +44,21 @@ object SmpteCrop {
     fun vlcMediaOption(enabled: Boolean, glShader: Boolean): String? =
         if (enabled && !glShader) ":crop=$SIDE_COLUMNS+0+$SIDE_COLUMNS+0" else null
 }
+
+/**
+ * Diagnostic des proportions (retour Tab S3 du 2026-12-18 : « ronds ovales » avec le shader) : ligne `LmpPlus/GlFilter`
+ * écrite à chaque changement, avec la source, le rapport reçu de libVLC, la vue, le rectangle d'image et le rognage.
+ * `pixel` = rapport largeur/hauteur d'un pixel source à l'écran ; `rond=1.000` : un cercle du DVD (pixel 8:9) reste rond.
+ */
+object FrameGeometry {
+    fun describe(sw: Int, sh: Int, aspect: Float, vw: Int, vh: Int,
+                 left: Int, top: Int, width: Int, height: Int, cropFraction: Float): String {
+        val cols = sw * (1f - 2f * cropFraction)
+        val pixel = if (cols > 0f && height > 0) (width / cols) / (height.toFloat() / sh) else 0f
+        val sar = if (sw > 0) aspect * sh / sw else 0f
+        val round = if (sar > 0f) pixel / (8f / 9f) else 0f
+        fun f(v: Float) = "%.3f".format(java.util.Locale.ROOT, v)
+        return "Géométrie source=${sw}x$sh rapport=${f(aspect)} (SAR ${f(sar)}) vue=${vw}x$vh " +
+            "image=${width}x$height+$left+$top rognage=${f(cols)} col. pixel=${f(pixel)} rond=${f(round)}"
+    }
+}

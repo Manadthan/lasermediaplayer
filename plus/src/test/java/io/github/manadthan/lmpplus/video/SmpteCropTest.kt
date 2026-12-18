@@ -72,4 +72,18 @@ class SmpteCropTest {
         assertEquals(emptyList<String>(), PlusPlaybackController.mediaOptionsOf(off, lmp = true, gl = false))
         assertEquals(SmpteCrop.vlcMediaOption(true, false), ":crop=6+0+6+0")
     }
+
+    // ---- Diagnostic des proportions (retour Tab S3 2026-12-18) ----
+
+    @Test
+    fun geometryLineShowsRoundnessOfTheDvdPixel() {
+        // Tab S3 4:3 plein écran : sans rognage, un rond du DVD reste rond ; avec SMPTE, élargi de 720/708
+        assertEquals("Géométrie source=720x480 rapport=1.333 (SAR 0.889) vue=2048x1536 image=2048x1536+0+0 " +
+            "rognage=720.000 col. pixel=0.889 rond=1.000",
+            FrameGeometry.describe(720, 480, 4f / 3f, 2048, 1536, 0, 0, 2048, 1536, 0f))
+        val smpte = FrameGeometry.describe(720, 480, 4f / 3f, 2048, 1536, 0, 0, 2048, 1536, SmpteCrop.SIDE_COLUMNS / 720f)
+        assertTrue(smpte, smpte.endsWith("rognage=708.000 col. pixel=0.904 rond=1.017"))
+        // rapport 3:2 (SAR inconnu) : bandes en haut et en bas
+        assertTrue(FrameGeometry.describe(720, 480, 1.5f, 2048, 1536, 0, 85, 2048, 1365, 0f).contains("SAR 1.000"))
+    }
 }
