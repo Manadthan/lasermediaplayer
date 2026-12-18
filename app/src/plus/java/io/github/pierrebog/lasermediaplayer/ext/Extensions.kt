@@ -575,14 +575,55 @@ private class PlusExtension(private val app: LaserApp) : PlaybackExtension {
         }
         if (controller != null) {
             forceReliableAudioOutput(player)
-            return PlusSession(controller)
+            return PlaybackStatsProbe(PlusSession(controller), player, app)
         }
 
         // Tout autre DVD (ex. Spin City, films, séries) : actif uniquement si le shader GL ou un réglage
         // vidéo personnalisé est activé ; sinon chemin 100 % stock de Laser Media Player.
         val videoPrefs = VideoPrefs(app)
         if (videoPrefs.lmpDefaults && !videoPrefs.glShader) return null
-        return GenericDvdVideoSession(videoPrefs, request.disc.title)
+        return PlaybackStatsProbe(GenericDvdVideoSession(videoPrefs, request.disc.title), player, app)
+    }
+}
+
+/**
+ * Ligne `Lecture bilan` toutes les ~25 s de lecture continue : images décodées, affichées et perdues selon libVLC,
+ * avec **ou sans** shader (les `Rendu bilan` ne mesurent que le shader). Délègue tout le reste à la session.
+ */
+private class PlaybackStatsProbe(
+    private val inner: PlaybackSession,
+    private val player: PlayerAccess,
+    private val app: LaserApp,
+) : PlaybackSession by inner {
+    private val window = io.github.manadthan.lmpplus.video.PlaybackStatsWindow()
+    private val shader = inner.videoOutput != null
+    private val deinterlace = io.github.manadthan.lmpplus.video.PlaybackStatsWindow.deinterlaceLabel(inner.mediaOptions)
+    private var playing = false
+
+    private fun sample() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!playing || !window.wantsSample(now)) return
+        val s = try { player.stats() } catch (e: Exception) { null } ?: return
+        window.sample(now, io.github.manadthan.lmpplus.video.VlcCounters(
+            s.decodedVideo, s.displayedPictures, s.lostPictures, s.lostAudioBuffers))
+            ?.let { SessionLog.i(app, it.line(shader, deinterlace)) }
+    }
+
+    private fun interrupted() { window.reset() }
+
+    override fun onPlaying() { inner.onPlaying(); playing = true; interrupted() }
+    override fun onPaused() { inner.onPaused(); playing = false; interrupted() }
+    override fun onTime(timeMs: Long) { inner.onTime(timeMs); sample() }
+    override fun onTitle(title: Int, inMenu: Boolean) { inner.onTitle(title, inMenu); interrupted() }
+    override fun onJump(timeMs: Long) { inner.onJump(timeMs); interrupted() }
+    override fun onEnded() { logTotal(); inner.onEnded() }
+    override fun close() { logTotal(); inner.close() }
+
+    private var totalLogged = false
+    private fun logTotal() {
+        if (totalLogged) return
+        totalLogged = true
+        window.total()?.let { SessionLog.i(app, "Lecture bilan total " + it.line(shader, deinterlace).removePrefix("Lecture bilan ")) }
     }
 }
 

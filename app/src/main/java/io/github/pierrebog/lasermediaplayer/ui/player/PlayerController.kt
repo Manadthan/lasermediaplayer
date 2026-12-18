@@ -342,6 +342,13 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             set(value) { player.spuDelay = value * 1000 }
         /* Plus FEAT-006a2: point saved, then left as at the end (docs/dbz/SOCLE-PATCHES.md). */
         override fun exit() { saveResumePoint(); _state.update { it.copy(playing = false, ended = true) } }
+        /* Plus: libVLC's counters, for the frame rate kept with or without shader (docs/dbz/SOCLE-PATCHES.md). */
+        override fun stats() = player.media?.let { m ->
+            try {
+                m.stats?.let { io.github.pierrebog.lasermediaplayer.ext.PlaybackStats(
+                    it.decodedVideo.toLong(), it.displayedPictures.toLong(), it.lostPictures.toLong(), it.lostAbuffers.toLong()) }
+            } finally { m.release() }
+        }
     }
 
     /* An extension failing does not stop the playback. */
