@@ -370,6 +370,16 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     /* The extension's output surface libVLC draws into, while it exists. */
     private var outputSurface: android.view.Surface? = null
+    /* Its buffer's size: libVLC is told it, and fills it whole (no letterbox
+     * inside the buffer, which the output would stretch again). */
+    private var outputSize: Pair<Int, Int>? = null
+
+    private fun applyOutputSize() {
+        val (width, height) = outputSize ?: return
+        if (finished || outputSurface == null) return
+        player.vlcVout.setWindowSize(width, height)
+        player.aspectRatio = "$width:$height"
+    }
 
     val videoOutputHost = object : VideoOutputHost {
         override fun surfaceReady(surface: android.view.Surface) {
@@ -379,12 +389,18 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             vout.setVideoSurface(surface, null)
             vout.attachViews()
             outputSurface = surface
+            applyOutputSize()
             start(null)
         }
         override fun surfaceGone(surface: android.view.Surface) {
             if (finished || outputSurface !== surface) return
             player.vlcVout.detachViews()
             outputSurface = null
+            player.aspectRatio = null
+        }
+        override fun surfaceSize(width: Int, height: Int) {
+            outputSize = width to height
+            applyOutputSize()
         }
     }
 

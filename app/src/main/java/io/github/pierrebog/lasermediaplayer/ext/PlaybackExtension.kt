@@ -111,4 +111,7 @@ interface VideoOutputHost {
     fun surfaceReady(surface: android.view.Surface)
     /** [surface] is gone: libVLC stops drawing into it. */
     fun surfaceGone(surface: android.view.Surface)
+    /** The surface's buffer is [width]×[height] (the source picture's size): libVLC fills it whole, unscaled,
+     * and the output gives the picture its shape. */
+    fun surfaceSize(width: Int, height: Int) {}
 }
