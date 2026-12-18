@@ -45,7 +45,18 @@ interface PlayerAccess {
     /** Leaves the player, as at the end of playback, the resume point saved
      * (FEAT-006a2: the network did not come back). Main thread. */
     fun exit() {}
+    /** libVLC's counters since the media opened, or null if unknown.
+     * Plus: frames kept up or lost, shader or not (docs/dbz/SOCLE-PATCHES.md). */
+    fun stats(): PlaybackStats? = null
 }
+
+/** libVLC's playback counters (IMedia.Stats), cumulative since the media opened. */
+data class PlaybackStats(
+    val decodedVideo: Long,
+    val displayedPictures: Long,
+    val lostPictures: Long,
+    val lostAudioBuffers: Long,
+)
 
 interface PlaybackSession {
     fun onPlaying() {}
