@@ -3,11 +3,13 @@
 precision highp float;
 
 // =============================================================================
-// light.frag — FEAT-029 : profil « Anime 90s Léger », UNE SEULE PASSE
-// Texture de libVLC (SurfaceTexture, samplerExternalOES) -> écran, sans FBO, pour les GPU modestes
-// (Galaxy Tab S3, Adreno 530) : netteté légère de la luminance (au plus 5 lectures de texture par pixel),
-// point noir + gain RVB, primaires SD -> sRGB, gamma, saturation, dithering calculé (aucune lecture).
-// Mise à l'échelle : bilinéaire matériel. Rognage SMPTE et overscan : matrice de texture (vertex shader).
+// light.frag — FEAT-029 / FEAT-029b : profil « Anime 90s Léger », passe SOURCE
+// Texture de libVLC (SurfaceTexture, samplerExternalOES) -> FBO à la définition du DVD (FEAT-029b ; FEAT-029 la
+// dessinait directement à l'écran, 24 ms de GPU sur Galaxy Tab S3) : netteté légère de la luminance (au plus
+// 5 lectures de texture par pixel), point noir + gain RVB, primaires SD -> sRGB, gamma, saturation.
+// Rognage SMPTE et overscan : matrice de texture (vertex shader). Agrandissement et dithering : light_screen.frag
+// (le dithering reste ici pour le banc de comparaison avec la passe unique de FEAT-029 ; uDitherStrength = 0 en
+// passe source).
 // =============================================================================
 
 uniform samplerExternalOES uTexture;

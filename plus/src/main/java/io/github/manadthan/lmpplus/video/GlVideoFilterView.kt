@@ -24,8 +24,9 @@ private const val TAG = "LmpPlus/GlFilter"
 /**
  * Vue OpenGL ES 3.0 multi-passes qui reçoit la sortie vidéo de libVLC via une SurfaceTexture :
  * - Si tous les filtres sont désactivés (passthrough / Puriste) : blit direct OES → écran.
- * - FEAT-029, profil « Anime 90s Léger » : une seule passe OES → écran (light.frag : netteté légère de la luminance,
- *   couleur, gamut, dithering ; overscan dans la matrice de texture), sans FBO ni passe intermédiaire.
+ * - FEAT-029b, profil « Anime 90s Léger » : passe source OES → FBO A à la définition du DVD (light.frag : netteté
+ *   légère de la luminance, couleur, gamut ; overscan dans la matrice de texture), puis passe écran à une lecture
+ *   bilinéaire par pixel + dithering (light_screen.frag). Le coût suit le travail par pixel de l'écran.
  * - Passe 1 (FBO A, résolution source) : preprocess.frag (Overscan H/V, Deblock 8×8, Deband spatial, Chroma Sharpen).
  * - Passe 2 optionnelle (FBO B) : fsr_easu.frag (AMD FSR 1.0 EASU) ou une chaîne Anime4K (FEAT-022) :
  *   Restore CNN (M) + CNN ×2 (M), Restore seul (FEAT-022b), CNN ×2 (M) seul, ou Anime4K léger ; repli automatique
@@ -168,6 +169,7 @@ private class FilterVideoRenderer(
     // Programmes GLSL
     private var passthroughProgram = 0
     private var lightProgram = 0
+    private var lightScreenProgram = 0
     private var preprocessProgram = 0
     private var fsrEasuProgram = 0
     private var anime4kProgram = 0
@@ -177,7 +179,9 @@ private class FilterVideoRenderer(
     private var ptTexLoc = -1
     private var ptTexMatrixLoc = -1
 
-    // FEAT-029 : uniforms du profil Léger (light.frag, une seule passe)
+    // FEAT-029 / FEAT-029b : uniforms du profil Léger (light.frag, passe source ; light_screen.frag, passe écran)
+    private var lightScreenTexLoc = -1
+    private var lightScreenDitherLoc = -1
     private var lightTexLoc = -1
     private var lightTexMatrixLoc = -1
     private var lightTexelStepLoc = -1
@@ -190,7 +194,7 @@ private class FilterVideoRenderer(
     private var lightUseGamutLoc = -1
     private var lightGamutMatrixLoc = -1
     private var lightDitherLoc = -1
-    /** FEAT-029 S8 : raison de l'absence du programme Léger (null : compilé), ligne écrite une fois par lecture. */
+    /** FEAT-029b S6 : raison de l'absence des programmes Léger (null : compilés), ligne écrite une fois par lecture. */
     private var lightFailReason: String? = null
     private var lightWarned = false
     /** FEAT-029 : uniforms recalculés seulement quand la configuration change (aucune allocation par image). */
@@ -380,11 +384,19 @@ private class FilterVideoRenderer(
         // FEAT-029 : profil Léger en une seule passe (repli passthrough si le programme manque, S8)
         val lightSrc = loadShaderAsset("shaders/light.frag")
         lightProgram = buildProgram(VERTEX_SHADER_OES, lightSrc)
+        val lightScreenSrc = loadShaderAsset("shaders/light_screen.frag")
+        lightScreenProgram = buildProgram(VERTEX_SHADER_2D, lightScreenSrc)
         lightWarned = false
         lightFailReason = when {
-            lightProgram != 0 -> null
             lightSrc.isBlank() -> "asset shaders/light.frag illisible"
-            else -> "compilation ou lien de light.frag échoué (ligne précédente)"
+            lightProgram == 0 -> "compilation ou lien de light.frag échoué (ligne précédente)"
+            lightScreenSrc.isBlank() -> "asset shaders/light_screen.frag illisible"
+            lightScreenProgram == 0 -> "compilation ou lien de light_screen.frag échoué (ligne précédente)"
+            else -> null
+        }
+        if (lightScreenProgram != 0) {
+            lightScreenTexLoc = GLES30.glGetUniformLocation(lightScreenProgram, "uTexture")
+            lightScreenDitherLoc = GLES30.glGetUniformLocation(lightScreenProgram, "uDitherStrength")
         }
         if (lightProgram != 0) {
             lightTexLoc = GLES30.glGetUniformLocation(lightProgram, "uTexture")
@@ -566,18 +578,26 @@ private class FilterVideoRenderer(
                 rect.left, rect.top, rect.width(), rect.height(), crop))
         }
 
-        // Chemin rapide sans FBO : Puriste (tous les filtres désactivés), profil Léger en une passe (FEAT-029), ou si un
-        // shader / le FBO de prétraitement manque
-        val renderPath = RenderPathPlan.choose(cfg, lightProgram != 0) {
+        // Chemins rapides : Puriste (tous les filtres désactivés) ou si un shader / le FBO de prétraitement manque, sans
+        // FBO ; profil Léger en deux passes légères (FEAT-029b) dans le FBO de prétraitement, inutilisé en Léger
+        val lightProgramOk = lightProgram != 0 && lightScreenProgram != 0
+        var lightFboOk = true
+        val renderPath = RenderPathPlan.choose(cfg, lightProgramOk,
+            lightFboOk = { preprocessFbo.ensureSize(sw, sh).also { lightFboOk = it } }) {
             preprocessProgram != 0 && enhanceProgram != 0 && preprocessFbo.ensureSize(sw, sh)
         }
-        if (cfg.isSinglePass && lightProgram == 0 && !lightWarned) {
+        if (cfg.isSinglePass && !cfg.isPassthrough && (!lightProgramOk || !lightFboOk) && !lightWarned) {
             lightWarned = true
-            diag(Log.WARN, "Léger indisponible : ${lightFailReason ?: "programme absent"} ; repli Puriste (passthrough)")
+            val reason = if (!lightProgramOk) lightFailReason ?: "programme absent" else "FBO ${sw}x${sh} refusé"
+            diag(Log.WARN, "Léger indisponible : $reason ; repli Puriste (passthrough)")
         }
-        if (renderPath == RenderPath.PASSTHROUGH || renderPath == RenderPath.LIGHT) {
+        if (renderPath == RenderPath.LIGHT) {
+            drawLight(cfg, rect, glBottom, sw, sh)
+            return Drawn(newFrame, cfg, null)
+        }
+        if (renderPath == RenderPath.PASSTHROUGH) {
             gpuBegin(GpuPass.DIRECT)
-            if (renderPath == RenderPath.LIGHT) drawLight(cfg, rect, glBottom, sw, sh) else drawPassthrough(rect, glBottom)
+            drawPassthrough(rect, glBottom)
             gpuEnd()
             return Drawn(newFrame, cfg, null)
         }
@@ -800,15 +820,17 @@ private class FilterVideoRenderer(
         drawQuad()
     }
 
-    /** FEAT-029 : profil Léger, une seule passe OES → écran (light.frag), sans FBO. */
+    /**
+     * FEAT-029b : profil Léger en deux passes légères. Source : OES → FBO de prétraitement à la définition du DVD
+     * (light.frag, sans dithering). Écran : FBO → écran, une lecture bilinéaire par pixel + dithering (light_screen.frag).
+     */
     private fun drawLight(cfg: VideoFilterConfig, rect: Rect, glBottom: Int, sw: Int, sh: Int) {
         val p = lightParams?.takeIf { lightParamsCfg === cfg }
             ?: LightPassParams.from(cfg).also { lightParams = it; lightParamsCfg = cfg }
         p.texMatrixInto(drawTexMatrix, lightTexMatrix)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, viewWidth, viewHeight)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        GLES30.glViewport(rect.left, glBottom, rect.width(), rect.height())
+        gpuBegin(GpuPass.SOURCE)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, preprocessFbo.fboId)
+        GLES30.glViewport(0, 0, sw, sh)
         GLES30.glUseProgram(lightProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -825,8 +847,22 @@ private class FilterVideoRenderer(
         if (lightGamutMatrixLoc >= 0) {
             GLES30.glUniformMatrix3fv(lightGamutMatrixLoc, 1, false, p.gamutMatrix, 0)
         }
-        GLES30.glUniform1f(lightDitherLoc, p.dither)
+        GLES30.glUniform1f(lightDitherLoc, 0f)   // dithering à la définition de l'écran (passe suivante)
         drawQuad()
+        gpuEnd()
+
+        gpuBegin(GpuPass.SCREEN)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, viewWidth, viewHeight)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        GLES30.glViewport(rect.left, glBottom, rect.width(), rect.height())
+        GLES30.glUseProgram(lightScreenProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
+        GLES30.glUniform1i(lightScreenTexLoc, 0)
+        GLES30.glUniform1f(lightScreenDitherLoc, p.dither)
+        drawQuad()
+        gpuEnd()
     }
 
     private fun ensureColorLut(mode: ColorLutMode) {
@@ -1106,11 +1142,12 @@ private class FilterVideoRenderer(
         releaseAnime4kRestore()
         cnnFailed = false
         restoreFailed = false
-        listOf(passthroughProgram, lightProgram, preprocessProgram, fsrEasuProgram, anime4kProgram, enhanceProgram).forEach {
+        listOf(passthroughProgram, lightProgram, lightScreenProgram, preprocessProgram, fsrEasuProgram, anime4kProgram, enhanceProgram).forEach {
             if (it != 0) GLES30.glDeleteProgram(it)
         }
         passthroughProgram = 0
         lightProgram = 0
+        lightScreenProgram = 0
         preprocessProgram = 0
         fsrEasuProgram = 0
         anime4kProgram = 0

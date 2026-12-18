@@ -3,7 +3,9 @@ package io.github.manadthan.lmpplus.video
 /**
  * FEAT-029 : chemin de rendu d'une image dans [GlVideoFilterView].
  * - [PASSTHROUGH] : copie directe de la texture de libVLC vers l'écran (Puriste, Léger tout coupé, repli) ;
- * - [LIGHT] : profil « Anime 90s Léger » en **une seule passe** (`light.frag`, sans FBO) ;
+ * - [LIGHT] : profil « Anime 90s Léger » en **deux passes légères** (FEAT-029b) : `light.frag` à la définition du
+ *   DVD dans le FBO de prétraitement (« source »), puis `light_screen.frag` à l'écran, une lecture bilinéaire par
+ *   pixel et le dithering (« écran ») ;
  * - [MULTI_PASS] : chaîne prétraitement → (upscaling) → (passe source) → écran des autres profils, inchangée.
  */
 enum class RenderPath { PASSTHROUGH, LIGHT, MULTI_PASS }
@@ -11,20 +13,27 @@ enum class RenderPath { PASSTHROUGH, LIGHT, MULTI_PASS }
 /** FEAT-029 : choix du chemin de rendu (logique pure, testée sur JVM). */
 object RenderPathPlan {
     /**
-     * [lightProgramOk] : `light.frag` compilé ; [multiPassOk] : programmes et FBO de la chaîne multi-passes prêts —
-     * évalué seulement pour un profil multi-passes (il alloue le FBO de prétraitement).
-     * S8 : Léger sans son programme -> passthrough (jamais d'écran noir).
+     * [lightProgramOk] : `light.frag` et `light_screen.frag` compilés ; [lightFboOk] : FBO à la définition du DVD
+     * prêt (FEAT-029b, évalué seulement pour le Léger, il l'alloue) ; [multiPassOk] : programmes et FBO de la chaîne
+     * multi-passes prêts — évalué seulement pour un profil multi-passes (il alloue le FBO de prétraitement).
+     * FEAT-029b S6 : Léger sans ses programmes ou sans son FBO -> passthrough (jamais d'écran noir).
      */
-    fun choose(cfg: VideoFilterConfig, lightProgramOk: Boolean, multiPassOk: () -> Boolean): RenderPath = when {
+    fun choose(
+        cfg: VideoFilterConfig,
+        lightProgramOk: Boolean,
+        lightFboOk: () -> Boolean = { true },
+        multiPassOk: () -> Boolean,
+    ): RenderPath = when {
         cfg.isPassthrough -> RenderPath.PASSTHROUGH
-        cfg.isSinglePass -> if (lightProgramOk) RenderPath.LIGHT else RenderPath.PASSTHROUGH
+        cfg.isSinglePass -> if (lightProgramOk && lightFboOk()) RenderPath.LIGHT else RenderPath.PASSTHROUGH
         multiPassOk() -> RenderPath.MULTI_PASS
         else -> RenderPath.PASSTHROUGH
     }
 }
 
 /**
- * FEAT-029 : valeurs des uniforms de `light.frag` pour une configuration (déjà passée par les interrupteurs et, dans
+ * FEAT-029 : valeurs des uniforms de `light.frag` (passe source) et de `light_screen.frag` (passe écran : [dither])
+ * pour une configuration (déjà passée par les interrupteurs et, dans
  * un menu DVD, par [VideoFilterConfig.forDvdMenu]).
  */
 data class LightPassParams(
