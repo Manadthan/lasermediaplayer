@@ -16,23 +16,33 @@ class CloudMediaCache(
     private val store: RemoteStore,
     private val dir: File,
     private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val listed = HashMap<String, List<CloudFile>>()
+    private val listedAt = HashMap<String, Long>()
 
-    /** Liste les fichiers auxiliaires (FLAC, sous-titres, jaquettes) sous [subfolder] ; repli hors-ligne sur le cache. */
+    /**
+     * Liste les fichiers auxiliaires (FLAC, sous-titres, jaquettes) sous [subfolder] ; repli hors-ligne sur le cache.
+     * La liste en mémoire sert au plus [maxAgeMs] : au-delà, le cloud est relu (fichiers ajoutés depuis, ex. des
+     * sous-titres déposés pendant que l'appli tournait). Si la relecture échoue, l'ancienne liste reste servie.
+     */
     @Synchronized
-    fun listMedia(subfolder: String = "", forceRefresh: Boolean = false): List<CloudFile> {
+    fun listMedia(subfolder: String = "", forceRefresh: Boolean = false, maxAgeMs: Long = LIST_MAX_AGE_MS): List<CloudFile> {
         val norm = subfolder.trim()
-        if (!forceRefresh) listed[norm]?.let { return it }
+        val fresh = listed[norm]?.takeIf { clock() - (listedAt[norm] ?: Long.MIN_VALUE / 2) <= maxAgeMs }
+        if (!forceRefresh && fresh != null) return fresh
         return try {
             val remote = store.listFiles(norm, ALL_EXT)
             listed[norm] = remote
+            listedAt[norm] = clock()
             runCatching { saveIndex(norm, remote) }
             remote
         } catch (e: IOException) {
+            listed[norm]?.let { return it }
             val offline = loadIndex(norm).filter { cached(it) != null }
             if (offline.isNotEmpty()) {
                 listed[norm] = offline
+                listedAt[norm] = clock()
                 offline
             } else {
                 throw e
@@ -42,7 +52,17 @@ class CloudMediaCache(
 
     /** Vide le cache mémoire de la liste (les fichiers déjà sur disque restent utilisables). */
     @Synchronized
-    fun invalidateList() { listed.clear() }
+    fun invalidateList() { listed.clear(); listedAt.clear() }
+
+    /**
+     * Marque à relire les listes lues il y a plus de [ageMs] (appelé à chaque nouvelle lecture) : le cache est
+     * partagé par tout le processus, qu'Android garde parfois vivant des jours.
+     */
+    @Synchronized
+    fun expireListsOlderThan(ageMs: Long) {
+        val now = clock()
+        listedAt.entries.removeAll { now - it.value > ageMs }
+    }
 
     /** Le fichier en cache disque s'il y est déjà (0 requête réseau), sinon null. */
     fun cached(file: CloudFile): File? {
@@ -155,6 +175,10 @@ class CloudMediaCache(
     companion object {
         const val DEFAULT_MAX_BYTES = 1024L * 1024 * 1024      // Q4 : 1 Go
         const val MAX_SINGLE_FILE_BYTES = 512L * 1024 * 1024
+        /** Durée de vie de la liste en mémoire pendant une lecture (une découverte par épisode). */
+        const val LIST_MAX_AGE_MS = 10L * 60 * 1000
+        /** À l'ouverture d'une lecture, une liste plus vieille que ça est relue. */
+        const val SESSION_LIST_MAX_AGE_MS = 60L * 1000
         val FLAC_EXT = setOf("flac")
         val SUBTITLE_EXT = setOf("srt", "ass", "ssa", "vtt")
         val COVER_EXT = setOf("jpg", "jpeg", "png")

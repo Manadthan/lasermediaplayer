@@ -164,6 +164,8 @@ internal object CloudMediaHost {
             return if (OfflineLibrary.hasAny(app)) OfflineOnlyBridge(app) else DisabledBridge
         }
         val cache = cacheFor(app, store)
+        // Nouvelle lecture : relire le cloud si la liste a plus d'une minute (fichiers ajoutés depuis le lancement).
+        cache.expireListsOlderThan(CloudMediaCache.SESSION_LIST_MAX_AGE_MS)
         val displayLabel = if (subfolder.isNotBlank()) "${src.label} · $subfolder" else src.label
         return ActiveBridge(app, cache, subfolder, displayLabel)
     }
