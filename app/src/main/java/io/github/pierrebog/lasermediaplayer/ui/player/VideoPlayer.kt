@@ -407,6 +407,7 @@ private fun WaitMessage(wait: Wait, compact: Boolean) {
     val (title, hint) = when (wait) {
         Wait.LOADING -> R.string.player_wait_loading to null
         Wait.UNREADABLE -> R.string.player_wait_unreadable to R.string.player_wait_unreadable_hint
+        Wait.WAKING -> R.string.state_waking to null
     }
     Column(
         Modifier.padding(horizontal = if (compact) 20.dp else 32.dp),

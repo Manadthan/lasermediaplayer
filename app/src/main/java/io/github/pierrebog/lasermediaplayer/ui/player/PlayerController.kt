@@ -2,6 +2,7 @@ package io.github.pierrebog.lasermediaplayer.ui.player
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.TextureView
@@ -16,6 +17,7 @@ import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.LaserMrl
 import io.github.pierrebog.lasermediaplayer.disc.PlayMode
 import io.github.pierrebog.lasermediaplayer.drive.DriveConnections
+import io.github.pierrebog.lasermediaplayer.drive.LaserDrive
 import io.github.pierrebog.lasermediaplayer.drive.UsbDrives
 import io.github.pierrebog.lasermediaplayer.resume.AudioChannel
 import io.github.pierrebog.lasermediaplayer.resume.ResumePoint
@@ -34,6 +36,7 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** A chapter of the title playing. [name] is null on a DVD, which has none. */
@@ -53,6 +56,9 @@ enum class Wait {
     /** The drive is finding sectors it cannot read - as some copy
      * protections put on a disc on purpose - each costing it retries. */
     UNREADABLE,
+    /** Resuming after a long pause: the drive, which may have gone to
+     * sleep meanwhile, starts its disc again first - see togglePause(). */
+    WAKING,
 }
 
 data class PlayerUi(
@@ -229,6 +235,15 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /* startPlayback() was called: endPlayback() is owed, and only then - the
      * drive counts its playbacks. */
     private var driveTaken = false
+    /* The drive's descriptor, -1 until it is open. */
+    private var driveFd = -1
+    /* When playback was last paused, on elapsedRealtime(); -1 while it
+     * plays. */
+    private var pausedSince = -1L
+    /* The drive is being woken before a resume (togglePause()), and whether
+     * to play once it is: a second press meanwhile stays paused. */
+    private var waking = false
+    private var playAfterWake = false
     private var resumeApplied = false
     /* A DVD's resume time, waiting for its title to play - see applyResume(). */
     private var pendingResumeMs: Long? = null
@@ -333,6 +348,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         }
         app.drives.startPlayback(deviceName)
         driveTaken = true
+        driveFd = connection?.fileDescriptor ?: -1
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
 
@@ -526,7 +542,41 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     fun togglePause() {
         if (finished) return
-        if (player.isPlaying) player.pause() else player.play()
+        if (waking) {
+            playAfterWake = !playAfterWake
+            _state.update { it.copy(waiting = Wait.WAKING.takeIf { playAfterWake }) }
+            return
+        }
+        if (player.isPlaying) player.pause() else resume()
+    }
+
+    /*
+     * Plays on - after a pause of WAKE_AFTER_PAUSE_MS or more, once the drive
+     * has started its disc again (LaserDrive.wake()): one that went to sleep
+     * takes seconds to. Played at once, libVLC's clock ran meanwhile, while
+     * its first read waited for the disc: its timestamps came seconds late,
+     * and it buffered again, with a longer delay for the rest of the
+     * playback.
+     */
+    private fun resume() {
+        val since = pausedSince
+        val fd = driveFd
+        if (fd < 0 || since < 0 || SystemClock.elapsedRealtime() - since < WAKE_AFTER_PAUSE_MS) {
+            player.play()
+            return
+        }
+        waking = true
+        playAfterWake = true
+        _state.update { it.copy(waiting = Wait.WAKING) }
+        thread(name = "laser-wake") {
+            val woken = LaserDrive.wake(fd)
+            main.post {
+                waking = false
+                if (_state.value.waiting == Wait.WAKING) _state.update { it.copy(waiting = null) }
+                if (woken) Log.d(LASER_TAG, "drive woken before resuming")
+                if (playAfterWake && !closing && !finished) player.play()
+            }
+        }
     }
 
     /**
@@ -1090,6 +1140,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun onEvent(event: MediaPlayer.Event) {
         when (event.type) {
             MediaPlayer.Event.Playing -> {
+                pausedSince = -1L
                 switching = false
                 playedOnce = true
                 if (pendingChapter >= 0) {
@@ -1110,7 +1161,10 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                     addNextSlave()
                 }
             }
-            MediaPlayer.Event.Paused -> _state.update { it.copy(playing = false) }
+            MediaPlayer.Event.Paused -> {
+                pausedSince = SystemClock.elapsedRealtime()
+                _state.update { it.copy(playing = false) }
+            }
             MediaPlayer.Event.TimeChanged -> {
                 if (leftTitle()) return
                 refreshChaptersOfTitle()
@@ -1312,7 +1366,8 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             if (start == null) unreadableAtStart = count
             else if (count != null && count > start) unreadableSeen = true
             val wait = if (unreadableSeen) Wait.UNREADABLE else Wait.LOADING
-            if (_state.value.waiting != wait) _state.update { it.copy(waiting = wait) }
+            /* The drive waking before a resume says so first. */
+            if (!waking && _state.value.waiting != wait) _state.update { it.copy(waiting = wait) }
             main.postDelayed(this, WAIT_WATCH_MS)
         }
     }
@@ -1786,6 +1841,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         const val LENGTH_TOLERANCE_MS = 1_000L
         const val WAIT_DELAY_MS = 1_000L
         const val WAIT_WATCH_MS = 500L
+        /* A pause after which the drive is woken before playing on: liblaser
+         * starts the disc after as long without a read. */
+        const val WAKE_AFTER_PAUSE_MS = 20_000L
         /* Times the medium's nominal speed - see speedOption. */
         const val CD_SPEED = 4
         const val FILM_SPEED = 2

@@ -191,7 +191,9 @@ private class SessionPlayer(
             ?.let(Uri::fromFile)
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (playWhenReady != ui.playing) controller.togglePause()
+        /* Waking the drive to play on counts as playing. */
+        val playing = ui.playing || ui.waiting == Wait.WAKING
+        if (playWhenReady != playing) controller.togglePause()
         return Futures.immediateVoidFuture()
     }
 

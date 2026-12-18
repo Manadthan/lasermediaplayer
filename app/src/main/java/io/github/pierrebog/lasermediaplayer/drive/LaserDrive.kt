@@ -81,6 +81,14 @@ object LaserDrive {
      */
     fun unitReady(fd: Int): Boolean = nativeUnitReady(fd) == 1
 
+    /**
+     * Starts the disc if the drive has read nothing for 20 seconds
+     * (laser_wake()): what the next read would do first, done before it.
+     * Blocks while the disc spins up - seconds on a drive that went to
+     * sleep. Not on the main thread. True if it had to start the disc.
+     */
+    fun wake(fd: Int): Boolean = nativeWake(fd) == 1
+
     /** Locks the tray, its button then only asking ([Event.EJECT_REQUEST]),
      * or unlocks it. */
     fun lock(fd: Int, locked: Boolean): Boolean = nativeLock(fd, locked) == 0
@@ -96,6 +104,7 @@ object LaserDrive {
     @JvmStatic private external fun nativePoll(fd: Int): Int
     @JvmStatic private external fun nativeUnreadable(fd: Int): Int
     @JvmStatic private external fun nativeUnitReady(fd: Int): Int
+    @JvmStatic private external fun nativeWake(fd: Int): Int
     @JvmStatic private external fun nativeLock(fd: Int, locked: Boolean): Int
     @JvmStatic private external fun nativeEject(fd: Int): Int
 }

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.pierrebog.lasermediaplayer.R
 import io.github.pierrebog.lasermediaplayer.ui.FormFactor
+import io.github.pierrebog.lasermediaplayer.ui.home.DiscSpinner
 import io.github.pierrebog.lasermediaplayer.ui.home.PlaybackRequest
 import io.github.pierrebog.lasermediaplayer.ui.home.discTitle
 import io.github.pierrebog.lasermediaplayer.ui.home.formatDuration
@@ -127,6 +128,7 @@ fun AudioPlayer(
                             OneLine(title, 60.sp)
                             artist?.let { OneLine(it, 24.sp, LaserColors.Muted) }
                         }
+                    Waking(ui, 17.sp)
                     ItemProgress(ui, controller, 17.sp)
                     TrackTransport(ui, controller, small = 56.dp, big = 72.dp, toggle = 48.dp, gap = 14.dp,
                                    playFocus = playFocus)
@@ -258,11 +260,16 @@ private fun totalDuration(ui: PlayerUi): String? =
     ui.playlist.sumOf { it.durationMs }.takeIf { it > 0 && ui.playlist.all { t -> t.durationMs > 0 } }
         ?.let(::formatDuration)
 
-/** The track playing, and its number. */
+/** The track playing, and its number - or the drive waking, before playing
+ * on after a long pause. */
 @Composable
 private fun NowPlaying(ui: PlayerUi, size: TextUnit) {
     if (ui.error) {
         OneLine(stringResource(R.string.player_error), size, LaserColors.Muted)
+        return
+    }
+    if (ui.waiting == Wait.WAKING) {
+        Waking(ui, size)
         return
     }
     if (ui.current < 0) return
@@ -270,6 +277,19 @@ private fun NowPlaying(ui: PlayerUi, size: TextUnit) {
         verticalAlignment = Alignment.CenterVertically) {
         OneLine(itemTitle(ui, ui.current), size, bold = true, modifier = Modifier.weight(1f))
         OneLine(stringResource(R.string.track_n, ui.current + 1), size * 0.85f, LaserColors.Muted)
+    }
+}
+
+/** The drive waking before playing on after a long pause (Wait.WAKING),
+ * under the disc turning. Nothing otherwise. */
+@Composable
+private fun Waking(ui: PlayerUi, size: TextUnit) {
+    if (ui.waiting != Wait.WAKING) return
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        DiscSpinner(size.value.dp * 1.4f)
+        OneLine(stringResource(R.string.state_waking), size, LaserColors.Muted,
+                modifier = Modifier.weight(1f))
     }
 }
 
