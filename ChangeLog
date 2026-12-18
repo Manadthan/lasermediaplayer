@@ -5,6 +5,7 @@
     - Show a tooltip with the time when seeking from the progress bar
     - Fix shuffle skipping entire tracks of a DVD-Audio disc
     - Fix OS controls remaining after closing a pop-up during video playback (from Manadthan's fork)
+    - Fix freezes while playing a UHD Blu-ray with multiple cuts
     - Minor UI fixes
     - Update liblaser to version 0.4.1
 
