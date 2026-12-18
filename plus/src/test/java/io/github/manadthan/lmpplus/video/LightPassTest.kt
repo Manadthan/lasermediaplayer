@@ -8,7 +8,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 
-/** FEAT-029 : profil « Anime 90s Léger » rendu en une seule passe (chemin de rendu, uniforms, shader). */
+/** FEAT-029 / FEAT-029b : profil « Anime 90s Léger » (chemin de rendu en deux passes légères, uniforms, shaders). */
 class LightPassTest {
 
     private val light = VideoFilterConfig.fromPreset(VideoFilterPreset.ANIME_90S_LIGHT)
@@ -63,6 +63,45 @@ class LightPassTest {
     @Test
     fun lightProgramMissingFallsBackToPassthroughS8() {
         assertEquals(RenderPath.PASSTHROUGH, RenderPathPlan.choose(light, lightProgramOk = false, multiPassOk = noMultiPass))
+    }
+
+    // ---- FEAT-029b A1 : deux passes légères, FBO à la définition du DVD ----
+
+    @Test
+    fun lightNeedsItsDvdResolutionFboAndFallsBackToPassthroughWithoutItS6() {
+        var asked = 0
+        assertEquals(RenderPath.LIGHT, RenderPathPlan.choose(light, lightProgramOk = true,
+            lightFboOk = { asked++; true }, multiPassOk = noMultiPass))
+        assertEquals(1, asked)
+        assertEquals(RenderPath.PASSTHROUGH, RenderPathPlan.choose(light, lightProgramOk = true,
+            lightFboOk = { false }, multiPassOk = noMultiPass))
+        // Programme absent : le FBO n'est pas alloué pour rien
+        assertEquals(RenderPath.PASSTHROUGH, RenderPathPlan.choose(light, lightProgramOk = false,
+            lightFboOk = { fail("FBO alloué sans programme"); true }, multiPassOk = noMultiPass))
+    }
+
+    @Test
+    fun lightFboIsNeverAskedForOtherProfilesOrWhenEverythingIsOff() {
+        val never: () -> Boolean = { fail("FBO du Léger évalué hors Léger"); true }
+        assertEquals(RenderPath.PASSTHROUGH, RenderPathPlan.choose(light.applyToggles(VideoFilterToggles.ALL_OFF),
+            lightProgramOk = true, lightFboOk = never, multiPassOk = noMultiPass))
+        assertEquals(RenderPath.PASSTHROUGH, RenderPathPlan.choose(VideoFilterConfig.fromPreset(VideoFilterPreset.PURIST),
+            lightProgramOk = true, lightFboOk = never, multiPassOk = noMultiPass))
+        for (p in VideoFilterPreset.entries - VideoFilterPreset.PURIST - VideoFilterPreset.ANIME_90S_LIGHT) {
+            assertEquals(p.name, RenderPath.MULTI_PASS, RenderPathPlan.choose(VideoFilterConfig.fromPreset(p),
+                lightProgramOk = true, lightFboOk = never) { true })
+        }
+    }
+
+    @Test
+    fun everyLightToggleCombinationWithAFilterUsesTheTwoLightPasses() {
+        for (mask in 0 until 1024) {
+            val t = toggles(mask)
+            val cfg = light.applyToggles(t)
+            val anyLightFilter = t.cas || t.colorLut || t.gamut || t.overscan
+            assertEquals("interrupteurs $t", if (anyLightFilter) RenderPath.LIGHT else RenderPath.PASSTHROUGH,
+                RenderPathPlan.choose(cfg, lightProgramOk = true, lightFboOk = { true }, multiPassOk = noMultiPass))
+        }
     }
 
     @Test
@@ -152,10 +191,10 @@ class LightPassTest {
     private fun apply(m: FloatArray, u: Float, v: Float) =
         floatArrayOf(m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13])
 
-    // ---- Shader : une seule passe, au plus 5 lectures de texture (spec §5) ----
+    // ---- Shaders : passe source au plus 5 lectures de la texture externe (FEAT-029 §5, FEAT-029b A2) ----
 
     @Test
-    fun lightShaderIsOnePassWithAtMostFiveTextureReads() {
+    fun lightSourceShaderReadsTheExternalTextureAtMostFiveTimes() {
         val f = File("src/main/assets/shaders/light.frag")
         assertTrue("asset absent : ${f.absolutePath}", f.isFile)
         val code = f.readLines().joinToString("\n") { it.substringBefore("//") }
@@ -169,5 +208,19 @@ class LightPassTest {
                          "uUseGamut", "uGamutMatrix", "uDitherStrength")) {
             assertTrue(u, Regex("""uniform\s+\w+\s+$u\s*;""").containsMatchIn(code))
         }
+    }
+
+    /** FEAT-029b A2 : la passe écran lit le FBO **une seule fois** par pixel (bilinéaire matériel, comme Puriste). */
+    @Test
+    fun lightScreenShaderReadsTheFboOncePerPixel() {
+        val f = File("src/main/assets/shaders/light_screen.frag")
+        assertTrue("asset absent : ${f.absolutePath}", f.isFile)
+        val code = f.readLines().joinToString("\n") { it.substringBefore("//") }
+        assertTrue(code.trimStart().startsWith("#version 300 es"))
+        assertTrue("FBO de la passe source", Regex("""uniform\s+sampler2D\s+uTexture\s*;""").containsMatchIn(code))
+        assertFalse("pas de texture externe", "samplerExternalOES" in code)
+        assertFalse("pas d'autre texture", Regex("""\bsampler3D\b""").containsMatchIn(code))
+        assertEquals("lectures de texture", 1, Regex("""\b(texture|texelFetch|textureLod|textureGrad)\s*\(""").findAll(code).count())
+        assertTrue(Regex("""uniform\s+float\s+uDitherStrength\s*;""").containsMatchIn(code))
     }
 }
