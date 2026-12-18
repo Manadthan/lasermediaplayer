@@ -5,7 +5,7 @@ package io.github.manadthan.lmpplus.video
  * - [PASSTHROUGH] : copie directe de la texture de libVLC vers l'écran (Puriste, Léger tout coupé, repli) ;
  * - [LIGHT] : profil « Anime 90s Léger » en **deux passes légères** (FEAT-029b) : `light.frag` à la définition du
  *   DVD dans le FBO de prétraitement (« source »), puis `light_screen.frag` à l'écran, une lecture bilinéaire par
- *   pixel et le dithering (« écran ») ;
+ *   pixel sans dithering (« écran ») ;
  * - [MULTI_PASS] : chaîne prétraitement → (upscaling) → (passe source) → écran des autres profils, inchangée.
  */
 enum class RenderPath { PASSTHROUGH, LIGHT, MULTI_PASS }
@@ -32,7 +32,8 @@ object RenderPathPlan {
 }
 
 /**
- * FEAT-029 : valeurs des uniforms de `light.frag` (passe source) et de `light_screen.frag` (passe écran : [dither])
+ * FEAT-029 : valeurs des uniforms de `light.frag` (passe source ; [dither] ne sert plus qu'au banc de la passe unique
+ * FEAT-029 : le Léger est rendu sans dithering depuis FEAT-029b)
  * pour une configuration (déjà passée par les interrupteurs et, dans
  * un menu DVD, par [VideoFilterConfig.forDvdMenu]).
  */

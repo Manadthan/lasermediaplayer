@@ -7,9 +7,8 @@ precision highp float;
 // Texture de libVLC (SurfaceTexture, samplerExternalOES) -> FBO à la définition du DVD (FEAT-029b ; FEAT-029 la
 // dessinait directement à l'écran, 24 ms de GPU sur Galaxy Tab S3) : netteté légère de la luminance (au plus
 // 5 lectures de texture par pixel), point noir + gain RVB, primaires SD -> sRGB, gamma, saturation.
-// Rognage SMPTE et overscan : matrice de texture (vertex shader). Agrandissement et dithering : light_screen.frag
-// (le dithering reste ici pour le banc de comparaison avec la passe unique de FEAT-029 ; uDitherStrength = 0 en
-// passe source).
+// Rognage SMPTE et overscan : matrice de texture (vertex shader). Agrandissement : light_screen.frag. Le dithering
+// reste ici pour le banc de comparaison avec la passe unique de FEAT-029 ; l'app passe uDitherStrength = 0.
 // =============================================================================
 
 uniform samplerExternalOES uTexture;
