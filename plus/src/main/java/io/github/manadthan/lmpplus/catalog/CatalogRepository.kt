@@ -176,44 +176,17 @@ class CatalogRepository(private val context: Context) {
         const val DEFAULT_FR_VF_OFFSET_MS = -55L
         const val DEFAULT_JP_TV_OFFSET_MS = -180L
 
-        /**
-         * Pistes d'un épisode : celles du catalogue d'abord (noms et décalages calibrés), puis celles trouvées dans le
-         * dossier local puis dans le cloud dont le type ([ExternalAudioTrack.id]) manque au catalogue. Un catalogue qui ne
-         * déclare que la VF (Vol. 21, 42) ne masque donc plus la piste JP présente à côté (retour Tab S3, ép. 246).
-         */
+        /** Pistes d'un épisode (catalogue d'abord) : voir [TrackRules.mergeTracks] (plus-sync, FEAT-030b). */
         fun mergeTracks(
             catalog: List<ExternalAudioTrack>,
             local: List<ExternalAudioTrack>,
             cloud: List<ExternalAudioTrack>,
-        ): List<ExternalAudioTrack> {
-            val out = catalog.toMutableList()
-            for (t in local + cloud) if (out.none { it.id == t.id }) out += t
-            return out
-        }
+        ): List<ExternalAudioTrack> = TrackRules.mergeTracks(catalog, local, cloud)
 
-        /** "DBZ_103_..." ou "DBZ 103 - ..." : numéro isolé (pas 1103, ni le "2" de R2J). */
-        fun matchesEpisode(fileName: String, episodeNumber: Int): Boolean {
-            val re = Regex("""(?<![0-9A-Za-z])0*$episodeNumber(?![0-9])""")
-            return re.containsMatchIn(fileName.substringBeforeLast('.'))
-        }
+        /** "DBZ_103_..." ou "DBZ 103 - ..." : voir [TrackRules.matchesEpisode]. */
+        fun matchesEpisode(fileName: String, episodeNumber: Int): Boolean = TrackRules.matchesEpisode(fileName, episodeNumber)
 
-        /**
-         * Classe une piste d'après son chemin relatif ; null si indéterminée.
-         * Marqueurs JP forts d'abord (« R2J », « jp », « broadcast »…) : les pistes JP portent aussi le nom de l'équipe
-         * qui les a synchronisées (« Team Mirolo », comme la VF), qui ne doit donc pas suffire à classer en VF.
-         * Ex. JP : "DBZ 104 - Ishikawa - R2J DVD video synced - Team Mirolo.flac" ; VF : "DBZ_104_FR_dragon_box_synced_Team_Mirolo.flac".
-         */
-        fun classifyTrack(relativePath: String): String? {
-            val tokens = relativePath.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.isNotEmpty() }.toSet()
-            val jpStrong = setOf("jp", "jap", "japanese", "japonais", "broadcast", "r2j")
-            val frKeys = setOf("fr", "vf", "french", "francais")
-            val jpWeak = setOf("fuji", "hkb", "tv", "ishikawa", "tokai", "nbs")
-            return when {
-                tokens.any { it in jpStrong } -> "jp_broadcast_tv"
-                tokens.any { it in frKeys } || ("dragon" in tokens && "box" in tokens) -> "fr_vf"
-                tokens.any { it in jpWeak } -> "jp_broadcast_tv"
-                else -> null
-            }
-        }
+        /** Type de piste d'après le chemin, null si indéterminé : voir [TrackRules.classifyTrack]. */
+        fun classifyTrack(relativePath: String): String? = TrackRules.classifyTrack(relativePath)
     }
 }

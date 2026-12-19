@@ -2,6 +2,7 @@ package io.github.manadthan.lmplight.core
 
 import io.github.manadthan.lmpplus.catalog.PonyCanyonLayout
 import io.github.manadthan.lmpplus.stream.ByteSource
+import io.github.manadthan.lmpplus.stream.DvdIndexer
 import io.github.manadthan.lmpplus.stream.FsEntry
 import io.github.manadthan.lmpplus.stream.Ifo
 import io.github.manadthan.lmpplus.stream.Iso9660
@@ -76,6 +77,19 @@ class LightDisc private constructor(
             ?: (ifoEntry(t.titleSet)!!.sector + v.vtsttVobs)
         return v.cellsOf(t.vtsTitle, ref.chapters).map { Cell(base + it.firstSector, base + it.lastVobuStart, base + it.lastSector) }
     }
+
+    /**
+     * FEAT-030b — chapitre de l'épisode (1..5 : OP, partie A, partie B, ED, aperçu — `PonyCanyonLayout`) de chaque
+     * cellule de [cells] ; au-delà du 5e (cellule de fin du titre), rattaché au 5e.
+     */
+    fun cellChapters(ref: EpisodeRef): List<Int> {
+        val t = vmg.titles.getOrNull(ref.title - 1) ?: throw DiscException("titre ${ref.title} absent")
+        val first = ref.chapters?.first ?: 1
+        return vts(t.titleSet).cellChaptersOf(t.vtsTitle, ref.chapters).map { (it - first + 1).coerceIn(1, EpisodeChapters.COUNT) }
+    }
+
+    /** FEAT-030b — `DVDDiscID` de libdvdread (MD5 des IFO, = Plus) : clé `DVD_VIDEO|<discId>` du point de reprise. */
+    val discId: String by lazy { DvdIndexer.discId(reader, files) }
 
     /** Références (PGC, cellule) 1-based de l'épisode dans son VTS (comparaison avec `tools/dvd_cells.py`). */
     fun cellRefs(ref: EpisodeRef): List<Pair<Int, Int>> {

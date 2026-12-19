@@ -56,18 +56,25 @@ class VtsIfo(val vtsttVobs: Long, val titles: List<List<Ptt>>, val pgcs: List<Pg
         cellRefsOf(vtsTitle, chapters).map { (pgcn, cell) -> pgcs[pgcn - 1].cells[cell - 1] }
 
     /** Comme [cellsOf], en références (PGC, cellule) 1-based. */
-    fun cellRefsOf(vtsTitle: Int, chapters: IntRange? = null): List<Pair<Int, Int>> {
+    fun cellRefsOf(vtsTitle: Int, chapters: IntRange? = null): List<Pair<Int, Int>> =
+        cellsWithChapters(vtsTitle, chapters).map { it.first }
+
+    /** FEAT-030b — chapitre (1-based, numérotation du titre) de chaque cellule de [cellsOf], dans le même ordre. */
+    fun cellChaptersOf(vtsTitle: Int, chapters: IntRange? = null): List<Int> =
+        cellsWithChapters(vtsTitle, chapters).map { it.second }
+
+    private fun cellsWithChapters(vtsTitle: Int, chapters: IntRange?): List<Pair<Pair<Int, Int>, Int>> {
         val ptts = titles.getOrNull(vtsTitle - 1) ?: throw IllegalArgumentException("titre $vtsTitle absent du VTS")
         val range = chapters ?: 1..ptts.size
         require(range.first >= 1 && range.last <= ptts.size) { "chapitres $range hors de 1..${ptts.size}" }
-        val out = ArrayList<Pair<Int, Int>>()
+        val out = ArrayList<Pair<Pair<Int, Int>, Int>>()
         for (c in range) {
             val p = ptts[c - 1]
             val pgc = pgcs.getOrNull(p.pgcn - 1) ?: throw IllegalArgumentException("PGC ${p.pgcn} absente")
             for (cell in pgc.programCells(p.pgn)) {
                 val key = p.pgcn to cell
-                if (key == out.lastOrNull() || pgc.cells[cell - 1].otherAngle) continue
-                out += key
+                if (key == out.lastOrNull()?.first || pgc.cells[cell - 1].otherAngle) continue
+                out += key to c
             }
         }
         return out

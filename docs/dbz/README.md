@@ -100,6 +100,31 @@ s'il existe (chemin de FEAT-030a), sinon le **décodeur intégré**, sinon le me
   une bibliothèque dynamique dont tout le code (glue JNI, script de build) est public ici : elle peut être reconstruite
   avec un FFmpeg modifié.
 
+### Son FLAC maître (FEAT-030b)
+Light lit la **VF ou la JP TV** en FLAC, calée sur l'image, **sans FlacSync** (ni PLL, ni changement de vitesse, ni recalage) :
+- **Une seule chaîne** ExoPlayer : `MergingMediaSource(vidéo, FLAC)` ; l'horloge est le rendu audio du FLAC
+  (`MediaCodecAudioRenderer`, `audio/flac`) ; le FLAC est coupé à la fin de la vidéo (`ClippingMediaSource`), plus court
+  il laisse la vidéo finir en silence. Ordonnancement dynamique de media3 désactivé (piège APK 209-222 de Plus).
+- **Catalogue appliqué à l'image, jamais au son** : `FlacTimeMap` (light-core) = `round(t × rate_factor) +
+  effectiveOffsetMs(t)` (formule de `SyncPolicy.computeTargetFlacMs`, sans dépendre du moteur) ; `EpisodeExtractor`
+  horodate chaque image à cet instant FLAC. Aux paliers (`segment_offsets`) : palier qui avance → l'image précédente reste
+  affichée Δ de plus ; palier qui recule → `FrameScheduler` marque les images qui précéderaient la dernière affichée
+  (`FrameSkips`) : décodées (références) mais pas présentées (`LightVideoRenderer` / `Mpeg2Decoder`).
+- **FLAC par plages** : `DriveFileDataSource` (`alt=media` + `Range`), extracteur FLAC de Media3 (recherche par
+  `SEEKTABLE`) ; une seule piste décodée à la fois ; changement de piste = chaîne reconstruite à la même position.
+- **Pistes** : `EpisodeTracks` — catalogue (`*.catalog.json` du dossier Drive + `default_catalog.json` de Plus copié au
+  build, `CatalogMerger`), puis fichiers `DBZ_<ép>_*` du dossier (décalage 0) ; fusion `TrackRules.mergeTracks`
+  (plus-sync, déplacée de `CatalogRepository` qui la délègue). Préférence globale = dernier choix, sinon
+  `default_track_preference`. Aucun FLAC → « Pas de piste FLAC pour l'épisode N dans <dossier> ».
+- **Navigation** : barre au toucher (pause, ±10 s, chapitres Pony Canyon avec la règle des 3 s, curseur, « Piste ») ;
+  `EpisodeChapters` / `Jumps` (light-core). **Reprise** : `ResumeStore`, clé `DVD_VIDEO|<discId>` (= Plus, FEAT-020),
+  enregistrée toutes les 10 s et à la sortie, effacée dès l'aperçu, rien sous 10 s.
+- **Journal** : `Piste …`, `Synchro bilan … écart_med= écart_p95= écart_max= signé_med= images= piste= palier=` toutes
+  les ~25 s (écart = horodatage de l'image − horloge audio à l'affichage, `SyncProbe`), `Saut <type> … terminé en N ms`.
+- Tests JVM : `FlacMediaTest` (A1 : instant FLAC de chaque image = `computeTargetFlacMs` ± 1 ms, titre et Play All, après
+  un saut ; A6 : chapitres / sauts), `FlacChainTest` (A2 : horodatages de l'extracteur réel ; A3 : FLAC servi par un faux
+  Drive à plages), avec `-Plight.iso` et `-Plight.flac` ; `EpisodeTracksTest`, `ResumeStoreTest`, `FlacTimeMapTest`.
+
 ## État des commits DBZ
 ```
 git log --oneline master..dbz/main                 # commits DBZ

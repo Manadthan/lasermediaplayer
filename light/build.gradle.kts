@@ -83,7 +83,7 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true          // android.util.Log de Media3 dans les tests JVM
         unitTests.all { t ->
-            for (p in listOf("light.iso", "light.ffmpeg", "light.mpeg2report")) {
+            for (p in listOf("light.iso", "light.flac", "light.flacreport", "light.ffmpeg", "light.mpeg2report")) {
                 (findProperty(p) as String?)?.let { t.systemProperty(p, it) }
             }
             // FEAT-030a2 : bibliothèque hôte (même code C, même FFmpeg) pour les tests JVM A1 / A2
@@ -102,6 +102,8 @@ androidComponents {
     onVariants { v ->
         // licence de FFmpeg (texte LGPL 2.1, sources, ligne configure) dans l'APK : assets/licenses/ (FEAT-030a2 Q6)
         v.sources.assets?.addGeneratedSourceDirectory(ffmpegLicenseAssets, FfmpegLicenses::outputDir)
+        // FEAT-030b Q2 : catalogue embarqué de Plus (Vol. 1 et 18), copié au build — une seule source
+        v.sources.assets?.addGeneratedSourceDirectory(plusCatalogAsset, PlusCatalog::outputDir)
         v.outputs.forEach { out ->
             (out as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set(out.versionName.map { "LMPLight-$it.apk" })
         }
@@ -130,6 +132,20 @@ abstract class FfmpegLicenses : DefaultTask() {
 val ffmpegLicenseAssets = tasks.register<FfmpegLicenses>("ffmpegLicenseAssets") {
     dependsOn(ffmpegAndroid)
     prefix.set(ffmpegPrefix("android-arm64"))
+}
+
+/* FEAT-030b — catalogue embarqué de Plus (`plus/src/main/assets/default_catalog.json`) dans les assets de Light. */
+abstract class PlusCatalog : DefaultTask() {
+    @get:InputFile abstract val catalog: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @TaskAction fun copy() {
+        val out = outputDir.get().asFile
+        out.mkdirs()
+        catalog.get().asFile.copyTo(File(out, "default_catalog.json"), overwrite = true)
+    }
+}
+val plusCatalogAsset = tasks.register<PlusCatalog>("plusCatalogAsset") {
+    catalog.set(rootProject.file("plus/src/main/assets/default_catalog.json"))
 }
 
 /* FEAT-030a2 — bibliothèque hôte des tests JVM : FFmpeg hôte + le même CMakeLists (JNI du JDK de Gradle). */
