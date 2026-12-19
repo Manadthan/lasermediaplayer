@@ -19,6 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
  * cache disque borné (1 Go LRU) et passerelle [CloudMediaBridge] pour [io.github.manadthan.lmpplus.session.PlusPlaybackController].
  */
 internal object CloudMediaHost {
+    /** FLAC en cours de téléchargement ([CloudMediaBridge.fetchFlac]) : le préchargement au lancement les attend. */
+    val flacDownloads = java.util.concurrent.atomic.AtomicInteger()
+
     private const val PREFS = "cloud_media"
     private const val KEY_SOURCE = "source"
     private const val KEY_FOLDER = "folder"
@@ -248,7 +251,9 @@ internal object CloudMediaHost {
                     ?: throw IOException("Fichier FLAC introuvable dans le cloud : $audioFile")
             }
             flacFiles[audioFile] = cf
-            return cache.fetch(cf)
+            cache.cached(cf)?.let { return it }
+            flacDownloads.incrementAndGet()
+            try { return cache.fetch(cf) } finally { flacDownloads.decrementAndGet() }
         }
 
         override fun discoverSubtitles(episode: Int): List<ExternalSubtitle> {

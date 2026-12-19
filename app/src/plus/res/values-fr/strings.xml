@@ -46,6 +46,7 @@
     <string name="cloud_resume">Reprendre</string>
     <string name="cloud_from_start">Depuis le début</string>
     <string name="cloud_retrying">Connexion perdue, nouvel essai…</string>
+    <string name="cloud_preloading">Préchargement…</string>
     <!-- FEAT-007b : copie d'un disque vers la source -->
     <string name="cloud_field_write_key_id">ID de clé d\'écriture</string>
     <string name="cloud_field_write_secret">Clé secrète d\'écriture</string>

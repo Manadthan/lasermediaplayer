@@ -50,6 +50,7 @@
     <string name="cloud_resume">Resume</string>
     <string name="cloud_from_start">From the start</string>
     <string name="cloud_retrying">Connection lost, trying again…</string>
+    <string name="cloud_preloading">Buffering…</string>
     <!-- FEAT-007b: copying a disc to the source -->
     <string name="cloud_field_write_key_id">Write key ID</string>
     <string name="cloud_field_write_secret">Write secret key</string>

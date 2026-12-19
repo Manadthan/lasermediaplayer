@@ -45,7 +45,8 @@ class CloudOpener(
             val disk = DiskCache(blocksDir, cacheMaxBytes)
             val key = CacheKey.of(iso.size, iso.etag, index)
             if (key != null) disk.dropOtherVersions(CacheKey.prefix(iso.size, index), key)
-            val cached = CachedSource(remote, disk, key, titleBlocks = index.titleBlocks())
+            val cached = CachedSource(remote, disk, key, titleBlocks = index.titleBlocks(),
+                maxWindowBlocks = CachedSource.CLOUD_MIN_WINDOW_BLOCKS, minWindowBlocks = CachedSource.CLOUD_MIN_WINDOW_BLOCKS)
             val link = LinkWatch()
             val server = LocalIsoServer(cached, index.head, port, index.menuCritical(), index.chapterBlocks(), link)
             val playback = CloudPlayback(server, cached, index, origin, link)
@@ -125,6 +126,12 @@ class CloudPlayback internal constructor(
     override val encrypted: Boolean get() = !index.decrypted
 
     fun statsJson(): String = cached.statsJson()
+
+    /** Préchargement au lancement : demande ~10 s d'ISO après la position lue par VLC ; rend les blocs déjà là. */
+    fun fillAhead(blocks: Int = CachedSource.LAUNCH_AHEAD_BLOCKS): Int = cached.fillAhead(blocks)
+
+    /** Blocs d'ISO déjà en cache après la position lue par VLC, au plus [max]. */
+    fun aheadBlocks(max: Int = CachedSource.LAUNCH_AHEAD_BLOCKS): Int = cached.aheadBlocks(max)
 
     override fun close() = server.close()
 
