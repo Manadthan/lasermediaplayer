@@ -1,0 +1,110 @@
+package io.github.manadthan.lmplight.core
+
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+
+/** FEAT-030a — pack de navigation (NAV) d'un VOBU : `vobu_s_ptm` / `vobu_e_ptm` de sa PCI (horloge 90 kHz). */
+object Nav {
+    /** Début et fin de présentation du VOBU dont [sector] est le pack NAV, ou null si ce n'en est pas un. */
+    fun ptm(sector: ByteArray, at: Int = 0): Pair<Long, Long>? {
+        if (sector.size < at + SECTOR) return null
+        if (!startCode(sector, at, 0xBA) || sector.u8(at + 4) and 0xC0 != 0x40) return null
+        var o = at + 14 + (sector.u8(at + 13) and 7)
+        if (!startCode(sector, o, 0xBB)) return null
+        o += 6 + sector.be16(o + 4)
+        if (!startCode(sector, o, 0xBF) || sector.u8(o + 6) != 0x00) return null   // PCI = sous-flux 0 du flux privé 2
+        val pci = o + 7
+        return sector.be32(pci + 12) to sector.be32(pci + 16)
+    }
+
+    internal fun startCode(b: ByteArray, o: Int, id: Int) =
+        o + 3 < b.size && b[o].toInt() == 0 && b[o + 1].toInt() == 0 && b[o + 2].toInt() == 1 && b.u8(o + 3) == id
+}
+
+/**
+ * Une cellule placée sur l'axe de temps de l'épisode : présentée de [sPtm] à [ePtm] dans son VOB, de [outStart] à
+ * [outStart] + ([ePtm] - [sPtm]) dans l'épisode. [offset] recale les PTS du VOB : PTS épisode = PTS VOB + [offset].
+ */
+data class TimedCell(val cell: Cell, val sPtm: Long, val ePtm: Long, val outStart: Long, val virtualStart: Long) {
+    val duration: Long get() = ePtm - sPtm
+    val offset: Long get() = outStart - sPtm
+}
+
+/**
+ * FEAT-030a — l'épisode à lire : ses cellules mises bout à bout. Le flux « virtuel » lu par le lecteur est la suite
+ * des secteurs des cellules ; chaque cellule est recalée d'après ses packs NAV (1er VOBU : début, dernier VOBU : fin),
+ * soit 2 secteurs par cellule lus à l'ouverture — durées réelles, pas les timecodes de l'IFO (×1001/1000).
+ */
+class EpisodeTimeline(val cells: List<TimedCell>) {
+    /** Durée en 90 kHz. */
+    val duration: Long get() = cells.sumOf { it.duration }
+    val totalSectors: Long get() = cells.sumOf { it.cell.sectors }
+
+    /** Index de la cellule qui contient le secteur virtuel [v]. */
+    fun cellAt(v: Long): Int {
+        var lo = 0
+        var hi = cells.size - 1
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (cells[mid].virtualStart <= v) lo = mid else hi = mid - 1
+        }
+        return lo
+    }
+
+    /** Secteur de l'ISO correspondant au secteur virtuel [v]. */
+    fun isoSector(v: Long): Long = cells[cellAt(v)].let { it.cell.firstSector + (v - it.virtualStart) }
+
+    /** Suites contiguës de secteurs de l'ISO à partir du secteur virtuel [v] : (secteur ISO, nombre) jusqu'à la fin. */
+    fun runsFrom(v: Long): List<Pair<Long, Long>> {
+        val out = ArrayList<Pair<Long, Long>>()
+        var i = cellAt(v)
+        var start = isoSector(v)
+        var count = cells[i].cell.lastSector - start + 1
+        while (++i < cells.size) {
+            val c = cells[i].cell
+            if (c.firstSector == start + count) count += c.sectors
+            else { out += start to count; start = c.firstSector; count = c.sectors }
+        }
+        out += start to count
+        return out
+    }
+
+    /**
+     * Secteur virtuel où reprendre pour atteindre [time90k] (≤, approché à l'intérieur d'une cellule au prorata des
+     * secteurs ; le démuxeur repart au pack NAV suivant) et l'instant correspondant.
+     */
+    fun seekPoint(time90k: Long): Pair<Long, Long> {
+        if (cells.isEmpty()) return 0L to 0L
+        val t = time90k.coerceIn(0, duration)
+        val c = cells.lastOrNull { it.outStart <= t } ?: cells.first()
+        val frac = if (c.duration > 0) (t - c.outStart).toDouble() / c.duration else 0.0
+        val v = c.virtualStart + (frac * c.cell.sectors).toLong().coerceIn(0, c.cell.sectors - 1)
+        val approx = c.outStart + ((v - c.virtualStart).toDouble() / c.cell.sectors * c.duration).toLong()
+        return v to approx
+    }
+
+    companion object {
+        /** Lit les packs NAV utiles ([readSector] : un secteur absolu de l'ISO), [parallel] lectures à la fois. */
+        fun build(cells: List<Cell>, parallel: Int = 1, readSector: (Long) -> ByteArray): EpisodeTimeline {
+            if (cells.isEmpty()) throw DiscException("épisode sans cellule")
+            val wanted = cells.flatMap { listOf(it.firstSector, it.lastVobuStart) }.distinct()
+            val got: Map<Long, ByteArray> = if (parallel <= 1) wanted.associateWith(readSector) else {
+                val pool = Executors.newFixedThreadPool(minOf(parallel, wanted.size))
+                try {
+                    val futures = wanted.map { s -> s to pool.submit(Callable { readSector(s) }) }
+                    futures.associate { (s, f) ->
+                        s to try { f.get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+                    }
+                } finally { pool.shutdownNow() }
+            }
+            var out = 0L
+            var virtual = 0L
+            val timed = cells.map { c ->
+                val (s, _) = Nav.ptm(got.getValue(c.firstSector)) ?: throw DiscException("pas de pack NAV au secteur ${c.firstSector}")
+                val (_, e) = Nav.ptm(got.getValue(c.lastVobuStart)) ?: throw DiscException("pas de pack NAV au secteur ${c.lastVobuStart}")
+                TimedCell(c, s, e, out, virtual).also { out += it.duration; virtual += c.sectors }
+            }
+            return EpisodeTimeline(timed)
+        }
+    }
+}

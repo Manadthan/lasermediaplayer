@@ -63,6 +63,22 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
   rien de DBZ — proposable à l'amont) ; chaque flavor fournit `playbackExtensions()` : `stock` aucune, `plus` la
   session DBZ (`app/src/plus/.../ext/Extensions.kt`, avec des contrôles minimaux : dossier FLAC, piste, décalage ±50 ms).
 
+## LMP Light (FEAT-030a, 2026-12-19)
+Seconde appli du même arbre (décision 12 du labo) : lecture des ISO de DVD **depuis Google Drive**, vidéo MPEG-2
+décodée par MediaCodec (Media3), **sans libVLC ni FlacSync** ; cible Galaxy Tab S3 (Android 9). LMP Plus reste l'appli
+du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de la ligne `include` de `settings.gradle.kts`.
+- `light-core/` : Kotlin pur (Animal Sniffer API 28) — `LightDisc` (UDF / IFO / PGC / cellules, épisodes Pony Canyon
+  de `plus-sync`), `EpisodeTimeline` (cellules recalées par leurs packs NAV), `VobDemuxer` + `Mpeg2EsParser` (PES vidéo
+  `0xE0`, PTS par GOP d'après `temporal_reference`, drapeaux progressif / TFF / RFF), `DecoderRule` (matériel ou
+  logiciel d'après le nom), `LightStatsWindow` (lignes `Lecture bilan`), `DriveBrowser` (dossiers Drive).
+  Tests : `./gradlew :light-core:test` ; `-Plight.iso=<ISO Vol. 18> -Plight.cells=<tools/dvd_cells.py --json>` ajoute
+  A1 / A2 sur l'ISO de référence.
+- `light/` : appli `io.github.manadthan.lmplight` (`.debug` en debug), minSdk 28, vues Android simples ; connexion
+  Google par navigateur (`GoogleOAuth`, ID client « appli de bureau », secrets chiffrés par le Keystore) ;
+  `EpisodeDataSource` (plages HTTP sur les seules cellules de l'épisode) + `EpisodeExtractor` (Media3) ; journal
+  `light.log`, écran « Décodeurs », export `info.txt` + `light.log`. Numérotation : `0.1.0-light.<n>-<commit>`, `n` =
+  celui de Plus pour le même commit. APK : `LMPLight-<version>.apk` (release R8 ≈ 1 Mo).
+
 ## État des commits DBZ
 ```
 git log --oneline master..dbz/main                 # commits DBZ
