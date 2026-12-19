@@ -1,10 +1,17 @@
 /*
  * LMP Light (FEAT-030a) — seconde appli : lecture d'ISO de DVD (vidéo MPEG-2 par MediaCodec, Media3) depuis Google
  * Drive, sans libVLC, sans FlacSync. Cible Galaxy Tab S3 (Android 9). Ne dépend ni de :app ni de :plus.
+ * FEAT-030a2 : décodeur intégré (FFmpeg `mpeg2video` réduit, LGPL 2.1) quand l'appareil n'a pas de décodeur MPEG-2
+ * MediaCodec — liblmplight.so (arm64-v8a, src/main/cpp) liée à FFmpeg construit par ffmpeg/build.sh (archive épinglée
+ * par SHA-256, cache hors Git : $LMP_FFMPEG_CACHE, sinon ~/.cache/lmplight-ffmpeg). Même code C compilé pour l'hôte
+ * (tâche hostNative) : bibliothèque chargée par les tests JVM (A1 / A2, propriété light.native).
  * Versions déclarées ici (et non dans gradle/libs.versions.toml) pour ne pas modifier les fichiers amont.
  * Numérotation (FEAT-030a Q3) : versionCode = celui de Plus pour le même commit (nombre de commits + 4),
  * versionName = 0.1.0-light.<n>-<commit>[-debug].
  */
+import java.security.MessageDigest
+import java.util.Properties
+
 plugins {
     id("com.android.application")                       // AGP déjà sur le classpath (plugin application de l'amont)
 }
@@ -15,6 +22,20 @@ val shallow = git("rev-parse", "--is-shallow-repository") == "true"
 val lightBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { shallow }?.plus(4) ?: 1   // = plusBuildOffset de :app
 val lightCommit = git("rev-parse", "--short=7", "HEAD").ifEmpty { "local" } + if (shallow) "-shallow" else ""
 
+/* FEAT-030a2 — FFmpeg réduit : préfixes d'installation dans le cache, nommés d'après l'empreinte de build.sh. */
+val ndkVersionLight = "29.0.14206865"                    // = :plus, installé par le labo et la CI
+val ffmpegScript = file("ffmpeg/build.sh")
+val ffmpegCache = providers.environmentVariable("LMP_FFMPEG_CACHE")
+    .getOrElse(System.getProperty("user.home") + "/.cache/lmplight-ffmpeg")
+val ffmpegId = MessageDigest.getInstance("SHA-256").digest(ffmpegScript.readBytes())
+    .joinToString("") { "%02x".format(it) }.take(12)
+fun ffmpegPrefix(target: String) = "$ffmpegCache/$target-$ffmpegId"
+val sdkDir: String = run {
+    val p = Properties()
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { p.load(it) }
+    p.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: ""
+}
+
 android {
     namespace = "io.github.manadthan.lmplight"
     compileSdk = 37
@@ -24,7 +45,17 @@ android {
         targetSdk = 37
         versionCode = lightBuild
         versionName = "0.1.0-light.$lightBuild-$lightCommit"
-        ndk { abiFilters += listOf("arm64-v8a") }       // aucune bibliothèque native aujourd'hui ; cible arm64
+        ndk { abiFilters += listOf("arm64-v8a") }       // liblmplight.so (FEAT-030a2) : arm64 seulement
+        externalNativeBuild {
+            cmake { arguments += listOf("-DFFMPEG_PREFIX=${ffmpegPrefix("android-arm64")}", "-DANDROID_STL=none") }
+        }
+    }
+    ndkVersion = ndkVersionLight
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
     buildTypes {
         debug {
@@ -52,7 +83,13 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true          // android.util.Log de Media3 dans les tests JVM
         unitTests.all { t ->
-            (findProperty("light.iso") as String?)?.let { t.systemProperty("light.iso", it) }
+            for (p in listOf("light.iso", "light.ffmpeg", "light.mpeg2report")) {
+                (findProperty(p) as String?)?.let { t.systemProperty(p, it) }
+            }
+            // FEAT-030a2 : bibliothèque hôte (même code C, même FFmpeg) pour les tests JVM A1 / A2
+            t.dependsOn("hostNative")
+            t.systemProperty("light.native", layout.buildDirectory.file("host-native/liblmplight.so").get().asFile.absolutePath)
+            t.maxHeapSize = "1g"
         }
     }
     packaging {
@@ -63,10 +100,64 @@ android {
 /* Nom des APK : LMPLight-<versionName>.apk (registre du labo, releases light-*). */
 androidComponents {
     onVariants { v ->
+        // licence de FFmpeg (texte LGPL 2.1, sources, ligne configure) dans l'APK : assets/licenses/ (FEAT-030a2 Q6)
+        v.sources.assets?.addGeneratedSourceDirectory(ffmpegLicenseAssets, FfmpegLicenses::outputDir)
         v.outputs.forEach { out ->
             (out as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set(out.versionName.map { "LMPLight-$it.apk" })
         }
     }
+}
+
+/* FEAT-030a2 — FFmpeg pour l'APK (arm64), avant la configuration CMake d'AGP. */
+val ffmpegAndroid = tasks.register<Exec>("ffmpegAndroid") {
+    group = "build"
+    description = "FFmpeg réduit (mpeg2video) pour arm64-v8a — light/ffmpeg/build.sh"
+    inputs.file(ffmpegScript)
+    commandLine("bash", ffmpegScript.absolutePath, "android-arm64", ffmpegPrefix("android-arm64"))
+    environment("ANDROID_NDK_HOME", "$sdkDir/ndk/$ndkVersionLight")
+}
+
+/* Licence de FFmpeg copiée dans les assets générés (texte LGPL, URL et empreinte des sources, ligne configure). */
+abstract class FfmpegLicenses : DefaultTask() {
+    @get:Input abstract val prefix: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @TaskAction fun copy() {
+        val out = outputDir.get().asFile.resolve("licenses")
+        out.deleteRecursively(); out.mkdirs()
+        File(prefix.get(), "licenses").listFiles()?.forEach { it.copyTo(File(out, it.name), overwrite = true) }
+    }
+}
+val ffmpegLicenseAssets = tasks.register<FfmpegLicenses>("ffmpegLicenseAssets") {
+    dependsOn(ffmpegAndroid)
+    prefix.set(ffmpegPrefix("android-arm64"))
+}
+
+/* FEAT-030a2 — bibliothèque hôte des tests JVM : FFmpeg hôte + le même CMakeLists (JNI du JDK de Gradle). */
+val ffmpegHost = tasks.register<Exec>("ffmpegHost") {
+    group = "build"
+    description = "FFmpeg réduit (mpeg2video) pour l'hôte — tests JVM A1 / A2"
+    inputs.file(ffmpegScript)
+    commandLine("bash", ffmpegScript.absolutePath, "host", ffmpegPrefix("host"))
+}
+val hostNative = tasks.register<Exec>("hostNative") {
+    group = "build"
+    description = "liblmplight.so pour l'hôte (tests JVM du décodeur intégré)"
+    dependsOn(ffmpegHost)
+    val out = layout.buildDirectory.dir("host-native").get().asFile
+    inputs.dir("src/main/cpp")
+    inputs.file(ffmpegScript)
+    outputs.file(File(out, "liblmplight.so"))
+    val cmake = "$sdkDir/cmake/3.22.1/bin"
+    environment("JAVA_HOME", System.getProperty("java.home"))
+    commandLine("bash", "-ec", """
+        "$cmake/cmake" -S "${file("src/main/cpp")}" -B "$out" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja"           -DCMAKE_BUILD_TYPE=Release -DFFMPEG_PREFIX="${ffmpegPrefix("host")}" > "$out.log"
+        "$cmake/cmake" --build "$out" >> "$out.log"
+    """.trimIndent())
+    doFirst { out.mkdirs() }
+}
+
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(ffmpegAndroid)
 }
 
 dependencies {

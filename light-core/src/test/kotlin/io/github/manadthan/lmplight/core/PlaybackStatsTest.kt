@@ -34,4 +34,24 @@ class PlaybackStatsTest {
         assertNull(w.sample(2_000, c(10)))       // nouveau décodeur : compteurs repartis de zéro
         assertEquals(50, w.sample(4_000, c(60))!!.c.decoded)
     }
+
+    /** FEAT-030a2 S5 : décodeur, temps de décodage par image (médiane, p95 de la fenêtre) et erreurs de décodage. */
+    @Test fun integratedDecoderPart() {
+        val t = DecodeTimes()
+        fun c2(n: Long, errors: Long) = LightCounters(n, n, 0, 0, n * 30_000, errors, t.snapshot())
+        val w = LightStatsWindow(25_000, decoder = "intégré")
+        repeat(100) { t.record(50_000_000) }                 // avant la fenêtre : 50 ms, hors mesure
+        assertNull(w.sample(0, c2(0, 3)))
+        repeat(90) { t.record(6_020_000) }                   // 6,02 ms → case 6,05
+        repeat(10) { t.record(12_000_000) }
+        val line = w.sample(25_000, c2(600, 5))!!.line()
+        assertEquals(true, line.endsWith(" images=600/600/0 décodeur=intégré décodage_med=6.05 ms décodage_p95=12.05 ms erreurs_décodage=2"))
+        assertEquals(6.05, w.total()!!.decodeMedianMs!!, 1e-9)
+        // MediaCodec : pas de mesure
+        val m = LightStatsWindow(1_000, decoder = "matériel")
+        m.sample(0, c(0)); val l = m.sample(1_000, c(24))!!.line()
+        assertEquals(true, l.endsWith(" décodeur=matériel décodage_med=n/d décodage_p95=n/d erreurs_décodage=n/d"))
+        assertEquals(null, DecodeTimes.quantile(LongArray(DecodeTimes.BINS), 0.5))
+        assertEquals(100.05, DecodeTimes.quantile(DecodeTimes().also { it.record(10_000_000_000) }.snapshot(), 0.5)!!, 1e-9)
+    }
 }

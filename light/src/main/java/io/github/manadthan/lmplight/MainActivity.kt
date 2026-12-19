@@ -30,6 +30,10 @@ import io.github.manadthan.lmplight.core.EpisodeRef
 import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.SECTOR
+import io.github.manadthan.lmplight.core.VideoDecoderChoice
+import io.github.manadthan.lmplight.core.VideoDecoderRule
+import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
+import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.DriveConfig
@@ -60,6 +64,7 @@ class MainActivity : Activity() {
     private var source: HttpByteSource? = null
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
+    private var glView: VideoDecoderGLSurfaceView? = null
 
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
 
@@ -86,6 +91,12 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         player?.player?.playWhenReady = false
+        glView?.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        glView?.onResume()
     }
 
     @Deprecated("Retour Android (API 28)")
@@ -282,15 +293,17 @@ class MainActivity : Activity() {
         val src = source ?: return
         val target = iso ?: return
         val decoders = Diagnostics.decoders()
-        if (!DecoderRule.hasMpeg2(decoders)) {
-            // S3 : pas d'écran noir sans explication
-            LightLog.e("Pas de décodeur MPEG-2 sur cet appareil (video/mpeg2) : ${ref.label} non lu")
+        // FEAT-030a2 S2 / S4 : MediaCodec s'il existe, sinon le décodeur intégré, sinon le message (pas d'écran noir)
+        val choice = VideoDecoderRule.choose(decoders, Mpeg2Native.status)
+        if (choice is VideoDecoderChoice.Unavailable) {
+            LightLog.e("${choice.message} : ${ref.label} non lu (aucun décodeur video/mpeg2 MediaCodec)")
             val col = page(ref.label)
-            col.addView(text("Pas de décodeur MPEG-2 sur cet appareil", 20f))
+            col.addView(text(choice.message, 20f))
             screen = Screen.PLAYER
             return
         }
-        LightLog.i("Décodeurs MPEG-2 : " + decoders.filter { it.mime == "video/mpeg2" }.joinToString { "${it.name} (${DecoderRule.kind(it)})" })
+        LightLog.i("Décodeurs MPEG-2 : " + (decoders.filter { it.mime == "video/mpeg2" }
+            .joinToString { "${it.name} (${DecoderRule.kind(it)})" }.ifEmpty { "aucun MediaCodec" }) + " → " + choice.log)
         val col = page(ref.label)
         col.addView(text("Préparation de l'épisode (cellules, packs NAV)…", 16f))
         screen = Screen.PLAYER
@@ -301,7 +314,7 @@ class MainActivity : Activity() {
             LightLog.i("Épisode ${ref.episode} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms")
             tl
         }) { r ->
-            r.onSuccess { tl -> startPlayer(ref, tl, target, SystemClock.elapsedRealtime() - t0) }
+            r.onSuccess { tl -> startPlayer(ref, tl, target, choice, SystemClock.elapsedRealtime() - t0) }
                 .onFailure { e ->
                     LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                     val c = page(ref.label)
@@ -310,14 +323,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, target: CloudIso, openMs: Long) {
+    private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, target: CloudIso, choice: VideoDecoderChoice, openMs: Long) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val frame = AspectFrame(this, 4f / 3f)
-        val surface = SurfaceView(this)
+        // décodeur intégré : images YUV converties en GL ; MediaCodec : SurfaceView simple (FEAT-030a)
+        val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated) VideoDecoderGLSurfaceView(this).also { glView = it }
+            else SurfaceView(this)
         frame.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         val overlay = LinearLayout(this).apply {
@@ -327,7 +342,7 @@ class MainActivity : Activity() {
         overlay.addView(overlayText)
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
-        val p = EpisodePlayer(this, surface, "ép. ${ref.episode} (Vol. ${disc?.volume})", object : EpisodePlayer.Listener {
+        val p = EpisodePlayer(this, surface, "ép. ${ref.episode} (Vol. ${disc?.volume})", choice, object : EpisodePlayer.Listener {
             override fun onError(message: String) {
                 overlay.removeAllViews(); overlay.addView(overlayText)
                 overlayText.text = message
@@ -344,6 +359,7 @@ class MainActivity : Activity() {
 
     private fun stopPlayer() {
         player?.release(); player = null
+        glView = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -354,7 +370,7 @@ class MainActivity : Activity() {
         val col = page("Décodeurs")
         val body = text("Lecture des décodeurs…", 16f).apply { typeface = android.graphics.Typeface.MONOSPACE }
         col.addView(ScrollView(this).apply { addView(body) })
-        background({ "GPU : ${Diagnostics.gpu()}\n\n" + DecoderRule.render(Diagnostics.decoders()) }) { r ->
+        background({ "GPU : ${Diagnostics.gpu()}\n\n" + Diagnostics.decodersText() }) { r ->
             body.text = r.getOrElse { "Erreur : ${it.message}" }
             r.onSuccess { LightLog.i("Écran Décodeurs affiché") }
         }

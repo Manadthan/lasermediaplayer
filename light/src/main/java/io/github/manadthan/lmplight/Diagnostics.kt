@@ -9,6 +9,8 @@ import android.opengl.GLES20
 import android.os.Build
 import io.github.manadthan.lmplight.core.DecoderInfo
 import io.github.manadthan.lmplight.core.DecoderRule
+import io.github.manadthan.lmplight.core.VideoDecoderRule
+import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import java.util.Locale
 
 /** FEAT-030a S2 / S5 — décodeurs MediaCodec de l'appareil, GPU, et `info.txt` de l'export des journaux. */
@@ -33,6 +35,12 @@ object Diagnostics {
             }
         }
         return DecoderRule.sorted(out)
+    }
+
+    /** Écran « Décodeurs » et `info.txt` : décodeurs MediaCodec (FEAT-030a) + décodeur intégré et licence (FEAT-030a2). */
+    fun decodersText(): String {
+        val list = decoders()
+        return DecoderRule.render(list) + "\n" + VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS)
     }
 
     @Volatile private var gpuCache: String? = null
@@ -71,6 +79,6 @@ object Diagnostics {
         append("ABI : ").append(Build.SUPPORTED_ABIS.joinToString()).append('\n')
         append("GPU : ").append(gpu()).append('\n')
         append("\n== Décodeurs (FEAT-030a S2 ; matériel / logiciel d'après le nom avant Android 10)\n")
-        append(DecoderRule.render(decoders()))
+        append(decodersText())
     }
 }
