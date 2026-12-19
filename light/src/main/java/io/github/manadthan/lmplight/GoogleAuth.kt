@@ -1,0 +1,89 @@
+package io.github.manadthan.lmplight
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import io.github.manadthan.lmpplus.stream.DriveClient
+import io.github.manadthan.lmpplus.stream.DriveException
+import io.github.manadthan.lmpplus.stream.GoogleOAuth
+import io.github.manadthan.lmpplus.stream.GoogleToken
+
+/**
+ * FEAT-030a Q6 — connexion Google par navigateur (`GoogleOAuth` de plus-stream : PKCE + retour sur `127.0.0.1`) avec
+ * l'ID client « appli de bureau » du PE, portée `drive.readonly`. Sans Play services. Le jeton d'accès (1 h) reste en
+ * mémoire ; le `refresh_token` est chiffré ([Secrets]).
+ */
+class GoogleAuth(context: Context) : GoogleToken {
+    private val app = context.applicationContext
+    private val secrets = Secrets(app)
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var access: String? = null
+    @Volatile private var expiresAt = 0L
+    @Volatile private var flow: GoogleOAuth.LoopbackAuth? = null
+
+    val clientId: String get() = secrets.get(K_ID)
+    val connected: Boolean get() = secrets.get(K_REFRESH).isNotEmpty()
+
+    fun setClient(id: String, secret: String) { secrets.put(K_ID, id); secrets.put(K_SECRET, secret) }
+
+    fun forget() { secrets.put(K_REFRESH, null); access = null }
+
+    override fun get(): String = access?.takeIf { SystemClock.elapsedRealtime() < expiresAt } ?: refresh()
+
+    @Synchronized override fun refresh(): String {
+        val rt = secrets.get(K_REFRESH)
+        if (rt.isEmpty()) throw DriveException(DriveException.Kind.AUTH, null, "signin", "compte Google non connecté")
+        val t0 = SystemClock.elapsedRealtime()
+        val r = GoogleOAuth.refreshAccessToken(secrets.get(K_ID), secrets.get(K_SECRET), rt)
+        r.refreshToken?.takeIf { it.isNotBlank() }?.let { secrets.put(K_REFRESH, it) }
+        access = r.accessToken
+        expiresAt = t0 + (r.expiresInSec - 60).coerceAtLeast(60) * 1000
+        LightLog.i("Google : jeton renouvelé en ${SystemClock.elapsedRealtime() - t0} ms")
+        return r.accessToken
+    }
+
+    /** Ouvre l'écran Google dans le navigateur ; [done] reçoit null (connecté) ou la cause, sur le fil principal. */
+    fun signIn(activity: Activity, done: (String?) -> Unit) {
+        flow?.close()
+        val f = try { GoogleOAuth.LoopbackAuth(secrets.get(K_ID), secrets.get(K_SECRET), DriveClient.SCOPE) } catch (e: Exception) {
+            done(e.message ?: e.javaClass.simpleName); return
+        }
+        flow = f
+        try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(f.authorizeUrl))) } catch (e: Exception) {
+            f.close(); flow = null; done("navigateur introuvable"); return
+        }
+        LightLog.i("Google : connexion par le navigateur ouverte")
+        Thread({
+            val err: String? = try {
+                f.use { val r = it.awaitToken()
+                    access = r.accessToken
+                    expiresAt = SystemClock.elapsedRealtime() + (r.expiresInSec - 60).coerceAtLeast(60) * 1000
+                    r.refreshToken?.takeIf { t -> t.isNotBlank() }?.let { t -> secrets.put(K_REFRESH, t) } }
+                LightLog.i("Google : connecté (drive.readonly)")
+                null
+            } catch (e: DriveException) {
+                LightLog.w("Google : échec de la connexion (${e.reason ?: e.kind})"); e.reason ?: e.kind.name
+            } catch (e: Exception) {
+                LightLog.w("Google : échec de la connexion (${e.javaClass.simpleName})"); e.javaClass.simpleName
+            }
+            flow = null
+            main.post {
+                if (err == null) runCatching {
+                    app.startActivity(Intent(app, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                }
+                done(err)
+            }
+        }, "LmpLight-oauth").apply { isDaemon = true }.start()
+    }
+
+    companion object {
+        private const val K_ID = "client_id"
+        private const val K_SECRET = "client_secret"
+        private const val K_REFRESH = "refresh_token"
+    }
+}

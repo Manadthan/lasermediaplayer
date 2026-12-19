@@ -3,6 +3,8 @@
 # tests unitaires et construit l'APK debug. Aucun média dans cette CI (dépôt public).
 # Chaque push sur dbz/main publie l'APK Laser Media Player Plus en release publique plus-<versionName>,
 # signée avec la clé de debug stable (secret PLUS_KEYSTORE_B64) : installable par-dessus les APK du laboratoire.
+# FEAT-030a : LMP Light (modules light-core, light) est construite et testée aussi ; pré-release light-<versionName>
+# (APK debug + APK release R8, même clé stable).
 name: DBZ Android CI
 
 on:
@@ -80,7 +82,7 @@ jobs:
           fi
 
       - name: Tests unitaires et APK debug
-        run: ./gradlew :plus-sync:test :plus-stream:test :plus-sync:animalsnifferMain :plus-stream:animalsnifferMain :plus:lintDebug testDebugUnitTest assembleDebug --console=plain   # API Android 23 : Animal Sniffer + lint NewApi
+        run: ./gradlew :plus-sync:test :plus-stream:test :plus-sync:animalsnifferMain :plus-stream:animalsnifferMain :plus:lintDebug :light-core:test :light-core:animalsnifferMain :light:lintDebug testDebugUnitTest assembleDebug :light:assembleRelease --console=plain   # API Android 23 (Plus) / 28 (Light) : Animal Sniffer + lint NewApi
 
       - name: Résultats des tests du moteur de synchro
         if: always()
@@ -90,6 +92,7 @@ jobs:
           path: |
             plus-sync/build/test-results/test/*.xml
             plus-stream/build/test-results/test/*.xml
+            light-core/build/test-results/test/*.xml
           retention-days: 14
 
       - name: Version et signature de l'APK Laser Media Player Plus
@@ -104,6 +107,40 @@ jobs:
           cert=$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
           echo "Certificat : $cert" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$cert" = "$expected" ] && echo "stable=true" >> "$GITHUB_OUTPUT" || echo "stable=false" >> "$GITHUB_OUTPUT"
+
+      # FEAT-030a : LMP Light, mêmes règles (taille de l'APK release, certificat = clé stable)
+      - name: Version et signature des APK LMP Light
+        id: light
+        run: |
+          dbg=$(ls light/build/outputs/apk/debug/LMPLight-*.apk); rel=$(ls light/build/outputs/apk/release/LMPLight-*.apk)
+          echo "name=$(basename "$dbg" .apk)" >> "$GITHUB_OUTPUT"
+          sha256sum "$dbg" "$rel" | tee -a "$GITHUB_STEP_SUMMARY"
+          size=$(stat -c%s "$rel"); echo "APK release LMP Light : $size octets (A4 : ≤ 8 Mo)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$size" -le 8000000 ] || { echo "::error::APK release LMP Light > 8 Mo"; exit 1; }
+          if unzip -Z1 "$rel" | grep -q '^lib/'; then echo "::error::code natif dans l'APK LMP Light"; exit 1; fi
+          expected="ac0e30337102b881d1bfcf4eb85bae94db39ba93f3737660ef282dbc576b5b5c"
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          ok=true
+          for a in "$dbg" "$rel"; do
+            cert=$("$apksigner" verify --print-certs "$a" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+            echo "Certificat $(basename "$a") : $cert" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$cert" = "$expected" ] || ok=false
+          done
+          echo "stable=$ok" >> "$GITHUB_OUTPUT"
+          mkdir -p light-apk && cp "$dbg" "$rel" light-apk/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.light.outputs.name }}
+          path: light-apk/*.apk
+          retention-days: 90
+
+      - uses: actions/upload-artifact@v4
+        if: steps.light.outputs.stable == 'true'
+        with:
+          name: release-light-apk
+          path: light-apk/*.apk
+          retention-days: 1
 
       # Une génération = un artefact nommé d'après sa version (docs/dbz/VERSIONING.md).
       - uses: actions/upload-artifact@v4
@@ -125,6 +162,8 @@ jobs:
     outputs:
       name: ${{ steps.plus.outputs.name }}
       stable: ${{ steps.plus.outputs.stable }}
+      light_name: ${{ steps.light.outputs.name }}
+      light_stable: ${{ steps.light.outputs.stable }}
 
   # Release publique plus-<versionName> pour chaque génération de dbz/main signée avec la clé stable.
   release:
@@ -155,5 +194,38 @@ jobs:
           else
             gh release create "$tag" "$apk" "$apk.sha256" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --prerelease --title "Laser Media Player Plus $ver" --notes "$notes"
+          fi
+          echo "Release : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # FEAT-030a : pré-release publique light-<versionName> (APK debug + release) pour chaque génération de dbz/main.
+  release-light:
+    needs: build
+    if: >-
+      needs.build.outputs.light_stable == 'true' && github.ref == 'refs/heads/dbz/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-light-apk
+      - name: Release light-<versionName>
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NAME: ${{ needs.build.outputs.light_name }}
+        run: |
+          ver="${NAME#LMPLight-}"; tag="light-$ver"
+          files=()
+          for a in LMPLight-*.apk; do sha256sum "$a" > "$a.sha256"; files+=("$a" "$a.sha256"); done
+          notes="LMP Light $ver (FEAT-030a), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
+          APK debug (io.github.manadthan.lmplight.debug) et APK release R8 (io.github.manadthan.lmplight), signés avec la clé
+          de debug stable : s'installent par-dessus les versions précédentes.
+          $(sha256sum LMPLight-*.apk)"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" "${files[@]}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --title "LMP Light $ver" --notes "$notes"
           fi
           echo "Release : $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag" | tee -a "$GITHUB_STEP_SUMMARY"
