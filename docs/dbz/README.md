@@ -75,7 +75,7 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   A1 / A2 sur l'ISO de référence.
 - `light/` : appli `io.github.manadthan.lmplight` (`.debug` en debug), minSdk 28, vues Android simples ; connexion
   Google par navigateur (`GoogleOAuth`, ID client « appli de bureau », secrets chiffrés par le Keystore) ;
-  `EpisodeDataSource` (plages HTTP sur les seules cellules de l'épisode) + `EpisodeExtractor` (Media3) ; journal
+  `EpisodeDataSource` (plages HTTP sur les seules cellules de l'épisode ; flux à blocs depuis FEAT-030c) + `EpisodeExtractor` (Media3) ; journal
   `light.log`, écran « Décodeurs », export `info.txt` + `light.log`. Numérotation : `0.1.0-light.<n>-<commit>`, `n` =
   celui de Plus pour le même commit. APK : `LMPLight-<version>.apk` (release R8 ≈ 1 Mo).
 
@@ -110,7 +110,7 @@ Light lit la **VF ou la JP TV** en FLAC, calée sur l'image, **sans FlacSync** (
   horodate chaque image à cet instant FLAC. Aux paliers (`segment_offsets`) : palier qui avance → l'image précédente reste
   affichée Δ de plus ; palier qui recule → `FrameScheduler` marque les images qui précéderaient la dernière affichée
   (`FrameSkips`) : décodées (références) mais pas présentées (`LightVideoRenderer` / `Mpeg2Decoder`).
-- **FLAC par plages** : `DriveFileDataSource` (`alt=media` + `Range`), extracteur FLAC de Media3 (recherche par
+- **FLAC par plages** : `DriveFileDataSource` (`alt=media` + `Range` ; flux à blocs + cache disque depuis FEAT-030c), extracteur FLAC de Media3 (recherche par
   `SEEKTABLE`) ; une seule piste décodée à la fois ; changement de piste = chaîne reconstruite à la même position.
 - **Pistes** : `EpisodeTracks` — catalogue (`*.catalog.json` du dossier Drive + `default_catalog.json` de Plus copié au
   build, `CatalogMerger`), puis fichiers `DBZ_<ép>_*` du dossier (décalage 0) ; fusion `TrackRules.mergeTracks`
@@ -124,6 +124,30 @@ Light lit la **VF ou la JP TV** en FLAC, calée sur l'image, **sans FlacSync** (
 - Tests JVM : `FlacMediaTest` (A1 : instant FLAC de chaque image = `computeTargetFlacMs` ± 1 ms, titre et Play All, après
   un saut ; A6 : chapitres / sauts), `FlacChainTest` (A2 : horodatages de l'extracteur réel ; A3 : FLAC servi par un faux
   Drive à plages), avec `-Plight.iso` et `-Plight.flac` ; `EpisodeTracksTest`, `ResumeStoreTest`, `FlacTimeMapTest`.
+
+### Flux optimisé (FEAT-030c)
+Les octets passent **directement de Drive à Media3** (pas de serveur HTTP local), par blocs de 128 Kio, sur les **plages
+exactes** de l'épisode (secteurs des cellules) et du FLAC de la piste ; aucune requête pour un bloc en mémoire ou en route.
+- `light-core` : `FluxPolicy` (défauts Q1-Q6 : démarrage à 2 s, mise en mémoire sous 2 s / reprise à 10 s, avance visée
+  50 s, borne mémoire 96 Mo = 80 Mo de blocs + 16 Mo de tampon Media3, cache disque FLAC 300 Mo LRU, nouveaux essais
+  1 s / 2 s / 4 s, réseau perdu après 30 s) ; `FluxEngine` (décisions sans fil ni horloge : bloc urgent d'abord, puis le
+  flux le moins en avance, puis le reste du FLAC ; éviction derrière au-delà de 15 s, puis devant au-delà de la cible) ;
+  `FluxRunner` (2 requêtes d'anticipation + 1 urgente, lecture bloquante, `DriveRangeFetcher` : 401 → jeton renouvelé
+  une fois ; 401 après renouvellement / 403 `downloadQuotaExceeded` → message ; 5xx / délai → nouvel essai ;
+  `EpisodeRangeFetcher` : plage virtuelle → plages de l'ISO) ; `FlacDiskCache` / `DiskStorage` (seul écrit sur disque) ;
+  `BufferGate` (le lecteur entier s'arrête et repart : image et son ensemble) ; `ThroughputMeter` (débit des 5 dernières
+  secondes de réception). Avance = tampon de Media3 (dernier échantillon chargé, `Loaded`) + contigu en mémoire après sa
+  position de lecture.
+- `light` : `FluxDataSource` (remplace `EpisodeDataSource`), `FlacDataSource` sur le flux FLAC, `DefaultLoadControl`
+  10-15 s / 16 Mo / 2 s / 10 s ; « Mise en mémoire… n % », « Réseau perdu » + Réessayer / Retour, « Reconnexion à
+  Google nécessaire » + « Se reconnecter », message de quota.
+- Journal : `Réseau démarrage 1re image en N ms lus_avant= requêtes= débit=`, `Réseau bilan 25 s débit= avance_vidéo=
+  avance_flac= reçus= requêtes= nouveaux_essais= mises_en_mémoire= (ms) mémoire= cache_flac=`, `Réseau mise en mémoire` /
+  `Réseau reprise …`, `Réseau bilan total`.
+- Tests : `FluxTest` (light-core : Q1-Q6, porte, débit, cache disque LRU, moteur, coupures 10 s / 60 s, 503) ;
+  `FluxMediaTest` (:light, `-Plight.iso -Plight.flac`) : faux Drive (vrai ISO + vrai FLAC, 20 Mbit/s, RTT 80 ms, pannes
+  401 / 403 / 503 / délai) avec le vrai `FluxRunner` et les vrais extracteurs (A1, A6), et simulateur à horloge simulée
+  (vrai `FluxEngine`, vraie `BufferGate`, modèle du chargement de Media3 ; A1-A6 sur l'épisode complet).
 
 ## État des commits DBZ
 ```

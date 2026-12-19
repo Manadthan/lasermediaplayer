@@ -10,8 +10,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
 import androidx.media3.extractor.ExtractorOutput
@@ -20,6 +18,7 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import io.github.manadthan.lmplight.core.EpisodeTimeline
+import io.github.manadthan.lmplight.core.FluxRunner
 import io.github.manadthan.lmplight.core.FlacTimeMap
 import io.github.manadthan.lmplight.core.FrameScheduler
 import io.github.manadthan.lmplight.core.FrameSkips
@@ -39,89 +38,72 @@ import java.util.concurrent.atomic.AtomicLong
 class NetCounter { val bytes = AtomicLong() }
 
 /**
- * FEAT-030a — les octets d'un épisode : le flux « virtuel » de [EpisodeTimeline] (suite des secteurs des cellules),
- * lu sur Google Drive par plages HTTP (`alt=media` + `Range`, une requête par suite contiguë de secteurs, lue en
- * continu). Jeton refusé (401) → renouvelé une fois. Pas de cache ni de lecture anticipée propre (FEAT-030c) : le
- * tampon de Media3 suffit au go/no-go.
+ * FEAT-030c — octets d'un flux de [FluxRunner] (0 : vidéo de l'épisode = flux « virtuel » des secteurs des cellules ;
+ * 1 : FLAC de la piste) pour Media3, sans serveur HTTP local : blocs en mémoire (vidéo) ou dans le cache disque (FLAC),
+ * demandés à Google Drive par plages exactes, anticipés au-delà du tampon de Media3. Lecture bloquante tant que le
+ * bloc manque ; erreurs définitives = [io.github.manadthan.lmplight.core.FluxException] (S5 / S6).
+ * (FEAT-030a : `EpisodeDataSource`, plages lues en continu sans cache, remplacée.)
  */
 @UnstableApi
-class EpisodeDataSource(
-    private val timeline: EpisodeTimeline,
-    private val mediaUrl: String,
-    private val token: GoogleToken,
-    private val net: NetCounter,
-) : BaseDataSource(true) {
-    private val http: HttpDataSource = DefaultHttpDataSource.Factory()
-        .setUserAgent("LMPLight")
-        .setConnectTimeoutMs(15_000)
-        .setReadTimeoutMs(15_000)
-        .setAllowCrossProtocolRedirects(true)
-        .createDataSource()
+class FluxDataSource(private val runner: FluxRunner, private val stream: Int) : BaseDataSource(true) {
+    private val size = runner.engine.streams[stream].size
     private var uri: Uri? = null
-    private var runs: List<Pair<Long, Long>> = emptyList()
-    private var run = 0
-    private var runPos = 0L         // octet de l'ISO où reprendre dans la suite en cours
-    private var runLeft = 0L
+    private var pos = 0L
     private var left = 0L
-    private var upstreamOpen = false
 
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
-        val total = timeline.totalSectors * SECTOR
-        if (dataSpec.position > total) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
-        left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) minOf(dataSpec.length, total - dataSpec.position) else total - dataSpec.position
-        if (left > 0) {
-            runs = timeline.runsFrom(dataSpec.position / SECTOR)
-            run = 0
-            val intra = dataSpec.position % SECTOR
-            runPos = runs[0].first * SECTOR + intra
-            runLeft = runs[0].second * SECTOR - intra
-            openUpstream()
-        }
+        if (dataSpec.position > size) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        pos = dataSpec.position
+        left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) minOf(dataSpec.length, size - pos) else size - pos
+        runner.open(stream, pos)
         transferStarted(dataSpec)
         return left
-    }
-
-    private fun openUpstream() {
-        val spec = DataSpec.Builder().setUri(mediaUrl).setPosition(runPos).setLength(minOf(runLeft, left)).build()
-        try {
-            http.setRequestProperty("Authorization", "Bearer " + token.get())
-            http.open(spec)
-        } catch (e: HttpDataSource.InvalidResponseCodeException) {
-            if (e.responseCode != 401) throw DriveClient.failure(e.responseCode, e.responseBody)
-            http.setRequestProperty("Authorization", "Bearer " + token.refresh())     // jeton expiré
-            try { http.open(spec) } catch (e2: HttpDataSource.InvalidResponseCodeException) {
-                throw DriveClient.failure(e2.responseCode, e2.responseBody)
-            }
-        }
-        upstreamOpen = true
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (left == 0L) return C.RESULT_END_OF_INPUT
-        if (runLeft == 0L) {
-            http.close(); upstreamOpen = false
-            run++
-            runPos = runs[run].first * SECTOR
-            runLeft = runs[run].second * SECTOR
-            openUpstream()
-        }
-        val n = http.read(buffer, offset, minOf(length.toLong(), runLeft, left).toInt())
-        if (n == C.RESULT_END_OF_INPUT) throw IOException("réponse tronquée de Google Drive")
-        runPos += n; runLeft -= n; left -= n
-        net.bytes.addAndGet(n.toLong())
+        val n = runner.read(stream, pos, buffer, offset, minOf(length.toLong(), left).toInt())
+        if (n <= 0) return C.RESULT_END_OF_INPUT
+        pos += n; left -= n
         bytesTransferred(n)
         return n
     }
 
     override fun getUri(): Uri? = uri
 
-    override fun close() {
-        if (upstreamOpen) { upstreamOpen = false; http.close() }
-        if (uri != null) { uri = null; transferEnded() }
-    }
+    override fun close() { if (uri != null) { uri = null; transferEnded() } }
+}
+
+/**
+ * FEAT-030c — horodatage du dernier échantillon chargé par Media3, par flux (0 : vidéo, 1 : FLAC) : tampon de Media3 =
+ * dernier chargé − position de lecture ([FluxRunner.buffered]). Remis à zéro à chaque saut / reconstruction.
+ */
+class Loaded {
+    private val last = longArrayOf(Long.MIN_VALUE, Long.MIN_VALUE)
+    @Synchronized fun sample(stream: Int, timeUs: Long) { if (timeUs > last[stream]) last[stream] = timeUs }
+    @Synchronized fun reset() { last.fill(Long.MIN_VALUE) }
+    /** Tampon (ms) du flux [stream] devant [positionUs] (0 si rien de chargé). */
+    @Synchronized fun bufferedMs(stream: Int, positionUs: Long): Long =
+        if (last[stream] == Long.MIN_VALUE) 0 else ((last[stream] - positionUs) / 1000).coerceAtLeast(0)
+}
+
+/** FEAT-030c — extracteur enveloppé (FLAC de Media3) : note l'horodatage de chaque échantillon dans [Loaded]. */
+@UnstableApi
+class LoadedExtractor(private val inner: Extractor, private val loaded: Loaded, private val stream: Int) : Extractor by inner {
+    override fun init(output: ExtractorOutput) = inner.init(object : ExtractorOutput by output {
+        override fun track(id: Int, type: Int): TrackOutput {
+            val t = output.track(id, type)
+            return object : TrackOutput by t {
+                override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
+                    t.sampleMetadata(timeUs, flags, size, offset, cryptoData)
+                    loaded.sample(stream, timeUs)
+                }
+            }
+        }
+    })
 }
 
 /**
@@ -230,6 +212,7 @@ class EpisodeExtractor(
     private val timeline: EpisodeTimeline,
     private val map: FlacTimeMap = FlacTimeMap(null),
     skips: FrameSkips = FrameSkips(),
+    private val loaded: Loaded? = null,
 ) : Extractor {
     private lateinit var track: TrackOutput
     private val sector = ByteArray(SECTOR)
@@ -254,6 +237,7 @@ class EpisodeExtractor(
             track.sampleData(sample, frame.data.size)
             val ts = scheduler.onFrame(frame.pts * 100 / 9, Math.round(frame.duration * 100 / 9))
             track.sampleMetadata(ts, if (frame.key) C.BUFFER_FLAG_KEY_FRAME else 0, frame.data.size, 0, null)
+            loaded?.sample(0, ts)
         }
     })
 
