@@ -5,6 +5,7 @@ import android.net.Uri
 import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.stream.CloudOpener
 import io.github.manadthan.lmpplus.stream.CloudPlayback
+import io.github.manadthan.lmpplus.stream.LaunchPreload
 import io.github.manadthan.lmpplus.stream.LinkWatch
 import io.github.manadthan.lmpplus.stream.RemoteStore
 import android.os.Handler
@@ -79,6 +80,48 @@ object CloudImage {
     internal const val NO_DVDNAV_MENU = ":no-dvdnav-menu"
 
     /**
+     * Préchargement au lancement (Tab S3, 2026-12-19) : au 1er titre lu (pas un menu), 1,5 s après son début (reprise
+     * appliquée, épisode reconnu), la lecture est mise en pause jusqu'à ~10 s d'ISO en cache et le FLAC de l'épisode
+     * téléchargé — au plus 10 s ([LaunchPreload]) —, avec « Préchargement… » à l'écran. Une seule fois par lecture.
+     */
+    private class LaunchPreloader(private val playback: CloudPlayback, private val player: PlayerAccess, private val main: Handler) {
+        val showing = mutableStateOf(false)
+        private val plan = LaunchPreload()
+        private var state = 0            // 0 : à faire, 1 : programmé, 2 : en cours, 3 : fait
+        private var startedAt = 0L
+        private val tick = object : Runnable {
+            override fun run() {
+                if (state != 2) return
+                val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+                val ahead = try { playback.fillAhead(plan.targetBlocks) } catch (e: Exception) { 0 }
+                val flac = CloudMediaHost.flacDownloads.get() > 0
+                val end = plan.end(elapsed, ahead, flac)
+                if (end == null) { main.postDelayed(this, 250); return }
+                state = 3
+                showing.value = false
+                player.setPaused(false)
+                appContext?.let { io.github.manadthan.lmpplus.storage.SessionLog.i(it, plan.line(end, elapsed, ahead, flac)) }
+            }
+        }
+        private val begin = Runnable {
+            if (state != 1) return@Runnable
+            state = 2
+            startedAt = android.os.SystemClock.elapsedRealtime()
+            player.setPaused(true)
+            showing.value = true
+            tick.run()
+        }
+
+        fun titleStarted() { if (state == 0) { state = 1; main.postDelayed(begin, 1_500) } }
+
+        fun cancel() {
+            main.removeCallbacks(begin); main.removeCallbacks(tick)
+            if (state == 2) showing.value = false
+            state = 3
+        }
+    }
+
+    /**
      * Ferme le serveur quand le lecteur se ferme (FEAT-006a1 S5). FEAT-006a2 S7 : réseau perdu → « Connexion perdue,
      * nouvel essai… » par-dessus le lecteur ; pas revenu en 30 s → le lecteur se ferme, la grille affiche le message.
      */
@@ -95,10 +138,15 @@ object CloudImage {
                 }
             }
             playback.link.listen(listener)
+            val preload = LaunchPreloader(playback, player, main)
             return object : PlaybackSession {
                 override val mediaOptions: List<String> = firstPlayOptions(request.resume, appContext?.let { UserPrefsStore(it).discIntros } ?: true)
-                override val screen: (@Composable () -> Unit) = { if (link.value == LinkWatch.State.RETRYING) RetryBanner() }
+                override val screen: (@Composable () -> Unit) = {
+                    if (link.value == LinkWatch.State.RETRYING) RetryBanner() else if (preload.showing.value) PreloadBanner()
+                }
+                override fun onTitle(title: Int, inMenu: Boolean) { if (!inMenu) preload.titleStarted() }
                 override fun close() {
+                    preload.cancel()
                     playback.link.unlisten(listener)
                     val lost = playback.link.state == LinkWatch.State.LOST
                     playback.close()

@@ -349,6 +349,11 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                     it.decodedVideo.toLong(), it.displayedPictures.toLong(), it.lostPictures.toLong(), it.lostAbuffers.toLong()) }
             } finally { m.release() }
         }
+        /* Plus: an ISO from the cloud paused at launch to buffer ahead (docs/dbz/SOCLE-PATCHES.md). */
+        override fun setPaused(paused: Boolean) {
+            if (finished) return
+            if (paused) player.pause() else player.play()
+        }
     }
 
     /* An extension failing does not stop the playback. */

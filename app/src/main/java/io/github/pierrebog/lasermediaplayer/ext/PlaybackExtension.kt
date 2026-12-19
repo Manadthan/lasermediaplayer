@@ -48,6 +48,10 @@ interface PlayerAccess {
     /** libVLC's counters since the media opened, or null if unknown.
      * Plus: frames kept up or lost, shader or not (docs/dbz/SOCLE-PATCHES.md). */
     fun stats(): PlaybackStats? = null
+    /** Pauses or resumes playback, as the play/pause button does. Plus:
+     * an ISO from the cloud paused at launch to buffer ahead
+     * (docs/dbz/SOCLE-PATCHES.md). Main thread. */
+    fun setPaused(paused: Boolean) {}
 }
 
 /** libVLC's playback counters (IMedia.Stats), cumulative since the media opened. */

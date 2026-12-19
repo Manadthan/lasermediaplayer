@@ -36,6 +36,12 @@ class CachedSource(
      * Vide : tout l'ISO est traité comme des titres.
      */
     private val titleBlocks: List<LongRange> = emptyList(),
+    /**
+     * Fenêtre minimale de lecture anticipée, en blocs (0 : seulement la fenêtre adaptative). Lecture d'un ISO du cloud
+     * (Tab S3, 2026-12-19) : la fenêtre adaptative (~5 Mio sur Drive, ≈ 4 s de DVD) laissait la cadence tomber à
+     * 4-13 i/s ; [CloudOpener] demande [LAUNCH_AHEAD_BLOCKS] × ~1,2 pour garder ~10 s d'avance.
+     */
+    private val minWindowBlocks: Int = 0,
 ) : Closeable {
     val size: Long = remote.size
     val blockCount: Long = (size + BLOCK - 1) / BLOCK
@@ -419,6 +425,36 @@ class CachedSource(
         !adaptiveWindow -> maxWindowBlocks
         latencyMs < 0 -> minOf(2, maxWindowBlocks)
         else -> windowCap(latencyMs + blockMs, blockMs, maxWindowBlocks)     // 1er bloc entier, puis un bloc
+    }.coerceAtLeast(minWindowBlocks)
+
+    /**
+     * Préchargement au lancement d'un ISO du cloud : demande les blocs manquants des [blocks] blocs qui suivent la
+     * dernière lecture de VLC (une requête par plage manquante, annulée par un saut comme une lecture anticipée), même
+     * quand VLC ne lit plus (lecture en pause pour précharger). Rend [aheadBlocks]. Sans lecture encore : 0.
+     */
+    fun fillAhead(blocks: Int): Int = synchronized(this) {
+        if (closed || lastBlock < 0) return 0
+        var i = lastBlock + 1
+        val end = minOf(blockCount, lastBlock + 1 + blocks)
+        while (i < end) {
+            if (cachedOrPending(i)) { i++; continue }
+            var n = 1
+            while (i + n < end && !cachedOrPending(i + n)) n++
+            scheduleLocked(i, n, readAhead = true)
+            i += n
+        }
+        aheadBlocksLocked(blocks)
+    }
+
+    /** Blocs consécutifs déjà en cache (mémoire ou disque) après la dernière lecture de VLC, au plus [max]. */
+    fun aheadBlocks(max: Int): Int = synchronized(this) { aheadBlocksLocked(max) }
+
+    private fun aheadBlocksLocked(max: Int): Int {
+        if (lastBlock < 0) return 0
+        var n = 0
+        while (n < max && lastBlock + 1 + n < blockCount && (ram.containsKey(lastBlock + 1 + n) ||
+                (disk != null && key != null && disk.contains(key, lastBlock + 1 + n)))) n++
+        return if (lastBlock + 1 + n >= blockCount) max else n
     }
 
     /** Nombre de blocs manquants consécutifs à partir de [i], au plus [max]. */
@@ -600,6 +636,10 @@ class CachedSource(
     companion object {
         /** Débit maximal d'un DVD-Video (10,08 Mbit/s) en blocs de 1 Mio par seconde. */
         private const val DVD_BLOCKS_PER_S = 1.26
+        /** Préchargement au lancement d'un ISO du cloud : ~10 s de DVD (1,26 Mio/s). */
+        const val LAUNCH_AHEAD_BLOCKS = 13
+        /** Fenêtre minimale d'un ISO du cloud : la lecture anticipée repart sous une demi-fenêtre, d'où ~8-16 Mio d'avance. */
+        const val CLOUD_MIN_WINDOW_BLOCKS = 16
 
         /** FEAT-005b : granularité de réception d'un bloc (un bloc en cours est servi par morceaux de cette taille). */
         const val NET_PIECE = 64 * 1024

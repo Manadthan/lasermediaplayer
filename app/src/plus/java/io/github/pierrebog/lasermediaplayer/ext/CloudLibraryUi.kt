@@ -1369,6 +1369,18 @@ internal fun RetryBanner() {
     }
 }
 
+/** Préchargement au lancement d'un ISO du cloud (~10 s au plus), par-dessus le lecteur. */
+@Composable
+internal fun PreloadBanner() {
+    Box(Modifier.fillMaxSize().padding(top = 32.dp), contentAlignment = Alignment.TopCenter) {
+        Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xE0101418)).padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DiscSpinner(28.dp)
+            Text(stringResource(R.string.cloud_preloading), color = Color.White, fontFamily = BodyFamily, fontSize = 16.sp)
+        }
+    }
+}
+
 // ---- commun ---------------------------------------------------------------------------------------------------------
 
 @Composable
