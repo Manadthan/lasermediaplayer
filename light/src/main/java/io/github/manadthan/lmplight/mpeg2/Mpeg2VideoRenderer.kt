@@ -9,7 +9,10 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.CryptoConfig
 import androidx.media3.decoder.VideoDecoderOutputBuffer
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.source.MediaSource
+import io.github.manadthan.lmplight.SyncProbe
 import androidx.media3.exoplayer.video.DecoderVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 
@@ -24,8 +27,13 @@ class Mpeg2VideoRenderer(
     listener: VideoRendererEventListener?,
     private val threads: Int,
     private val stats: Mpeg2Stats,
+    /** FEAT-030b : images à ne pas présenter (paliers qui reculent) et mesure de l'écart image / son. */
+    private val probe: SyncProbe? = null,
 ) : DecoderVideoRenderer(0, handler, listener, 50) {
     private var decoder: Mpeg2Decoder? = null
+    @Volatile private var streamOffsetUs = 0L
+    private var lastPositionUs = 0L
+    private var lastElapsedUs = 0L
 
     override fun getName() = "Mpeg2VideoRenderer"
 
@@ -40,7 +48,25 @@ class Mpeg2VideoRenderer(
     override fun createDecoder(format: Format, cryptoConfig: CryptoConfig?): Mpeg2Decoder {
         // 8 images d'avance (≈ 330 ms à 24 i/s) : absorbe les à-coups du fil de décodage
         val input = if (format.maxInputSize != Format.NO_VALUE) format.maxInputSize else 256 * 1024
-        return Mpeg2Decoder(8, 8, input, threads, format.initializationData.firstOrNull(), stats).also { decoder = it }
+        return Mpeg2Decoder(8, 8, input, threads, format.initializationData.firstOrNull(), stats,
+            probe?.let { p -> { timeUs: Long -> (timeUs - streamOffsetUs) in p.skips } }).also { decoder = it }
+    }
+
+    override fun onStreamChanged(formats: Array<out Format>, startPositionUs: Long, offsetUs: Long,
+                                 mediaPeriodId: MediaSource.MediaPeriodId) {
+        streamOffsetUs = offsetUs
+        super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+    }
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        lastPositionUs = positionUs; lastElapsedUs = elapsedRealtimeUs
+        super.render(positionUs, elapsedRealtimeUs)
+    }
+
+    /** FEAT-030b S9 : l'image est rendue tout de suite (affichée par GL à la vsync suivante). */
+    override fun renderOutputBuffer(outputBuffer: VideoDecoderOutputBuffer, presentationTimeUs: Long, outputFormat: Format) {
+        if (state == Renderer.STATE_STARTED) probe?.record(outputBuffer.timeUs, lastPositionUs, lastElapsedUs, System.nanoTime())
+        super.renderOutputBuffer(outputBuffer, presentationTimeUs, outputFormat)
     }
 
     override fun renderOutputBufferToSurface(outputBuffer: VideoDecoderOutputBuffer, surface: Surface) {

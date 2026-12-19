@@ -33,6 +33,8 @@ class Mpeg2Decoder(
     threads: Int,
     extradata: ByteArray?,
     private val stats: Mpeg2Stats,
+    /** FEAT-030b : vrai pour une image à ne pas présenter (horodatage de sortie, domaine du renderer). */
+    private val skip: ((Long) -> Boolean)? = null,
 ) : SimpleDecoder<DecoderInputBuffer, VideoDecoderOutputBuffer, Mpeg2DecoderException>(
     // tableaux remplis par SimpleDecoder (createInputBuffer / createOutputBuffer)
     @Suppress("UNCHECKED_CAST") (arrayOfNulls<DecoderInputBuffer>(inputBuffers) as Array<DecoderInputBuffer>),
@@ -74,6 +76,12 @@ class Mpeg2Decoder(
             val h = info[1].toInt()
             val mode = outputMode
             outputBuffer.init(info[2], mode, null)
+            if (skip?.invoke(info[2]) == true) {          // FEAT-030b : décodée (référence), pas présentée
+                outputBuffer.shouldBeSkipped = true
+                stats.times.record(System.nanoTime() - t0)
+                stats.errors = errorsBase + info[7]
+                return null
+            }
             if (mode == C.VIDEO_OUTPUT_MODE_YUV || mode == C.VIDEO_OUTPUT_MODE_SURFACE_YUV) {
                 val cs = if (info[3] and Mpeg2Native.FLAG_BT709 != 0L) VideoDecoderOutputBuffer.COLORSPACE_BT709
                     else VideoDecoderOutputBuffer.COLORSPACE_BT601

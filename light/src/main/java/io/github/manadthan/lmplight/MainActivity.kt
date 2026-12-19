@@ -21,13 +21,26 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
 import io.github.manadthan.lmplight.core.DecoderRule
 import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.DriveFolder
 import io.github.manadthan.lmplight.core.EpisodeRef
+import io.github.manadthan.lmplight.core.EpisodeChapters
 import io.github.manadthan.lmplight.core.EpisodeTimeline
+import io.github.manadthan.lmplight.core.EpisodeTrack
+import io.github.manadthan.lmplight.core.EpisodeTracks
+import io.github.manadthan.lmplight.core.FlacFile
+import io.github.manadthan.lmplight.core.JumpKind
+import io.github.manadthan.lmplight.core.Jumps
+import io.github.manadthan.lmplight.core.KeyValueStore
+import io.github.manadthan.lmplight.core.LightCatalog
+import io.github.manadthan.lmplight.core.ResumePoint
+import io.github.manadthan.lmplight.core.ResumeStore
+import io.github.manadthan.lmpplus.catalog.CatalogMerger
+import io.github.manadthan.lmpplus.catalog.DvdCatalog
 import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.SECTOR
 import io.github.manadthan.lmplight.core.VideoDecoderChoice
@@ -44,12 +57,14 @@ import java.util.concurrent.Executors
 /**
  * FEAT-030a — LMP Light : connexion Google, choix du dossier Drive (accueil), liste des ISO, liste des épisodes,
  * lecture vidéo plein écran ; écran « Décodeurs » et export des journaux depuis l'accueil.
+ * FEAT-030b — son FLAC maître : pistes de l'épisode (catalogues du dossier + embarqué, FLAC du dossier), barre de
+ * lecture (pause, ±10 s, chapitres, curseur, piste), points de reprise par épisode.
  * Retour : lecture → épisodes → ISO → choix du dossier (sous-dossier → parent) → sortie.
  * Interface en vues Android simples (pas de Compose, pas d'AppCompat) : APK léger.
  */
 @UnstableApi
 class MainActivity : Activity() {
-    private enum class Screen { HOME, ISOS, EPISODES, PLAYER, DECODERS }
+    private enum class Screen { HOME, ISOS, EPISODES, EPISODE_MENU, PLAYER, DECODERS }
 
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-work").apply { isDaemon = true } }
@@ -65,6 +80,10 @@ class MainActivity : Activity() {
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
     private var glView: VideoDecoderGLSurfaceView? = null
+    /** FEAT-030b : catalogues fusionnés et FLAC du dossier (chargés avec l'ISO), points de reprise du disque. */
+    private var media: FolderMedia? = null
+    private var resumes: ResumeStore? = null
+    private var playing: Playing? = null
 
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
 
@@ -91,6 +110,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         player?.player?.playWhenReady = false
+        saveResume()                                   // S4 : Accueil puis arrêt forcé → reprise gardée
         glView?.onPause()
     }
 
@@ -102,8 +122,9 @@ class MainActivity : Activity() {
     @Deprecated("Retour Android (API 28)")
     override fun onBackPressed() {
         when (screen) {
-            Screen.PLAYER -> { stopPlayer(); showEpisodes() }
+            Screen.PLAYER -> { saveResume(); stopPlayer(); showEpisodes() }
             Screen.EPISODES -> showIsos(reload = false)
+            Screen.EPISODE_MENU -> showEpisodes()
             Screen.ISOS -> showHome()
             Screen.DECODERS -> showHome()
             Screen.HOME -> if (folders.size > 1) { folders.removeAt(folders.size - 1); showHome() } else {
@@ -137,7 +158,7 @@ class MainActivity : Activity() {
         return col
     }
 
-    private fun list(col: LinearLayout, items: List<String>, onClick: (Int) -> Unit) {
+    private fun list(col: LinearLayout, items: List<String>, onClick: (Int) -> Unit): ListView {
         val lv = ListView(this)
         lv.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
@@ -145,6 +166,7 @@ class MainActivity : Activity() {
         }
         lv.setOnItemClickListener { _, _, pos, _ -> onClick(pos) }
         col.addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        return lv
     }
 
     /** S4 : message avec la cause et « Réessayer » ; aucun plantage. */
@@ -223,7 +245,7 @@ class MainActivity : Activity() {
 
     private fun showIsos(reload: Boolean = true) {
         screen = Screen.ISOS
-        runCatching { source?.close() }; source = null; disc = null
+        runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null
         val col = page("ISO — " + folders.last().name)
         if (!reload && isos.isNotEmpty()) return isoList(col)
         val status = text("Liste des ISO…", 16f)
@@ -260,11 +282,14 @@ class MainActivity : Activity() {
             runCatching { source?.close() }
             val s = drive().rangeSource(target)
             source = s
-            LightDisc.open(s)
+            val opened = LightDisc.open(s)
+            opened to loadMedia(opened)
         }) { r ->
             col.removeView(status)
-            r.onSuccess { opened ->
+            r.onSuccess { (opened, m) ->
                 disc = opened
+                media = m
+                resumes = ResumeStore(PrefsStore(prefs), opened.discId)
                 LightLog.i("ISO ouvert en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
                     "${opened.titleCount} titres, volume ${opened.volume ?: "non reconnu"}")
                 episodeList(col, opened)
@@ -283,15 +308,67 @@ class MainActivity : Activity() {
             return
         }
         col.addView(text("Vol. ${d.volume} — ${d.episodes.size} épisodes", 16f))
-        list(col, d.episodes.map { it.label }) { i -> openEpisode(d.episodes[i]) }
+        val points = d.episodes.map { resumes?.get(it.episode) }
+        val lv = list(col, d.episodes.mapIndexed { i, e -> e.label + (points[i]?.let { "   —   " + it.label } ?: "") }) { i ->
+            openEpisode(d.episodes[i], points[i])
+        }
+        // S4 : appui long → « Depuis le début » (ou reprise)
+        lv.setOnItemLongClickListener { _, _, i, _ ->
+            val p = points[i]
+            val c = page(d.episodes[i].label)
+            if (p != null) c.addView(button(p.label) { openEpisode(d.episodes[i], p) })
+            c.addView(button("Depuis le début") { openEpisode(d.episodes[i], null) })
+            c.addView(button("Retour") { showEpisodes() })
+            screen = Screen.EPISODE_MENU
+            true
+        }
+    }
+
+    /** FEAT-030b Q2 — catalogues (`*.catalog.json` du dossier + embarqué) et FLAC du dossier et de ses sous-dossiers. */
+    private fun loadMedia(d: LightDisc): FolderMedia {
+        val t0 = SystemClock.elapsedRealtime()
+        val files = drive().listFiles("", setOf("flac", "json"))
+        val flacs = files.filter { it.path.endsWith(".flac", ignoreCase = true) }.map { FlacFile(it.key, it.path, it.size) }
+        val catalogs = files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }
+            .mapNotNull { f -> runCatching { f.path to String(drive().get(f.key, 4_000_000), Charsets.UTF_8) }
+                .onFailure { LightLog.w("Catalogue ${f.path.substringAfterLast('/')} illisible : ${DriveBrowser.message(it)}") }.getOrNull() }
+        val embedded = runCatching { assets.open(LightCatalog.EMBEDDED).use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
+        val merged = LightCatalog.merge(catalogs, embedded)
+        merged.errors.forEach { LightLog.w("Catalogue : $it") }
+        val discEntry = merged.catalog.findDisc(d.discId, d.label) ?: merged.catalog.findDiscByVolume(d.volume)
+        LightLog.i("FLAC du dossier : ${flacs.size} ; catalogues : ${merged.loadedSources.size} (${catalogs.size} du dossier) ; " +
+            "disque ${if (discEntry != null) "au catalogue (${discEntry.episodes.size} épisodes)" else "absent des catalogues"} ; " +
+            "${SystemClock.elapsedRealtime() - t0} ms")
+        return FolderMedia(merged.catalog, flacs)
     }
 
     // --- lecture ---------------------------------------------------------------------------------------------
 
-    private fun openEpisode(ref: EpisodeRef) {
+    /**
+     * FEAT-030b S1 / S7 — ouvre l'épisode : pistes FLAC (catalogue puis nom de fichier), piste jouée (reprise, sinon
+     * dernier choix, sinon `default_track_preference`), chronologie et chapitres, puis lecture à [resume] ou au début.
+     */
+    private fun openEpisode(ref: EpisodeRef, resume: ResumePoint?) {
         val d = disc ?: return
         val src = source ?: return
         val target = iso ?: return
+        val m = media ?: return
+        val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, ref.episode)
+        val pref = m.catalog.defaultTrackPreference
+        val tracks = EpisodeTracks.forEpisode(ref.episode, mapping, m.flacs, pref)
+        if (tracks.isEmpty()) {
+            // S7 : pas de son du DVD en v1 (FEAT-030 Q5) → pas de lecture
+            val where = folders.last().name
+            LightLog.w("Pas de piste FLAC pour l'épisode ${ref.episode} (catalogue : ${if (mapping != null) "oui" else "non"}, ${m.flacs.size} FLAC dans le dossier)")
+            val col = page(ref.label)
+            col.addView(text("Pas de piste FLAC pour l'épisode ${ref.episode} dans $where", 20f))
+            col.addView(button("Retour") { showEpisodes() })
+            screen = Screen.EPISODE_MENU
+            return
+        }
+        val chosen = tracks.firstOrNull { it.id == resume?.trackId } ?: EpisodeTracks.choose(tracks, prefs.getString("track_pref", null))!!
+        LightLog.i("Pistes ép. ${ref.episode} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
+            " → ${chosen.id}")
         val decoders = Diagnostics.decoders()
         // FEAT-030a2 S2 / S4 : MediaCodec s'il existe, sinon le décodeur intégré, sinon le message (pas d'écran noir)
         val choice = VideoDecoderRule.choose(decoders, Mpeg2Native.status)
@@ -311,19 +388,23 @@ class MainActivity : Activity() {
         background({
             val cells = d.cells(ref)
             val tl = EpisodeTimeline.build(cells, parallel = 6) { s -> src.read(s * SECTOR, SECTOR) }
+            val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
             LightLog.i("Épisode ${ref.episode} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms")
-            tl
+            tl to chapters
         }) { r ->
-            r.onSuccess { tl -> startPlayer(ref, tl, target, choice, SystemClock.elapsedRealtime() - t0) }
-                .onFailure { e ->
-                    LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
-                    val c = page(ref.label)
-                    error(c, DriveBrowser.message(e)) { openEpisode(ref) }
-                }
+            r.onSuccess { (tl, chapters) ->
+                playing = Playing(ref, chapters, tracks)
+                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0)
+            }.onFailure { e ->
+                LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
+                val c = page(ref.label)
+                error(c, DriveBrowser.message(e)) { openEpisode(ref, resume) }
+            }
         }
     }
 
-    private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, target: CloudIso, choice: VideoDecoderChoice, openMs: Long) {
+    private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, chapters: EpisodeChapters, track: EpisodeTrack, startMs: Long,
+                            target: CloudIso, choice: VideoDecoderChoice, openMs: Long) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -340,25 +421,158 @@ class MainActivity : Activity() {
         }
         val overlayText = text("", 20f).apply { setTextColor(Color.WHITE); gravity = Gravity.CENTER }
         overlay.addView(overlayText)
+        val bar = PlayerBar(root)
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         val p = EpisodePlayer(this, surface, "ép. ${ref.episode} (Vol. ${disc?.volume})", choice, object : EpisodePlayer.Listener {
-            override fun onError(message: String) {
+            override fun onError(message: String, flacFailed: Boolean) {
                 overlay.removeAllViews(); overlay.addView(overlayText)
                 overlayText.text = message
-                overlay.addView(button("Réessayer") { overlay.visibility = View.GONE; player?.retry() })
+                val now = playing
+                val current = player?.track
+                if (flacFailed && now != null && current != null) {
+                    // S8 : la piste illisible n'est plus proposée ; l'autre l'est
+                    now.failed += current.id
+                    now.tracks.filter { it.id !in now.failed }.forEach { t ->
+                        overlay.addView(button("Écouter ${t.shortLabel}") { overlay.visibility = View.GONE; player?.retryWith(t) })
+                    }
+                } else overlay.addView(button("Réessayer") { overlay.visibility = View.GONE; player?.retry() })
                 overlay.addView(button("Retour") { onBackPressed() })
                 overlay.visibility = View.VISIBLE
+                bar.hide()
             }
-            override fun onEnded() { stopPlayer(); showEpisodes() }
+            override fun onEnded() { saveResume(); stopPlayer(); showEpisodes() }
         })
         player = p
-        root.setOnClickListener { if (overlay.visibility != View.VISIBLE) p.togglePause() }
-        p.play(tl, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, openMs)
+        bar.attach(p, chapters)
+        root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
+        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs)
+        bar.show()
+    }
+
+    /**
+     * FEAT-030b Q3 — barre en surimpression au toucher (masquée après 3 s de lecture) : lecture/pause, −10 s, +10 s,
+     * chapitre précédent / suivant, curseur (position pendant le glissement, saut au relâcher), bouton « Piste ».
+     */
+    private inner class PlayerBar(root: FrameLayout) {
+        private val panel = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.argb(170, 0, 0, 0)); setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        private val time = text("", 18f).apply { setTextColor(Color.WHITE) }
+        private val seek = SeekBar(this@MainActivity)
+        private val buttons = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        private val tracksRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
+        private lateinit var pause: Button
+        private lateinit var trackButton: Button
+        private var dragging = false
+        private var p: EpisodePlayer? = null
+        private var chapters: EpisodeChapters? = null
+        private val hide = Runnable { if (p?.isPlaying == true && !dragging) hide() }
+        private val update = object : Runnable {
+            override fun run() {
+                val pl = p ?: return
+                if (player !== pl) return
+                if (!dragging) render(pl.positionMs)
+                pause.text = if (pl.isPlaying) "Pause" else "Lecture"
+                trackButton.text = "Piste : ${pl.track?.shortLabel ?: "—"}"
+                maybeSaveResume()
+                main.postDelayed(this, 500)
+            }
+        }
+
+        init {
+            val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(seek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(time)
+            panel.addView(tracksRow)
+            panel.addView(row)
+            panel.addView(buttons)
+            root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            panel.visibility = View.GONE
+            panel.isClickable = true                    // un toucher sur la barre ne la masque pas
+        }
+
+        private fun render(posMs: Long) {
+            val dur = chapters?.durationMs ?: 0
+            if (dur > 0) seek.progress = (posMs * 1000 / dur).toInt()
+            time.text = "  ${Jumps.clock(posMs)} / ${Jumps.clock(dur)}"
+        }
+
+        fun attach(pl: EpisodePlayer, ch: EpisodeChapters) {
+            p = pl; chapters = ch
+            seek.max = 1000
+            fun act(kind: JumpKind, target: (Long) -> Long?) {
+                val to = target(pl.positionMs) ?: return
+                pl.seekTo(to, kind); render(to); show()
+            }
+            pause = button("Pause") { pl.togglePause(); show() }
+            buttons.addView(button("⏮ Chapitre") { act(JumpKind.PREV_CHAPTER) { Jumps.previousChapter(it, ch) } })
+            buttons.addView(button("−10 s") { act(JumpKind.BACK10) { Jumps.back10(it, ch) } })
+            buttons.addView(pause)
+            buttons.addView(button("+10 s") { act(JumpKind.FORWARD10) { Jumps.forward10(it, ch) } })
+            buttons.addView(button("Chapitre ⏭") { act(JumpKind.NEXT_CHAPTER) { Jumps.nextChapter(it, ch) } })
+            trackButton = button("Piste") { toggleTracks() }
+            buttons.addView(trackButton)
+            seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (fromUser) time.text = "  ${Jumps.clock(progress * ch.durationMs / 1000)} / ${Jumps.clock(ch.durationMs)}"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) { dragging = true; main.removeCallbacks(hide) }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    dragging = false
+                    pl.seekTo(Jumps.slider(sb.progress * ch.durationMs / 1000, ch), JumpKind.SLIDER)
+                    show()
+                }
+            })
+            main.post(update)
+        }
+
+        private fun toggleTracks() {
+            val pl = p ?: return
+            val now = playing ?: return
+            if (tracksRow.visibility == View.VISIBLE) { tracksRow.visibility = View.GONE; return }
+            tracksRow.removeAllViews()
+            for (t in now.tracks.filter { it.id !in now.failed }) {
+                tracksRow.addView(button((if (t.id == pl.track?.id) "● " else "") + t.shortLabel) {
+                    tracksRow.visibility = View.GONE
+                    prefs.edit().putString("track_pref", t.id).apply()        // S2 / Q5 : préférence globale
+                    LightLog.i("Piste choisie : ${t.id}")
+                    pl.switchTrack(t)
+                    show()
+                })
+            }
+            tracksRow.visibility = View.VISIBLE
+            show()
+        }
+
+        fun show() {
+            panel.visibility = View.VISIBLE
+            main.removeCallbacks(hide)
+            main.postDelayed(hide, 3_000)
+        }
+
+        fun hide() { panel.visibility = View.GONE; tracksRow.visibility = View.GONE }
+
+        fun toggle() { if (panel.visibility == View.VISIBLE) hide() else show() }
+    }
+
+    /** S4 / A5 — point de reprise toutes les 10 s pendant la lecture. */
+    private fun maybeSaveResume() {
+        val now = playing ?: return
+        val t = SystemClock.elapsedRealtime()
+        if (ResumeStore.due(t, now.lastSave)) { now.lastSave = t; saveResume() }
+    }
+
+    /** S4 — enregistre (ou efface : début < 10 s, aperçu atteint) le point de reprise de l'épisode en cours. */
+    private fun saveResume() {
+        val now = playing ?: return
+        val p = player ?: return
+        resumes?.save(now.ref.episode, p.positionMs, now.chapters, p.track?.id)
     }
 
     private fun stopPlayer() {
         player?.release(); player = null
+        playing = null
         glView = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -381,6 +595,22 @@ class MainActivity : Activity() {
             r.onSuccess { startActivity(it) }.onFailure { LightLog.e("Export des journaux", it) }
         }
     }
+}
+
+/** FEAT-030b — catalogues fusionnés et FLAC du dossier choisi. */
+class FolderMedia(val catalog: DvdCatalog, val flacs: List<FlacFile>)
+
+/** FEAT-030b — l'épisode en cours : pour le point de reprise et le changement de piste. */
+class Playing(val ref: EpisodeRef, val chapters: EpisodeChapters, val tracks: List<EpisodeTrack>) {
+    val failed = HashSet<String>()
+    var lastSave = 0L
+}
+
+/** Préférences Android vues comme [KeyValueStore] (points de reprise). */
+class PrefsStore(private val p: android.content.SharedPreferences) : KeyValueStore {
+    override fun get(key: String): String? = p.getString(key, null)
+    override fun put(key: String, value: String) { p.edit().putString(key, value).apply() }
+    override fun remove(key: String) { p.edit().remove(key).apply() }
 }
 
 /** Cadre au rapport largeur / hauteur fixe (image 4:3 entière, centrée). */

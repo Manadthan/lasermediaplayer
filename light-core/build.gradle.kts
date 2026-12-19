@@ -30,7 +30,7 @@ dependencies {
 }
 
 tasks.test {
-    for (p in listOf("light.iso", "light.cells", "light.report", "light.debug")) {
+    for (p in listOf("light.iso", "light.cells", "light.report", "light.flacreport", "light.debug")) {
         (findProperty(p) as String?)?.let { systemProperty(p, it) }
     }
     maxHeapSize = "1g"
