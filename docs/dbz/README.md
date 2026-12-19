@@ -79,6 +79,27 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   `light.log`, écran « Décodeurs », export `info.txt` + `light.log`. Numérotation : `0.1.0-light.<n>-<commit>`, `n` =
   celui de Plus pour le même commit. APK : `LMPLight-<version>.apk` (release R8 ≈ 1 Mo).
 
+### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
+La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec
+s'il existe (chemin de FEAT-030a), sinon le **décodeur intégré**, sinon le message « Décodeur intégré indisponible (cause) ».
+- `light/ffmpeg/build.sh` : FFmpeg **9.1** depuis l'archive officielle épinglée par SHA-256, configuré
+  `--disable-everything --enable-decoder=mpeg2video` (sans programmes, réseau, avformat, swscale ; ni GPL ni nonfree),
+  statique PIC, pour `android-arm64` (NDK 29.0.14206865) et l'hôte ; cache hors Git `$LMP_FFMPEG_CACHE`
+  (défaut `~/.cache/lmplight-ffmpeg`, mis en cache par la CI). Appelé par Gradle (tâches `ffmpegAndroid`, `ffmpegHost`).
+- `light/src/main/cpp/` : `lmp_mpeg2.c` (cœur C, sans JNI) + `lmp_jni.c` → **`liblmplight.so`**, seule bibliothèque
+  native de Light (arm64-v8a), n'exporte que le JNI. Même code compilé pour l'hôte (`:light:hostNative`) : tests JVM
+  `Mpeg2ReferenceTest` (A1 : 1re minute de l'ép. 103 = `ffmpeg -f framemd5`, avec `-Plight.iso`) et
+  `Mpeg2RobustnessTest` (A2 : image tronquée, GOP ouvert après un saut, 10 000 paquets aléatoires, fuites).
+- `light/.../mpeg2/` : `Mpeg2Decoder` (`SimpleDecoder`, 2 threads par tranches), `Mpeg2VideoRenderer`
+  (`DecoderVideoRenderer`), rendu `VideoDecoderGLSurfaceView` (YUV → RVB en GL) ; images abîmées sautées et comptées.
+- Journal : `Lecture décodeur=…`, et chaque `Lecture bilan` ajoute `décodeur=`, `décodage_med=` / `décodage_p95=`
+  (temps de décodage par image de la fenêtre) et `erreurs_décodage=`.
+- **Licence** : FFmpeg 9.1, LGPL 2.1 or later — sources : <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz>
+  (SHA-256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`). L'APK contient le texte de la licence et
+  l'origine des sources (`assets/licenses/`) ; l'écran « Décodeurs » et `info.txt` le rappellent. FFmpeg est lié dans
+  une bibliothèque dynamique dont tout le code (glue JNI, script de build) est public ici : elle peut être reconstruite
+  avec un FFmpeg modifié.
+
 ## État des commits DBZ
 ```
 git log --oneline master..dbz/main                 # commits DBZ

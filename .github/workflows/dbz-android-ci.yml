@@ -5,6 +5,8 @@
 # signée avec la clé de debug stable (secret PLUS_KEYSTORE_B64) : installable par-dessus les APK du laboratoire.
 # FEAT-030a : LMP Light (modules light-core, light) est construite et testée aussi ; pré-release light-<versionName>
 # (APK debug + APK release R8, même clé stable).
+# FEAT-030a2 : décodeur intégré de Light — FFmpeg réduit (mpeg2video, LGPL 2.1) construit par light/ffmpeg/build.sh
+# depuis l'archive épinglée (SHA-256), mis en cache (~/.cache/lmplight-ffmpeg) ; tests JVM A2 sur la bibliothèque hôte.
 name: DBZ Android CI
 
 on:
@@ -65,6 +67,13 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # FEAT-030a2 : FFmpeg réduit de LMP Light (arm64 + hôte), reconstruit seulement si light/ffmpeg/build.sh change
+      - name: Cache FFmpeg de LMP Light
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/lmplight-ffmpeg
+          key: lmplight-ffmpeg-${{ hashFiles('light/ffmpeg/build.sh') }}
+
       # Clé de debug stable du laboratoire (secret base64 du keystore PKCS12 androiddebugkey/android) : installée juste
       # avant Gradle (après sdkmanager / setup-gradle) avec ANDROID_USER_HOME explicite pour éviter toute clé jetable.
       - name: Clé de signature stable
@@ -93,6 +102,7 @@ jobs:
             plus-sync/build/test-results/test/*.xml
             plus-stream/build/test-results/test/*.xml
             light-core/build/test-results/test/*.xml
+            light/build/test-results/testDebugUnitTest/*.xml
           retention-days: 14
 
       - name: Version et signature de l'APK Laser Media Player Plus
@@ -117,7 +127,11 @@ jobs:
           sha256sum "$dbg" "$rel" | tee -a "$GITHUB_STEP_SUMMARY"
           size=$(stat -c%s "$rel"); echo "APK release LMP Light : $size octets (A4 : ≤ 8 Mo)" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$size" -le 8000000 ] || { echo "::error::APK release LMP Light > 8 Mo"; exit 1; }
-          if unzip -Z1 "$rel" | grep -q '^lib/'; then echo "::error::code natif dans l'APK LMP Light"; exit 1; fi
+          # FEAT-030a2 A4 : seule bibliothèque native admise, celle du décodeur intégré (arm64-v8a)
+          libs=$(unzip -Z1 "$rel" | grep '^lib/' | tr '\n' ' ')
+          echo "Bibliothèques natives : $libs" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$libs" = "lib/arm64-v8a/liblmplight.so " ] || { echo "::error::bibliothèques natives inattendues : $libs"; exit 1; }
+          unzip -Z1 "$rel" | grep -q '^assets/licenses/FFmpeg-COPYING.LGPLv2.1.txt$' || { echo "::error::licence FFmpeg absente"; exit 1; }
           expected="ac0e30337102b881d1bfcf4eb85bae94db39ba93f3737660ef282dbc576b5b5c"
           apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
           ok=true
@@ -218,9 +232,11 @@ jobs:
           ver="${NAME#LMPLight-}"; tag="light-$ver"
           files=()
           for a in LMPLight-*.apk; do sha256sum "$a" > "$a.sha256"; files+=("$a" "$a.sha256"); done
-          notes="LMP Light $ver (FEAT-030a), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
+          notes="LMP Light $ver (FEAT-030a, FEAT-030a2), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
           APK debug (io.github.manadthan.lmplight.debug) et APK release R8 (io.github.manadthan.lmplight), signés avec la clé
           de debug stable : s'installent par-dessus les versions précédentes.
+          Décodeur intégré : FFmpeg (mpeg2video seul), LGPL 2.1 ; sources : https://ffmpeg.org/releases/ (version et SHA-256
+          dans light/ffmpeg/build.sh et assets/licenses/FFmpeg-SOURCES.txt de l'APK).
           $(sha256sum LMPLight-*.apk)"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
