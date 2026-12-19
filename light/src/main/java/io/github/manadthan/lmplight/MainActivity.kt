@@ -423,9 +423,16 @@ class MainActivity : Activity() {
         overlay.addView(overlayText)
         val bar = PlayerBar(root)
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // FEAT-030c S3 / S5 : « Mise en mémoire… n % » au centre, sans bouton (reprise automatique)
+        val buffering = text("", 20f).apply {
+            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setPadding(dp(16), dp(8), dp(16), dp(8)); visibility = View.GONE
+        }
+        root.addView(buffering, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
         val p = EpisodePlayer(this, surface, "ép. ${ref.episode} (Vol. ${disc?.volume})", choice, object : EpisodePlayer.Listener {
-            override fun onError(message: String, flacFailed: Boolean) {
+            override fun onError(message: String, flacFailed: Boolean, reconnect: Boolean) {
+                buffering.visibility = View.GONE
                 overlay.removeAllViews(); overlay.addView(overlayText)
                 overlayText.text = message
                 val now = playing
@@ -436,12 +443,19 @@ class MainActivity : Activity() {
                     now.tracks.filter { it.id !in now.failed }.forEach { t ->
                         overlay.addView(button("Écouter ${t.shortLabel}") { overlay.visibility = View.GONE; player?.retryWith(t) })
                     }
+                } else if (reconnect) {
+                    // FEAT-030c S6 : accès révoqué → reconnexion (la position est gardée par la reprise)
+                    overlay.addView(button("Se reconnecter") { saveResume(); stopPlayer(); showSignIn() })
                 } else overlay.addView(button("Réessayer") { overlay.visibility = View.GONE; player?.retry() })
                 overlay.addView(button("Retour") { onBackPressed() })
                 overlay.visibility = View.VISIBLE
                 bar.hide()
             }
             override fun onEnded() { saveResume(); stopPlayer(); showEpisodes() }
+            override fun onBuffering(percent: Int?) {
+                if (percent == null) buffering.visibility = View.GONE
+                else { buffering.text = "Mise en mémoire… $percent %"; buffering.visibility = View.VISIBLE }
+            }
         })
         player = p
         bar.attach(p, chapters)

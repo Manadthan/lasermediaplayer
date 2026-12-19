@@ -30,7 +30,19 @@ import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.EpisodeChapters
 import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.EpisodeTrack
+import io.github.manadthan.lmplight.core.FlacClock
+import io.github.manadthan.lmplight.core.FlacDiskCache
 import io.github.manadthan.lmplight.core.FlacTimeMap
+import io.github.manadthan.lmplight.core.BufferGate
+import io.github.manadthan.lmplight.core.DriveRangeFetcher
+import io.github.manadthan.lmplight.core.EpisodeRangeFetcher
+import io.github.manadthan.lmplight.core.FluxEngine
+import io.github.manadthan.lmplight.core.FluxException
+import io.github.manadthan.lmplight.core.FluxPolicy
+import io.github.manadthan.lmplight.core.FluxRunner
+import io.github.manadthan.lmplight.core.FluxStream
+import io.github.manadthan.lmplight.core.RamStorage
+import io.github.manadthan.lmplight.core.SECTOR
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.JumpLog
 import io.github.manadthan.lmplight.core.LightCounters
@@ -45,21 +57,25 @@ import java.util.Locale
 /** FEAT-030b S8 — erreur de lecture du FLAC d'une piste (Drive, réseau) : porte le nom du fichier. */
 class FlacSourceException(val fileName: String, cause: Throwable) : IOException(cause)
 
-/** FEAT-030b — la source FLAC d'une piste : erreurs de Drive / du réseau portées par [FlacSourceException] (S8). */
+/**
+ * FEAT-030b — la source FLAC d'une piste : erreurs de lecture portées par [FlacSourceException] (S8). FEAT-030c : les
+ * octets viennent du flux 1 de [FluxRunner] ; les erreurs réseau / Drive ([FluxException]) passent telles quelles
+ * (messages S5 / S6, « Réessayer »).
+ */
 @UnstableApi
-class FlacDataSource(url: String, token: GoogleToken, net: NetCounter, private val name: String) : DataSource {
-    private val inner = DriveFileDataSource(url, token, net)
+class FlacDataSource(runner: FluxRunner, private val name: String) : DataSource {
+    private val inner = FluxDataSource(runner, 1)
     override fun open(dataSpec: DataSpec): Long =
-        try { inner.open(dataSpec) } catch (e: IOException) { throw FlacSourceException(name, e) }
+        try { inner.open(dataSpec) } catch (e: FluxException) { throw e } catch (e: IOException) { throw FlacSourceException(name, e) }
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        try { inner.read(buffer, offset, length) } catch (e: IOException) { throw FlacSourceException(name, e) }
+        try { inner.read(buffer, offset, length) } catch (e: FluxException) { throw e } catch (e: IOException) { throw FlacSourceException(name, e) }
     override fun close() = inner.close()
     override fun getUri(): Uri? = inner.uri
     override fun addTransferListener(transferListener: TransferListener) = inner.addTransferListener(transferListener)
 }
 
 /**
- * FEAT-030a S1 / S5 — lecture d'un épisode : ExoPlayer, source progressive maison ([EpisodeDataSource] +
+ * FEAT-030a S1 / S5 — lecture d'un épisode : ExoPlayer, source progressive maison ([FluxDataSource] +
  * [EpisodeExtractor]), image sur une `SurfaceView`. Journal : 1re image, une ligne `Lecture bilan` toutes les ~25 s de
  * lecture continue (compteurs `DecoderCounters`), total en fin de lecture.
  * FEAT-030a2 : décodeur choisi par [VideoDecoderChoice] — MediaCodec ou décodeur intégré ; `Lecture bilan` ajoute
@@ -69,19 +85,28 @@ class FlacDataSource(url: String, token: GoogleToken, net: NetCounter, private v
  * (catalogue appliqué à l'image, jamais au son : pas de changement de vitesse ni de recalage). Le FLAC est coupé à la fin
  * de la vidéo (S6) ; s'il est plus court, la vidéo continue en silence. Positions exposées sur l'axe de la vidéo.
  * Journal : `Synchro bilan` toutes les ~25 s (écart image / son), une ligne par saut (`Saut … terminé en … ms`).
+ * FEAT-030c : flux optimisé — [FluxRunner] (blocs, plages exactes, anticipation dans la borne mémoire Q3, cache disque
+ * des FLAC Q4, nouveaux essais Q6 / S5) ; tampon de Media3 réglé par [FluxPolicy] ; porte de mise en mémoire
+ * [BufferGate] (Q1 / S3 : le lecteur entier s'arrête sous 2 s d'avance, repart à 10 s, « Mise en mémoire… n % ») ;
+ * journal `Réseau démarrage` (1re image, octets lus avant) et `Réseau bilan` toutes les ~25 s (S7).
  */
 @UnstableApi
 class EpisodePlayer(
-    context: Context,
+    private val context: Context,
     private val surface: SurfaceView,
     private val label: String,
     private val choice: VideoDecoderChoice,
     private val listener: Listener,
 ) {
     interface Listener {
-        /** [flacFailed] : l'erreur vient du FLAC de la piste (S8, l'autre piste reste proposée). */
-        fun onError(message: String, flacFailed: Boolean)
+        /**
+         * [flacFailed] : l'erreur vient du FLAC de la piste (S8, l'autre piste reste proposée) ;
+         * [reconnect] : accès Google révoqué (FEAT-030c S6, bouton « Se reconnecter »).
+         */
+        fun onError(message: String, flacFailed: Boolean, reconnect: Boolean)
         fun onEnded()
+        /** FEAT-030c S3 / S5 — « Mise en mémoire… [percent] % » ; null : masquer. */
+        fun onBuffering(percent: Int?)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -105,23 +130,105 @@ class EpisodePlayer(
     private var jump: Jump? = null
     private var syncSeconds = 0
 
+    /** FEAT-030c — flux de la piste en cours ; porte de mise en mémoire ; compteurs du `Réseau bilan`. */
+    private var runner: FluxRunner? = null
+    private val gate = BufferGate()
+    private var userPlay = true
+    private var netSeconds = 0
+    private class NetMark(val bytes: Long, val requests: Int, val retries: Int, val stalls: Int, val stalledMs: Long)
+    private var netMark = NetMark(0, 0, 0, 0, 0)
+    private var netTotalSeconds = 0
+    private var buffering: Int? = null
+    private val loaded = Loaded()
+    private val flacCache by lazy { FlacDiskCache(java.io.File(context.cacheDir, "flac")) }
+
     val player: ExoPlayer = ExoPlayer.Builder(context, LightRenderersFactory(context, probe, mpeg2, THREADS))
-        // tampon généreux : flux non optimisé (FEAT-030c), Wi-Fi variable ; démarrage après 2,5 s en mémoire
-        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(20_000, 60_000, 2_500, 5_000).build())
+        // FEAT-030c : Media3 garde 10-15 s (≤ 16 Mo, dans la borne Q3) ; la source à blocs anticipe au-delà ;
+        // démarrage dès 2 s (Q2), reprise après mise en mémoire à 10 s (Q1)
+        .setLoadControl(DefaultLoadControl.Builder()
+            .setBufferDurationsMs(FluxPolicy.PLAYER_MIN_BUFFER_MS, FluxPolicy.PLAYER_MAX_BUFFER_MS,
+                FluxPolicy.START_AHEAD_MS.toInt(), FluxPolicy.RESUME_MS.toInt())
+            .setTargetBufferBytes(FluxPolicy.PLAYER_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build())
         // piège media3 ≥ 1.11 (Plus, APK 209-222) : ordonnancement dynamique désactivé
         .experimentalSetDynamicSchedulingEnabled(false)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .build()
 
+    private var ticks = 0
     private val tick = object : Runnable {
         override fun run() {
             if (released) return
-            if (player.isPlaying) {
+            gateTick()
+            if (++ticks % (1000 / GATE_MS).toInt() == 0 && player.isPlaying) {
                 sample()?.let { LightLog.i(it.line()) }
                 if (++syncSeconds >= SYNC_WINDOW_S) logSync()
+                if (++netSeconds >= FluxPolicy.NET_WINDOW_S) logNet()
             }
-            main.postDelayed(this, 1_000)
+            main.postDelayed(this, GATE_MS)
         }
+    }
+
+    /** FEAT-030c — positions au flux, avance, porte de mise en mémoire (toutes les 250 ms). */
+    private fun gateTick() {
+        val r = runner ?: return
+        // tampon de Media3 de chaque flux : dernier échantillon chargé − position (axe du FLAC)
+        val posUs = player.currentPosition.coerceAtLeast(0) * 1000
+        r.buffered(loaded.bufferedMs(0, posUs), loaded.bufferedMs(1, posUs))
+        val (ahead, complete) = r.locked { e -> minOf(e.aheadMs(0), e.aheadMs(1)) to (e.complete(0) && e.complete(1)) }
+        val now = SystemClock.elapsedRealtime()
+        val wasBuffering = gate.buffering
+        val go = !userPlay || !firstFrameLogged || jump != null || gate.update(ahead, complete, now)
+        if (wasBuffering && !gate.buffering)
+            LightLog.i(String.format(Locale.ROOT, "Réseau reprise après mise en mémoire de %d ms avance=%.1f s position=%d s",
+                gate.stalledMs - stalledBefore, ahead / 1000.0, positionMs / 1000))
+        if (!wasBuffering && gate.buffering) {
+            stalledBefore = gate.stalledMs
+            LightLog.w(String.format(Locale.ROOT, "Réseau mise en mémoire avance=%.1f s débit=%s position=%d s", ahead / 1000.0, mbps(r), positionMs / 1000))
+        }
+        // S5 / S6 : pendant une mise en mémoire, une erreur définitive (ou 30 s sans réseau) est montrée tout de suite
+        if (gate.buffering || player.playbackState == Player.STATE_BUFFERING) r.failure()?.let { failNow(it); return }
+        player.playWhenReady = userPlay && go
+        // S3 : « Mise en mémoire… n % » (porte, ou Media3 lui-même à court de données)
+        val show = if (!userPlay || !firstFrameLogged) null
+            else if (gate.buffering) gate.percent(ahead)
+            else if (player.playbackState == Player.STATE_BUFFERING && jump == null) gate.percent(if (ahead == Long.MAX_VALUE) 0 else ahead)
+            else null
+        if (show != buffering) { buffering = show; listener.onBuffering(show) }
+    }
+    private var stalledBefore = 0L
+
+    /** FEAT-030c S5 / S6 — erreur du flux montrée sans attendre Media3 : lecteur arrêté, « Réessayer » reprend à la position. */
+    private fun failNow(e: FluxException) {
+        LightLog.e("Lecture erreur $label : ${e.kind} ${e.message} position=${positionMs / 1000} s")
+        player.stop()
+        sample(); window.reset()
+        jump = null
+        if (buffering != null) { buffering = null; listener.onBuffering(null) }
+        listener.onError(e.userMessage, false, e.kind == FluxException.Kind.AUTH)
+    }
+
+    private fun mbps(r: FluxRunner) = r.mbps()?.let { String.format(Locale.ROOT, "%.1f Mbit/s", it) } ?: "?"
+
+    private fun aheadText(ms: Long) = if (ms == Long.MAX_VALUE) "fin" else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
+
+    /** S7 — `Réseau bilan` : débit mesuré, avance vidéo et FLAC, octets reçus, requêtes, nouveaux essais, mises en mémoire. */
+    private fun logNet(prefix: String = "Réseau bilan") {
+        val s = netSeconds
+        netSeconds = 0
+        val r = runner ?: return
+        val line = r.locked { e ->
+            val m = NetMark(net.bytes.get(), e.requests, e.retries, gate.stalls, gate.stalledMs + gate.current(SystemClock.elapsedRealtime()))
+            val d = netMark
+            netMark = m
+            netTotalSeconds += s
+            String.format(Locale.ROOT, "%s %d s débit=%s avance_vidéo=%s avance_flac=%s reçus=%.1f Mo requêtes=%d nouveaux_essais=%d " +
+                "mises_en_mémoire=%d (%d ms) mémoire=%d Mo cache_flac=%d Mo", prefix, s, mbps(r), aheadText(e.aheadMs(0)), aheadText(e.aheadMs(1)),
+                (m.bytes - d.bytes) / 1e6, m.requests - d.requests, m.retries - d.retries, m.stalls - d.stalls, m.stalledMs - d.stalledMs,
+                e.memoryBytes shr 20, flacCache.usedBytes() shr 20)
+        }
+        LightLog.i(line)
     }
 
     private fun counters(): LightCounters? {
@@ -148,15 +255,31 @@ class EpisodePlayer(
 
     val durationMs: Long get() = if (::chapters.isInitialized) chapters.durationMs else 0
 
+    /** FEAT-030c — flux de la piste [t] : vidéo de l'épisode (mémoire) + FLAC (cache disque). */
+    private fun flux(t: EpisodeTrack): FluxRunner {
+        runner?.let { old -> logNet(); old.close() }
+        val flacUrl = "https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media"
+        val flacStore = flacCache.open(t.file.key, t.file.size)
+        val video = FluxStream("vidéo", timeline.totalSectors * SECTOR, RamStorage(), FluxStream.videoClock(timeline))
+        val flac = FluxStream("flac", t.file.size, flacStore, FlacClock(t.file.size, timeline.duration / 90))
+        if (flacStore.wasComplete) LightLog.i("Réseau FLAC ${t.id} lu depuis le cache disque (aucune requête)")
+        val r = FluxRunner(FluxEngine(listOf(video, flac)),
+            listOf(EpisodeRangeFetcher(timeline, DriveRangeFetcher(isoUrl, token)), DriveRangeFetcher(flacUrl, token)),
+            onBytes = { net.bytes.addAndGet(it) })
+        runner = r
+        netMark = NetMark(net.bytes.get(), 0, 0, gate.stalls, gate.stalledMs)
+        return r
+    }
+
     private fun source(t: EpisodeTrack): MediaSource {
         val m = FlacTimeMap(t.track)
-        val video = ProgressiveMediaSource.Factory(DataSource.Factory { EpisodeDataSource(timeline, isoUrl, token, net) },
-                ExtractorsFactory { arrayOf(EpisodeExtractor(timeline, m, probe.skips)) })
+        val r = flux(t)
+        val video = ProgressiveMediaSource.Factory(DataSource.Factory { FluxDataSource(r, 0) },
+                ExtractorsFactory { arrayOf(EpisodeExtractor(timeline, m, probe.skips, loaded)) })
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
             .createMediaSource(MediaItem.fromUri("lmplight://episode"))
-        val flacUrl = "https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media"
-        val flac = ProgressiveMediaSource.Factory(DataSource.Factory { FlacDataSource(flacUrl, token, net, t.file.name) },
-                ExtractorsFactory { arrayOf(FlacExtractor()) })
+        val flac = ProgressiveMediaSource.Factory(DataSource.Factory { FlacDataSource(r, t.file.name) },
+                ExtractorsFactory { arrayOf(LoadedExtractor(FlacExtractor(), loaded, 1)) })
             .createMediaSource(MediaItem.fromUri("lmplight://flac/${t.id}"))
         // S6 : le son s'arrête avec la dernière image (FLAC plus long) ; plus court : silence jusqu'à la fin de la vidéo
         val clipped = ClippingMediaSource.Builder(flac)
@@ -178,9 +301,17 @@ class EpisodePlayer(
             override fun onRenderedFirstFrame() {
                 jump?.frame = true
                 maybeEndJump()
+                runner?.onFirstFrame()                   // FEAT-030c : fin de l'anticipation de démarrage / de saut
                 if (firstFrameLogged) return
                 firstFrameLogged = true
-                LightLog.i("Lecture 1re image $label en ${SystemClock.elapsedRealtime() - startedAt} ms (depuis le choix de l'épisode)")
+                val ms = SystemClock.elapsedRealtime() - startedAt
+                LightLog.i("Lecture 1re image $label en $ms ms (depuis le choix de l'épisode)")
+                runner?.let { r ->
+                    r.onFirstFrame()
+                    // S7 / A9 : ligne de démarrage (temps jusqu'à la 1re image, octets lus avant, débit mesuré)
+                    LightLog.i(String.format(Locale.ROOT, "Réseau démarrage 1re image en %d ms lus_avant=%.2f Mo requêtes=%d débit=%s",
+                        ms, net.bytes.get() / 1e6, r.locked { it.requests }, mbps(r)))
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -198,10 +329,12 @@ class EpisodePlayer(
             override fun onPlayerError(error: PlaybackException) {
                 val (cause, flac) = message(error)
                 val msg = if (flac && !cause.startsWith("FLAC illisible :")) "FLAC illisible : ${track?.file?.name} — $cause" else cause
-                LightLog.e("Lecture erreur $label : ${error.errorCodeName} — $msg")
+                val flux = fluxError(error)
+                LightLog.e("Lecture erreur $label : ${error.errorCodeName} — " + if (flux != null) "${flux.kind} ${flux.message}" else msg)
                 sample(); window.reset()
                 jump = null
-                listener.onError(msg, flac)
+                if (buffering != null) { buffering = null; listener.onBuffering(null) }
+                listener.onError(msg, flac, flux?.kind == FluxException.Kind.AUTH)
             }
         })
         LightLog.i(String.format(Locale.ROOT, "Lecture début %s durée=%.1f s cellules=%d secteurs=%d", label,
@@ -222,6 +355,8 @@ class EpisodePlayer(
             (if (t.fromCatalog) "catalogue" else "nom de fichier, décalage 0 (hors catalogue)") +
             " décalage=${t.track.offsetMs} ms paliers=${map.steps.size} rate=${t.track.rateFactor}")
         jump = kind?.let { Jump(it, from, videoMs, SystemClock.elapsedRealtime()) }
+        gate.restart()
+        loaded.reset()
         player.setMediaSource(source(t), map.flacMs(videoMs))
         player.prepare()
     }
@@ -238,6 +373,9 @@ class EpisodePlayer(
         val to = videoMs.coerceIn(0, durationMs)
         jump = Jump(kind, positionMs, to, SystemClock.elapsedRealtime())
         probe.stats.clear(); syncSeconds = 0
+        gate.restart()
+        loaded.reset()
+        runner?.onSeek()
         player.seekTo(map.flacMs(to))
     }
 
@@ -249,16 +387,23 @@ class EpisodePlayer(
         start(t, pos, JumpKind.TRACK)
     }
 
-    fun togglePause() { player.playWhenReady = !player.playWhenReady }
+    fun togglePause() { userPlay = !userPlay; player.playWhenReady = userPlay && !gate.buffering }
 
-    val isPlaying: Boolean get() = player.playWhenReady
+    /** Lecture voulue par l'utilisateur (la porte de mise en mémoire peut la retenir). */
+    val isPlaying: Boolean get() = userPlay
 
-    /** S4 : Réessayer reprend à la position courante (source « seekable »). */
-    fun retry() { player.prepare(); player.playWhenReady = true }
+    /** S4 / FEAT-030c S5 : Réessayer reprend à la position courante (source « seekable ») ; le réseau a de nouveau 30 s. */
+    fun retry() {
+        runner?.retry()
+        gate.restart()
+        userPlay = true
+        player.prepare(); player.playWhenReady = true
+    }
 
     /** S8 : rejouer avec une autre piste après une erreur du FLAC. */
     fun retryWith(t: EpisodeTrack) {
         val pos = positionMs
+        userPlay = true
         start(t, pos, JumpKind.TRACK)
         player.playWhenReady = true
     }
@@ -270,6 +415,11 @@ class EpisodePlayer(
         sample()
         logSync()
         window.total()?.let { LightLog.i(it.line("Lecture bilan total") + " position=${positionMs / 1000} s") }
+        if (runner != null) {
+            logNet()
+            LightLog.i(String.format(Locale.ROOT, "Réseau bilan total %d s reçus=%.1f Mo mises_en_mémoire=%d (%d ms) pic_mémoire=%d Mo",
+                netTotalSeconds, net.bytes.get() / 1e6, gate.stalls, gate.stalledMs, (runner?.locked { it.peakMemory } ?: 0) shr 20))
+        }
     }
 
     fun release() {
@@ -278,15 +428,26 @@ class EpisodePlayer(
         released = true
         main.removeCallbacks(tick)
         player.release()
+        runner?.close(); runner = null
     }
 
     companion object {
         /** Threads de décodage (tranches) du décodeur intégré (FEAT-030a2 Q4). */
         const val THREADS = 2
         const val SYNC_WINDOW_S = 25
+        /** FEAT-030c — période de la porte de mise en mémoire. */
+        const val GATE_MS = 250L
+
+        /** FEAT-030c — l'erreur de flux (S5 / S6) d'une erreur de lecture, s'il y en a une. */
+        fun fluxError(e: Throwable): FluxException? {
+            var c: Throwable? = e
+            while (c != null) { if (c is FluxException) return c; c = c.cause }
+            return null
+        }
 
         /** Cause lisible d'une erreur de lecture (S4, S8) et si elle vient du FLAC : Drive, réseau, FLAC, sinon le code. */
         fun message(e: PlaybackException): Pair<String, Boolean> {
+            fluxError(e)?.let { return it.userMessage to false }
             var c: Throwable? = e.cause
             while (c != null) {
                 if (c is FlacSourceException) return "FLAC illisible : ${c.fileName} — ${DriveBrowser.message(c.cause ?: c)}" to true
