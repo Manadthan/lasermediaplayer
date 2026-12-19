@@ -26,7 +26,7 @@ private const val TAG = "LmpPlus/GlFilter"
  * - Si tous les filtres sont désactivés (passthrough / Puriste) : blit direct OES → écran.
  * - FEAT-029b, profil « Anime 90s Léger » : passe source OES → FBO A à la définition du DVD (light.frag : netteté
  *   légère de la luminance, couleur, gamut ; overscan dans la matrice de texture), puis passe écran à une lecture
- *   bilinéaire par pixel + dithering (light_screen.frag). Le coût suit le travail par pixel de l'écran.
+ *   bilinéaire par pixel (light_screen.frag), sans dithering. Le coût suit le travail par pixel de l'écran.
  * - Passe 1 (FBO A, résolution source) : preprocess.frag (Overscan H/V, Deblock 8×8, Deband spatial, Chroma Sharpen).
  * - Passe 2 optionnelle (FBO B) : fsr_easu.frag (AMD FSR 1.0 EASU) ou une chaîne Anime4K (FEAT-022) :
  *   Restore CNN (M) + CNN ×2 (M), Restore seul (FEAT-022b), CNN ×2 (M) seul, ou Anime4K léger ; repli automatique
@@ -181,7 +181,6 @@ private class FilterVideoRenderer(
 
     // FEAT-029 / FEAT-029b : uniforms du profil Léger (light.frag, passe source ; light_screen.frag, passe écran)
     private var lightScreenTexLoc = -1
-    private var lightScreenDitherLoc = -1
     private var lightTexLoc = -1
     private var lightTexMatrixLoc = -1
     private var lightTexelStepLoc = -1
@@ -396,7 +395,6 @@ private class FilterVideoRenderer(
         }
         if (lightScreenProgram != 0) {
             lightScreenTexLoc = GLES30.glGetUniformLocation(lightScreenProgram, "uTexture")
-            lightScreenDitherLoc = GLES30.glGetUniformLocation(lightScreenProgram, "uDitherStrength")
         }
         if (lightProgram != 0) {
             lightTexLoc = GLES30.glGetUniformLocation(lightProgram, "uTexture")
@@ -822,7 +820,7 @@ private class FilterVideoRenderer(
 
     /**
      * FEAT-029b : profil Léger en deux passes légères. Source : OES → FBO de prétraitement à la définition du DVD
-     * (light.frag, sans dithering). Écran : FBO → écran, une lecture bilinéaire par pixel + dithering (light_screen.frag).
+     * (light.frag, sans dithering). Écran : FBO → écran, une lecture bilinéaire par pixel (light_screen.frag).
      */
     private fun drawLight(cfg: VideoFilterConfig, rect: Rect, glBottom: Int, sw: Int, sh: Int) {
         val p = lightParams?.takeIf { lightParamsCfg === cfg }
@@ -847,7 +845,7 @@ private class FilterVideoRenderer(
         if (lightGamutMatrixLoc >= 0) {
             GLES30.glUniformMatrix3fv(lightGamutMatrixLoc, 1, false, p.gamutMatrix, 0)
         }
-        GLES30.glUniform1f(lightDitherLoc, 0f)   // dithering à la définition de l'écran (passe suivante)
+        GLES30.glUniform1f(lightDitherLoc, 0f)   // Léger sans dithering (passe écran : une lecture, rien d'autre)
         drawQuad()
         gpuEnd()
 
@@ -860,7 +858,6 @@ private class FilterVideoRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, preprocessFbo.texId)
         GLES30.glUniform1i(lightScreenTexLoc, 0)
-        GLES30.glUniform1f(lightScreenDitherLoc, p.dither)
         drawQuad()
         gpuEnd()
     }

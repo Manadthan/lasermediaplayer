@@ -210,7 +210,7 @@ class LightPassTest {
         }
     }
 
-    /** FEAT-029b A2 : la passe écran lit le FBO **une seule fois** par pixel (bilinéaire matériel, comme Puriste). */
+    /** FEAT-029b A2 : la passe écran lit le FBO **une seule fois** par pixel (bilinéaire matériel), sans dithering. */
     @Test
     fun lightScreenShaderReadsTheFboOncePerPixel() {
         val f = File("src/main/assets/shaders/light_screen.frag")
@@ -221,6 +221,7 @@ class LightPassTest {
         assertFalse("pas de texture externe", "samplerExternalOES" in code)
         assertFalse("pas d'autre texture", Regex("""\bsampler3D\b""").containsMatchIn(code))
         assertEquals("lectures de texture", 1, Regex("""\b(texture|texelFetch|textureLod|textureGrad)\s*\(""").findAll(code).count())
-        assertTrue(Regex("""uniform\s+float\s+uDitherStrength\s*;""").containsMatchIn(code))
+        assertFalse("sans dithering (Tab S3 APK 259 : 5,4 ms contre 1,5 ms pour Puriste)",
+            "uDitherStrength" in code || "hash" in code)
     }
 }
