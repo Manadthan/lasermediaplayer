@@ -45,7 +45,12 @@ class NetCounter { val bytes = AtomicLong() }
  * (FEAT-030a : `EpisodeDataSource`, plages lues en continu sans cache, remplacée.)
  */
 @UnstableApi
-class FluxDataSource(private val runner: FluxRunner, private val stream: Int) : BaseDataSource(true) {
+class FluxDataSource(
+    private val runner: FluxRunner,
+    private val stream: Int,
+    private val onOpen: ((Int) -> Unit)? = null,
+    private val onRead: ((Int) -> Unit)? = null,
+) : BaseDataSource(true) {
     private val size = runner.engine.streams[stream].size
     private var uri: Uri? = null
     private var pos = 0L
@@ -58,6 +63,7 @@ class FluxDataSource(private val runner: FluxRunner, private val stream: Int) : 
         pos = dataSpec.position
         left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) minOf(dataSpec.length, size - pos) else size - pos
         runner.open(stream, pos)
+        onOpen?.invoke(stream)
         transferStarted(dataSpec)
         return left
     }
@@ -67,6 +73,7 @@ class FluxDataSource(private val runner: FluxRunner, private val stream: Int) : 
         if (left == 0L) return C.RESULT_END_OF_INPUT
         val n = runner.read(stream, pos, buffer, offset, minOf(length.toLong(), left).toInt())
         if (n <= 0) return C.RESULT_END_OF_INPUT
+        onRead?.invoke(stream)
         pos += n; left -= n
         bytesTransferred(n)
         return n
@@ -92,7 +99,12 @@ class Loaded {
 
 /** FEAT-030c — extracteur enveloppé (FLAC de Media3) : note l'horodatage de chaque échantillon dans [Loaded]. */
 @UnstableApi
-class LoadedExtractor(private val inner: Extractor, private val loaded: Loaded, private val stream: Int) : Extractor by inner {
+class LoadedExtractor(
+    private val inner: Extractor,
+    private val loaded: Loaded,
+    private val stream: Int,
+    private val onSample: (() -> Unit)? = null,
+) : Extractor by inner {
     override fun init(output: ExtractorOutput) = inner.init(object : ExtractorOutput by output {
         override fun track(id: Int, type: Int): TrackOutput {
             val t = output.track(id, type)
@@ -100,6 +112,7 @@ class LoadedExtractor(private val inner: Extractor, private val loaded: Loaded, 
                 override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
                     t.sampleMetadata(timeUs, flags, size, offset, cryptoData)
                     loaded.sample(stream, timeUs)
+                    onSample?.invoke()
                 }
             }
         }
@@ -213,23 +226,22 @@ class EpisodeExtractor(
     private val map: FlacTimeMap = FlacTimeMap(null),
     skips: FrameSkips = FrameSkips(),
     private val loaded: Loaded? = null,
+    private val initialSequence: SequenceInfo? = null,
+    private val onSequenceSeen: ((SequenceInfo) -> Unit)? = null,
+    private val onKeyFrame: (() -> Unit)? = null,
 ) : Extractor {
     private lateinit var track: TrackOutput
     private val sector = ByteArray(SECTOR)
     private val sample = ParsableByteArray()
+    private var emittedSequence: SequenceInfo? = null
     /** Accès des tests (A2) aux décisions de l'ordonnanceur. */
     val scheduler = FrameScheduler(map, skips)
     private val demuxer = VobDemuxer(timeline, object : VideoSink {
         override fun onSequence(info: SequenceInfo) {
-            val par = info.displayAspect?.let { (it * info.height / info.width).toFloat() } ?: 1f
-            track.format(Format.Builder()
-                .setSampleMimeType(MimeTypes.VIDEO_MPEG2)
-                .setWidth(info.width)
-                .setHeight(info.height)
-                .setPixelWidthHeightRatio(par)
-                .setFrameRate((90_000.0 / info.framePeriod).toFloat())
-                .setInitializationData(listOf(info.csd))
-                .build())
+            onSequenceSeen?.invoke(info)
+            if (info == emittedSequence) return
+            emittedSequence = info
+            track.format(formatOf(info))
         }
 
         override fun onFrame(frame: VideoFrame) {
@@ -238,13 +250,30 @@ class EpisodeExtractor(
             val ts = scheduler.onFrame(frame.pts * 100 / 9, Math.round(frame.duration * 100 / 9))
             track.sampleMetadata(ts, if (frame.key) C.BUFFER_FLAG_KEY_FRAME else 0, frame.data.size, 0, null)
             loaded?.sample(0, ts)
+            if (frame.key) onKeyFrame?.invoke()
         }
     })
+
+    private fun formatOf(info: SequenceInfo): Format {
+        val par = info.displayAspect?.let { (it * info.height / info.width).toFloat() } ?: 1f
+        return Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_MPEG2)
+            .setWidth(info.width)
+            .setHeight(info.height)
+            .setPixelWidthHeightRatio(par)
+            .setFrameRate((90_000.0 / info.framePeriod).toFloat())
+            .setInitializationData(listOf(info.csd))
+            .build()
+    }
 
     override fun sniff(input: ExtractorInput) = true
 
     override fun init(output: ExtractorOutput) {
         track = output.track(0, C.TRACK_TYPE_VIDEO)
+        initialSequence?.let {
+            emittedSequence = it
+            track.format(formatOf(it))
+        }
         output.endTracks()
         output.seekMap(object : SeekMap {
             override fun isSeekable() = true

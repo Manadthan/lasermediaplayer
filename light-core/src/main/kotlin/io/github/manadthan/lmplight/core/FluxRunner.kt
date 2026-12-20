@@ -24,10 +24,20 @@ class DriveRangeFetcher(
     private val token: GoogleToken,
     private val timeoutMs: Int = FluxPolicy.HTTP_TIMEOUT_MS,
 ) : RangeFetcher {
+    private val active = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>())
+
+    /** Interrompt les requêtes HTTP en cours (saut, changement de piste : libère aussitôt la bande passante). */
+    fun cancelAll() { active.forEach { runCatching { it.disconnect() } } }
+
     override fun fetch(position: Long, length: Long, sink: (ByteArray, Int, Int) -> Unit) {
         var c = connect(position, length, token.get())
-        if (c.responseCode == 401) { c.disconnect(); c = connect(position, length, token.refresh()) }
+        active += c
         try {
+            if (c.responseCode == 401) {
+                active -= c; c.disconnect()
+                c = connect(position, length, token.refresh())
+                active += c
+            }
             val code = c.responseCode
             if (code !in 200..299) {
                 val body = runCatching { c.errorStream?.use { it.readBytes() } }.getOrNull()
@@ -47,7 +57,7 @@ class DriveRangeFetcher(
                     left -= n
                 }
             }
-        } finally { c.disconnect() }
+        } finally { active -= c; c.disconnect() }
     }
 
     private fun connect(position: Long, length: Long, bearer: String): HttpURLConnection {
@@ -68,6 +78,8 @@ class DriveRangeFetcher(
  * devient une ou plusieurs plages de l'ISO (une par suite contiguë de secteurs) : aucune lecture hors des cellules.
  */
 class EpisodeRangeFetcher(private val timeline: EpisodeTimeline, private val iso: RangeFetcher) : RangeFetcher {
+    fun cancelAll() { (iso as? DriveRangeFetcher)?.cancelAll() }
+
     override fun fetch(position: Long, length: Long, sink: (ByteArray, Int, Int) -> Unit) {
         var pos = position
         var left = length
@@ -89,12 +101,14 @@ class EpisodeRangeFetcher(private val timeline: EpisodeTimeline, private val iso
  */
 class FluxRunner(
     val engine: FluxEngine,
-    private val fetchers: List<RangeFetcher>,
+    fetchers: List<RangeFetcher>,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val sleep: (Long) -> Unit = Thread::sleep,
     private val onBytes: (Long) -> Unit = {},
 ) : Closeable {
     private val lock = Object()
+    private val fetchers = fetchers.toMutableList()
+    private val streamGen = IntArray(engine.streams.size)
     val meter = ThroughputMeter()
     @Volatile private var closed = false
     /** Début de la perte du réseau en cours (S5), null si le dernier essai a réussi. */
@@ -138,8 +152,52 @@ class FluxRunner(
 
     fun onFirstFrame() = synchronized(lock) { engine.onFirstFrame(); lock.notifyAll() }
 
-    /** Saut : anticipation de démarrage jusqu'à la 1re image suivante. */
-    fun onSeek() = synchronized(lock) { engine.restart(); lock.notifyAll() }
+    /**
+     * Saut : annule les requêtes périmées (libère la bande passante), repasse en anticipation de démarrage jusqu'à la
+     * 1re image suivante, et si [videoBytePos] est fourni, amorce aussitôt la lecture de la nouvelle position vidéo.
+     */
+    fun onSeek(videoBytePos: Long? = null) {
+        val toCancel = synchronized(lock) {
+            for (i in streamGen.indices) streamGen[i]++
+            engine.cancelActive()
+            engine.restart()
+            if (videoBytePos != null && engine.streams.isNotEmpty()) {
+                val st = engine.streams[0]
+                val pos = videoBytePos.coerceIn(0, st.size)
+                engine.reader(0, pos)
+                val b = pos / st.block
+                if (pos < st.size && !st.storage.has(b)) engine.demand(0, b)
+            }
+            lock.notifyAll()
+            fetchers.toList()
+        }
+        toCancel.forEach { cancelFetcher(it) }
+    }
+
+    /**
+     * FEAT-030b A10 — remplace un seul flux (piste FLAC, [index] = 1) sans fermer le runner ni jeter les blocs vidéo
+     * en mémoire : 0 octet vidéo relu, 0 mise en mémoire si l'avance vidéo est déjà là.
+     */
+    fun switchStream(index: Int, stream: FluxStream, fetcher: RangeFetcher) {
+        val (oldStorage, oldFetcher) = synchronized(lock) {
+            streamGen[index]++
+            val oldSt = engine.streams[index].storage
+            val oldF = fetchers[index]
+            fetchers[index] = fetcher
+            engine.replaceStream(index, stream)
+            lock.notifyAll()
+            oldSt to oldF
+        }
+        cancelFetcher(oldFetcher)
+        runCatching { oldStorage.close() }
+    }
+
+    private fun cancelFetcher(f: RangeFetcher) {
+        when (f) {
+            is DriveRangeFetcher -> f.cancelAll()
+            is EpisodeRangeFetcher -> f.cancelAll()
+        }
+    }
 
     /** « Réessayer » : oublie l'erreur ; si le réseau manque encore, lui laisse de nouveau 30 s. */
     fun retry() = synchronized(lock) {
@@ -159,34 +217,43 @@ class FluxRunner(
     /** Débit mesuré (Mbit/s, 5 dernières secondes de réception). */
     fun mbps(): Double? = synchronized(lock) { meter.mbps(clock()) }
 
+    private class StaleRequest : IOException("requête périmée")
+
     private fun work() {
         while (!closed) {
-            val r = synchronized(lock) {
+            val task = synchronized(lock) {
                 var x = engine.next()
                 while (x == null && !closed) {
                     try { lock.wait(200) } catch (_: InterruptedException) { return }
                     x = engine.next()
                 }
-                x
+                x?.let { Triple(it, streamGen[it.stream], fetchers[it.stream]) }
             } ?: return
-            execute(r)
+            execute(task.first, task.second, task.third)
         }
     }
 
-    private fun execute(r: FluxRequest) {
-        val st = engine.streams[r.stream]
+    private fun isStale(stream: Int, gen: Int) = closed || synchronized(lock) { streamGen[stream] != gen }
+
+    private fun execute(r: FluxRequest, gen: Int, fetcher: RangeFetcher) {
+        val st = synchronized(lock) {
+            if (streamGen[r.stream] != gen) return
+            engine.streams[r.stream]
+        }
         val end = minOf(st.size, (r.first + r.count) * st.block)
         var block = r.first
         var filled = 0
         var buf = ByteArray(st.blockLength(block))
         val retry = RetryState()
         while (true) {
+            if (isStale(r.stream, gen)) return
             val from = block * st.block
             try {
                 synchronized(lock) { meter.start(clock()) }
                 try {
-                    fetchers[r.stream].fetch(from, end - from) { data, o, n ->
+                    fetcher.fetch(from, end - from) { data, o, n ->
                         if (closed) throw InterruptedIOException("flux fermé")
+                        if (isStale(r.stream, gen)) throw StaleRequest()
                         var k = 0
                         while (k < n) {
                             val m = minOf(n - k, buf.size - filled)
@@ -196,6 +263,7 @@ class FluxRunner(
                                 val done = buf
                                 val b = block
                                 synchronized(lock) {
+                                    if (streamGen[r.stream] != gen) throw StaleRequest()
                                     meter.bytes(done.size.toLong(), clock())
                                     engine.onBlock(r, b, done)
                                     onBytes(done.size.toLong())
@@ -209,14 +277,22 @@ class FluxRunner(
                         }
                     }
                 } finally { synchronized(lock) { meter.stop(clock()) } }
-                synchronized(lock) { retry.success(); engine.onDone(r); lock.notifyAll() }
+                synchronized(lock) {
+                    retry.success()
+                    if (streamGen[r.stream] == gen) engine.onDone(r)
+                    lock.notifyAll()
+                }
                 return
             } catch (e: Exception) {
                 filled = 0                                                  // bloc partiel : relu en entier
-                if (closed) { synchronized(lock) { engine.onDone(r) }; return }
+                if (closed || e is StaleRequest || isStale(r.stream, gen)) {
+                    synchronized(lock) { if (streamGen[r.stream] == gen) engine.onDone(r); lock.notifyAll() }
+                    return
+                }
                 val kind = FluxFailures.kind(e)
                 val delay = retry.next(kind)
                 synchronized(lock) {
+                    if (streamGen[r.stream] != gen) return
                     if (kind == FailureKind.NETWORK && lostSince == null) lostSince = clock()
                     if (delay == null) {
                         engine.fatal = FluxFailures.fatal(e)
@@ -225,14 +301,18 @@ class FluxRunner(
                     } else engine.retries++
                 }
                 if (delay == null) return
-                try { sleep(delay) } catch (_: InterruptedException) { synchronized(lock) { engine.onDone(r) }; return }
+                try { sleep(delay) } catch (_: InterruptedException) {
+                    synchronized(lock) { if (streamGen[r.stream] == gen) engine.onDone(r) }
+                    return
+                }
             }
         }
     }
 
     override fun close() {
         closed = true
-        synchronized(lock) { lock.notifyAll() }
+        val toCancel = synchronized(lock) { lock.notifyAll(); fetchers.toList() }
+        toCancel.forEach { cancelFetcher(it) }
         threads.forEach { it.interrupt() }
         engine.streams.forEach { runCatching { it.storage.close() } }
     }

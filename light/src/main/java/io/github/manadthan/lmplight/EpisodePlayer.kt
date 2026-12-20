@@ -19,6 +19,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -43,6 +44,7 @@ import io.github.manadthan.lmplight.core.FluxRunner
 import io.github.manadthan.lmplight.core.FluxStream
 import io.github.manadthan.lmplight.core.RamStorage
 import io.github.manadthan.lmplight.core.SECTOR
+import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.JumpLog
 import io.github.manadthan.lmplight.core.LightCounters
@@ -63,8 +65,13 @@ class FlacSourceException(val fileName: String, cause: Throwable) : IOException(
  * (messages S5 / S6, « Réessayer »).
  */
 @UnstableApi
-class FlacDataSource(runner: FluxRunner, private val name: String) : DataSource {
-    private val inner = FluxDataSource(runner, 1)
+class FlacDataSource(
+    runner: FluxRunner,
+    private val name: String,
+    onOpen: ((Int) -> Unit)? = null,
+    onRead: ((Int) -> Unit)? = null,
+) : DataSource {
+    private val inner = FluxDataSource(runner, 1, onOpen, onRead)
     override fun open(dataSpec: DataSpec): Long =
         try { inner.open(dataSpec) } catch (e: FluxException) { throw e } catch (e: IOException) { throw FlacSourceException(name, e) }
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
@@ -72,6 +79,24 @@ class FlacDataSource(runner: FluxRunner, private val name: String) : DataSource 
     override fun close() = inner.close()
     override fun getUri(): Uri? = inner.uri
     override fun addTransferListener(transferListener: TransferListener) = inner.addTransferListener(transferListener)
+}
+
+/**
+ * FEAT-030b A10/A11 — laisse Media3 repartir dès [FluxPolicy.SEEK_START_MS] (800 ms) après un saut ou un changement
+ * de piste, tout en gardant [FluxPolicy.START_AHEAD_MS] (2 s) au démarrage à 0:00 et [FluxPolicy.RESUME_MS] (10 s)
+ * après une mise en mémoire (FEAT-030c Q1/Q2).
+ */
+@UnstableApi
+private class LightLoadControl(
+    private val inner: DefaultLoadControl,
+    private val fastStart: () -> Boolean,
+) : LoadControl by inner {
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        if (!parameters.rebuffering && fastStart() && parameters.bufferedDurationUs >= FluxPolicy.SEEK_START_MS * 1000L) {
+            return true
+        }
+        return inner.shouldStartPlayback(parameters)
+    }
 }
 
 /**
@@ -124,10 +149,32 @@ class EpisodePlayer(
     lateinit var chapters: EpisodeChapters; private set
     var track: EpisodeTrack? = null; private set
     private var map = FlacTimeMap(null)
+    @Volatile private var videoSequence: SequenceInfo? = null
 
-    /** Saut en cours : type, positions (axe vidéo), début ; terminé à la 1re image jouée avec le son. */
-    private class Jump(val kind: JumpKind, val fromMs: Long, val toMs: Long, val t0: Long) { var frame = false }
-    private var jump: Jump? = null
+    /** Saut en cours : type, positions (axe vidéo), début et étapes (réseau vidéo, GOP, FLAC, prêt, 1re image). */
+    private class Jump(val kind: JumpKind, val fromMs: Long, val toMs: Long, val t0: Long) {
+        var frame = false
+        @Volatile var videoNetMs = -1L
+        @Volatile var gopMs = -1L
+        @Volatile var flacMs = -1L
+        @Volatile var readyMs = -1L
+        @Volatile var frameMs = -1L
+
+        fun markVideoNet(now: Long) { if (videoNetMs < 0) videoNetMs = now - t0 }
+        fun markGop(now: Long) { if (gopMs < 0) gopMs = now - t0 }
+        fun markFlac(now: Long) { if (flacMs < 0) flacMs = now - t0 }
+        fun markReady(now: Long) { if (readyMs < 0) readyMs = now - t0 }
+        fun markFrame(now: Long) { if (frameMs < 0) frameMs = now - t0 }
+
+        fun detail(): String = buildList {
+            if (videoNetMs >= 0) add("vidéo_net=${videoNetMs}ms")
+            if (gopMs >= 0) add("gop=${gopMs}ms")
+            if (flacMs >= 0) add("flac=${flacMs}ms")
+            if (readyMs >= 0) add("prêt=${readyMs}ms")
+            if (frameMs >= 0) add("image=${frameMs}ms")
+        }.joinToString(" ")
+    }
+    @Volatile private var jump: Jump? = null
     private var syncSeconds = 0
 
     /** FEAT-030c — flux de la piste en cours ; porte de mise en mémoire ; compteurs du `Réseau bilan`. */
@@ -144,13 +191,13 @@ class EpisodePlayer(
 
     val player: ExoPlayer = ExoPlayer.Builder(context, LightRenderersFactory(context, probe, mpeg2, THREADS))
         // FEAT-030c : Media3 garde 10-15 s (≤ 16 Mo, dans la borne Q3) ; la source à blocs anticipe au-delà ;
-        // démarrage dès 2 s (Q2), reprise après mise en mémoire à 10 s (Q1)
-        .setLoadControl(DefaultLoadControl.Builder()
+        // démarrage dès 2 s (Q2), saut/piste dès 800 ms (FEAT-030b A10/A11), reprise après mise en mémoire à 10 s (Q1)
+        .setLoadControl(LightLoadControl(DefaultLoadControl.Builder()
             .setBufferDurationsMs(FluxPolicy.PLAYER_MIN_BUFFER_MS, FluxPolicy.PLAYER_MAX_BUFFER_MS,
                 FluxPolicy.START_AHEAD_MS.toInt(), FluxPolicy.RESUME_MS.toInt())
             .setTargetBufferBytes(FluxPolicy.PLAYER_BUFFER_BYTES)
             .setPrioritizeTimeOverSizeThresholds(false)
-            .build())
+            .build()) { jump != null })
         // piège media3 ≥ 1.11 (Plus, APK 209-222) : ordonnancement dynamique désactivé
         .experimentalSetDynamicSchedulingEnabled(false)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -255,31 +302,44 @@ class EpisodePlayer(
 
     val durationMs: Long get() = if (::chapters.isInitialized) chapters.durationMs else 0
 
-    /** FEAT-030c — flux de la piste [t] : vidéo de l'épisode (mémoire) + FLAC (cache disque). */
-    private fun flux(t: EpisodeTrack): FluxRunner {
-        runner?.let { old -> logNet(); old.close() }
+    private fun flacStreamOf(t: EpisodeTrack): Pair<FluxStream, DriveRangeFetcher> {
         val flacUrl = "https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media"
         val flacStore = flacCache.open(t.file.key, t.file.size)
-        val video = FluxStream("vidéo", timeline.totalSectors * SECTOR, RamStorage(), FluxStream.videoClock(timeline))
-        val flac = FluxStream("flac", t.file.size, flacStore, FlacClock(t.file.size, timeline.duration / 90))
         if (flacStore.wasComplete) LightLog.i("Réseau FLAC ${t.id} lu depuis le cache disque (aucune requête)")
-        val r = FluxRunner(FluxEngine(listOf(video, flac)),
-            listOf(EpisodeRangeFetcher(timeline, DriveRangeFetcher(isoUrl, token)), DriveRangeFetcher(flacUrl, token)),
+        val flac = FluxStream("flac", t.file.size, flacStore, FlacClock(t.file.size, timeline.duration / 90))
+        return flac to DriveRangeFetcher(flacUrl, token)
+    }
+
+    /** FEAT-030c — flux de la piste [t] : vidéo de l'épisode (mémoire) + FLAC (cache disque). */
+    private fun flux(t: EpisodeTrack, initialVideoByte: Long? = null): FluxRunner {
+        runner?.let { old -> logNet(); old.close() }
+        val (flac, flacFetcher) = flacStreamOf(t)
+        val video = FluxStream("vidéo", timeline.totalSectors * SECTOR, RamStorage(), FluxStream.videoClock(timeline))
+        val engine = FluxEngine(listOf(video, flac))
+        if (initialVideoByte != null && initialVideoByte > 0) engine.reader(0, initialVideoByte.coerceIn(0, video.size))
+        val r = FluxRunner(engine,
+            listOf(EpisodeRangeFetcher(timeline, DriveRangeFetcher(isoUrl, token)), flacFetcher),
             onBytes = { net.bytes.addAndGet(it) })
         runner = r
         netMark = NetMark(net.bytes.get(), 0, 0, gate.stalls, gate.stalledMs)
         return r
     }
 
-    private fun source(t: EpisodeTrack): MediaSource {
+    private fun source(t: EpisodeTrack, r: FluxRunner): MediaSource {
         val m = FlacTimeMap(t.track)
-        val r = flux(t)
-        val video = ProgressiveMediaSource.Factory(DataSource.Factory { FluxDataSource(r, 0) },
-                ExtractorsFactory { arrayOf(EpisodeExtractor(timeline, m, probe.skips, loaded)) })
+        val video = ProgressiveMediaSource.Factory(
+                DataSource.Factory { FluxDataSource(r, 0, onRead = { jump?.markVideoNet(SystemClock.elapsedRealtime()) }) },
+                ExtractorsFactory {
+                    arrayOf(EpisodeExtractor(timeline, m, probe.skips, loaded,
+                        initialSequence = videoSequence,
+                        onSequenceSeen = { if (videoSequence == null) videoSequence = it },
+                        onKeyFrame = { jump?.markGop(SystemClock.elapsedRealtime()) }))
+                })
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
             .createMediaSource(MediaItem.fromUri("lmplight://episode"))
-        val flac = ProgressiveMediaSource.Factory(DataSource.Factory { FlacDataSource(r, t.file.name) },
-                ExtractorsFactory { arrayOf(LoadedExtractor(FlacExtractor(), loaded, 1)) })
+        val flac = ProgressiveMediaSource.Factory(
+                DataSource.Factory { FlacDataSource(r, t.file.name) },
+                ExtractorsFactory { arrayOf(LoadedExtractor(FlacExtractor(), loaded, 1) { jump?.markFlac(SystemClock.elapsedRealtime()) }) })
             .createMediaSource(MediaItem.fromUri("lmplight://flac/${t.id}"))
         // S6 : le son s'arrête avec la dernière image (FLAC plus long) ; plus court : silence jusqu'à la fin de la vidéo
         val clipped = ClippingMediaSource.Builder(flac)
@@ -290,21 +350,23 @@ class EpisodePlayer(
     }
 
     fun play(timeline: EpisodeTimeline, chapters: EpisodeChapters, mediaUrl: String, token: GoogleToken, track: EpisodeTrack,
-             startMs: Long, openMs: Long) {
+             startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null) {
         this.timeline = timeline
         this.chapters = chapters
         this.isoUrl = mediaUrl
         this.token = token
+        this.videoSequence = initialSequence
         startedAt = SystemClock.elapsedRealtime() - openMs
         player.setVideoSurfaceView(surface)
         player.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                jump?.frame = true
+                val now = SystemClock.elapsedRealtime()
+                jump?.let { it.frame = true; it.markFrame(now) }
                 maybeEndJump()
                 runner?.onFirstFrame()                   // FEAT-030c : fin de l'anticipation de démarrage / de saut
                 if (firstFrameLogged) return
                 firstFrameLogged = true
-                val ms = SystemClock.elapsedRealtime() - startedAt
+                val ms = now - startedAt
                 LightLog.i("Lecture 1re image $label en $ms ms (depuis le choix de l'épisode)")
                 runner?.let { r ->
                     r.onFirstFrame()
@@ -320,9 +382,10 @@ class EpisodePlayer(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                val now = SystemClock.elapsedRealtime()
                 if (state == Player.STATE_READY && !firstFrameLogged)
-                    LightLog.i("Lecture prête $label en ${SystemClock.elapsedRealtime() - startedAt} ms")
-                if (state == Player.STATE_READY) maybeEndJump()
+                    LightLog.i("Lecture prête $label en ${now - startedAt} ms")
+                if (state == Player.STATE_READY) { jump?.markReady(now); maybeEndJump() }
                 if (state == Player.STATE_ENDED) { logTotal(); listener.onEnded() }
             }
 
@@ -340,13 +403,16 @@ class EpisodePlayer(
         LightLog.i(String.format(Locale.ROOT, "Lecture début %s durée=%.1f s cellules=%d secteurs=%d", label,
             timeline.duration / 90_000.0, timeline.cells.size, timeline.totalSectors))
         LightLog.i("Lecture ${choice.log}" + if (mpeg2 != null) " threads=$THREADS compensation_rendu=${io.github.manadthan.lmplight.mpeg2.Mpeg2VideoRenderer.RELEASE_COMPENSATION_US / 1000} ms" else "")
-        start(track, startMs, if (startMs > 0) JumpKind.RESUME else null)
+        start(track, startMs, if (startMs > 0) JumpKind.RESUME else null, reuseRunner = false)
         player.playWhenReady = true
         main.postDelayed(tick, 1_000)
     }
 
-    /** (Re)construit la chaîne pour [t] et la démarre à [videoMs] (axe vidéo). */
-    private fun start(t: EpisodeTrack, videoMs: Long, kind: JumpKind?) {
+    /**
+     * (Re)construit la chaîne pour [t] et la démarre à [videoMs] (axe vidéo). Si [reuseRunner] est vrai (changement de
+     * piste, A10), le flux vidéo et ses blocs en mémoire sont gardés intacts et seul le flux FLAC est remplacé.
+     */
+    private fun start(t: EpisodeTrack, videoMs: Long, kind: JumpKind?, reuseRunner: Boolean) {
         val from = if (track != null) positionMs else 0L
         track = t
         map = FlacTimeMap(t.track)
@@ -357,7 +423,17 @@ class EpisodePlayer(
         jump = kind?.let { Jump(it, from, videoMs, SystemClock.elapsedRealtime()) }
         gate.restart()
         loaded.reset()
-        player.setMediaSource(source(t), map.flacMs(videoMs))
+        val videoByte = if (videoMs > 0) timeline.seekPoint(videoMs * 90).first * SECTOR else 0L
+        val existing = runner
+        val r = if (reuseRunner && existing != null) {
+            val (flac, flacFetcher) = flacStreamOf(t)
+            existing.switchStream(1, flac, flacFetcher)
+            existing.locked { it.reader(0, videoByte) }
+            existing
+        } else {
+            flux(t, initialVideoByte = if (videoMs > 0) videoByte else null)
+        }
+        player.setMediaSource(source(t, r), map.flacMs(videoMs))
         player.prepare()
     }
 
@@ -365,7 +441,7 @@ class EpisodePlayer(
         val j = jump ?: return
         if (!j.frame || player.playbackState != Player.STATE_READY || (player.playWhenReady && !player.isPlaying)) return
         jump = null
-        LightLog.i(JumpLog.line(j.kind, j.fromMs, j.toMs, SystemClock.elapsedRealtime() - j.t0) + " piste=${track?.id}")
+        LightLog.i(JumpLog.line(j.kind, j.fromMs, j.toMs, SystemClock.elapsedRealtime() - j.t0, j.detail()) + " piste=${track?.id}")
     }
 
     /** S3 — saut à [videoMs] (axe vidéo) ; « terminé » quand une image et le son sont joués ensemble. */
@@ -375,16 +451,17 @@ class EpisodePlayer(
         probe.stats.clear(); syncSeconds = 0
         gate.restart()
         loaded.reset()
-        runner?.onSeek()
+        val videoByte = timeline.seekPoint(to * 90).first * SECTOR
+        runner?.onSeek(videoByte)
         player.seekTo(map.flacMs(to))
     }
 
-    /** S2 — changement de piste à la même position (chaîne reconstruite : horodatages des images propres à la piste). */
+    /** S2 / A10 — changement de piste à la même position : vidéo gardée en mémoire (0 octet relu), seul le FLAC change. */
     fun switchTrack(t: EpisodeTrack) {
         if (t.id == track?.id) return
         val pos = positionMs
         logSync()
-        start(t, pos, JumpKind.TRACK)
+        start(t, pos, JumpKind.TRACK, reuseRunner = true)
     }
 
     fun togglePause() { userPlay = !userPlay; player.playWhenReady = userPlay && !gate.buffering }
@@ -404,7 +481,7 @@ class EpisodePlayer(
     fun retryWith(t: EpisodeTrack) {
         val pos = positionMs
         userPlay = true
-        start(t, pos, JumpKind.TRACK)
+        start(t, pos, JumpKind.TRACK, reuseRunner = runner != null)
         player.playWhenReady = true
     }
 

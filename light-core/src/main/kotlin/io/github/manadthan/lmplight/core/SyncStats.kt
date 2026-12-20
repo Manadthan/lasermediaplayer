@@ -44,8 +44,9 @@ data class SyncWindow(val medianMs: Double, val p95Ms: Double, val maxMs: Double
     }
 }
 
-/** FEAT-030b S9 — ligne de journal d'un saut (type, positions vidéo, durée jusqu'à « terminé »). */
+/** FEAT-030b S9 — ligne de journal d'un saut (type, positions vidéo, durée jusqu'à « terminé », détail optionnel). */
 object JumpLog {
-    fun line(kind: JumpKind, fromMs: Long, toMs: Long, durationMs: Long): String =
-        "Saut ${kind.log} ${Jumps.clock(fromMs)} → ${Jumps.clock(toMs)} terminé en $durationMs ms"
+    fun line(kind: JumpKind, fromMs: Long, toMs: Long, durationMs: Long, detail: String? = null): String =
+        "Saut ${kind.log} ${Jumps.clock(fromMs)} → ${Jumps.clock(toMs)} terminé en $durationMs ms" +
+            (detail?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "")
 }

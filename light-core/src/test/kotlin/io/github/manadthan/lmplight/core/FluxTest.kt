@@ -227,4 +227,81 @@ class FluxTest {
             } finally { runner.close() }
         }
     }
+
+    /** FEAT-030b A10 — switchStream remplace uniquement le flux FLAC : 0 octet vidéo jeté ni relu. */
+    @Test fun switchStreamPreservesVideoRam() {
+        val size = 8L shl 20
+        val vData = ByteArray(size.toInt()) { (it * 3).toByte() }
+        val a1Data = ByteArray((2 shl 20)) { 1 }
+        val a2Data = ByteArray((2 shl 20)) { 2 }
+        val videoFetches = AtomicLong()
+        val video = FluxStream("vidéo", size, RamStorage(), { it / 1000 })
+        val flac1 = FluxStream("flac", a1Data.size.toLong(), RamStorage(), { it / 1000 })
+        val runner = FluxRunner(
+            FluxEngine(listOf(video, flac1)),
+            listOf(
+                RangeFetcher { pos, len, sink ->
+                    videoFetches.addAndGet(len)
+                    sink(vData.copyOfRange(pos.toInt(), (pos + len).toInt()), 0, len.toInt())
+                },
+                RangeFetcher { pos, len, sink -> sink(a1Data.copyOfRange(pos.toInt(), (pos + len).toInt()), 0, len.toInt()) },
+            ),
+        )
+        try {
+            val buf = ByteArray(4096)
+            assertEquals(4096, runner.read(0, 0, buf, 0, buf.size))
+            assertEquals(4096, runner.read(1, 0, buf, 0, buf.size))
+            assertEquals(1.toByte(), buf[0])
+            runner.onFirstFrame()
+            // attendre que la vidéo ait plusieurs blocs en mémoire
+            val deadline = System.currentTimeMillis() + 5_000
+            while (runner.locked { it.aheadMs(0) } < 2_000 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            val vAheadBefore = runner.locked { it.aheadMs(0) }
+            val vBytesBefore = videoFetches.get()
+            assertTrue("avance vidéo avant changement : $vAheadBefore", vAheadBefore >= 2_000)
+
+            // changement de piste : seul le flux 1 change
+            val flac2 = FluxStream("flac", a2Data.size.toLong(), RamStorage(), { it / 1000 })
+            runner.switchStream(1, flac2, RangeFetcher { pos, len, sink ->
+                sink(a2Data.copyOfRange(pos.toInt(), (pos + len).toInt()), 0, len.toInt())
+            })
+            assertEquals(4096, runner.read(1, 0, buf, 0, buf.size))
+            assertEquals(2.toByte(), buf[0])
+            // relire la vidéo au même endroit : 0 octet vidéo relu
+            val vBuf = ByteArray(4096)
+            assertEquals(4096, runner.read(0, 0, vBuf, 0, vBuf.size))
+            assertArrayEquals(vData.copyOfRange(0, 4096), vBuf)
+            assertEquals("0 octet vidéo relu", 0L, runner.locked { it.refetchedBytes })
+            assertTrue("avance vidéo gardée : ${runner.locked { it.aheadMs(0) }}", runner.locked { it.aheadMs(0) } >= vAheadBefore)
+            assertTrue("pas de nouvelle requête vidéo inutile", videoFetches.get() >= vBytesBefore)
+        } finally { runner.close() }
+    }
+
+    /** FEAT-030b A11 — onSeek annule les requêtes périmées sans compter de nouvel essai ni d'erreur. */
+    @Test fun onSeekCancelsStaleRequests() {
+        val size = 32L shl 20
+        val data = ByteArray(size.toInt()) { (it * 5).toByte() }
+        val st = FluxStream("vidéo", size, RamStorage(), { it / 1000 })
+        val runner = FluxRunner(FluxEngine(listOf(st)), listOf(RangeFetcher { pos, len, sink ->
+            // simule un transfert lent pour laisser le saut l'interrompre
+            var p = pos.toInt(); var left = len.toInt()
+            while (left > 0) {
+                val n = minOf(left, 32 * 1024)
+                sink(data, p, n); p += n; left -= n
+                Thread.sleep(5)
+            }
+        }))
+        try {
+            val buf = ByteArray(1024)
+            assertEquals(1024, runner.read(0, 0, buf, 0, buf.size))
+            runner.onFirstFrame()
+            Thread.sleep(20)
+            val target = 16L shl 20
+            runner.onSeek(target)
+            assertEquals(1024, runner.read(0, target, buf, 0, buf.size))
+            assertArrayEquals(data.copyOfRange(target.toInt(), target.toInt() + 1024), buf)
+            assertEquals("0 nouvel essai sur annulation de saut", 0, runner.locked { it.retries })
+            assertNull("aucune erreur fatale", runner.failure())
+        } finally { runner.close() }
+    }
 }

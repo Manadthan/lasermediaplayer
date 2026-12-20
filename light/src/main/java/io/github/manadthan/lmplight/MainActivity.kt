@@ -59,6 +59,7 @@ import io.github.manadthan.lmplight.core.NextEpisode
 import io.github.manadthan.lmplight.core.ResumePoint
 import io.github.manadthan.lmplight.core.ResumeStore
 import io.github.manadthan.lmplight.core.SECTOR
+import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.SrtParser
 import io.github.manadthan.lmplight.core.SubtitleSize
 import io.github.manadthan.lmplight.core.SubtitleTrack
@@ -130,6 +131,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        System.setProperty("http.maxConnections", "8")
         LightLog.init(this)
         auth = GoogleAuth(this)
         LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
@@ -335,9 +337,10 @@ class MainActivity : Activity() {
         CachedListing(DiskText(File(cacheDir, "lists/" + folderId.hashCode().toUInt().toString(16) + ".tsv")), { progress ->
             val t0 = SystemClock.elapsedRealtime()
             var folders = 0
-            val l = DriveTree(DriveBrowser(auth)::children, PARALLEL_LISTING).walk(folderId) { n -> folders = n; progress(n) }
+            val tree = DriveTree(DriveBrowser(auth)::children, PARALLEL_LISTING)
+            val l = tree.walk(folderId) { n -> folders = n; progress(n) }
             LightLog.i("Dossier Drive lu : $folders dossiers, ${l.entries.size} fichiers (${l.isos.size} ISO, ${l.media.size} auxiliaires) " +
-                "en ${SystemClock.elapsedRealtime() - t0} ms (parallèle $PARALLEL_LISTING)")
+                "en ${SystemClock.elapsedRealtime() - t0} ms (parallèle $PARALLEL_LISTING, max_dossier=${tree.maxFolderMs} ms)")
             l
         })
     }
@@ -664,16 +667,22 @@ class MainActivity : Activity() {
         preloadSubtitles(now)
         background({
             val cells = d.cells(ref)
-            val tl = EpisodeTimeline.build(cells, parallel = 6) { s -> src.read(s * SECTOR, SECTOR) }
+            val firstSector = cells.firstOrNull()?.firstSector
+            val headBytes = java.util.concurrent.atomic.AtomicReference<ByteArray?>()
+            val tl = EpisodeTimeline.build(cells, parallel = 6) { s ->
+                if (s == firstSector) src.read(s * SECTOR, 4 * SECTOR).also { headBytes.set(it) }
+                else src.read(s * SECTOR, SECTOR)
+            }
+            val seq = headBytes.get()?.let { EpisodeTimeline.probeSequence(tl, it) }
             val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
             LightLog.i("Épisode ${ref.episode} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms")
-            tl to chapters
+            Triple(tl, chapters, seq)
         }) { r ->
-            r.onSuccess { (tl, chapters) ->
+            r.onSuccess { (tl, chapters, seq) ->
                 now.chapters = chapters
                 now.subtitleLang = subLang
                 playing = now
-                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0)
+                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
@@ -702,7 +711,7 @@ class MainActivity : Activity() {
     }
 
     private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, chapters: EpisodeChapters, track: EpisodeTrack, startMs: Long,
-                            target: CloudIso, choice: VideoDecoderChoice, openMs: Long) {
+                            target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -763,7 +772,7 @@ class MainActivity : Activity() {
         playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
         root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
-        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs)
+        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence)
         bar.show()
     }
 

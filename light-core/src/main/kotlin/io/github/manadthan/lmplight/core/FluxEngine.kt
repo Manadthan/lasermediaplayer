@@ -71,7 +71,9 @@ data class FluxRequest(val stream: Int, val first: Long, val count: Int, val urg
  * sous sa cible (démarrage : [FluxPolicy.START_AHEAD_MS] + un bloc, ensuite [FluxPolicy.TARGET_AHEAD_MS]) ;
  * (3) quand la vidéo a son avance, le reste du FLAC (cache disque, relectures sans réseau).
  */
-class FluxEngine(val streams: List<FluxStream>, private val storeBytes: Long = FluxPolicy.STORE_BYTES) {
+class FluxEngine(streams: List<FluxStream>, private val storeBytes: Long = FluxPolicy.STORE_BYTES) {
+    private val _streams = streams.toMutableList()
+    val streams: List<FluxStream> get() = _streams
     /** Après la 1re image : l'anticipation passe de la cible de démarrage à la cible de lecture. */
     var primed = false; private set
     /** Erreur définitive : les lecteurs bloqués la lèvent, plus aucune requête. */
@@ -82,7 +84,7 @@ class FluxEngine(val streams: List<FluxStream>, private val storeBytes: Long = F
     var retries = 0
     /** Octets reçus une 2e fois (bloc évincé puis redemandé) : S2 / A4 « données encore utiles non relues ». */
     var refetchedBytes = 0L; private set
-    private val received = streams.map { java.util.BitSet() }
+    private val received = streams.map { java.util.BitSet() }.toMutableList()
     /** Pic de mémoire des blocs (A5). */
     var peakMemory = 0L; private set
     val inflightRequests: Int get() = active.size
@@ -90,9 +92,35 @@ class FluxEngine(val streams: List<FluxStream>, private val storeBytes: Long = F
 
     init {
         // FLAC déjà (en partie) dans le cache disque : durée lue dans son en-tête
-        for (st in streams) {
-            val clock = st.timeMs as? FlacClock ?: continue
-            if (st.storage.has(0)) clock.learn(ByteArray(st.blockLength(0)).also { st.storage.read(0, 0, it, 0, it.size) })
+        for (st in _streams) learnFlacClock(st)
+    }
+
+    private fun learnFlacClock(st: FluxStream) {
+        val clock = st.timeMs as? FlacClock ?: return
+        if (st.storage.has(0)) clock.learn(ByteArray(st.blockLength(0)).also { st.storage.read(0, 0, it, 0, it.size) })
+    }
+
+    /**
+     * FEAT-030b A10 — remplace un seul flux (ex. piste FLAC, index 1) en gardant les autres flux intacts (vidéo en
+     * mémoire : 0 octet vidéo jeté ni relu, avance vidéo gardée).
+     */
+    fun replaceStream(index: Int, stream: FluxStream) {
+        active.removeAll { it.stream == index }
+        _streams[index] = stream
+        received[index] = java.util.BitSet()
+        learnFlacClock(stream)
+    }
+
+    /** Annule les requêtes actives d'un flux (ou de tous si [streamIndex] == null) lors d'un saut. */
+    fun cancelActive(streamIndex: Int? = null) {
+        val it = active.iterator()
+        while (it.hasNext()) {
+            val r = it.next()
+            if (streamIndex == null || r.stream == streamIndex) {
+                it.remove()
+                val st = _streams[r.stream]
+                for (k in 0 until r.count) st.inflight -= r.first + k
+            }
         }
     }
 
