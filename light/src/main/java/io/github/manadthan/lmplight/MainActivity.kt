@@ -37,8 +37,10 @@ import io.github.manadthan.lmplight.core.DiskText
 import io.github.manadthan.lmplight.core.DriveTree
 import io.github.manadthan.lmplight.core.FolderListing
 import io.github.manadthan.lmplight.core.DecoderRule
+import io.github.manadthan.lmplight.core.DownloadCancelledException
 import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.DriveFolder
+import io.github.manadthan.lmplight.core.DriveRangeFetcher
 import io.github.manadthan.lmplight.core.EpisodeChapters
 import io.github.manadthan.lmplight.core.EpisodeRef
 import io.github.manadthan.lmplight.core.EpisodeRow
@@ -49,6 +51,7 @@ import io.github.manadthan.lmplight.core.EpisodeTrack
 import io.github.manadthan.lmplight.core.EpisodeTracks
 import io.github.manadthan.lmplight.core.FlacFile
 import io.github.manadthan.lmplight.core.ImageProfile
+import io.github.manadthan.lmplight.core.InsufficientSpaceException
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
 import io.github.manadthan.lmplight.core.KeyValueStore
@@ -57,8 +60,10 @@ import io.github.manadthan.lmplight.core.LibraryItem
 import io.github.manadthan.lmplight.core.LightCatalog
 import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.LightLibrary
+import io.github.manadthan.lmplight.core.LightOfflineStore
 import io.github.manadthan.lmplight.core.LightSettings
 import io.github.manadthan.lmplight.core.NextEpisode
+import io.github.manadthan.lmplight.core.PinnedVolume
 import io.github.manadthan.lmplight.core.ResumePoint
 import io.github.manadthan.lmplight.core.ResumeStore
 import io.github.manadthan.lmplight.core.SECTOR
@@ -72,13 +77,15 @@ import io.github.manadthan.lmplight.core.WatchedStore
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.DvdCatalog
+import io.github.manadthan.lmpplus.stream.ByteSource
 import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
+import io.github.manadthan.lmpplus.stream.CloudObject
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.DriveConfig
 import io.github.manadthan.lmpplus.stream.DriveException
-import io.github.manadthan.lmpplus.stream.HttpByteSource
+import io.github.manadthan.lmpplus.stream.FileByteSource
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -102,6 +109,8 @@ class MainActivity : Activity() {
     private val work = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-work").apply { isDaemon = true } }
     /** FEAT-030d : jaquettes et sous-titres, hors du fil des écrans. */
     private val side = Executors.newFixedThreadPool(2) { Thread(it, "LmpLight-side").apply { isDaemon = true } }
+    /** FEAT-034 : téléchargement hors-ligne en arrière-plan (mis en pause pendant la lecture d'un épisode). */
+    private val offlineExec = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-offline").apply { isDaemon = true } }
     private lateinit var auth: GoogleAuth
     private var screen = Screen.FOLDERS
     /** Génération : un résultat d'arrière-plan d'un écran quitté est ignoré. */
@@ -113,7 +122,7 @@ class MainActivity : Activity() {
     private var folderTarget = FolderTarget.ISO
     private var foldersFromSettings = false
     private var iso: CloudIso? = null
-    private var source: HttpByteSource? = null
+    private var source: ByteSource? = null
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
     private var glView: GLSurfaceView? = null
@@ -128,30 +137,52 @@ class MainActivity : Activity() {
     private var libraryGrid: GridView? = null
     private lateinit var updater: LightUpdater
     private var updateBanner: Button? = null
+    /** FEAT-034 : mode hors-ligne (épinglage, pause auto en lecture, filtre bibliothèque). */
+    private var offlineOnly = false
+    @Volatile private var offlinePaused = false
+    @Volatile private var offlineCancel = false
+    @Volatile private var offlineDownloadingKey: String? = null
+    @Volatile private var offlinePercent = 0
+    private var offlineStatusView: TextView? = null
 
     private companion object { const val PARALLEL_LISTING = 4 }
 
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
     private val settings by lazy { LightSettings(PrefsStore(prefs)) }
+    private val offline by lazy {
+        LightOfflineStore(
+            roots = { offlineRoots() },
+            targetRoot = {
+                val roots = offlineRoots()
+                roots.getOrElse(settings.offlineStorageIndex) { roots.first() }
+            },
+        )
+    }
+
+    private fun offlineRoots(): List<File> =
+        getExternalFilesDirs(null)?.filterNotNull()?.map { File(it, "offline") }.orEmpty()
+            .ifEmpty { listOf(File(filesDir, "offline")) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         System.setProperty("http.maxConnections", "8")
         LightLog.init(this)
         auth = GoogleAuth(this)
-        updater = LightUpdater(this, side, main)
+        updater = LightUpdater(this, side, main, busy = { offlineDownloadingKey != null })
         updater.flow.listener = { refreshUpdateBanner() }
         LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
         if (settings.autoCheckUpdates) updater.check()
         isoPath += DriveFolder("root", "Mon Drive")
         prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") isoPath += DriveFolder(it[0], it[1]) }
-        if (auth.connected && prefs.getString("folder_id", null) != null) showLibrary() else showFolders(FolderTarget.ISO, fromSettings = false)
+        if ((auth.connected && prefs.getString("folder_id", null) != null) || offline.listPinned().isNotEmpty()) showLibrary()
+        else showFolders(FolderTarget.ISO, fromSettings = false)
     }
 
     override fun onDestroy() {
+        offlineCancel = true
         player?.release(); player = null
         runCatching { source?.close() }
-        work.shutdownNow(); side.shutdownNow()
+        work.shutdownNow(); side.shutdownNow(); offlineExec.shutdownNow()
         super.onDestroy()
     }
 
@@ -369,18 +400,18 @@ class MainActivity : Activity() {
 
     private fun showLibrary(reload: Boolean = false) {
         screen = Screen.LIBRARY
-        if (!auth.connected) return showFolders(FolderTarget.ISO, fromSettings = false)
+        val pinnedList = offline.listPinned()
+        if (!auth.connected && pinnedList.isEmpty()) return showFolders(FolderTarget.ISO, fromSettings = false)
         runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null; watched = null
-        val col = page("LMP Light — " + isoPath.last().name,
+        val offlineBtn = button((if (offlineOnly) "● " else "") + "Hors-ligne (${pinnedList.size})") {
+            offlineOnly = !offlineOnly; showLibrary()
+        }
+        val col = page("LMP Light — " + if (offlineOnly || !auth.connected) "Hors-ligne" else isoPath.last().name,
+            offlineBtn,
             button("Réglages") { showSettings() },
             button("Actualiser") { showLibrary(reload = true) })
         gen++
         val g = gen
-        val listing = listingOf(isoFolderId())
-        if (reload) listing.expire()
-        val t0 = SystemClock.elapsedRealtime()
-        val status = text("", 16f)
-        col.addView(status)
         // FEAT-032 : bannière de mise à jour en 2 clics (masquée si à jour)
         val banner = button("") { updater.flow.click() }.apply {
             setBackgroundColor(Color.rgb(25, 90, 140))
@@ -390,6 +421,15 @@ class MainActivity : Activity() {
         col.addView(banner)
         updateBanner = banner
         refreshUpdateBanner()
+        if (offlineOnly || !auth.connected) {
+            offlineLibraryGrid(col, pinnedList)
+            return
+        }
+        val listing = listingOf(isoFolderId())
+        if (reload) listing.expire()
+        val t0 = SystemClock.elapsedRealtime()
+        val status = text("", 16f)
+        col.addView(status)
         // correction 2 : la dernière liste connue tout de suite (mémoire, sinon disque), sans attendre Drive
         val known = listing.peek()
         var shown: List<String>? = null
@@ -411,10 +451,60 @@ class MainActivity : Activity() {
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")
                 if (g != gen || screen != Screen.LIBRARY) return@onFailure
-                if (known == null) { col.removeView(status); error(col, folderMessage(e, "des ISO")) { showLibrary(reload = true) } }
+                if (known == null && pinnedList.isNotEmpty()) {
+                    status.text = "Hors-ligne : ${pinnedList.size} volume(s) disponible(s) sans réseau"
+                    offlineLibraryGrid(col, pinnedList)
+                } else if (known == null) { col.removeView(status); error(col, folderMessage(e, "des ISO")) { showLibrary(reload = true) } }
                 else status.text = "Liste non actualisée : " + folderMessage(e, "des ISO")
             }
         }
+    }
+
+    /** FEAT-034 S4 — grille des volumes épinglés hors-ligne (zéro requête Drive). */
+    private fun offlineLibraryGrid(col: LinearLayout, pinned: List<PinnedVolume>) {
+        if (pinned.isEmpty()) {
+            col.addView(text("Aucun volume téléchargé hors-ligne.", 19f))
+            return
+        }
+        val isos = pinned.map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
+        val items = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
+        val pinnedByKey = pinned.associateBy { it.isoKey }
+        val grid = GridView(this).apply {
+            numColumns = columns()
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            horizontalSpacing = dp(12); verticalSpacing = dp(12)
+            setPadding(0, dp(8), 0, dp(8)); clipToPadding = false
+        }
+        libraryGrid = grid
+        grid.adapter = object : BaseAdapter() {
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = items[position]
+                val cell = convertView as? LinearLayout ?: newCell()
+                val frame = cell.getChildAt(0) as FrameLayout
+                val image = frame.getChildAt(0) as ImageView
+                val placeholder = frame.getChildAt(1) as TextView
+                (cell.getChildAt(1) as TextView).text = item.caption
+                (cell.getChildAt(2) as TextView).text = "${item.subCaption} · ✓ Hors-ligne"
+                cell.alpha = 1f
+                val localCover = pinnedByKey[item.iso.key]?.mediaDir?.listFiles()
+                    ?.firstOrNull { it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp") }
+                val bmp = CoverBitmaps.get(item.iso.key) ?: localCover?.let {
+                    CoverBitmaps.load(item.iso.key, it, (parent.width / columns()).coerceAtLeast(dp(120)))
+                }
+                image.setImageBitmap(bmp)
+                placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "DVD"
+                placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
+                return cell
+            }
+        }
+        grid.setOnItemClickListener { _, _, pos, _ ->
+            iso = items[pos].iso
+            showEpisodes()
+        }
+        col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
     /** Correction 3 : dossier des FLAC distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
@@ -440,6 +530,8 @@ class MainActivity : Activity() {
             return
         }
         val items = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
+        val pinnedKeys = offline.listPinned().associateBy { it.isoKey }
+        val partialByKey = offline.listPartials().associateBy { it.isoKey }
         val grid = GridView(this).apply {
             numColumns = columns()
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
@@ -461,7 +553,13 @@ class MainActivity : Activity() {
                 val image = frame.getChildAt(0) as ImageView
                 val placeholder = frame.getChildAt(1) as TextView
                 (cell.getChildAt(1) as TextView).text = item.caption
-                (cell.getChildAt(2) as TextView).text = item.subCaption
+                val badge = when {
+                    item.iso.key in pinnedKeys -> " · ✓ Hors-ligne"
+                    offlineDownloadingKey == item.iso.key -> " · ⬇ $offlinePercent %"
+                    item.iso.key in partialByKey -> " · ⏳ ${partialByKey[item.iso.key]!!.percent} %"
+                    else -> ""
+                }
+                (cell.getChildAt(2) as TextView).text = item.subCaption + badge
                 cell.alpha = if (item.recognized) 1f else 0.45f            // S1 : non reconnu grisé
                 val bmp = CoverBitmaps.get(item.iso.key)
                 image.setImageBitmap(bmp)
@@ -520,19 +618,24 @@ class MainActivity : Activity() {
     private fun showEpisodes() {
         screen = Screen.EPISODES
         val target = iso ?: return showLibrary()
+        val pinned = offline.findPinned(target.key)
         val col = page(target.name.substringAfterLast('/'))
-        val status = text(if (disc == null) "Ouverture de l'ISO (système de fichiers, IFO)…" else "Liste des pistes et sous-titres…", 16f)
+        val status = text(if (disc == null) (if (pinned != null) "Ouverture de l'ISO hors-ligne…" else "Ouverture de l'ISO (système de fichiers, IFO)…") else "Liste des pistes et sous-titres…", 16f)
         col.addView(status)
         val t0 = SystemClock.elapsedRealtime()
         background({
             val opened = disc ?: run {
                 runCatching { source?.close() }
-                val s = drive().rangeSource(target)
+                val s: ByteSource = if (pinned != null) FileByteSource(pinned.isoFile) else drive().rangeSource(target)
                 source = s
                 LightDisc.open(s)
             }
-            // correction 3 : la liste du dossier des FLAC gardée (mémoire, disque) ; lue ici seulement la 1re fois
-            val m = runCatching { loadMedia(opened, flacListing().peek() ?: flacListing().get()) }
+            val m = if (pinned != null) {
+                runCatching { loadLocalMedia(opened, pinned) }
+            } else {
+                // correction 3 : la liste du dossier des FLAC gardée (mémoire, disque) ; lue ici seulement la 1re fois
+                runCatching { loadMedia(opened, flacListing().peek() ?: flacListing().get()) }
+            }
             opened to m
         }) { r ->
             col.removeView(status)
@@ -542,15 +645,15 @@ class MainActivity : Activity() {
                     resumes = ResumeStore(PrefsStore(prefs), opened.discId)
                     watched = WatchedStore(PrefsStore(prefs), opened.discId)
                     prefs.edit().putString("disc|" + target.key, KnownDisc(opened.volume, opened.label, opened.discId).encode()).apply()
-                    LightLog.i("ISO ouvert en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
+                    LightLog.i("ISO ouvert${if (pinned != null) " (hors-ligne)" else ""} en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
                         "${opened.titleCount} titres, volume ${opened.volume ?: "non reconnu"}")
                 }
                 m.onSuccess { media = it }.onFailure { e ->
                     LightLog.e("Dossier des FLAC : ${DriveBrowser.message(e)}")
                     media = null
                 }
-                episodeList(col, opened, m.exceptionOrNull())
-                refreshMediaIfStale(target)
+                episodeList(col, opened, m.exceptionOrNull(), target)
+                if (pinned == null) refreshMediaIfStale(target)
             }.onFailure { e ->
                 LightLog.e("Ouverture de l'ISO : ${DriveBrowser.message(e)}")
                 error(col, folderMessage(e, "des ISO")) { showEpisodes() }
@@ -558,7 +661,53 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?) {
+    /** FEAT-034 S4 — charge FLAC, sous-titres et catalogues depuis le dossier local `media/` du volume épinglé (0 réseau). */
+    private fun loadLocalMedia(d: LightDisc, pinned: PinnedVolume): FolderMedia {
+        val localFiles = pinned.mediaDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val flacs = localFiles.filter { it.name.endsWith(".flac", ignoreCase = true) }
+            .map { FlacFile("local:${it.name}", it.name, it.length()) }
+        val subs = localFiles.filter { EpisodeSubtitles.READABLE.contains(it.extension.lowercase(Locale.ROOT)) }
+            .map { CloudFile("local:${it.name}", it.name, it.length(), "") }
+        val catalogs = localFiles.filter { CatalogMerger.isCatalogFileName(it.name) && it.length() < 4_000_000 }
+            .mapNotNull { f -> runCatching { f.name to f.readText(Charsets.UTF_8) }.getOrNull() }
+        val embedded = runCatching { assets.open(LightCatalog.EMBEDDED).use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
+        val merged = LightCatalog.merge(catalogs, embedded)
+        LightLog.i("Hors-ligne média local : ${flacs.size} FLAC, ${subs.size} sous-titres, ${merged.loadedSources.size} catalogues")
+        return FolderMedia(merged.catalog, flacs, subs, subs, "offline:${pinned.id}")
+    }
+
+    private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?, target: CloudIso) {
+        // FEAT-034 : barre d'actions hors-ligne (télécharger / reprendre / annuler / supprimer)
+        val offlineRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val pinned = offline.findPinned(target.key)
+        val partial = offline.findPartial(target.key)
+        offlineStatusView = null
+        when {
+            pinned != null -> {
+                offlineRow.addView(text("✓ Hors-ligne (${pinned.bytesTotal shr 20} Mo) ", 16f))
+                offlineRow.addView(button("Supprimer hors-ligne") {
+                    offline.deletePinned(target.key)
+                    LightLog.i("Hors-ligne supprimé : ${target.name}")
+                    showEpisodes()
+                })
+            }
+            offlineDownloadingKey == target.key -> {
+                val st = text("⬇ Téléchargement hors-ligne : $offlinePercent % ", 16f).also { offlineStatusView = it }
+                offlineRow.addView(st)
+                offlineRow.addView(button("Annuler") { offlineCancel = true })
+            }
+            partial != null -> {
+                if (auth.connected) offlineRow.addView(button("Reprendre hors-ligne (${partial.percent} %)") { startOfflineDownload(target, d) })
+                offlineRow.addView(button("Supprimer le partiel") {
+                    offline.deletePartial(partial.id)
+                    showEpisodes()
+                })
+            }
+            auth.connected -> {
+                offlineRow.addView(button("Télécharger hors-ligne") { startOfflineDownload(target, d) })
+            }
+        }
+        col.addView(offlineRow)
         if (d.volume == null) {
             // S3 : volume absent des catalogues
             LightLog.w("Volume non reconnu (étiquette ${d.label})")
@@ -580,6 +729,74 @@ class MainActivity : Activity() {
             c.addView(button("Retour") { showEpisodes() })
             screen = Screen.EPISODE_MENU
             true
+        }
+    }
+
+    /** FEAT-034 — télécharge l'ISO + les FLAC/SRT/catalogues du volume dans le dossier hors-ligne (pause auto pendant la lecture). */
+    private fun startOfflineDownload(target: CloudIso, d: LightDisc) {
+        if (offlineDownloadingKey != null) return
+        offlineDownloadingKey = target.key
+        offlineCancel = false
+        offlinePercent = 0
+        val title = d.volume?.let { "Vol. $it" } ?: target.name.substringAfterLast('/')
+        val m = media
+        val aux = ArrayList<Pair<String, Pair<Long, DriveRangeFetcher>>>()
+        if (m != null) {
+            val seen = HashSet<String>()
+            for (ep in d.episodes) {
+                for (t in tracksOf(d, m, ep)) {
+                    if (seen.add(t.file.key)) {
+                        aux += t.file.name.substringAfterLast('/') to (t.file.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media", auth))
+                    }
+                }
+                for ((_, sf) in EpisodeSubtitles.forEpisode(ep.episode, m.subtitles)) {
+                    if (seen.add(sf.key)) {
+                        aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
+                    }
+                }
+            }
+            for (cf in m.files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }) {
+                if (seen.add(cf.key)) {
+                    aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
+                }
+            }
+        }
+        LightLog.i("Hors-ligne début : $title (${target.size shr 20} Mo + ${aux.size} fichiers auxiliaires)")
+        showEpisodes()
+        val isoFetcher = DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth)
+        offlineExec.execute {
+            val res = runCatching {
+                offline.download(
+                    isoKey = target.key,
+                    title = title,
+                    isoName = target.name.substringAfterLast('/'),
+                    totalBytes = target.size,
+                    fetcher = isoFetcher,
+                    auxFiles = aux,
+                    paused = { offlinePaused },
+                    cancelled = { offlineCancel },
+                    onProgress = { done, total ->
+                        val pct = if (total > 0) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        if (pct != offlinePercent) {
+                            offlinePercent = pct
+                            main.post { offlineStatusView?.text = "⬇ Téléchargement hors-ligne : $pct % " }
+                        }
+                    },
+                )
+            }
+            main.post {
+                offlineDownloadingKey = null
+                res.onSuccess {
+                    LightLog.i("Hors-ligne terminé : $title (${it.bytesTotal shr 20} Mo)")
+                }.onFailure { e ->
+                    when (e) {
+                        is DownloadCancelledException -> LightLog.i("Hors-ligne annulé (reprise gardée) : $title")
+                        is InsufficientSpaceException -> LightLog.w("Hors-ligne espace insuffisant : ${e.message}")
+                        else -> LightLog.e("Hors-ligne erreur ($title) : ${e.message}")
+                    }
+                }
+                if (!isFinishing && screen == Screen.EPISODES && iso?.key == target.key) showEpisodes()
+            }
         }
     }
 
@@ -708,11 +925,16 @@ class MainActivity : Activity() {
         }
     }
 
-    /** FEAT-030d S3 — les sous-titres de l'épisode lus d'avance (cache disque) : changement de langue ≤ 0,5 s. */
+    /** FEAT-030d S3 / FEAT-034 — sous-titres lus depuis `media/` local si épinglé, sinon cache disque Drive. */
     private fun preloadSubtitles(p: Playing) {
-        val cache = mediaCache(flacFolderId())
+        val localDir = iso?.let { offline.findPinned(it.key)?.mediaDir }
+        val cache = if (localDir == null) mediaCache(flacFolderId()) else null
         for ((lang, f) in p.subtitleFiles) side.execute {
-            val r = runCatching { SrtParser.parse(cache.fetch(f, 4_000_000).readBytes()) }
+            val r = runCatching {
+                val localFile = localDir?.let { File(it, f.path.substringAfterLast('/')) }?.takeIf { it.isFile }
+                val bytes = localFile?.readBytes() ?: cache!!.fetch(f, 4_000_000).readBytes()
+                SrtParser.parse(bytes)
+            }
             main.post {
                 r.onSuccess { parsed ->
                     if (parsed.ignored > 0) LightLog.w("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} : ${parsed.ignored} réplique(s) illisible(s) ignorée(s)")
@@ -729,6 +951,8 @@ class MainActivity : Activity() {
 
     private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, chapters: EpisodeChapters, track: EpisodeTrack, startMs: Long,
                             target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null) {
+        offlinePaused = true                           // FEAT-034 S3 : zéro impact sur la lecture
+        val pinned = offline.findPinned(target.key)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
@@ -800,7 +1024,8 @@ class MainActivity : Activity() {
         playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
         root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
-        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence)
+        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence,
+            localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir)
         bar.show()
     }
 
@@ -1007,6 +1232,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopPlayer() {
+        offlinePaused = false                          // FEAT-034 S3 : reprise auto du téléchargement hors-ligne
         subtitles?.stop(); subtitles = null
         player?.release(); player = null
         playing = null
@@ -1057,6 +1283,27 @@ class MainActivity : Activity() {
         section("Enchaînement automatique de l'épisode suivant")
         choices("Oui" to settings.autoplay, "Non" to !settings.autoplay) { i ->
             settings.autoplay = i == 0; LightLog.i("Réglage enchaînement : ${settings.autoplay}")
+        }
+        section("Mode hors-ligne (voyage)")
+        val pinnedCount = offline.listPinned().size
+        val pinnedMb = offline.pinnedBytes() shr 20
+        val partialList = offline.listPartials()
+        val partialMb = offline.partialBytes() shr 20
+        body.addView(text("Volumes complets : $pinnedCount ($pinnedMb Mo) ; partiels : ${partialList.size} ($partialMb Mo)", 17f))
+        val roots = offlineRoots()
+        if (roots.size > 1) {
+            body.addView(text("Emplacement des téléchargements :", 16f))
+            choices("Stockage interne" to (settings.offlineStorageIndex == 0), "Carte SD" to (settings.offlineStorageIndex > 0)) { i ->
+                settings.offlineStorageIndex = i; LightLog.i("Réglage stockage hors-ligne : ${if (i == 0) "interne" else "carte SD"}")
+            }
+        }
+        if (partialList.isNotEmpty()) {
+            body.addView(button("Nettoyer les partiels ($partialMb Mo)") {
+                val activeId = offlineDownloadingKey?.let { LightOfflineStore.dirId(it) }
+                val n = offline.purgePartials(skipIds = listOfNotNull(activeId).toSet())
+                LightLog.i("Hors-ligne : $n téléchargement(s) partiel(s) nettoyé(s)")
+                showSettings()
+            })
         }
         section("Dossiers Google Drive")
         body.addView(text("ISO : " + isoPath.joinToString(" › ") { it.name }, 17f))
