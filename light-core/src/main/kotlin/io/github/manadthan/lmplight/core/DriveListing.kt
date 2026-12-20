@@ -66,20 +66,29 @@ class DriveTree(
     private val children: (folderId: String) -> Pair<List<DriveFolder>, List<Pair<String, DriveEntry>>>,
     private val parallel: Int = 4,
 ) {
+    /** Durée max d'un dossier lors du dernier [walk] (ms, diagnostic de la 1re lecture à froid). */
+    @Volatile var maxFolderMs: Long = 0L; private set
+
     fun walk(rootId: String, progress: (folders: Int) -> Unit = {}): FolderListing {
         val out = ArrayList<DriveEntry>()
         val seen = HashSet<String>()
         var level = listOf(rootId to "")
         val done = AtomicInteger()
+        var slowest = 0L
         val pool = Executors.newFixedThreadPool(parallel) { Thread(it, "LmpLight-drive").apply { isDaemon = true } }
         try {
             while (level.isNotEmpty() && done.get() < DriveClient.MAX_FOLDERS) {
                 val batch = level.take(DriveClient.MAX_FOLDERS - done.get())
                 val results = batch.map { (id, path) ->
-                    pool.submit(Callable { children(id).also { progress(done.incrementAndGet()) } to path })
+                    pool.submit(Callable {
+                        val t0 = System.nanoTime()
+                        val r = children(id).also { progress(done.incrementAndGet()) }
+                        Triple(r, path, (System.nanoTime() - t0) / 1_000_000)
+                    })
                 }.map { f -> try { f.get() } catch (e: ExecutionException) { throw e.cause ?: e } }
                 val next = ArrayList<Pair<String, String>>()
-                for ((r, path) in results) {
+                for ((r, path, ms) in results) {
+                    if (ms > slowest) slowest = ms
                     val (subs, files) = r
                     for ((name, e) in files) { val p = "$path$name"; if (seen.add(p)) out += e.copy(path = p) }
                     if (path.count { it == '/' } < DriveClient.MAX_DEPTH) subs.forEach { next += it.id to "$path${it.name}/" }
@@ -87,6 +96,7 @@ class DriveTree(
                 level = next
             }
         } finally { pool.shutdownNow() }
+        maxFolderMs = slowest
         return FolderListing(out)
     }
 }

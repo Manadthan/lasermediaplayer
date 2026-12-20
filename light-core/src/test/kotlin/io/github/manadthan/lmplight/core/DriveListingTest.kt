@@ -166,11 +166,13 @@ class DriveListingTest {
      * un seul essai → erreur réseau (l'ancien réglage, 15 s, aurait attendu 15 s).
      */
     @Test fun muteFirstConnectionFallsBackWithin5s() {
+        val lo = (DriveBrowser.CONNECT_TIMEOUT_MS - 500).toLong()
+        val hi = (DriveBrowser.CONNECT_TIMEOUT_MS + 1_000).toLong()
         val (ok, okMs) = tokenWithMuteFirstConnection(attempts = 2)
         assertTrue("jeton obtenu", ok)
-        assertTrue("bascule en $okMs ms (≤ 5 s)", okMs in 3_500..5_000)
+        assertTrue("bascule en $okMs ms (≤ 5 s)", okMs in lo..hi)
         val (ok1, ms1) = tokenWithMuteFirstConnection(attempts = 1)
-        assertTrue("un seul essai : échec réseau après $ms1 ms", !ok1 && ms1 in 3_500..5_000)
+        assertTrue("un seul essai : échec réseau après $ms1 ms", !ok1 && ms1 in lo..hi)
     }
 
     private fun tokenWithMuteFirstConnection(attempts: Int): Pair<Boolean, Long> {
@@ -181,7 +183,7 @@ class DriveListingTest {
         // à 3,6 s : la file se vide (le SYN du 1er essai, réémis à 1 s et 3 s, ne l'est plus avant 7 s : il reste sans
         // réponse jusqu'à son délai de 4 s) ; le nouvel essai se connecte aussitôt
         val serving = thread(isDaemon = true) {
-            Thread.sleep(3_600)
+            Thread.sleep((DriveBrowser.CONNECT_TIMEOUT_MS - 400).toLong())
             runCatching { server.soTimeout = 1_000; repeat(fillers.size) { server.accept().close() } }
             fillers.forEach { runCatching { it.close() } }
             runCatching {

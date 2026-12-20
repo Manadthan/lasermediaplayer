@@ -513,6 +513,8 @@ class FluxMediaTest {
             }
             primeAt?.let { if (now >= it) { primeAt = null; if (!engine.primed) { engine.onFirstFrame(); if (bytesBeforeFirst == 0L) bytesBeforeFirst = engine.bytes } } }
             if (ready && buffered <= 0 && !atEnd()) { ready = false; needUs = FluxPolicy.RESUME_MS * 1000; media3Stalls++; media3Waiting = true }
+            // comme le lecteur (EpisodePlayer.gateTick) : tampon de Media3 mis à jour avant d'interroger la porte
+            engine.buffered(0, (fx.video.at(reader[0]) - playUs) / 1000); engine.buffered(1, (fx.flacMap.at(reader[1]) - playUs) / 1000)
             val ahead = aheadMs()
             val was = gate.buffering
             val go = !userPlay || seekStart != null || firstFrameAt == null || gate.update(ahead, engine.complete(0) && engine.complete(1), now)
@@ -523,8 +525,6 @@ class FluxMediaTest {
             }
             playing = ready && go && userPlay && error == null && playUs < fx.durationUs
             if (playing) playUs += dt * 1000
-            // comme le lecteur (Loaded) : tampon de Media3 de chaque flux = dernier échantillon chargé − position
-            engine.buffered(0, (fx.video.at(reader[0]) - playUs) / 1000); engine.buffered(1, (fx.flacMap.at(reader[1]) - playUs) / 1000)
             val media3Bytes = (reader[0] - fx.video.posOf(playUs)).coerceAtLeast(0) + (reader[1] - fx.flacMap.posOf(playUs)).coerceAtLeast(0)
             peakMemory = maxOf(peakMemory, engine.memoryBytes + minOf(media3Bytes, FluxPolicy.PLAYER_BUFFER_BYTES.toLong()))
             if (firstFrameAt != null && playing) aheadLog += playUs to ahead
@@ -548,14 +548,39 @@ class FluxMediaTest {
             playUs = to
             reader[0] = fx.videoSeek.getSeekPoints(to).first.position
             reader[1] = fx.flacMap.frameStart(to)
+            transfers.clear()
+            engine.cancelActive()
             engine.reader(0, reader[0]); engine.reader(1, reader[1])
-            ready = false; needUs = FluxPolicy.START_AHEAD_MS * 1000
+            ready = false; needUs = FluxPolicy.SEEK_START_MS * 1000
             gate.restart()
             engine.restart()
             seekStart = now
             runUntil({ seekStart == null })
             newBytes = engine.bytes - n0
             return lastSeekMs!! to engine.refetchedBytes - b0
+        }
+
+        /**
+         * FEAT-030b A10 — changement de piste à la position courante : seul le flux FLAC (1) est remplacé (nouvel ID,
+         * cache disque vide), la vidéo en mémoire est gardée intacte. Renvoie (temps ms, octets vidéo relus, mises en mémoire).
+         */
+        fun switchTrack(): Triple<Long, Long, Int> {
+            val videoRefetchBefore = engine.refetchedBytes
+            val stallsBefore = gate.stalls + media3Stalls
+            transfers.removeAll { it.r.stream == 1 }
+            engine.replaceStream(1, FluxStream("flac", fx.flacSize, Presence(fx.flacSize, false), fx.flacClock()))
+            // la vidéo repart à la position courante depuis la RAM (0 octet réseau) ; le FLAC lit son en-tête puis la position
+            reader[0] = fx.videoSeek.getSeekPoints(playUs).first.position
+            reader[1] = fx.flacMap.frameStart(playUs)
+            engine.reader(0, reader[0]); engine.reader(1, reader[1])
+            ready = false; needUs = FluxPolicy.SEEK_START_MS * 1000
+            gate.restart()
+            seekStart = now
+            runUntil({ seekStart == null })
+            val ms = lastSeekMs!!
+            // poursuivre 30 s après le changement de piste pour vérifier 0 mise en mémoire
+            runUntil({ false }, 30_000)
+            return Triple(ms, engine.refetchedBytes - videoRefetchBefore, (gate.stalls + media3Stalls) - stallsBefore)
         }
         var newBytes = 0L
     }
@@ -644,6 +669,97 @@ class FluxMediaTest {
         assertTrue("A4 médiane « terminé » $med ms ($times)", med <= 1_500)
         assertEquals("A4 octets relus sur les 10 sauts", 0L, s.engine.refetchedBytes)
         results["A4 10 sauts 20 Mbit/s"] = "médiane=$med ms relus_total=${s.engine.refetchedBytes} " + lines.joinToString(" ")
+    }
+
+    /**
+     * FEAT-030b A10 (correctif Tab S3) — changement de piste à 12:57 (2e FLAC sous un 2e ID sur le faux Drive, cache
+     * vide) : 0 octet vidéo relu, 0 mise en mémoire, bascule ≤ 1 s (à 20 Mbit/s et à 11,5 Mbit/s, débit mesuré Tab S3) ;
+     * également vérifié avec le vrai [FluxRunner] + [FakeDrive] + [EpisodeExtractor] (`initialSequence` : 0 lecture à 0).
+     */
+    @Test fun a10TrackSwitchNoVideoRefetch() {
+        media()
+        val fx = fixture
+        val lines = ArrayList<String>()
+        for (mbps in listOf(20.0, 11.5)) {
+            val s = Sim(mbps, 80)
+            s.start()
+            s.runUntil({ s.playUs >= 120_000_000 })                         // 2 min de lecture (avance vidéo pleine)
+            val aheadBefore = s.engine.aheadMs(0)
+            assertTrue("avance vidéo avant piste ($mbps Mbit/s) : $aheadBefore ms", aheadBefore >= 20_000)
+            val (ms, videoRefetch, stalls) = s.switchTrack()
+            assertEquals("0 octet vidéo relu ($mbps Mbit/s)", 0L, videoRefetch)
+            assertEquals("0 mise en mémoire au changement de piste ($mbps Mbit/s)", 0, stalls)
+            assertTrue("changement de piste ≤ 1 s ($mbps Mbit/s) : $ms ms", ms <= 1_000)
+            lines += String.format(Locale.ROOT, "%.1fMbit/s:%dms/vidéo_relu=%d/mises_en_mémoire=%d", mbps, ms, videoRefetch, stalls)
+        }
+        // temps réel : vrai FluxRunner + FakeDrive (2e piste = même FLAC sous un 2e ID "flac-jp") + initialSequence
+        FakeDrive(isoFile!!, fx.flacFile, fx.tl, 20.0, 80).use { drive ->
+            val token = Token(drive)
+            val r = runnerOn(drive, token)
+            try {
+                // sonde de l'en-tête de séquence depuis les 4 premiers secteurs de la 1re cellule
+                val head = fx.file.read(fx.tl.cells.first().cell.firstSector * SECTOR, 4 * SECTOR)
+                val seq = EpisodeTimeline.probeSequence(fx.tl, head)
+                assertTrue("SequenceInfo sondée depuis les 4 premiers secteurs", seq != null)
+
+                val vex = EpisodeExtractor(fx.tl, fx.map, initialSequence = seq)
+                val vo = Output(); vex.init(vo)
+                assertTrue("Format vidéo annoncé dès init()", vo.track.count == 0 && vo.seekMap != null)
+
+                r.open(0, 0); r.open(1, 0)
+                val vin = DefaultExtractorInput(RunnerReader(r, 0, 0), 0, fx.videoSize)
+                while (vo.track.maxTs < 3_000_000L) check(vex.read(vin, PositionHolder()) != Extractor.RESULT_END_OF_INPUT)
+                r.onFirstFrame()
+                val deadline = System.currentTimeMillis() + 5_000
+                while (r.locked { it.aheadMs(0) } < 5_000 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+                val videoSentBefore = drive.sent.get()
+                val t0 = System.nanoTime()
+                // changement de piste vers flac-jp (2e ID sur le faux Drive) : 0 octet vidéo relu
+                val flac2 = FluxStream("flac", fx.flacSize, RamStorage(), fx.flacClock())
+                r.switchStream(1, flac2, DriveRangeFetcher(drive.url("flac-jp"), token))
+                val posUs = 2_000_000L
+                val vPos = fx.videoSeek.getSeekPoints(posUs).first.position
+                val vex2 = EpisodeExtractor(fx.tl, fx.map, initialSequence = seq)
+                val vo2 = Output(); vex2.init(vo2); vex2.seek(vPos, posUs)
+                val fex2 = FlacExtractor(); val fo2 = Output(); fex2.init(fo2)
+                r.open(0, vPos); r.open(1, 0)
+                val vin2 = DefaultExtractorInput(RunnerReader(r, 0, vPos), vPos, fx.videoSize)
+                val fin2 = DefaultExtractorInput(RunnerReader(r, 1, 0), 0, fx.flacSize)
+                val ph = PositionHolder()
+                while (vo2.track.maxTs < posUs + FluxPolicy.SEEK_START_MS * 1000) check(vex2.read(vin2, ph) != Extractor.RESULT_END_OF_INPUT)
+                while (fo2.track.maxTs < FluxPolicy.SEEK_START_MS * 1000) check(fex2.read(fin2, PositionHolder()) != Extractor.RESULT_END_OF_INPUT)
+                val realMs = (System.nanoTime() - t0) / 1_000_000
+                assertEquals("0 octet vidéo relu dans FluxRunner", 0L, r.locked { it.refetchedBytes })
+                assertTrue("changement de piste temps réel ≤ 1 s : $realMs ms", realMs <= 1_000)
+                lines += String.format(Locale.ROOT, "temps_réel:%dms/vidéo_relu=0/octets_avant=%.2fMo", realMs, videoSentBefore / 1e6)
+            } finally { r.close() }
+        }
+        results["FEAT-030b A10 changement de piste"] = lines.joinToString(" ")
+    }
+
+    /** FEAT-030b A11 (correctif Tab S3) — 10 sauts à 11,5 Mbit/s (débit Wi-Fi mesuré sur Tab S3) : médiane ≤ 1,5 s. */
+    @Test fun a11SeeksAtTabS3Rate() {
+        media()
+        val fx = fixture
+        val s = Sim(11.5, 80)
+        s.start()
+        s.runUntil({ s.playUs >= 60_000_000 })
+        val ch = fx.chapters.startsMs.map { fx.map.toFlacUs(it * 1000) }
+        val plan = listOf<Pair<String, (Long) -> Long>>(
+            "+10 s" to { it + 10_000_000 }, "-10 s" to { it - 10_000_000 },
+            "chapitre suivant" to { p -> ch.firstOrNull { it > p + 1_000_000 } ?: p }, "-10 s" to { it - 10_000_000 },
+            "curseur 50 %" to { fx.durationUs / 2 }, "+10 s" to { it + 10_000_000 }, "-10 s" to { it - 10_000_000 },
+            "chapitre précédent" to { p -> ch.lastOrNull { it < p - 3_000_000 } ?: 0 }, "curseur 80 %" to { fx.durationUs * 8 / 10 },
+            "chapitre suivant" to { p -> ch.firstOrNull { it > p + 1_000_000 } ?: p })
+        val times = ArrayList<Long>()
+        for ((_, target) in plan) {
+            val (ms, _) = s.seek(target(s.playUs))
+            times += ms
+            s.runUntil({ false }, 15_000)
+        }
+        val med = times.sorted().let { (it[4] + it[5]) / 2 }
+        assertTrue("A11 11,5 Mbit/s médiane $med ms ($times)", med <= 1_500)
+        results["FEAT-030b A11 10 sauts 11.5 Mbit/s"] = "médiane=$med ms max=${times.max()} ms (${times.joinToString(",")})"
     }
 
     /** A6 (simulé) — coupure de 10 s : la lecture continue sur l'avance ; de 60 s : mise en mémoire, « Réseau perdu », « Réessayer » reprend à la position. */
