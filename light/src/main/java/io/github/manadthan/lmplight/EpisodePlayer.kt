@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -21,11 +22,15 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.flac.FlacExtractor
 import io.github.manadthan.lmplight.core.DriveBrowser
@@ -88,10 +93,30 @@ class FlacDataSource(
  * après une mise en mémoire (FEAT-030c Q1/Q2).
  */
 @UnstableApi
-private class LightLoadControl(
-    private val inner: DefaultLoadControl,
+internal class LightLoadControl(
     private val fastStart: () -> Boolean,
-) : LoadControl by inner {
+) : LoadControl {
+    private val inner: DefaultLoadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            FluxPolicy.PLAYER_MIN_BUFFER_MS, FluxPolicy.PLAYER_MAX_BUFFER_MS,
+            FluxPolicy.START_AHEAD_MS.toInt(), FluxPolicy.RESUME_MS.toInt(),
+        )
+        .setTargetBufferBytes(FluxPolicy.PLAYER_BUFFER_BYTES)
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+
+    override fun onPrepared(playerId: PlayerId) = inner.onPrepared(playerId)
+    override fun onTracksSelected(parameters: LoadControl.Parameters, trackGroups: TrackGroupArray, trackSelections: Array<ExoTrackSelection?>) =
+        inner.onTracksSelected(parameters, trackGroups, trackSelections)
+    override fun onStopped(playerId: PlayerId) = inner.onStopped(playerId)
+    override fun onReleased(playerId: PlayerId) = inner.onReleased(playerId)
+    override fun getAllocator(playerId: PlayerId): Allocator = inner.getAllocator(playerId)
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long = inner.getBackBufferDurationUs(playerId)
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean = inner.retainBackBufferFromKeyframe(playerId)
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean = inner.shouldContinueLoading(parameters)
+    override fun shouldContinuePreloading(playerId: PlayerId, timeline: Timeline, mediaPeriodId: MediaSource.MediaPeriodId, bufferedDurationUs: Long): Boolean =
+        inner.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         if (!parameters.rebuffering && fastStart() && parameters.bufferedDurationUs >= FluxPolicy.SEEK_START_MS * 1000L) {
             return true
@@ -195,12 +220,7 @@ class EpisodePlayer(
     val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         // FEAT-030c : Media3 garde 10-15 s (≤ 16 Mo, dans la borne Q3) ; la source à blocs anticipe au-delà ;
         // démarrage dès 2 s (Q2), saut/piste dès 800 ms (FEAT-030b A10/A11), reprise après mise en mémoire à 10 s (Q1)
-        .setLoadControl(LightLoadControl(DefaultLoadControl.Builder()
-            .setBufferDurationsMs(FluxPolicy.PLAYER_MIN_BUFFER_MS, FluxPolicy.PLAYER_MAX_BUFFER_MS,
-                FluxPolicy.START_AHEAD_MS.toInt(), FluxPolicy.RESUME_MS.toInt())
-            .setTargetBufferBytes(FluxPolicy.PLAYER_BUFFER_BYTES)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()) { jump != null })
+        .setLoadControl(LightLoadControl { jump != null })
         // piège media3 ≥ 1.11 (Plus, APK 209-222) : ordonnancement dynamique désactivé
         .experimentalSetDynamicSchedulingEnabled(false)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)

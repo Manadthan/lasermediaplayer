@@ -18,7 +18,19 @@ object LightLog {
     private lateinit var file: File
     private val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT)
 
-    fun init(context: Context) { file = File(context.filesDir, "light.log") }
+    private var crashHookInstalled = false
+
+    fun init(context: Context) {
+        file = File(context.filesDir, "light.log")
+        if (!crashHookInstalled) {
+            crashHookInstalled = true
+            val prev = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { t, e ->
+                write('E', "Plantage (${t.name}) : ${Log.getStackTraceString(e)}")
+                prev?.uncaughtException(t, e)
+            }
+        }
+    }
 
     val files: List<File> get() = listOf(File(file.parentFile, "light.log.1"), file).filter { it.isFile }
 

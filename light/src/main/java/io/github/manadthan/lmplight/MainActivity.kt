@@ -726,8 +726,8 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE); gravity = Gravity.CENTER; setBackgroundColor(Color.argb(180, 0, 0, 0))
             setPadding(dp(14), dp(6), dp(14), dp(6)); visibility = View.GONE
         }
-        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger) pour le décodeur intégré
-        val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated) {
+        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger) si shaders GPU activés
+        val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
             LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget) { msg ->
                 notice.text = msg
                 notice.visibility = View.VISIBLE
@@ -1029,6 +1029,10 @@ class MainActivity : Activity() {
             settings.subtitleSize = SubtitleSize.values()[i]; LightLog.i("Réglage taille des sous-titres : ${settings.subtitleSize}")
         }
         section("Image")
+        body.addView(text("Shaders GPU (SMPTE, désentrelacement auto, profil Léger) :", 16f))
+        choices("Activés" to settings.shadersEnabled, "Désactivés (rendu direct)" to !settings.shadersEnabled) { i ->
+            settings.shadersEnabled = i == 0; LightLog.i("Réglage shaders GPU : ${settings.shadersEnabled}")
+        }
         choices(*ImageProfile.values().map { it.label to (it == settings.imageProfile) }.toTypedArray()) { i ->
             settings.imageProfile = ImageProfile.values()[i]; LightLog.i("Réglage image : ${settings.imageProfile.label}")
         }
