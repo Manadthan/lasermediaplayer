@@ -47,6 +47,16 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(SHADERS_ENABLED) != "0"
         set(v) { store.put(SHADERS_ENABLED, if (v) "1" else "0") }
 
+    /** FEAT-033 Q2 — synchroniser la progression avec LMP Plus via Google Drive (désactivé par défaut). */
+    var progressSyncEnabled: Boolean
+        get() = store.get(PROGRESS_SYNC) == "1"
+        set(v) { store.put(PROGRESS_SYNC, if (v) "1" else "0") }
+
+    /** FEAT-033 — dernier état lisible de la synchro progression (ex. « Dernière synchro 14:22 »). */
+    var progressLastSync: String?
+        get() = store.get(PROGRESS_STATUS)?.ifEmpty { null }
+        set(v) { if (v == null) store.remove(PROGRESS_STATUS) else store.put(PROGRESS_STATUS, v) }
+
     /** FEAT-030e A8 — option de diagnostic : seuil bas (0,5 ms) pour vérifier le retour automatique Léger → Puriste. */
     var diagLowBudget: Boolean
         get() = store.get(DIAG_LOW_BUDGET) == "1"
@@ -78,6 +88,8 @@ class LightSettings(private val store: KeyValueStore) {
         const val IMAGE_PROFILE = "image_profile"
         const val ASPECT_MODE = "aspect_mode"
         const val SHADERS_ENABLED = "shaders_enabled"
+        const val PROGRESS_SYNC = "progress_sync"
+        const val PROGRESS_STATUS = "progress_status"
         const val DIAG_LOW_BUDGET = "diag_low_budget"
         const val FLAC_ID = "flac_folder_id"
         const val FLAC_NAME = "flac_folder_name"

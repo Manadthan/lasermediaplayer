@@ -57,6 +57,7 @@ import io.github.manadthan.lmplight.core.LibraryItem
 import io.github.manadthan.lmplight.core.LightCatalog
 import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.LightLibrary
+import io.github.manadthan.lmplight.core.LightProgressBridge
 import io.github.manadthan.lmplight.core.LightSettings
 import io.github.manadthan.lmplight.core.NextEpisode
 import io.github.manadthan.lmplight.core.ResumePoint
@@ -72,6 +73,8 @@ import io.github.manadthan.lmplight.core.WatchedStore
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.DvdCatalog
+import io.github.manadthan.lmpplus.progress.DriveProgressRemote
+import io.github.manadthan.lmpplus.progress.ProgressSync
 import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
@@ -126,6 +129,7 @@ class MainActivity : Activity() {
     private var subtitles: SubtitleOverlay? = null
     private var countdown: Runnable? = null
     private var libraryGrid: GridView? = null
+    private var lastProgressSyncAt = 0L
 
     private companion object { const val PARALLEL_LISTING = 4 }
 
@@ -386,6 +390,7 @@ class MainActivity : Activity() {
             shown = known.isos.map { it.key }
         }
         val flac = settings.flacFolder?.id
+        if (settings.progressSyncEnabled) syncProgress(manual = false)
         if (!listing.stale()) { status.visibility = View.GONE; warmFlacListing(flac); return }
         status.text = if (known == null) "Liste des ISO…" else "Actualisation de la liste…"
         refreshListing(listing, { n -> if (g == gen) status.text = (if (known == null) "Liste des ISO… " else "Actualisation… ") + "$n dossiers parcourus" }) { r ->
@@ -998,6 +1003,34 @@ class MainActivity : Activity() {
         playing = null
         glView = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (settings.progressSyncEnabled) syncProgress(manual = true)
+    }
+
+    /** FEAT-033 — synchronise la progression locale (`ResumeStore` + `WatchedStore`) avec `lmpplus-progress.json` sur Drive. */
+    private fun syncProgress(manual: Boolean, onDone: ((String) -> Unit)? = null) {
+        if (!auth.connected || player != null) return
+        if (prefs.getString("folder_id", null) == null) return
+        val now = SystemClock.elapsedRealtime()
+        if (!manual && now - lastProgressSyncAt < LightProgressBridge.MIN_AUTO_INTERVAL_MS) return
+        lastProgressSyncAt = now
+        side.execute {
+            val client = drive()
+            val remote = DriveProgressRemote(client, if (auth.hasWriteScope) client else null)
+            val bridge = LightProgressBridge(PrefsStore(prefs), "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            val out = bridge.sync(remote, canWrite = auth.hasWriteScope)
+            val hm = java.text.SimpleDateFormat("HH:mm", Locale.ROOT).format(java.util.Date())
+            val msg = when (out.status) {
+                ProgressSync.Status.SENT -> "Synchronisée à $hm (envoyée)"
+                ProgressSync.Status.UP_TO_DATE -> "À jour à $hm"
+                ProgressSync.Status.RECEIVED_ONLY -> "Reçue à $hm — envoi impossible (reconnexion écriture requise)"
+                ProgressSync.Status.SEND_FAILED -> "Reçue à $hm — échec d'envoi (${out.error ?: "réseau"})"
+                ProgressSync.Status.READ_FAILED -> "Échec lecture (${out.error ?: "réseau"})"
+                ProgressSync.Status.BAD_FILE -> "Fichier cloud illisible (${out.error ?: "format"})"
+            }
+            LightLog.i("Progression : ${out.status} — $msg")
+            settings.progressLastSync = msg
+            main.post { onDone?.invoke(msg) }
+        }
     }
 
     // --- FEAT-030d : réglages ----------------------------------------------------------------------------------
@@ -1044,6 +1077,27 @@ class MainActivity : Activity() {
         choices("Oui" to settings.autoplay, "Non" to !settings.autoplay) { i ->
             settings.autoplay = i == 0; LightLog.i("Réglage enchaînement : ${settings.autoplay}")
         }
+        section("Progression (Google Drive)")
+        choices("Activée" to settings.progressSyncEnabled, "Désactivée" to !settings.progressSyncEnabled) { i ->
+            settings.progressSyncEnabled = i == 0
+            LightLog.i("Réglage synchro progression : ${settings.progressSyncEnabled}")
+            if (settings.progressSyncEnabled && auth.hasWriteScope) syncProgress(manual = true)
+        }
+        val syncStatus = text(settings.progressLastSync ?: "Jamais synchronisée", 16f)
+        body.addView(syncStatus)
+        if (settings.progressSyncEnabled && !auth.hasWriteScope) {
+            body.addView(button("Autoriser l'écriture sur Drive (reconnexion)") {
+                syncStatus.text = "Connexion Google (portée écriture)…"
+                auth.signIn(this, writeScope = true) { err ->
+                    if (err == null) syncProgress(manual = true) { showSettings() }
+                    else syncStatus.text = "Échec reconnexion : $err"
+                }
+            })
+        }
+        body.addView(button("Synchroniser maintenant") {
+            syncStatus.text = "Synchronisation…"
+            syncProgress(manual = true) { msg -> syncStatus.text = msg }
+        })
         section("Dossiers Google Drive")
         body.addView(text("ISO : " + isoPath.joinToString(" › ") { it.name }, 17f))
         body.addView(button("Changer le dossier des ISO") { showFolders(FolderTarget.ISO, fromSettings = true) })
@@ -1118,6 +1172,7 @@ class PrefsStore(private val p: android.content.SharedPreferences) : KeyValueSto
     override fun get(key: String): String? = p.getString(key, null)
     override fun put(key: String, value: String) { p.edit().putString(key, value).apply() }
     override fun remove(key: String) { p.edit().remove(key).apply() }
+    override fun keys(): Set<String> = p.all.keys.toSet()
 }
 
 /** Cadre au rapport largeur / hauteur fixe (image 4:3 entière, centrée). */

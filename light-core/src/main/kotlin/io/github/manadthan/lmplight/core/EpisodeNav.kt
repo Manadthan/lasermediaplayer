@@ -72,6 +72,8 @@ interface KeyValueStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
     fun remove(key: String)
+    /** Toutes les clés connues (FEAT-033 : synchro progression). Vide par défaut pour les faux stores de test. */
+    fun keys(): Set<String> = emptySet()
 }
 
 /** FEAT-030b S4 — point de reprise d'un épisode : position (axe vidéo, ms) et piste écoutée. */
