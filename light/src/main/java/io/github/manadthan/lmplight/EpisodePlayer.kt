@@ -166,7 +166,7 @@ class EpisodePlayer(
     private val mpeg2 = Mpeg2Stats().takeIf { choice is VideoDecoderChoice.Integrated }
     private val probe = SyncProbe()
     private var startedAt = 0L
-    private var firstFrameLogged = false
+    @Volatile private var firstFrameLogged = false
     private var released = false
 
     private lateinit var timeline: EpisodeTimeline
@@ -385,28 +385,16 @@ class EpisodePlayer(
         val mr = renderersFactory.mpeg2Renderer
         if (lv != null && mr != null) {
             lv.flags = probe.flags
+            lv.onFrameRendered = {
+                if (!firstFrameLogged || jump != null) main.post { onVideoFrameRendered() }
+            }
             probe.onStreamOffset = { lv.streamOffsetUs = it }
             player.createMessage(mr).setType(Renderer.MSG_SET_VIDEO_OUTPUT).setPayload(lv).send()
         } else {
             player.setVideoSurfaceView(surface)
         }
         player.addListener(object : Player.Listener {
-            override fun onRenderedFirstFrame() {
-                val now = SystemClock.elapsedRealtime()
-                jump?.let { it.frame = true; it.markFrame(now) }
-                maybeEndJump()
-                runner?.onFirstFrame()                   // FEAT-030c : fin de l'anticipation de démarrage / de saut
-                if (firstFrameLogged) return
-                firstFrameLogged = true
-                val ms = now - startedAt
-                LightLog.i("Lecture 1re image $label en $ms ms (depuis le choix de l'épisode)")
-                runner?.let { r ->
-                    r.onFirstFrame()
-                    // S7 / A9 : ligne de démarrage (temps jusqu'à la 1re image, octets lus avant, débit mesuré)
-                    LightLog.i(String.format(Locale.ROOT, "Réseau démarrage 1re image en %d ms lus_avant=%.2f Mo requêtes=%d débit=%s",
-                        ms, net.bytes.get() / 1e6, r.locked { it.requests }, mbps(r)))
-                }
-            }
+            override fun onRenderedFirstFrame() = onVideoFrameRendered()
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) sample() else { sample(); window.reset() }
@@ -467,6 +455,24 @@ class EpisodePlayer(
         }
         player.setMediaSource(source(t, r), map.flacMs(videoMs))
         player.prepare()
+    }
+
+    private fun onVideoFrameRendered() {
+        if (released) return
+        val now = SystemClock.elapsedRealtime()
+        jump?.let { it.frame = true; it.markFrame(now) }
+        maybeEndJump()
+        runner?.onFirstFrame()                   // FEAT-030c : fin de l'anticipation de démarrage / de saut
+        if (firstFrameLogged) return
+        firstFrameLogged = true
+        val ms = now - startedAt
+        LightLog.i("Lecture 1re image $label en $ms ms (depuis le choix de l'épisode)")
+        runner?.let { r ->
+            r.onFirstFrame()
+            // S7 / A9 : ligne de démarrage (temps jusqu'à la 1re image, octets lus avant, débit mesuré)
+            LightLog.i(String.format(Locale.ROOT, "Réseau démarrage 1re image en %d ms lus_avant=%.2f Mo requêtes=%d débit=%s",
+                ms, net.bytes.get() / 1e6, r.locked { it.requests }, mbps(r)))
+        }
     }
 
     private fun maybeEndJump() {

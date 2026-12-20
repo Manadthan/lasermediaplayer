@@ -62,6 +62,9 @@ class LightVideoView(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
+    /** Appelé sur le thread GL dès qu'une image décodée vient d'être rendue (1re image / fin de saut). */
+    @Volatile var onFrameRendered: (() -> Unit)? = null
+
     override fun setOutputBuffer(outputBuffer: VideoDecoderOutputBuffer) {
         pending.getAndSet(outputBuffer)?.release()
         requestRender()
@@ -242,6 +245,7 @@ class LightVideoView(
             val renderMs = (System.nanoTime() - t0) / 1_000_000.0
             governor.record(renderMs, null, action != DeinterlaceAction.NONE)
 
+            onFrameRendered?.invoke()
             val now = SystemClock.elapsedRealtime()
             if (now - lastReportAt >= RenderGovernor.WINDOW_S * 1000L) {
                 lastReportAt = now
