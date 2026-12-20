@@ -123,13 +123,16 @@ class LightImageTest {
         val s = LightSettings(store)
         assertEquals(ImageProfile.PURIST, s.imageProfile)
         assertEquals(AspectMode.SMPTE, s.aspectMode)
+        assertTrue(s.shadersEnabled)
         assertFalse(s.diagLowBudget)
         s.imageProfile = ImageProfile.LIGHT
         s.aspectMode = AspectMode.RAW
+        s.shadersEnabled = false
         s.diagLowBudget = true
         val s2 = LightSettings(store)
         assertEquals(ImageProfile.LIGHT, s2.imageProfile)
         assertEquals(AspectMode.RAW, s2.aspectMode)
+        assertFalse(s2.shadersEnabled)
         assertTrue(s2.diagLowBudget)
     }
 }
