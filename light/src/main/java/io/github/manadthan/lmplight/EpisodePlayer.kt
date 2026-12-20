@@ -20,6 +20,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -189,7 +190,9 @@ class EpisodePlayer(
     private val loaded = Loaded()
     private val flacCache by lazy { FlacDiskCache(java.io.File(context.cacheDir, "flac")) }
 
-    val player: ExoPlayer = ExoPlayer.Builder(context, LightRenderersFactory(context, probe, mpeg2, THREADS))
+    private val renderersFactory = LightRenderersFactory(context, probe, mpeg2, THREADS)
+
+    val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         // FEAT-030c : Media3 garde 10-15 s (≤ 16 Mo, dans la borne Q3) ; la source à blocs anticipe au-delà ;
         // démarrage dès 2 s (Q2), saut/piste dès 800 ms (FEAT-030b A10/A11), reprise après mise en mémoire à 10 s (Q1)
         .setLoadControl(LightLoadControl(DefaultLoadControl.Builder()
@@ -330,7 +333,7 @@ class EpisodePlayer(
         val video = ProgressiveMediaSource.Factory(
                 DataSource.Factory { FluxDataSource(r, 0, onRead = { jump?.markVideoNet(SystemClock.elapsedRealtime()) }) },
                 ExtractorsFactory {
-                    arrayOf(EpisodeExtractor(timeline, m, probe.skips, loaded,
+                    arrayOf(EpisodeExtractor(timeline, m, probe.skips, loaded, probe.flags,
                         initialSequence = videoSequence,
                         onSequenceSeen = { if (videoSequence == null) videoSequence = it },
                         onKeyFrame = { jump?.markGop(SystemClock.elapsedRealtime()) }))
@@ -357,7 +360,16 @@ class EpisodePlayer(
         this.token = token
         this.videoSequence = initialSequence
         startedAt = SystemClock.elapsedRealtime() - openMs
-        player.setVideoSurfaceView(surface)
+        // FEAT-030e : LightVideoView (GLES 3.0, SMPTE + désentrelacement auto + Léger) branchée comme VideoDecoderOutputBufferRenderer
+        val lv = surface as? LightVideoView
+        val mr = renderersFactory.mpeg2Renderer
+        if (lv != null && mr != null) {
+            lv.flags = probe.flags
+            probe.onStreamOffset = { lv.streamOffsetUs = it }
+            player.createMessage(mr).setType(Renderer.MSG_SET_VIDEO_OUTPUT).setPayload(lv).send()
+        } else {
+            player.setVideoSurfaceView(surface)
+        }
         player.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 val now = SystemClock.elapsedRealtime()
@@ -416,7 +428,7 @@ class EpisodePlayer(
         val from = if (track != null) positionMs else 0L
         track = t
         map = FlacTimeMap(t.track)
-        probe.skips.clear(); probe.stats.clear(); syncSeconds = 0
+        probe.skips.clear(); probe.stats.clear(); probe.flags.clear(); syncSeconds = 0
         LightLog.i("Piste ${t.id} « ${t.track.label} » " +
             (if (t.fromCatalog) "catalogue" else "nom de fichier, décalage 0 (hors catalogue)") +
             " décalage=${t.track.offsetMs} ms paliers=${map.steps.size} rate=${t.track.rateFactor}")
@@ -491,6 +503,7 @@ class EpisodePlayer(
         totalLogged = true
         sample()
         logSync()
+        (surface as? LightVideoView)?.flushReport()
         window.total()?.let { LightLog.i(it.line("Lecture bilan total") + " position=${positionMs / 1000} s") }
         if (runner != null) {
             logNet()

@@ -55,6 +55,7 @@ class Mpeg2VideoRenderer(
     override fun onStreamChanged(formats: Array<out Format>, startPositionUs: Long, offsetUs: Long,
                                  mediaPeriodId: MediaSource.MediaPeriodId) {
         streamOffsetUs = offsetUs
+        probe?.onStreamOffset?.invoke(offsetUs)
         super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
     }
 

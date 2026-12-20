@@ -20,6 +20,8 @@ import androidx.media3.extractor.TrackOutput
 import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.FluxRunner
 import io.github.manadthan.lmplight.core.FlacTimeMap
+import io.github.manadthan.lmplight.core.FrameFlagMap
+import io.github.manadthan.lmplight.core.FrameFlags
 import io.github.manadthan.lmplight.core.FrameScheduler
 import io.github.manadthan.lmplight.core.FrameSkips
 import io.github.manadthan.lmplight.core.SECTOR
@@ -226,6 +228,7 @@ class EpisodeExtractor(
     private val map: FlacTimeMap = FlacTimeMap(null),
     skips: FrameSkips = FrameSkips(),
     private val loaded: Loaded? = null,
+    private val flags: FrameFlagMap? = null,
     private val initialSequence: SequenceInfo? = null,
     private val onSequenceSeen: ((SequenceInfo) -> Unit)? = null,
     private val onKeyFrame: (() -> Unit)? = null,
@@ -248,6 +251,7 @@ class EpisodeExtractor(
             sample.reset(frame.data)
             track.sampleData(sample, frame.data.size)
             val ts = scheduler.onFrame(frame.pts * 100 / 9, Math.round(frame.duration * 100 / 9))
+            flags?.put(ts, FrameFlags(frame.progressiveFrame, frame.topFieldFirst, frame.repeatFirstField))
             track.sampleMetadata(ts, if (frame.key) C.BUFFER_FLAG_KEY_FRAME else 0, frame.data.size, 0, null)
             loaded?.sample(0, ts)
             if (frame.key) onKeyFrame?.invoke()
