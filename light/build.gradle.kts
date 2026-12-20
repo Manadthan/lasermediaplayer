@@ -30,6 +30,15 @@ val ffmpegCache = providers.environmentVariable("LMP_FFMPEG_CACHE")
 val ffmpegId = MessageDigest.getInstance("SHA-256").digest(ffmpegScript.readBytes())
     .joinToString("") { "%02x".format(it) }.take(12)
 fun ffmpegPrefix(target: String) = "$ffmpegCache/$target-$ffmpegId"
+
+/* FEAT-031a — libdvdread 6.1.3 + libdvdnav 6.1.1 (GPLv2) : même logique de cache hors Git. */
+val dvdnavScript = file("dvdnav/build.sh")
+val dvdnavCache = providers.environmentVariable("LMP_DVDNAV_CACHE")
+    .getOrElse(System.getProperty("user.home") + "/.cache/lmplight-dvdnav")
+val dvdnavId = MessageDigest.getInstance("SHA-256").digest(dvdnavScript.readBytes())
+    .joinToString("") { "%02x".format(it) }.take(12)
+fun dvdnavPrefix(target: String) = "$dvdnavCache/$target-$dvdnavId"
+
 val sdkDir: String = run {
     val p = Properties()
     rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { p.load(it) }
@@ -45,9 +54,15 @@ android {
         targetSdk = 37
         versionCode = lightBuild
         versionName = "0.1.0-light.$lightBuild-$lightCommit"
-        ndk { abiFilters += listOf("arm64-v8a") }       // liblmplight.so (FEAT-030a2) : arm64 seulement
+        ndk { abiFilters += listOf("arm64-v8a") }       // liblmplight.so (FEAT-030a2 + 031a) : arm64 seulement
         externalNativeBuild {
-            cmake { arguments += listOf("-DFFMPEG_PREFIX=${ffmpegPrefix("android-arm64")}", "-DANDROID_STL=none") }
+            cmake {
+                arguments += listOf(
+                    "-DFFMPEG_PREFIX=${ffmpegPrefix("android-arm64")}",
+                    "-DDVDNAV_PREFIX=${dvdnavPrefix("android-arm64")}",
+                    "-DANDROID_STL=none",
+                )
+            }
         }
     }
     ndkVersion = ndkVersionLight
@@ -86,7 +101,7 @@ android {
             for (p in listOf("light.iso", "light.flac", "light.flacreport", "light.ffmpeg", "light.mpeg2report")) {
                 (findProperty(p) as String?)?.let { t.systemProperty(p, it) }
             }
-            // FEAT-030a2 : bibliothèque hôte (même code C, même FFmpeg) pour les tests JVM A1 / A2
+            // FEAT-030a2 + 031a : bibliothèque hôte (FFmpeg + libdvdnav) pour les tests JVM
             t.dependsOn("hostNative")
             t.systemProperty("light.native", layout.buildDirectory.file("host-native/liblmplight.so").get().asFile.absolutePath)
             t.maxHeapSize = "1g"
@@ -100,8 +115,9 @@ android {
 /* Nom des APK : LMPLight-<versionName>.apk (registre du labo, releases light-*). */
 androidComponents {
     onVariants { v ->
-        // licence de FFmpeg (texte LGPL 2.1, sources, ligne configure) dans l'APK : assets/licenses/ (FEAT-030a2 Q6)
+        // licences de FFmpeg (LGPL 2.1) et libdvdread/libdvdnav (GPLv2) dans l'APK : assets/licenses/
         v.sources.assets?.addGeneratedSourceDirectory(ffmpegLicenseAssets, FfmpegLicenses::outputDir)
+        v.sources.assets?.addGeneratedSourceDirectory(dvdnavLicenseAssets, DvdnavLicenses::outputDir)
         // FEAT-030b Q2 : catalogue embarqué de Plus (Vol. 1 et 18), copié au build — une seule source
         v.sources.assets?.addGeneratedSourceDirectory(plusCatalogAsset, PlusCatalog::outputDir)
         v.outputs.forEach { out ->
@@ -116,6 +132,15 @@ val ffmpegAndroid = tasks.register<Exec>("ffmpegAndroid") {
     description = "FFmpeg réduit (mpeg2video) pour arm64-v8a — light/ffmpeg/build.sh"
     inputs.file(ffmpegScript)
     commandLine("bash", ffmpegScript.absolutePath, "android-arm64", ffmpegPrefix("android-arm64"))
+    environment("ANDROID_NDK_HOME", "$sdkDir/ndk/$ndkVersionLight")
+}
+
+/* FEAT-031a — libdvdread + libdvdnav pour l'APK (arm64). */
+val dvdnavAndroid = tasks.register<Exec>("dvdnavAndroid") {
+    group = "build"
+    description = "libdvdread + libdvdnav pour arm64-v8a — light/dvdnav/build.sh"
+    inputs.file(dvdnavScript)
+    commandLine("bash", dvdnavScript.absolutePath, "android-arm64", dvdnavPrefix("android-arm64"))
     environment("ANDROID_NDK_HOME", "$sdkDir/ndk/$ndkVersionLight")
 }
 
@@ -134,6 +159,20 @@ val ffmpegLicenseAssets = tasks.register<FfmpegLicenses>("ffmpegLicenseAssets") 
     prefix.set(ffmpegPrefix("android-arm64"))
 }
 
+abstract class DvdnavLicenses : DefaultTask() {
+    @get:Input abstract val prefix: Property<String>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @TaskAction fun copy() {
+        val out = outputDir.get().asFile.resolve("licenses")
+        out.deleteRecursively(); out.mkdirs()
+        File(prefix.get(), "licenses").listFiles()?.forEach { it.copyTo(File(out, it.name), overwrite = true) }
+    }
+}
+val dvdnavLicenseAssets = tasks.register<DvdnavLicenses>("dvdnavLicenseAssets") {
+    dependsOn(dvdnavAndroid)
+    prefix.set(dvdnavPrefix("android-arm64"))
+}
+
 /* FEAT-030b — catalogue embarqué de Plus (`plus/src/main/assets/default_catalog.json`) dans les assets de Light. */
 abstract class PlusCatalog : DefaultTask() {
     @get:InputFile abstract val catalog: RegularFileProperty
@@ -148,32 +187,39 @@ val plusCatalogAsset = tasks.register<PlusCatalog>("plusCatalogAsset") {
     catalog.set(rootProject.file("plus/src/main/assets/default_catalog.json"))
 }
 
-/* FEAT-030a2 — bibliothèque hôte des tests JVM : FFmpeg hôte + le même CMakeLists (JNI du JDK de Gradle). */
+/* FEAT-030a2 + 031a — bibliothèque hôte des tests JVM : FFmpeg hôte + libdvdnav hôte + le même CMakeLists. */
 val ffmpegHost = tasks.register<Exec>("ffmpegHost") {
     group = "build"
     description = "FFmpeg réduit (mpeg2video) pour l'hôte — tests JVM A1 / A2"
     inputs.file(ffmpegScript)
     commandLine("bash", ffmpegScript.absolutePath, "host", ffmpegPrefix("host"))
 }
+val dvdnavHost = tasks.register<Exec>("dvdnavHost") {
+    group = "build"
+    description = "libdvdread + libdvdnav pour l'hôte — tests JVM FEAT-031a"
+    inputs.file(dvdnavScript)
+    commandLine("bash", dvdnavScript.absolutePath, "host", dvdnavPrefix("host"))
+}
 val hostNative = tasks.register<Exec>("hostNative") {
     group = "build"
-    description = "liblmplight.so pour l'hôte (tests JVM du décodeur intégré)"
-    dependsOn(ffmpegHost)
+    description = "liblmplight.so pour l'hôte (tests JVM MPEG-2 + libdvdnav)"
+    dependsOn(ffmpegHost, dvdnavHost)
     val out = layout.buildDirectory.dir("host-native").get().asFile
     inputs.dir("src/main/cpp")
     inputs.file(ffmpegScript)
+    inputs.file(dvdnavScript)
     outputs.file(File(out, "liblmplight.so"))
     val cmake = "$sdkDir/cmake/3.22.1/bin"
     environment("JAVA_HOME", System.getProperty("java.home"))
     commandLine("bash", "-ec", """
-        "$cmake/cmake" -S "${file("src/main/cpp")}" -B "$out" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja"           -DCMAKE_BUILD_TYPE=Release -DFFMPEG_PREFIX="${ffmpegPrefix("host")}" > "$out.log"
+        "$cmake/cmake" -S "${file("src/main/cpp")}" -B "$out" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja"           -DCMAKE_BUILD_TYPE=Release -DFFMPEG_PREFIX="${ffmpegPrefix("host")}" -DDVDNAV_PREFIX="${dvdnavPrefix("host")}" > "$out.log"
         "$cmake/cmake" --build "$out" >> "$out.log"
     """.trimIndent())
     doFirst { out.mkdirs() }
 }
 
 tasks.configureEach {
-    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(ffmpegAndroid)
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(ffmpegAndroid, dvdnavAndroid)
 }
 
 dependencies {

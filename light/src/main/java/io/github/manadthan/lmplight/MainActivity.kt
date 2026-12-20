@@ -75,6 +75,8 @@ import io.github.manadthan.lmplight.core.SubtitleTrack
 import io.github.manadthan.lmplight.core.VideoDecoderChoice
 import io.github.manadthan.lmplight.core.VideoDecoderRule
 import io.github.manadthan.lmplight.core.WatchedStore
+import io.github.manadthan.lmplight.dvdnav.BlockCachedReader
+import io.github.manadthan.lmplight.dvdnav.DvdMenuSession
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.DvdCatalog
@@ -104,7 +106,7 @@ import java.util.concurrent.Executors
  */
 @UnstableApi
 class MainActivity : Activity() {
-    private enum class Screen { FOLDERS, LIBRARY, ISO_INFO, SETTINGS, EPISODES, EPISODE_MENU, PLAYER, DECODERS }
+    private enum class Screen { FOLDERS, LIBRARY, ISO_INFO, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS }
     /** Dossier choisi par l'écran des dossiers : celui des ISO ou celui des FLAC (réglages). */
     private enum class FolderTarget { ISO, FLAC }
 
@@ -128,6 +130,7 @@ class MainActivity : Activity() {
     private var source: ByteSource? = null
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
+    private var menuSession: DvdMenuSession? = null
     private var glView: GLSurfaceView? = null
     /** FEAT-030b : catalogues, FLAC et sous-titres du dossier des FLAC ; points de reprise et « Vu » du disque. */
     private var media: FolderMedia? = null
@@ -183,6 +186,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopDvdMenu()
         offlineCancel = true
         player?.release(); player = null
         runCatching { source?.close() }
@@ -211,6 +215,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when (screen) {
             Screen.PLAYER -> { cancelCountdown(); saveResume(); stopPlayer(); showEpisodes() }
+            Screen.DVD_MENU -> { stopDvdMenu(); showEpisodes() }
             Screen.EPISODES -> showLibrary()
             Screen.EPISODE_MENU -> showEpisodes()
             Screen.ISO_INFO -> showLibrary()
@@ -682,6 +687,8 @@ class MainActivity : Activity() {
     }
 
     private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?, target: CloudIso, showAllGeneric: Boolean = false) {
+        // FEAT-031a Q1 : bouton « Menu DVD » en haut du volume (liste des épisodes conservée par défaut)
+        col.addView(button("Menu DVD") { showDvdMenu() })
         // FEAT-034 : barre d'actions hors-ligne (télécharger / reprendre / annuler / supprimer)
         val offlineRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val pinned = offline.findPinned(target.key)
@@ -733,6 +740,103 @@ class MainActivity : Activity() {
             screen = Screen.EPISODE_MENU
             true
         }
+    }
+
+    /**
+     * FEAT-031a — écran du menu DVD natif (`libdvdnav` + fond MPEG-2 + clic tactile direct).
+     * Dès qu'un titre d'épisode est lancé depuis le menu, [stopDvdMenu] libère immédiatement la session native
+     * (0 thread, 0 requête, 0 impact CPU/GPU) et bascule vers `EpisodePlayer`.
+     */
+    private fun showDvdMenu() {
+        val target = iso ?: return showLibrary()
+        val d = disc ?: return showEpisodes()
+        stopDvdMenu()
+        screen = Screen.DVD_MENU
+        gen++
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val frame = AspectFrame(this, 4f / 3f)
+        val sv = SurfaceView(this)
+        frame.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.argb(150, 0, 0, 0)); setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val info = text("Ouverture du menu DVD…", 16f).apply { setTextColor(Color.WHITE) }
+        topBar.addView(button("Épisodes") { stopDvdMenu(); showEpisodes() })
+        topBar.addView(info)
+        root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        setContentView(root)
+
+        var videoW = 720
+        var videoH = 480
+        val t0 = SystemClock.elapsedRealtime()
+        val url = "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media"
+        val reader = BlockCachedReader(DriveRangeFetcher(url, auth), target.size)
+        val session = DvdMenuSession(
+            reader = reader,
+            onFrame = { yuv, w, h ->
+                videoW = w; videoH = h
+                val surf = sv.holder.surface
+                if (surf != null && surf.isValid) {
+                    Mpeg2Native.nativeRenderSurface(surf, yuv, w, h, w, (w + 1) / 2)
+                }
+            },
+            onButtons = { btns, _ ->
+                main.post {
+                    if (screen != Screen.DVD_MENU) return@post
+                    val ms = SystemClock.elapsedRealtime() - t0
+                    info.text = "  Menu DVD (${btns.size} boutons · ${reader.fetchedBytes.get() shr 20} Mo)"
+                    LightLog.i("Menu DVD prêt en $ms ms : ${btns.size} boutons, ${reader.fetchedBytes.get() shr 20} Mo lus")
+                }
+            },
+            onTitleEntered = { title, chapter ->
+                main.post {
+                    if (screen != Screen.DVD_MENU) return@post
+                    LightLog.i("Menu DVD → bascule vers titre $title ch. $chapter (libération libdvdnav)")
+                    stopDvdMenu()
+                    val ref = episodeForTitle(d, title, chapter)
+                    if (ref != null) openEpisode(ref, resumes?.get(ref.episode)) else showEpisodes()
+                }
+            },
+            onError = { msg ->
+                main.post {
+                    if (screen != Screen.DVD_MENU) return@post
+                    LightLog.e("Menu DVD erreur : $msg")
+                    info.text = "  Menu DVD indisponible : $msg"
+                }
+            },
+        )
+        menuSession = session
+        frame.setOnTouchListener { v, ev ->
+            if (ev.action == android.view.MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
+                val dvdX = (ev.x * videoW / v.width).toInt().coerceIn(0, videoW - 1)
+                val dvdY = (ev.y * videoH / v.height).toInt().coerceIn(0, videoH - 1)
+                LightLog.i("Menu DVD clic tactile ($dvdX, $dvdY)")
+                session.tap(dvdX, dvdY)
+            }
+            true
+        }
+        session.start()
+    }
+
+    private fun stopDvdMenu() {
+        menuSession?.close()
+        menuSession = null
+    }
+
+    private fun episodeForTitle(d: LightDisc, title: Int, chapter: Int): EpisodeRef? {
+        d.episodes.firstOrNull { it.title == title }?.let { return it }
+        // Play All : chapitre 1..5 = 1er épisode, 6..10 = 2e épisode, etc.
+        if (d.episodes.isNotEmpty() && chapter >= 1) {
+            val idx = ((chapter - 1) / 5).coerceIn(0, d.episodes.lastIndex)
+            return d.episodes[idx]
+        }
+        return d.episodes.firstOrNull()
     }
 
     /** FEAT-034 — télécharge l'ISO + les FLAC/SRT/catalogues du volume dans le dossier hors-ligne (pause auto pendant la lecture). */
@@ -1193,6 +1297,7 @@ class MainActivity : Activity() {
             buttons.addView(trackButton)
             subButton = button("Sous-titres") { toggleSubtitles() }
             buttons.addView(subButton)
+            buttons.addView(button("Menu") { cancelCountdown(); saveResume(); stopPlayer(); showDvdMenu() })
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
                     if (fromUser) time.text = "  ${Jumps.clock(progress * ch.durationMs / 1000)} / ${Jumps.clock(ch.durationMs)}"

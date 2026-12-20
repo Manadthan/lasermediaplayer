@@ -10,6 +10,7 @@ import android.os.Build
 import io.github.manadthan.lmplight.core.DecoderInfo
 import io.github.manadthan.lmplight.core.DecoderRule
 import io.github.manadthan.lmplight.core.VideoDecoderRule
+import io.github.manadthan.lmplight.dvdnav.DvdNavNative
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import java.util.Locale
 
@@ -37,10 +38,12 @@ object Diagnostics {
         return DecoderRule.sorted(out)
     }
 
-    /** Écran « Décodeurs » et `info.txt` : décodeurs MediaCodec (FEAT-030a) + décodeur intégré et licence (FEAT-030a2). */
+    /** Écran « Décodeurs » et `info.txt` : décodeurs MediaCodec + décodeur intégré + libdvdnav (GPLv2, FEAT-031a). */
     fun decodersText(): String {
         val list = decoders()
-        return DecoderRule.render(list) + "\n" + VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS)
+        return DecoderRule.render(list) + "\n" +
+            VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS) +
+            "\nMenus DVD : ${DvdNavNative.version()} (assets/licenses/DVDNAV-SOURCES.txt)\n"
     }
 
     @Volatile private var gpuCache: String? = null

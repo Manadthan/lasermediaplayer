@@ -9,3 +9,7 @@
 -dontwarn javax.annotation.**
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn org.checkerframework.**
+# FEAT-031a : méthode readAt appelée par JNI depuis lmp_dvdnav.c
+-keep interface io.github.manadthan.lmplight.dvdnav.DvdNavReader { *; }
+-keep class * implements io.github.manadthan.lmplight.dvdnav.DvdNavReader { int readAt(long, byte[], int); }
+-keep class io.github.manadthan.lmplight.dvdnav.DvdNavNative { *; }
