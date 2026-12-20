@@ -233,6 +233,7 @@ class EpisodeExtractor(
     private val onSequenceSeen: ((SequenceInfo) -> Unit)? = null,
     private val onKeyFrame: (() -> Unit)? = null,
     private val dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
+    private val spuSink: io.github.manadthan.lmplight.core.SpuSink? = null,
 ) : Extractor {
     private lateinit var track: TrackOutput
     private val audioOutputs = HashMap<Int, TrackOutput>()
@@ -267,7 +268,7 @@ class EpisodeExtractor(
             loaded?.sample(0, ts)
             if (frame.key) onKeyFrame?.invoke()
         }
-    }, audioSink)
+    }, audioSink, spuSink)
 
     private fun formatOf(info: SequenceInfo): Format {
         val par = info.displayAspect?.let { (it * info.height / info.width).toFloat() } ?: 1f

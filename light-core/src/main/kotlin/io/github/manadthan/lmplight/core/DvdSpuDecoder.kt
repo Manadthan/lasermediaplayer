@@ -14,7 +14,15 @@ data class SpuImage(
     val indices: ByteArray,
     val colors: IntArray,
     val alphas: IntArray,
+    val startDelayMs: Long = 0L,
+    val endDelayMs: Long = DEFAULT_DURATION_MS,
+    val forced: Boolean = false,
 ) {
+    companion object {
+        /** Durée de sécurité si un paquet SPU ne contient pas de commande `STP_DSP` (FEAT-037 S6). */
+        const val DEFAULT_DURATION_MS = 8_000L
+    }
+
     /**
      * Rend une copie ARGB mettant en valeur la zone d'un bouton (`bx1..bx2, by1..by2`) avec un contraste plein
      * (surbrillance tactile / sélection de bouton).
@@ -58,8 +66,96 @@ data class SpuImage(
     }
 }
 
+/** FEAT-037 — une réplique VOBSUB horodatée sur l'axe vidéo (ms), liée à son sous-flux (`0x20..0x3F`). */
+data class TimedSpu(
+    val streamId: Int,
+    val startMs: Long,
+    val endMs: Long,
+    val image: SpuImage,
+)
+
 /**
- * FEAT-031b — décodeur pur JVM des subpictures DVD (SPU 4 couleurs RLE + palette CLUT 16 entrées YCbCr de l'IFO).
+ * FEAT-037 — tampon borné thread-safe des répliques VOBSUB décodées pendant la lecture d'un épisode.
+ * Vidé immédiatement sur saut (`clear()`) pour éviter toute réplique fantôme (S4).
+ */
+class VobSubBuffer(private val maxEntries: Int = 16) {
+    private val items = ArrayDeque<TimedSpu>()
+
+    @Synchronized
+    fun add(spu: TimedSpu) {
+        if (items.size >= maxEntries) items.removeFirst()
+        items.addLast(spu)
+    }
+
+    @Synchronized
+    fun activeAt(videoMs: Long, streamId: Int): TimedSpu? {
+        while (items.isNotEmpty() && items.first().endMs < videoMs - 2_000L) {
+            items.removeFirst()
+        }
+        var best: TimedSpu? = null
+        for (it in items) {
+            if (it.streamId == streamId && videoMs in it.startMs..it.endMs) best = it
+        }
+        return best
+    }
+
+    @Synchronized
+    fun clear() = items.clear()
+
+    @Synchronized
+    fun size(): Int = items.size
+}
+
+/**
+ * FEAT-037 — collecteur [SpuSink] par sous-flux (`0x20..0x3F`) : réassemble les fragments PES SPU, décode avec la
+ * palette CLUT du PGC et alimente [buffer]. Zéro octet réseau supplémentaire.
+ */
+class VobSubCollector(
+    private val clut: IntArray,
+    val buffer: VobSubBuffer = VobSubBuffer(),
+) : SpuSink {
+    private class Pending {
+        val buf = ByteArrayOutputStream(8192)
+        var expected = 0
+        var pts90k = 0L
+    }
+
+    private val pending = HashMap<Int, Pending>()
+
+    @Synchronized
+    override fun onSpu(streamId: Int, pts90k: Long, data: ByteArray, offset: Int, length: Int) {
+        if (length <= 0) return
+        val p = pending.getOrPut(streamId) { Pending() }
+        if (p.buf.size() == 0) {
+            if (length < 2) return
+            p.expected = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+            p.pts90k = pts90k
+            if (p.expected < 4 || p.expected > 65536) {
+                p.expected = 0
+                return
+            }
+        }
+        p.buf.write(data, offset, length)
+        if (p.expected >= 4 && p.buf.size() >= p.expected) {
+            val pkt = p.buf.toByteArray()
+            val baseMs = p.pts90k / 90L
+            p.buf.reset()
+            p.expected = 0
+            val img = DvdSpuDecoder.decode(pkt, clut) ?: return
+            buffer.add(TimedSpu(streamId, baseMs + img.startDelayMs, baseMs + img.endDelayMs, img))
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        pending.clear()
+        buffer.clear()
+    }
+}
+
+/**
+ * FEAT-031b / FEAT-037 — décodeur pur JVM des subpictures DVD (SPU 4 couleurs RLE + palette CLUT 16 entrées YCbCr
+ * + horodatage `STA_DSP` / `FSTA_DSP` / `STP_DSP`).
  */
 object DvdSpuDecoder {
 
@@ -89,16 +185,23 @@ object DvdSpuDecoder {
         val alphas = intArrayOf(0, 15, 15, 15)
         var x1 = 0; var x2 = 719; var y1 = 0; var y2 = 479
         var topOff = -1; var botOff = -1
+        var startDelayMs = 0L
+        var endDelayMs = -1L
+        var forced = false
 
         var seqPos = ctrlOff
         var guard = 0
         while (seqPos + 4 <= packet.size && guard++ < 16) {
+            val date = u16(packet, seqPos)
+            val delayMs = (date.toLong() * 1024L * 1000L) / 90_000L
             val nextSeq = u16(packet, seqPos + 2)
             var p = seqPos + 4
             while (p < packet.size) {
                 val cmd = packet[p++].toInt() and 0xFF
                 when (cmd) {
-                    0x00, 0x01, 0x02 -> { /* FSTA_DSP, STA_DSP, STP_DSP */ }
+                    0x00 -> { startDelayMs = delayMs; forced = true }
+                    0x01 -> { startDelayMs = delayMs }
+                    0x02 -> { endDelayMs = delayMs }
                     0x03 -> {
                         if (p + 2 > packet.size) break
                         val b0 = packet[p++].toInt() and 0xFF
@@ -165,7 +268,8 @@ object DvdSpuDecoder {
             val rgb = argbPalette[colors[idx].coerceIn(0, 15)] and 0x00FFFFFF
             pixels[i] = (a shl 24) or rgb
         }
-        return SpuImage(x1, y1, w, h, pixels, indices, colors, alphas)
+        val safeEnd = if (endDelayMs > startDelayMs) endDelayMs else startDelayMs + SpuImage.DEFAULT_DURATION_MS
+        return SpuImage(x1, y1, w, h, pixels, indices, colors, alphas, startDelayMs, safeEnd, forced)
     }
 
     private fun decodeField(data: ByteArray, start: Int, end: Int, dst: ByteArray, w: Int, h: Int, startY: Int) {

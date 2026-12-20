@@ -1072,7 +1072,9 @@ class MainActivity : Activity() {
         col.addView(text("Préparation (cellules, packs NAV)…", 16f))
         screen = Screen.PLAYER
         val t0 = SystemClock.elapsedRealtime()
-        val now = Playing(ref, tracks, subs)
+        val dvdSpu = d.dvdSpuTracks(ref)
+        val spuClut = d.spuClutOf(ref)
+        val now = Playing(ref, tracks, subs, dvdSpu)
         preloadSubtitles(now)
         background({
             val cells = d.cells(ref)
@@ -1084,14 +1086,19 @@ class MainActivity : Activity() {
             }
             val seq = headBytes.get()?.let { EpisodeTimeline.probeSequence(tl, it) }
             val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
-            LightLog.i("${ref.label} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms")
+            LightLog.i("${ref.label} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms" +
+                if (dvdSpu.isNotEmpty()) ", ${dvdSpu.size} piste(s) VOBSUB (${dvdSpu.joinToString { it.label }})" else "")
             Triple(tl, chapters, seq)
         }) { r ->
             r.onSuccess { (tl, chapters, seq) ->
                 now.chapters = chapters
                 now.subtitleLang = subLang
+                // FEAT-037 Q1/Q2/Q3 : SRT prioritaire ; sinon auto-sélection VOBSUB sur la langue préférée (Aucun si null)
+                if (subLang == null && settings.subtitleLang != null && dvdSpu.isNotEmpty()) {
+                    now.activeVobSub = dvdSpu.firstOrNull { it.lang.equals(settings.subtitleLang, ignoreCase = true) }
+                }
                 playing = now
-                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect)
+                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect, spuClut)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
@@ -1124,10 +1131,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private var vobSubView: ImageView? = null
+    private var lastTimedSpu: io.github.manadthan.lmplight.core.TimedSpu? = null
+
     private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, chapters: EpisodeChapters, track: EpisodeTrack?, startMs: Long,
                             target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null,
                             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
-                            aspect: Float = 4f / 3f) {
+                            aspect: Float = 4f / 3f,
+                            spuClut: IntArray = IntArray(16)) {
         offlinePaused = true                           // FEAT-034 S3 : zéro impact sur la lecture
         val pinned = offline.findPinned(target.key)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1150,6 +1161,11 @@ class MainActivity : Activity() {
             }.also { glView = it }
         } else SurfaceView(this)
         frame.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // FEAT-037 S5 : surcouche bitmap VOBSUB dans le cadre vidéo (4:3 ou 16:9), sans toucher au pipeline GLES
+        val vobView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY; visibility = View.GONE }
+        vobSubView = vobView
+        lastTimedSpu = null
+        frame.addView(vobView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         val overlay = LinearLayout(this).apply {
@@ -1201,8 +1217,10 @@ class MainActivity : Activity() {
         playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
         root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
+        val hasDvdSpu = playing?.dvdSpuTracks?.isNotEmpty() == true
         p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence,
-            dvdAudioTracks = dvdAudioTracks, localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir)
+            dvdAudioTracks = dvdAudioTracks, localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir,
+            spuClut = spuClut, hasDvdSpu = hasDvdSpu)
         bar.show()
     }
 
@@ -1273,6 +1291,14 @@ class MainActivity : Activity() {
         private var p: EpisodePlayer? = null
         private var chapters: EpisodeChapters? = null
         private val hide = Runnable { if (p?.isPlaying == true && !dragging) hide() }
+        private val vobTick = object : Runnable {
+            override fun run() {
+                val pl = p ?: return
+                if (player !== pl) return
+                renderVobSub(pl)
+                main.postDelayed(this, 150)
+            }
+        }
         private val update = object : Runnable {
             override fun run() {
                 val pl = p ?: return
@@ -1280,9 +1306,29 @@ class MainActivity : Activity() {
                 if (!dragging) render(pl.positionMs)
                 pause.text = if (pl.isPlaying) "Pause" else "Lecture"
                 trackButton.text = "Piste : ${pl.track?.shortLabel ?: pl.dvdAudioTracks.getOrNull(pl.dvdAudioIndex)?.label ?: "—"}"
-                subButton.text = "Sous-titres : ${EpisodeSubtitles.label(playing?.subtitleLang)}"
+                subButton.text = "Sous-titres : ${playing?.activeVobSub?.label ?: EpisodeSubtitles.label(playing?.subtitleLang)}"
                 maybeSaveResume()
                 main.postDelayed(this, 500)
+            }
+        }
+
+        private fun renderVobSub(pl: EpisodePlayer) {
+            val v = vobSubView ?: return
+            val track = playing?.activeVobSub
+            val cur = if (track != null) pl.vobSubCollector?.buffer?.activeAt(pl.positionMs, track.streamId) else null
+            if (cur === lastTimedSpu) return
+            lastTimedSpu = cur
+            if (cur == null) {
+                v.setImageBitmap(null)
+                v.visibility = View.GONE
+            } else {
+                val img = cur.image
+                val canvasH = if (img.y + img.height > 480) 576 else 480
+                val full = android.graphics.Bitmap.createBitmap(720, canvasH, android.graphics.Bitmap.Config.ARGB_8888)
+                val sub = android.graphics.Bitmap.createBitmap(img.pixels, img.width, img.height, android.graphics.Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(full).drawBitmap(sub, img.x.toFloat(), img.y.toFloat(), null)
+                v.setImageBitmap(full)
+                v.visibility = View.VISIBLE
             }
         }
 
@@ -1336,6 +1382,7 @@ class MainActivity : Activity() {
                 }
             })
             main.post(update)
+            main.post(vobTick)
         }
 
         private fun toggleTracks() {
@@ -1367,26 +1414,57 @@ class MainActivity : Activity() {
             show()
         }
 
-        /** FEAT-030d S3 — FR / EN / JA (langues trouvées pour l'épisode) / Aucun ; le choix devient la préférence (Q6). */
+        /** FEAT-030d S3 / FEAT-037 — SRT externes (prioritaires, Q1), pistes VOBSUB « (DVD) » et « Aucun » (mutuellement exclusifs). */
         private fun toggleSubtitles() {
             val now = playing ?: return
             if (choices.visibility == View.VISIBLE && choicesKind == "st") { choices.visibility = View.GONE; return }
             choices.removeAllViews(); choicesKind = "st"
-            val langs: List<String?> = now.subtitleFiles.keys.filter { it !in now.failedSubs } + listOf(null)
-            if (langs.size == 1) choices.addView(text("Aucun sous-titre pour cet épisode", 17f).apply { setTextColor(Color.WHITE) })
-            for (lang in langs) {
-                choices.addView(button((if (lang == now.subtitleLang) "● " else "") + EpisodeSubtitles.label(lang)) {
+            val srtLangs = now.subtitleFiles.keys.filter { it !in now.failedSubs }
+            val dvdTracks = now.dvdSpuTracks
+            if (srtLangs.isEmpty() && dvdTracks.isEmpty()) {
+                choices.addView(text("Aucun sous-titre pour cet épisode", 17f).apply { setTextColor(Color.WHITE) })
+            }
+            for (lang in srtLangs) {
+                val active = now.activeVobSub == null && lang == now.subtitleLang
+                choices.addView(button((if (active) "● " else "") + EpisodeSubtitles.label(lang)) {
                     choices.visibility = View.GONE
+                    now.activeVobSub = null
+                    lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
                     now.subtitleLang = lang
                     settings.subtitleLang = lang
                     val t0 = SystemClock.elapsedRealtime()
-                    val track = lang?.let { now.loaded[it] }
+                    val track = now.loaded[lang]
                     subtitles?.show(track)
-                    LightLog.i("Sous-titres choisis : ${EpisodeSubtitles.label(lang)}" +
-                        if (lang != null && track == null) " (lecture du fichier en cours)" else " (affichés en ${SystemClock.elapsedRealtime() - t0} ms)")
+                    LightLog.i("Sous-titres SRT choisis : ${EpisodeSubtitles.label(lang)}" +
+                        if (track == null) " (lecture du fichier en cours)" else " (affichés en ${SystemClock.elapsedRealtime() - t0} ms)")
                     show()
                 })
             }
+            for (spu in dvdTracks) {
+                val active = now.activeVobSub?.streamId == spu.streamId
+                choices.addView(button((if (active) "● " else "") + spu.label) {
+                    choices.visibility = View.GONE
+                    now.subtitleLang = null
+                    subtitles?.show(null)
+                    now.activeVobSub = spu
+                    if (spu.lang.isNotEmpty()) settings.subtitleLang = spu.lang
+                    lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
+                    p?.let { renderVobSub(it) }
+                    LightLog.i("Sous-titres DVD choisis : ${spu.label} (flux 0x${spu.streamId.toString(16)})")
+                    show()
+                })
+            }
+            val noneActive = now.subtitleLang == null && now.activeVobSub == null
+            choices.addView(button((if (noneActive) "● " else "") + "Aucun") {
+                choices.visibility = View.GONE
+                now.subtitleLang = null
+                now.activeVobSub = null
+                settings.subtitleLang = null
+                subtitles?.show(null)
+                lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
+                LightLog.i("Sous-titres désactivés")
+                show()
+            })
             choices.visibility = View.VISIBLE
             show()
         }
@@ -1629,12 +1707,18 @@ object LibraryMemory {
 class FolderMedia(val catalog: DvdCatalog, val flacs: List<FlacFile>, val subtitles: List<CloudFile>, val files: List<CloudFile>,
                   val folderId: String)
 
-/** FEAT-030b — l'épisode en cours : reprise, pistes ; FEAT-030d : sous-titres trouvés, lus, choisis. */
-class Playing(val ref: EpisodeRef, val tracks: List<EpisodeTrack>, val subtitleFiles: Map<String, CloudFile>) {
+/** FEAT-030b / 030d / 037 — l'épisode en cours : reprise, pistes, sous-titres SRT et VOBSUB DVD. */
+class Playing(
+    val ref: EpisodeRef,
+    val tracks: List<EpisodeTrack>,
+    val subtitleFiles: Map<String, CloudFile>,
+    val dvdSpuTracks: List<io.github.manadthan.lmplight.core.DvdSpuTrack> = emptyList(),
+) {
     var chapters: EpisodeChapters? = null
     val failed = HashSet<String>()
     var lastSave = 0L
     var subtitleLang: String? = null
+    var activeVobSub: io.github.manadthan.lmplight.core.DvdSpuTrack? = null
     val loaded = HashMap<String, SubtitleTrack>()
     val failedSubs = HashSet<String>()
 }
