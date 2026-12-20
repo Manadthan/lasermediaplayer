@@ -169,6 +169,19 @@ exactes** de l'épisode (secteurs des cellules) et du FLAC de la piste ; aucune 
   volume au début, même piste, mêmes sous-titres ; fin du volume / réglage « non » → liste.
 - **Réglages** : piste préférée, sous-titres par défaut, taille, enchaînement, dossiers des ISO et des FLAC (défaut :
   le même), déconnexion Google, export des journaux, Décodeurs, version.
+- **Retour Tab S3 (APK 269), 4 corrections** : (1) connexions Google / Drive en **4 s + 1 nouvel essai**
+  (`HttpConnect`, paramètres optionnels `connectTimeoutMs` / `connectAttempts` de `GoogleOAuth.refreshAccessToken`,
+  `DriveClient`, `HttpByteSource` — défauts = Plus) au lieu de 15 s (jeton renouvelé en 15,7 s : 1re adresse
+  injoignable) ; (2) contenu du dossier lu **une fois, en parallèle** (`DriveTree`, 4 requêtes, avancement « n dossiers
+  parcourus »), gardé en mémoire et sur disque (`CachedListing`) : bibliothèque affichée tout de suite avec la dernière
+  liste connue, relue en arrière-plan après 60 s ; jaquettes d'après cette liste (`CloudMediaCache.matchCover`) ; (3)
+  la même liste sert les FLAC / sous-titres / catalogues : plus relue à chaque ISO (9,8-16,4 s pour 735 FLAC), relue en
+  arrière-plan après 60 s, liste des épisodes refaite si elle a changé ; (4) décodeur intégré : `Mpeg2VideoRenderer`
+  voit l'horloge retardée de 20 ms (`RELEASE_COMPENSATION_US`) — `DecoderVideoRenderer` rendait les images ≈ 24 ms trop
+  tôt (pas d'heure d'affichage programmée) ; chemin MediaCodec, catalogue et FlacSync inchangés ; ligne
+  `Lecture décodeur=… compensation_rendu=20 ms`. Tests : `DriveListingTest` (1re connexion muette → jeton en ≤ 5 s ;
+  parcours parallèle = `DriveClient.listIsos` / `listFiles` ; cache : non relu à la 2e ouverture, disque au redémarrage,
+  relu après 60 s, erreur → ancienne liste).
 - Tests JVM (`light-core`) : `LibraryTest` (A1), `EpisodeRowsTest` (A2), `SubtitlesTest` (A3, `-Plight.subtitles=<dossier>`
   pour des SRT réels), `NextEpisodeTest` (A4), `LightSettingsTest` (A5). Journal : `Bibliothèque : …`, `Sous-titres ép. N
   XX : n répliques`, `Sous-titres choisis : …`, `Fin de l'épisode N → …`.

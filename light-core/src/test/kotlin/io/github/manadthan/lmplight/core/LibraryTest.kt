@@ -109,4 +109,21 @@ class LibraryTest {
             assertEquals(before, drive.downloads)
         } finally { dir.deleteRecursively() }
     }
+
+    /** FEAT-030d correction 2 : jaquettes d'après la liste du dossier déjà lue (même règle que `findCover`), aucune relecture. */
+    @Test fun coversFromKnownListing() {
+        val files = listOf(CloudFile("k18", "Jaquettes/DBZ_VOL_18.jpg", 2, "a"), CloudFile("k33", "33333333333333333333333333333333.png", 2, "b"))
+        val drive = FakeDrive(files, mapOf("k18" to byteArrayOf(1, 8), "k33" to byteArrayOf(3, 3), "c2" to byteArrayOf(2)))
+        val dir = Files.createTempDirectory("lmplight-covers2").toFile()
+        try {
+            val cache = CloudMediaCache(drive, dir)
+            val items = LightLibrary.build(listOf(vol18, vol2, renamed, other)) { known[it.key] }
+            val covers = items.associate { it.title to LightLibrary.cover(it, cache, files)?.readBytes()?.toList() }
+            assertEquals(listOf<Byte>(1, 8), covers["DBZ_VOL_18"])
+            assertEquals(listOf<Byte>(2), covers["Dragon Ball Z 02"])
+            assertEquals(listOf<Byte>(3, 3), covers["Disque A"])
+            assertNull(covers["Film de vacances"])
+            assertEquals("aucune liste Drive relue", 0, drive.lists)
+        } finally { dir.deleteRecursively() }
+    }
 }

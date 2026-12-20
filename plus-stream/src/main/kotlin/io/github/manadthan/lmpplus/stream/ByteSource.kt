@@ -68,6 +68,8 @@ class HttpByteSource(
     private val auth: Authorizer? = null,
     /** Réponse d'erreur (code HTTP, corps) → exception typée ; par défaut, celle d'une source S3. */
     private val failure: (Int, ByteArray?) -> IOException = { code, body -> S3Client.readFailure(code, S3Client.errorCodeOf(body)) },
+    /** FEAT-030d (Light) : délai de connexion ; défaut = [timeoutMs] (comportement d'origine). */
+    private val connectTimeoutMs: Int = timeoutMs,
 ) : ByteSource {
     /** FEAT-006b — fournit l'en-tête d'autorisation d'une source à jeton (Google). */
     interface Authorizer {
@@ -112,7 +114,7 @@ class HttpByteSource(
         synchronized(open) { open += c }
         var ok = false
         try {
-            c.connectTimeout = timeoutMs
+            c.connectTimeout = connectTimeoutMs
             c.readTimeout = timeoutMs
             c.instanceFollowRedirects = true
             headers.forEach { (k, v) -> c.setRequestProperty(k, v) }

@@ -58,9 +58,16 @@ class Mpeg2VideoRenderer(
         super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
     }
 
+    /**
+     * FEAT-030d (correction 4, retour Tab S3 APK 269 : écart image / son constant de +23-24 ms, p95 28,6 ms, sans
+     * dérive) — `DecoderVideoRenderer` rend une image dès qu'elle est en avance de moins de 30 ms, sans heure d'affichage
+     * programmée (contrairement au chemin MediaCodec) : les images partent ≈ 24 ms trop tôt. Le renderer voit l'horloge
+     * retardée de [RELEASE_COMPENSATION_US] : il rend l'image au plus près de son heure. Horloge de la lecture (son),
+     * décalages du catalogue et mesure (`SyncProbe`, horloge vraie) inchangés.
+     */
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         lastPositionUs = positionUs; lastElapsedUs = elapsedRealtimeUs
-        super.render(positionUs, elapsedRealtimeUs)
+        super.render(positionUs - RELEASE_COMPENSATION_US, elapsedRealtimeUs)
     }
 
     /** FEAT-030b S9 : l'image est rendue tout de suite (affichée par GL à la vsync suivante). */
@@ -83,4 +90,9 @@ class Mpeg2VideoRenderer(
 
     override fun canReuseDecoder(decoderName: String, oldFormat: Format, newFormat: Format) =
         DecoderReuseEvaluation(decoderName, oldFormat, newFormat, DecoderReuseEvaluation.REUSE_RESULT_YES_WITHOUT_RECONFIGURATION, 0)
+
+    companion object {
+        /** Correction de l'avance de rendu du décodeur intégré (mesurée sur Tab S3 : +24 ms ; visé : médiane ≤ 15 ms). */
+        const val RELEASE_COMPENSATION_US = 20_000L
+    }
 }

@@ -30,6 +30,10 @@ import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
 import io.github.manadthan.lmplight.core.AfterEpisode
+import io.github.manadthan.lmplight.core.CachedListing
+import io.github.manadthan.lmplight.core.DiskText
+import io.github.manadthan.lmplight.core.DriveTree
+import io.github.manadthan.lmplight.core.FolderListing
 import io.github.manadthan.lmplight.core.DecoderRule
 import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.DriveFolder
@@ -118,6 +122,8 @@ class MainActivity : Activity() {
     private var subtitles: SubtitleOverlay? = null
     private var countdown: Runnable? = null
     private var libraryGrid: GridView? = null
+
+    private companion object { const val PARALLEL_LISTING = 4 }
 
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
     private val settings by lazy { LightSettings(PrefsStore(prefs)) }
@@ -310,12 +316,42 @@ class MainActivity : Activity() {
     // --- FEAT-030d : bibliothèque ----------------------------------------------------------------------------
 
     private fun isoFolderId() = isoPath.last().id
-    private fun drive() = DriveClient(DriveConfig(isoFolderId()), auth)
+    /** FEAT-030d correction 1 : connexion 4 s + 1 nouvel essai (lecture : 15 s comme avant). */
+    private fun drive() = DriveClient(DriveConfig(isoFolderId()), auth,
+        connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS, connectAttempts = DriveBrowser.CONNECT_ATTEMPTS)
     private fun flacFolderId() = settings.flacFolder?.id ?: isoFolderId()
 
     /** Cache des fichiers auxiliaires (liste relue après 60 s, jaquettes, sous-titres, catalogues) d'un dossier. */
     private fun mediaCache(folderId: String): CloudMediaCache = LibraryMemory.caches.getOrPut(folderId) {
-        CloudMediaCache(DriveClient(DriveConfig(folderId), auth), File(cacheDir, "media/" + folderId.hashCode().toUInt().toString(16)), 64L shl 20)
+        CloudMediaCache(DriveClient(DriveConfig(folderId), auth, connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS,
+            connectAttempts = DriveBrowser.CONNECT_ATTEMPTS), File(cacheDir, "media/" + folderId.hashCode().toUInt().toString(16)), 64L shl 20)
+    }
+
+    /**
+     * FEAT-030d (corrections 2 et 3) — contenu d'un dossier Drive (ISO, FLAC, sous-titres, jaquettes, catalogues) : une
+     * seule lecture par dossier, parallèle, gardée en mémoire et sur disque ; montrée tout de suite, relue après 60 s.
+     */
+    private fun listingOf(folderId: String): CachedListing = LibraryMemory.listings.getOrPut(folderId) {
+        CachedListing(DiskText(File(cacheDir, "lists/" + folderId.hashCode().toUInt().toString(16) + ".tsv")), { progress ->
+            val t0 = SystemClock.elapsedRealtime()
+            var folders = 0
+            val l = DriveTree(DriveBrowser(auth)::children, PARALLEL_LISTING).walk(folderId) { n -> folders = n; progress(n) }
+            LightLog.i("Dossier Drive lu : $folders dossiers, ${l.entries.size} fichiers (${l.isos.size} ISO, ${l.media.size} auxiliaires) " +
+                "en ${SystemClock.elapsedRealtime() - t0} ms (parallèle $PARALLEL_LISTING)")
+            l
+        })
+    }
+
+    /**
+     * Relit [listing] en arrière-plan (une seule relecture à la fois par dossier) ; [progress] et [done] sur le fil
+     * principal. La relecture continue si l'écran change : la liste sera à jour au prochain affichage.
+     */
+    private fun refreshListing(listing: CachedListing, progress: (Int) -> Unit, done: (Result<FolderListing>) -> Unit) {
+        if (!LibraryMemory.refreshing.add(listing)) return
+        side.execute {
+            val r = runCatching { listing.refresh { n -> main.post { progress(n) } } }
+            main.post { LibraryMemory.refreshing.remove(listing); if (!isFinishing) done(r) }
+        }
     }
 
     private fun columns() = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
@@ -326,23 +362,46 @@ class MainActivity : Activity() {
         runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null; watched = null
         val col = page("LMP Light — " + isoPath.last().name,
             button("Réglages") { showSettings() },
-            button("Actualiser") { LibraryMemory.clear(); showLibrary(reload = true) })
-        val memo = LibraryMemory.isos.takeIf { !reload && LibraryMemory.folderId == isoFolderId() }
-        if (memo != null) { gen++; return libraryGrid(col, memo) }          // S1 : liste en mémoire, ≤ 2 s
-        val status = text("Liste des ISO…", 16f)
-        col.addView(status)
+            button("Actualiser") { showLibrary(reload = true) })
+        gen++
+        val g = gen
+        val listing = listingOf(isoFolderId())
+        if (reload) listing.expire()
         val t0 = SystemClock.elapsedRealtime()
-        background({ drive().listIsos() }) { r ->
-            col.removeView(status)
-            r.onSuccess { list ->
-                LibraryMemory.isos = list; LibraryMemory.folderId = isoFolderId()
-                LightLog.i("ISO listés : ${list.size} en ${SystemClock.elapsedRealtime() - t0} ms")
-                libraryGrid(col, list)
+        val status = text("", 16f)
+        col.addView(status)
+        // correction 2 : la dernière liste connue tout de suite (mémoire, sinon disque), sans attendre Drive
+        val known = listing.peek()
+        var shown: List<String>? = null
+        if (known != null) {
+            LightLog.i("Bibliothèque : liste ${if (listing.fromDisk) "du cache disque" else "en mémoire"} " +
+                "(${(System.currentTimeMillis() - listing.readAtMs) / 1000} s), ${known.isos.size} ISO")
+            libraryGrid(col, known)
+            shown = known.isos.map { it.key }
+        }
+        val flac = settings.flacFolder?.id
+        if (!listing.stale()) { status.visibility = View.GONE; warmFlacListing(flac); return }
+        status.text = if (known == null) "Liste des ISO…" else "Actualisation de la liste…"
+        refreshListing(listing, { n -> if (g == gen) status.text = (if (known == null) "Liste des ISO… " else "Actualisation… ") + "$n dossiers parcourus" }) { r ->
+            r.onSuccess { l ->
+                LightLog.i("ISO listés : ${l.isos.size} en ${SystemClock.elapsedRealtime() - t0} ms")
+                if (g != gen || screen != Screen.LIBRARY) return@onSuccess
+                if (l.isos.map { it.key } != shown) showLibrary() else status.visibility = View.GONE
+                warmFlacListing(flac)
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")
-                error(col, folderMessage(e, "des ISO")) { showLibrary(reload = true) }
+                if (g != gen || screen != Screen.LIBRARY) return@onFailure
+                if (known == null) { col.removeView(status); error(col, folderMessage(e, "des ISO")) { showLibrary(reload = true) } }
+                else status.text = "Liste non actualisée : " + folderMessage(e, "des ISO")
             }
         }
+    }
+
+    /** Correction 3 : dossier des FLAC distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
+    private fun warmFlacListing(flacId: String?) {
+        if (flacId == null || flacId == isoFolderId()) return
+        val l = listingOf(flacId)
+        if (l.stale()) refreshListing(l, {}) { r -> r.onFailure { LightLog.w("Dossier des FLAC : ${DriveBrowser.message(it)}") } }
     }
 
     /** S8 — dossier supprimé ou renommé : message clair (et le lien vers les réglages, [error]). */
@@ -351,7 +410,9 @@ class MainActivity : Activity() {
             "Dossier $which introuvable sur Google Drive (supprimé ou renommé ?) : le choisir à nouveau dans les réglages."
         else DriveBrowser.message(e)
 
-    private fun libraryGrid(col: LinearLayout, list: List<CloudIso>) {
+    private fun libraryGrid(col: LinearLayout, listing: FolderListing) {
+        val list = listing.isos
+        val images = listing.images
         val t0 = SystemClock.elapsedRealtime()
         if (list.isEmpty()) {
             col.addView(text("Aucun ISO dans ce dossier ni ses sous-dossiers.", 19f))
@@ -391,7 +452,7 @@ class MainActivity : Activity() {
                     pending += item.iso.key
                     val g = gen
                     side.execute {
-                        val b = runCatching { LightLibrary.cover(item, cache)?.let { CoverBitmaps.load(item.iso.key, it, width) } }.getOrNull()
+                        val b = runCatching { LightLibrary.cover(item, cache, images)?.let { CoverBitmaps.load(item.iso.key, it, width) } }.getOrNull()
                         main.post {
                             pending -= item.iso.key
                             if (b == null) missing += item.iso.key
@@ -450,8 +511,8 @@ class MainActivity : Activity() {
                 source = s
                 LightDisc.open(s)
             }
-            // S4 : liste du dossier des FLAC relue si elle a plus de 60 s (sous-titres déposés pendant que l'appli tourne)
-            val m = runCatching { loadMedia(opened) }
+            // correction 3 : la liste du dossier des FLAC gardée (mémoire, disque) ; lue ici seulement la 1re fois
+            val m = runCatching { loadMedia(opened, flacListing().peek() ?: flacListing().get()) }
             opened to m
         }) { r ->
             col.removeView(status)
@@ -469,6 +530,7 @@ class MainActivity : Activity() {
                     media = null
                 }
                 episodeList(col, opened, m.exceptionOrNull())
+                refreshMediaIfStale(target)
             }.onFailure { e ->
                 LightLog.e("Ouverture de l'ISO : ${DriveBrowser.message(e)}")
                 error(col, folderMessage(e, "des ISO")) { showEpisodes() }
@@ -507,15 +569,36 @@ class MainActivity : Activity() {
         return EpisodeTracks.forEpisode(e.episode, mapping, m.flacs, m.catalog.defaultTrackPreference)
     }
 
+    private fun flacListing() = listingOf(flacFolderId())
+
     /**
-     * FEAT-030b Q2 / FEAT-030d S4 — catalogues (`*.catalog.json` + embarqué), FLAC et sous-titres du dossier des FLAC
-     * et de ses sous-dossiers, par `CloudMediaCache` : liste relue après 60 s, catalogues gardés sur disque (ETag).
+     * FEAT-030d S4 / correction 3 — liste du dossier des FLAC plus vieille que 60 s : relue en arrière-plan, la liste des
+     * épisodes est refaite si elle a changé (SRT déposé pendant que l'appli tourne) ; rien ne bloque l'ouverture.
      */
-    private fun loadMedia(d: LightDisc): FolderMedia {
+    private fun refreshMediaIfStale(target: CloudIso) {
+        val listing = flacListing()
+        if (!listing.stale()) return
+        refreshListing(listing, {}) { r ->
+            r.onFailure { LightLog.w("Dossier des FLAC non relu : ${DriveBrowser.message(it)}") }
+            r.onSuccess { l ->
+                if (disc == null || screen != Screen.EPISODES || iso !== target || media?.files === l.media) return@onSuccess
+                // liste changée : la liste des épisodes est refaite (médias relus hors du fil principal par showEpisodes)
+                if (media?.files?.map { it.key to it.etag } != l.media.map { it.key to it.etag }) {
+                    LightLog.i("Dossier des FLAC relu : liste des épisodes refaite"); showEpisodes()
+                }
+            }
+        }
+    }
+
+    /**
+     * FEAT-030b Q2 / FEAT-030d — catalogues (`*.catalog.json` + embarqué), FLAC et sous-titres du dossier des FLAC et de
+     * ses sous-dossiers, d'après [listing] (déjà lu) ; catalogues gardés sur disque (`CloudMediaCache`, ETag).
+     */
+    private fun loadMedia(d: LightDisc, listing: FolderListing): FolderMedia {
         val t0 = SystemClock.elapsedRealtime()
-        val cache = mediaCache(flacFolderId())
-        val files = cache.listMedia("", maxAgeMs = CloudMediaCache.SESSION_LIST_MAX_AGE_MS)
+        val files = listing.media
         LibraryMemory.media?.takeIf { it.files === files && it.folderId == flacFolderId() }?.let { return it }
+        val cache = mediaCache(flacFolderId())
         val flacs = files.filter { it.path.endsWith(".flac", ignoreCase = true) }.map { FlacFile(it.key, it.path, it.size) }
         val subs = files.filter { EpisodeSubtitles.READABLE.contains(it.path.substringAfterLast('.').lowercase(Locale.ROOT)) }
         val catalogs = files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }
@@ -527,7 +610,7 @@ class MainActivity : Activity() {
         val discEntry = merged.catalog.findDisc(d.discId, d.label) ?: merged.catalog.findDiscByVolume(d.volume)
         LightLog.i("FLAC du dossier : ${flacs.size} ; sous-titres : ${subs.size} ; catalogues : ${merged.loadedSources.size} (${catalogs.size} du dossier) ; " +
             "disque ${if (discEntry != null) "au catalogue (${discEntry.episodes.size} épisodes)" else "absent des catalogues"} ; " +
-            "${SystemClock.elapsedRealtime() - t0} ms")
+            "liste ${(System.currentTimeMillis() - flacListing().readAtMs) / 1000} s ; ${SystemClock.elapsedRealtime() - t0} ms")
         return FolderMedia(merged.catalog, flacs, subs, files, flacFolderId()).also { LibraryMemory.media = it }
     }
 
@@ -968,12 +1051,13 @@ class MainActivity : Activity() {
  * attendre Drive), les caches de fichiers auxiliaires par dossier, les médias du dossier des FLAC (relus après 60 s).
  */
 object LibraryMemory {
-    var folderId: String? = null
-    var isos: List<CloudIso>? = null
     var media: FolderMedia? = null
     val caches = HashMap<String, CloudMediaCache>()
+    /** FEAT-030d corrections 2 et 3 : contenu des dossiers (mémoire + disque), relectures en cours. */
+    val listings = HashMap<String, CachedListing>()
+    val refreshing: MutableSet<CachedListing> = java.util.Collections.synchronizedSet(HashSet())
 
-    fun clear() { folderId = null; isos = null; media = null; caches.values.forEach { it.invalidateList() } }
+    fun clear() { media = null; caches.values.forEach { it.invalidateList() }; listings.values.forEach { it.expire() } }
 }
 
 /** FEAT-030b / 030d — catalogues fusionnés, FLAC et sous-titres du dossier des FLAC ; [files] : la liste lue. */

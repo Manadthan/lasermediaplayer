@@ -85,12 +85,17 @@ object LightLibrary {
      * à l'étiquette ou au `discId` du disque déjà ouvert — ordre de Plus ([CloudLibrary.chooseCover]), recherche par
      * [CloudMediaCache.findCover] (FEAT-014) ; null : vignette sans image. Hors du fil principal (réseau).
      */
-    fun cover(item: LibraryItem, cache: CloudMediaCache, subfolder: String = ""): File? {
+    fun cover(item: LibraryItem, cache: CloudMediaCache, images: List<CloudFile>? = null, subfolder: String = ""): File? {
         val c = CloudLibrary.chooseCover(
             CloudLibrary.Item(item.iso, item.title),
             item.known?.let { it.label to (it.discId ?: "") },
             beside = { iso -> iso.cover?.let { o -> cache.fetch(CloudFile(o.key, "cover.jpg", o.size, o.etag), S3Client.MAX_COVER_BYTES) } },
-            folder = { label, discId -> cache.findCover(subfolder, label ?: "", discId?.ifEmpty { null }) },
+            // [images] (FEAT-030d correction 2) : images de la liste du dossier déjà lue — même règle que `findCover`
+            // (`CloudMediaCache.matchCover`), sans relire le dossier
+            folder = { label, discId ->
+                if (images == null) cache.findCover(subfolder, label ?: "", discId?.ifEmpty { null })
+                else CloudMediaCache.matchCover(images, label ?: "", discId?.ifEmpty { null })?.let { cache.fetch(it, S3Client.MAX_COVER_BYTES) }
+            },
         )
         return c.image
     }

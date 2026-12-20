@@ -170,6 +170,9 @@ object GoogleOAuth {
         clientSecret: String,
         refreshToken: String,
         tokenEndpoint: String = TOKEN_URL,
+        /** FEAT-030d (Light) : délai de connexion court + nouveaux essais ; défauts = Plus (15 s, 1 essai). */
+        connectTimeoutMs: Int = 15_000,
+        connectAttempts: Int = 1,
     ): TokenResponse {
         val params = buildList {
             add("grant_type" to "refresh_token")
@@ -177,23 +180,27 @@ object GoogleOAuth {
             add("client_id" to clientId.trim())
             if (clientSecret.isNotBlank()) add("client_secret" to clientSecret.trim())
         }
-        return postToken(tokenEndpoint, params)
+        return postToken(tokenEndpoint, params, connectTimeoutMs, connectAttempts)
     }
 
-    private fun postToken(tokenEndpoint: String, params: List<Pair<String, String>>): TokenResponse {
+    private fun postToken(tokenEndpoint: String, params: List<Pair<String, String>>, connectTimeoutMs: Int = 15_000,
+                          connectAttempts: Int = 1): TokenResponse {
         val body = formEncode(params).toByteArray(Charsets.UTF_8)
         val c = try {
-            URL(tokenEndpoint).openConnection() as HttpURLConnection
+            HttpConnect.open(connectAttempts) {
+                (URL(tokenEndpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = connectTimeoutMs
+                    readTimeout = 15_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                    setFixedLengthStreamingMode(body.size)
+                }
+            }
         } catch (e: IOException) {
             throw networkError(e)
         }
         try {
-            c.requestMethod = "POST"
-            c.connectTimeout = 15_000
-            c.readTimeout = 15_000
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            c.setFixedLengthStreamingMode(body.size)
             try {
                 c.outputStream.use { it.write(body) }
             } catch (e: IOException) {

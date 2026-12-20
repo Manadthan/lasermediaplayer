@@ -339,7 +339,7 @@ class EpisodePlayer(
         })
         LightLog.i(String.format(Locale.ROOT, "Lecture début %s durée=%.1f s cellules=%d secteurs=%d", label,
             timeline.duration / 90_000.0, timeline.cells.size, timeline.totalSectors))
-        LightLog.i("Lecture ${choice.log}" + if (mpeg2 != null) " threads=$THREADS" else "")
+        LightLog.i("Lecture ${choice.log}" + if (mpeg2 != null) " threads=$THREADS compensation_rendu=${io.github.manadthan.lmplight.mpeg2.Mpeg2VideoRenderer.RELEASE_COMPENSATION_US / 1000} ms" else "")
         start(track, startMs, if (startMs > 0) JumpKind.RESUME else null)
         player.playWhenReady = true
         main.postDelayed(tick, 1_000)
