@@ -40,5 +40,19 @@ class LightShadersParityTest {
         for (u in listOf("uTexY", "uTexU", "uTexV", "uColorMatrix", "uSourceSize", "uDeinterlace")) {
             assertTrue("uniform $u manquant dans yuv_render.frag", yuv.contains(u))
         }
+        assertTrue("yuv_render.frag doit utiliser mediump (Adreno 530)", yuv.contains("precision mediump float;"))
+    }
+
+    @Test fun anime90sShadersPresentAndMediump() {
+        val src = findFile("light/src/main/assets/shaders/anime90s_source.frag").readText()
+        val up = findFile("light/src/main/assets/shaders/anime90s_upscale2x.frag").readText()
+        assertTrue("anime90s_source.frag doit utiliser mediump", src.contains("precision mediump float;"))
+        assertTrue("anime90s_upscale2x.frag doit utiliser mediump", up.contains("precision mediump float;"))
+        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "uChromaSharpen", "uGamutMatrix")) {
+            assertTrue("uniform $u manquant dans anime90s_source.frag", src.contains(u))
+        }
+        for (u in listOf("uTexture", "uSourceSize")) {
+            assertTrue("uniform $u manquant dans anime90s_upscale2x.frag", up.contains(u))
+        }
     }
 }

@@ -232,13 +232,24 @@ class EpisodeExtractor(
     private val initialSequence: SequenceInfo? = null,
     private val onSequenceSeen: ((SequenceInfo) -> Unit)? = null,
     private val onKeyFrame: (() -> Unit)? = null,
+    private val dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
 ) : Extractor {
     private lateinit var track: TrackOutput
+    private val audioOutputs = HashMap<Int, TrackOutput>()
     private val sector = ByteArray(SECTOR)
     private val sample = ParsableByteArray()
+    private val audioSample = ParsableByteArray()
     private var emittedSequence: SequenceInfo? = null
     /** Accès des tests (A2) aux décisions de l'ordonnanceur. */
     val scheduler = FrameScheduler(map, skips)
+    private val audioSink = if (dvdAudioTracks.isEmpty()) null else io.github.manadthan.lmplight.core.AudioSink { streamId, _, pts90k, data, offset, length ->
+        val out = audioOutputs[streamId] ?: return@AudioSink
+        audioSample.reset(data, offset + length)
+        audioSample.position = offset
+        out.sampleData(audioSample, length)
+        val ts = pts90k * 100 / 9
+        out.sampleMetadata(ts, C.BUFFER_FLAG_KEY_FRAME, length, 0, null)
+    }
     private val demuxer = VobDemuxer(timeline, object : VideoSink {
         override fun onSequence(info: SequenceInfo) {
             onSequenceSeen?.invoke(info)
@@ -256,7 +267,7 @@ class EpisodeExtractor(
             loaded?.sample(0, ts)
             if (frame.key) onKeyFrame?.invoke()
         }
-    })
+    }, audioSink)
 
     private fun formatOf(info: SequenceInfo): Format {
         val par = info.displayAspect?.let { (it * info.height / info.width).toFloat() } ?: 1f
@@ -277,6 +288,19 @@ class EpisodeExtractor(
         initialSequence?.let {
             emittedSequence = it
             track.format(formatOf(it))
+        }
+        dvdAudioTracks.filter { it.codec.supported }.forEachIndexed { idx, t ->
+            val out = output.track(idx + 1, C.TRACK_TYPE_AUDIO)
+            val fb = Format.Builder()
+                .setId("dvd-${t.streamId}")
+                .setSampleMimeType(t.codec.mime)
+                .setChannelCount(t.channels.coerceAtLeast(1))
+                .setSampleRate(48_000)
+                .setLanguage(t.lang.ifEmpty { null })
+                .setLabel(t.label)
+            if (t.codec == io.github.manadthan.lmplight.core.DvdAudioCodec.LPCM) fb.setPcmEncoding(C.ENCODING_PCM_16BIT_BIG_ENDIAN)
+            out.format(fb.build())
+            audioOutputs[t.streamId] = out
         }
         output.endTracks()
         output.seekMap(object : SeekMap {
