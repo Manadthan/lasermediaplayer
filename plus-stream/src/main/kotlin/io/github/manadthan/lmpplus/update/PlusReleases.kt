@@ -37,27 +37,41 @@ object PlusReleases {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val TAG = Regex("""^plus-.+-plus\.(\d+)-[0-9a-f]{7,40}(-.+)?$""")
+    private val LIGHT_TAG = Regex("""^light-.+-light\.(\d+)-[0-9a-f]{7,40}(-.+)?$""")
     private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
 
     /** Numéro de build d'un tag `plus-0.2.2-plus.209-cc3b96b-debug` (209), ou null s'il n'est pas de cette forme. */
     fun buildOf(tag: String): Int? = TAG.matchEntire(tag.trim())?.groupValues?.get(1)?.toIntOrNull()
 
+    /** FEAT-032 — numéro de build d'un tag `light-0.1.0-light.283-bba979e-debug` (283), ou null sinon. */
+    fun lightBuildOf(tag: String): Int? = LIGHT_TAG.matchEntire(tag.trim())?.groupValues?.get(1)?.toIntOrNull()
+
     /**
      * Releases Plus installables lues dans la réponse de l'API : brouillons, tags d'une autre forme (AAR libVLC…)
      * et releases sans APK ignorés. Une réponse illisible donne une liste vide.
      */
-    fun parse(body: String): List<PlusRelease> {
-        val array = runCatching { json.parseToJsonElement(body) as? JsonArray }.getOrNull() ?: return emptyList()
-        return array.mapNotNull { element -> runCatching { release(element.jsonObject) }.getOrNull() }
+    fun parse(body: String): List<PlusRelease> = parseWith(body, ::buildOf) { it.endsWith(".apk") }
+
+    /**
+     * FEAT-032 — releases Light installables (`light-*`) correspondant à la variante installée ([debug] = `-debug.apk`,
+     * sinon `.apk` sans `-debug.apk`). Les releases `plus-*`, brouillons et autres tags sont ignorés.
+     */
+    fun parseLight(body: String, debug: Boolean): List<PlusRelease> = parseWith(body, ::lightBuildOf) { name ->
+        if (debug) name.endsWith("-debug.apk") else name.endsWith(".apk") && !name.endsWith("-debug.apk")
     }
 
-    private fun release(o: JsonObject): PlusRelease? {
+    private fun parseWith(body: String, buildOfTag: (String) -> Int?, matchApk: (String) -> Boolean): List<PlusRelease> {
+        val array = runCatching { json.parseToJsonElement(body) as? JsonArray }.getOrNull() ?: return emptyList()
+        return array.mapNotNull { element -> runCatching { release(element.jsonObject, buildOfTag, matchApk) }.getOrNull() }
+    }
+
+    private fun release(o: JsonObject, buildOfTag: (String) -> Int?, matchApk: (String) -> Boolean): PlusRelease? {
         if (o["draft"]?.jsonPrimitive?.booleanOrNull == true) return null
         val tag = o["tag_name"]?.jsonPrimitive?.content ?: return null
-        val build = buildOf(tag) ?: return null
+        val build = buildOfTag(tag) ?: return null
         val assets = o["assets"]?.jsonArray?.map { it.jsonObject } ?: return null
         fun name(a: JsonObject) = a["name"]?.jsonPrimitive?.content.orEmpty()
-        val apk = assets.firstOrNull { name(it).endsWith(".apk") } ?: return null
+        val apk = assets.firstOrNull { matchApk(name(it)) } ?: return null
         val sha = assets.firstOrNull { name(it) == name(apk) + ".sha256" }
         val apkUrl = apk["browser_download_url"]?.jsonPrimitive?.content ?: return null
         if (!apkUrl.startsWith("https://")) return null
@@ -113,6 +127,11 @@ object PlusReleases {
 @Throws(java.io.IOException::class)
 fun UpdateHttp.newestPlusRelease(installedBuild: Int): PlusRelease? =
     PlusReleases.newest(PlusReleases.parse(text(PlusReleases.RELEASES_URL)), installedBuild)
+
+/** FEAT-032 — vérification réseau : la release Light la plus récente au-delà de [installedBuild], ou null. */
+@Throws(java.io.IOException::class)
+fun UpdateHttp.newestLightRelease(installedBuild: Int, debug: Boolean): PlusRelease? =
+    PlusReleases.newest(PlusReleases.parseLight(text(PlusReleases.RELEASES_URL), debug), installedBuild)
 
 /** FEAT-017 — empreinte attendue d'une release, lue dans son `.sha256` (null : absent ou illisible). */
 @Throws(java.io.IOException::class)
