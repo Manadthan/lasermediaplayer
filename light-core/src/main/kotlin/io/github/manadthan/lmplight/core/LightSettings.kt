@@ -47,6 +47,11 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(SHADERS_ENABLED) != "0"
         set(v) { store.put(SHADERS_ENABLED, if (v) "1" else "0") }
 
+    /** FEAT-032 Q2 — vérifier automatiquement les mises à jour au démarrage (vrai par défaut). */
+    var autoCheckUpdates: Boolean
+        get() = store.get(AUTO_CHECK_UPDATES) != "0"
+        set(v) { store.put(AUTO_CHECK_UPDATES, if (v) "1" else "0") }
+
     /** FEAT-030e A8 — option de diagnostic : seuil bas (0,5 ms) pour vérifier le retour automatique Léger → Puriste. */
     var diagLowBudget: Boolean
         get() = store.get(DIAG_LOW_BUDGET) == "1"
@@ -78,6 +83,7 @@ class LightSettings(private val store: KeyValueStore) {
         const val IMAGE_PROFILE = "image_profile"
         const val ASPECT_MODE = "aspect_mode"
         const val SHADERS_ENABLED = "shaders_enabled"
+        const val AUTO_CHECK_UPDATES = "auto_check_updates"
         const val DIAG_LOW_BUDGET = "diag_low_budget"
         const val FLAC_ID = "flac_folder_id"
         const val FLAC_NAME = "flac_folder_name"
