@@ -52,7 +52,7 @@ class DriveRangeFetcher(
 
     private fun connect(position: Long, length: Long, bearer: String): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = timeoutMs
+        c.connectTimeout = minOf(timeoutMs, DriveBrowser.CONNECT_TIMEOUT_MS)   // FEAT-030d correction 1 (nouveaux essais : FluxPolicy)
         c.readTimeout = timeoutMs
         c.instanceFollowRedirects = true
         c.setRequestProperty("User-Agent", "LMPLight")

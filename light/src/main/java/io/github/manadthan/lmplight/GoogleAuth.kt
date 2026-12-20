@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.GoogleOAuth
@@ -38,7 +39,9 @@ class GoogleAuth(context: Context) : GoogleToken {
         val rt = secrets.get(K_REFRESH)
         if (rt.isEmpty()) throw DriveException(DriveException.Kind.AUTH, null, "signin", "compte Google non connecté")
         val t0 = SystemClock.elapsedRealtime()
-        val r = GoogleOAuth.refreshAccessToken(secrets.get(K_ID), secrets.get(K_SECRET), rt)
+        // FEAT-030d correction 1 : connexion 4 s + 1 nouvel essai (au lieu de 15 s : 15,7 s sur Tab S3)
+        val r = GoogleOAuth.refreshAccessToken(secrets.get(K_ID), secrets.get(K_SECRET), rt,
+            connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS, connectAttempts = DriveBrowser.CONNECT_ATTEMPTS)
         r.refreshToken?.takeIf { it.isNotBlank() }?.let { secrets.put(K_REFRESH, it) }
         access = r.accessToken
         expiresAt = t0 + (r.expiresInSec - 60).coerceAtLeast(60) * 1000

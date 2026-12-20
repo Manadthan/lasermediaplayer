@@ -188,8 +188,8 @@ class CloudMediaCache(
         private fun norm(s: String): String =
             s.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9]+"""), "")
 
-        /** Associe une image au disque par `discId` (prioritaire) puis par `discLabel` normalisé. */
-        internal fun matchCover(images: List<CloudFile>, discLabel: String, discId: String?): CloudFile? {
+        /** Associe une image au disque par `discId` (prioritaire) puis par `discLabel` normalisé (public : FEAT-030d, Light). */
+        fun matchCover(images: List<CloudFile>, discLabel: String, discId: String?): CloudFile? {
             val idNorm = discId?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
             if (idNorm != null) {
                 images.firstOrNull { baseName(it.path).lowercase(Locale.ROOT) == idNorm }?.let { return it }

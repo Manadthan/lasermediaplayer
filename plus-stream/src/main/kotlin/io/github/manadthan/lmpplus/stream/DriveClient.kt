@@ -62,6 +62,9 @@ class DriveClient(
     /** `https://www.googleapis.com` ; un faux serveur dans les tests. */
     private val api: String = "https://www.googleapis.com",
     private val timeoutMs: Int = 15_000,
+    /** FEAT-030d (Light) : délai de connexion (défaut = [timeoutMs], comme avant) et essais de connexion des GET. */
+    private val connectTimeoutMs: Int = timeoutMs,
+    private val connectAttempts: Int = 1,
 ) : RemoteStore {
     override val storeId: String get() = "drive"
 
@@ -71,7 +74,8 @@ class DriveClient(
     }
 
     override fun rangeSource(iso: CloudIso): HttpByteSource =
-        HttpByteSource(mediaUrl(iso.key), timeoutMs = timeoutMs, knownSize = iso.size, auth = authorizer, failure = ::failure)
+        HttpByteSource(mediaUrl(iso.key), timeoutMs = timeoutMs, knownSize = iso.size, auth = authorizer, failure = ::failure,
+            connectTimeoutMs = connectTimeoutMs)
 
     /** Teste la source (S1) : le dossier existe et se lit avec ce compte. */
     fun test() { folderId() }
@@ -372,7 +376,7 @@ class DriveClient(
     private fun open(url: String, bearer: String, method: String, readTimeout: Int): HttpURLConnection {
         val c = try { URL(url).openConnection() as HttpURLConnection } catch (e: IOException) { throw network(e) }
         c.requestMethod = method
-        c.connectTimeout = timeoutMs
+        c.connectTimeout = connectTimeoutMs
         c.readTimeout = readTimeout
         c.setRequestProperty("Authorization", "Bearer $bearer")
         return c
@@ -384,7 +388,7 @@ class DriveClient(
 
     /** Une requête GET authentifiée ; 401 → jeton renouvelé une fois. */
     private fun <T> request(url: String, body: (HttpURLConnection) -> T): T = withAuthRetry { bearer ->
-        val c = open(url, bearer, "GET", readTimeout = timeoutMs)
+        val c = try { HttpConnect.open(connectAttempts) { open(url, bearer, "GET", readTimeout = timeoutMs) } } catch (e: IOException) { throw network(e) }
         try {
             val code = responseCode(c)
             if (code !in 200..299) throw failure(code, errorBody(c))
