@@ -72,11 +72,13 @@ import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.SrtParser
 import io.github.manadthan.lmplight.core.SubtitleSize
 import io.github.manadthan.lmplight.core.SubtitleTrack
+import io.github.manadthan.lmplight.core.DvdSpuDecoder
 import io.github.manadthan.lmplight.core.VideoDecoderChoice
 import io.github.manadthan.lmplight.core.VideoDecoderRule
 import io.github.manadthan.lmplight.core.WatchedStore
 import io.github.manadthan.lmplight.dvdnav.BlockCachedReader
 import io.github.manadthan.lmplight.dvdnav.DvdMenuSession
+import io.github.manadthan.lmplight.dvdnav.MenuAc3Audio
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.DvdCatalog
@@ -131,6 +133,7 @@ class MainActivity : Activity() {
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
     private var menuSession: DvdMenuSession? = null
+    private var menuAudio: MenuAc3Audio? = null
     private var glView: GLSurfaceView? = null
     /** FEAT-030b : catalogues, FLAC et sous-titres du dossier des FLAC ; points de reprise et « Vu » du disque. */
     private var media: FolderMedia? = null
@@ -215,7 +218,10 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when (screen) {
             Screen.PLAYER -> { cancelCountdown(); saveResume(); stopPlayer(); showEpisodes() }
-            Screen.DVD_MENU -> { stopDvdMenu(); showEpisodes() }
+            Screen.DVD_MENU -> {
+                val ms = menuSession
+                if (ms != null && ms.playingBonus) ms.jumpRootMenu() else { stopDvdMenu(); showEpisodes() }
+            }
             Screen.EPISODES -> showLibrary()
             Screen.EPISODE_MENU -> showEpisodes()
             Screen.ISO_INFO -> showLibrary()
@@ -760,7 +766,9 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val frame = AspectFrame(this, 4f / 3f)
         val sv = SurfaceView(this)
+        val spuView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
         frame.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        frame.addView(spuView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -768,6 +776,7 @@ class MainActivity : Activity() {
         }
         val info = text("Ouverture du menu DVD…", 16f).apply { setTextColor(Color.WHITE) }
         topBar.addView(button("Épisodes") { stopDvdMenu(); showEpisodes() })
+        topBar.addView(button("Menu racine") { menuSession?.jumpRootMenu() })
         topBar.addView(info)
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         setContentView(root)
@@ -777,6 +786,7 @@ class MainActivity : Activity() {
         val t0 = SystemClock.elapsedRealtime()
         val url = "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media"
         val reader = BlockCachedReader(DriveRangeFetcher(url, auth), target.size)
+        val audio = MenuAc3Audio().also { menuAudio = it }
         val session = DvdMenuSession(
             reader = reader,
             onFrame = { yuv, w, h ->
@@ -794,10 +804,23 @@ class MainActivity : Activity() {
                     LightLog.i("Menu DVD prêt en $ms ms : ${btns.size} boutons, ${reader.fetchedBytes.get() shr 20} Mo lus")
                 }
             },
+            onSpu = { img, clut, btns, hi ->
+                val clutArgb = DvdSpuDecoder.clutToArgb(clut)
+                val active = btns.firstOrNull { it.id == hi }
+                val pixels = if (active != null) img.withHighlight(active.x1, active.y1, active.x2, active.y2, clutArgb) else img.pixels
+                val bmp = android.graphics.Bitmap.createBitmap(pixels, img.width, img.height, android.graphics.Bitmap.Config.ARGB_8888)
+                main.post {
+                    if (screen == Screen.DVD_MENU) spuView.setImageBitmap(bmp)
+                }
+            },
+            onAc3Frame = { frameBytes -> audio.feed(frameBytes) },
+            shouldHandoffToEpisode = { title, _ ->
+                d.episodes.any { it.title == title } || (title in 1..2 && d.episodes.isNotEmpty())
+            },
             onTitleEntered = { title, chapter ->
                 main.post {
                     if (screen != Screen.DVD_MENU) return@post
-                    LightLog.i("Menu DVD → bascule vers titre $title ch. $chapter (libération libdvdnav)")
+                    LightLog.i("Menu DVD → bascule vers titre $title ch. $chapter (libération libdvdnav + AC-3)")
                     stopDvdMenu()
                     val ref = episodeForTitle(d, title, chapter)
                     if (ref != null) openEpisode(ref, resumes?.get(ref.episode)) else showEpisodes()
@@ -827,6 +850,8 @@ class MainActivity : Activity() {
     private fun stopDvdMenu() {
         menuSession?.close()
         menuSession = null
+        menuAudio?.close()
+        menuAudio = null
     }
 
     private fun episodeForTitle(d: LightDisc, title: Int, chapter: Int): EpisodeRef? {

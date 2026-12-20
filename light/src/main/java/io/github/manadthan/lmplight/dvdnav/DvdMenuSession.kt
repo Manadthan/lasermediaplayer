@@ -1,6 +1,10 @@
 package io.github.manadthan.lmplight.dvdnav
 
+import io.github.manadthan.lmplight.core.DvdSpuDecoder
+import io.github.manadthan.lmplight.core.MenuAc3Demuxer
 import io.github.manadthan.lmplight.core.RangeFetcher
+import io.github.manadthan.lmplight.core.SpuAssembler
+import io.github.manadthan.lmplight.core.SpuImage
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -176,6 +180,9 @@ class DvdMenuSession(
     private val reader: DvdNavReader,
     private val onFrame: (yuv: ByteBuffer, width: Int, height: Int) -> Unit = { _, _, _ -> },
     private val onButtons: (List<DvdMenuButton>, Int) -> Unit = { _, _ -> },
+    private val onSpu: (SpuImage, IntArray, List<DvdMenuButton>, Int) -> Unit = { _, _, _, _ -> },
+    private val onAc3Frame: (ByteArray) -> Unit = {},
+    private val shouldHandoffToEpisode: (title: Int, chapter: Int) -> Boolean = { _, _ -> true },
     private val onTitleEntered: (title: Int, chapter: Int) -> Unit = { _, _ -> },
     private val onError: (String) -> Unit = {},
 ) : AutoCloseable {
@@ -186,10 +193,12 @@ class DvdMenuSession(
     @Volatile private var pendingAction: (() -> Unit)? = null
     @Volatile private var currentButtons: List<DvdMenuButton> = emptyList()
     @Volatile private var currentHighlight: Int = 1
+    @Volatile private var inBonusTitle: Boolean = false
     private var thread: Thread? = null
 
     val buttons: List<DvdMenuButton> get() = currentButtons
     val highlight: Int get() = currentHighlight
+    val playingBonus: Boolean get() = inBonusTitle
 
     fun start() {
         if (thread != null) return
@@ -225,7 +234,10 @@ class DvdMenuSession(
         postAction {
             val h = handle
             if (h != 0L) {
-                DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT)
+                inBonusTitle = false
+                if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
+                    DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
+                }
                 DvdNavNative.nativeStillSkip(h)
             }
         }
@@ -252,7 +264,11 @@ class DvdMenuSession(
         handle = h
         val buf = ByteArray(2048)
         val meta = IntArray(6)
+        val clut = IntArray(16)
         val decoder = MenuVideoDecoder()
+        val spuAssembler = SpuAssembler()
+        val ac3Demuxer = MenuAc3Demuxer()
+        var lastSpu: SpuImage? = null
         var jumpedToRoot = false
         var menuShown = false
         try {
@@ -265,9 +281,14 @@ class DvdMenuSession(
                 val part = meta[4]
                 if (isVts && title > 0) {
                     if (menuShown) {
-                        // L'utilisateur a lancé un titre depuis le menu : fermeture immédiate et bascule vers EpisodePlayer
-                        onTitleEntered(title, part)
-                        break
+                        if (shouldHandoffToEpisode(title, part)) {
+                            // Titre du catalogue : fermeture immédiate et bascule vers EpisodePlayer
+                            onTitleEntered(title, part)
+                            break
+                        } else {
+                            // FEAT-031b : bonus / titre hors catalogue lu directement avec son AC-3
+                            inBonusTitle = true
+                        }
                     } else if (!jumpedToRoot) {
                         jumpedToRoot = true
                         if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
@@ -275,15 +296,32 @@ class DvdMenuSession(
                         }
                         continue
                     }
+                } else {
+                    inBonusTitle = false
                 }
                 when (ev) {
                     DvdNavNative.BLOCK_OK -> {
-                        decoder.feedSector(buf, meta[0], onFrame)
+                        val len = meta[0]
+                        decoder.feedSector(buf, len, onFrame)
+                        spuAssembler.feedSector(buf, len) { pkt ->
+                            DvdNavNative.nativeClut(h, clut)
+                            DvdSpuDecoder.decode(pkt, clut)?.let { img ->
+                                lastSpu = img
+                                onSpu(img, clut.copyOf(), currentButtons, currentHighlight)
+                            }
+                        }
+                        ac3Demuxer.feedSector(buf, len, onAc3Frame)
+                    }
+                    DvdNavNative.SPU_CLUT_CHANGE -> {
+                        DvdNavNative.nativeClut(h, clut)
+                        lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                     }
                     DvdNavNative.NAV_PACKET, DvdNavNative.HIGHLIGHT -> {
                         currentHighlight = meta[5].coerceAtLeast(1)
-                        if (refreshButtons(h)) menuShown = true
-                        else if (!jumpedToRoot && !menuShown) {
+                        if (refreshButtons(h)) {
+                            menuShown = true
+                            lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
+                        } else if (!jumpedToRoot && !menuShown) {
                             // Clip d'intro sans boutons (ex. logo Pony Canyon) : saut direct au menu racine (A2 ≤ 15 Mo)
                             if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) != 0 ||
                                 DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE) != 0) {
@@ -294,6 +332,7 @@ class DvdMenuSession(
                     DvdNavNative.STILL_FRAME -> {
                         decoder.flush(onFrame)
                         if (refreshButtons(h)) menuShown = true
+                        lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                         val stillSec = meta[1]
                         if (!menuShown && !jumpedToRoot) {
                             jumpedToRoot = true
@@ -310,6 +349,9 @@ class DvdMenuSession(
                     }
                     DvdNavNative.CELL_CHANGE, DvdNavNative.VTS_CHANGE -> {
                         decoder.flush(onFrame)
+                        spuAssembler.reset()
+                        ac3Demuxer.reset()
+                        DvdNavNative.nativeClut(h, clut)
                         if (refreshButtons(h)) menuShown = true
                     }
                 }
