@@ -9,6 +9,7 @@ import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.VideoDecoderOutputBuffer
 import androidx.media3.exoplayer.video.VideoDecoderOutputBufferRenderer
+import io.github.manadthan.lmplight.core.Anime90sFilterParams
 import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.DeinterlaceAction
 import io.github.manadthan.lmplight.core.DeinterlaceRule
@@ -17,6 +18,7 @@ import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.LightFilterParams
 import io.github.manadthan.lmplight.core.LightSmpteCrop
 import io.github.manadthan.lmplight.core.RenderGovernor
+import io.github.manadthan.lmplight.core.RenderPipelineChoice
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -41,6 +43,7 @@ class LightVideoView(
     private val aspectMode: AspectMode,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
     diagLowBudget: Boolean = false,
+    private val displayAspect: Float = 4f / 3f,
     private val onFallback: (String) -> Unit = {},
 ) : GLSurfaceView(context), VideoDecoderOutputBufferRenderer {
 
@@ -88,13 +91,22 @@ class LightVideoView(
         private var yuvProg = 0
         private var lightProg = 0
         private var screenProg = 0
+        private var animeSrcProg = 0
+        private var animeUpProg = 0
         private var lightOk = false
+        private var animeOk = false
 
-        // FBO à la définition du DVD (alloués seulement si le profil Léger est actif)
+        // FBO 1× à la définition du DVD (alloués si Léger ou Anime 90s est actif)
         private var fboW = 0
         private var fboH = 0
         private val fbos = IntArray(2)
         private val fboTex = IntArray(2)
+
+        // FEAT-036 — FBO 2× (ex. 1440×960) alloué uniquement en mode Anime 90s, libéré lors d'un repli
+        private var fbo2xW = 0
+        private var fbo2xH = 0
+        private var fbo2x = 0
+        private var fbo2xTex = 0
 
         // Uniforms yuv_render.frag
         private var uYuvMat = -1; private var uYuvY = -1; private var uYuvU = -1; private var uYuvV = -1
@@ -105,6 +117,15 @@ class LightVideoView(
         private var uLightSharpen = -1; private var uLightUseColor = -1; private var uLightGain = -1
         private var uLightBlack = -1; private var uLightGamma = -1; private var uLightSat = -1
         private var uLightUseGamut = -1; private var uLightGamut = -1; private var uLightDither = -1
+
+        // Uniforms anime90s_source.frag
+        private var uASrcMat = -1; private var uASrcTex = -1; private var uASrcSize = -1; private var uASrcStep = -1
+        private var uASrcDeblock = -1; private var uASrcDeband = -1; private var uASrcChroma = -1
+        private var uASrcUseColor = -1; private var uASrcGain = -1; private var uASrcBlack = -1
+        private var uASrcGamma = -1; private var uASrcSat = -1; private var uASrcUseGamut = -1; private var uASrcGamut = -1
+
+        // Uniforms anime90s_upscale2x.frag
+        private var uAUpMat = -1; private var uAUpTex = -1; private var uAUpSize = -1
 
         // Uniforms light_screen.frag
         private var uScreenMat = -1; private var uScreenTex = -1
@@ -159,6 +180,32 @@ class LightVideoView(
                 uScreenMat = GLES30.glGetUniformLocation(screenProg, "uTexMatrix")
                 uScreenTex = GLES30.glGetUniformLocation(screenProg, "uTexture")
             }
+            animeSrcProg = linkProgram(vert, loadAsset("shaders/anime90s_source.frag"))
+            animeUpProg = linkProgram(vert, loadAsset("shaders/anime90s_upscale2x.frag"))
+            animeOk = animeSrcProg != 0 && animeUpProg != 0 && screenProg != 0
+            if (animeOk) {
+                uASrcMat = GLES30.glGetUniformLocation(animeSrcProg, "uTexMatrix")
+                uASrcTex = GLES30.glGetUniformLocation(animeSrcProg, "uTexture")
+                uASrcSize = GLES30.glGetUniformLocation(animeSrcProg, "uSourceSize")
+                uASrcStep = GLES30.glGetUniformLocation(animeSrcProg, "uTexelStep")
+                uASrcDeblock = GLES30.glGetUniformLocation(animeSrcProg, "uDeblockStrength")
+                uASrcDeband = GLES30.glGetUniformLocation(animeSrcProg, "uDebandStrength")
+                uASrcChroma = GLES30.glGetUniformLocation(animeSrcProg, "uChromaSharpen")
+                uASrcUseColor = GLES30.glGetUniformLocation(animeSrcProg, "uUseColor")
+                uASrcGain = GLES30.glGetUniformLocation(animeSrcProg, "uColorGain")
+                uASrcBlack = GLES30.glGetUniformLocation(animeSrcProg, "uBlackLift")
+                uASrcGamma = GLES30.glGetUniformLocation(animeSrcProg, "uGamma")
+                uASrcSat = GLES30.glGetUniformLocation(animeSrcProg, "uSaturation")
+                uASrcUseGamut = GLES30.glGetUniformLocation(animeSrcProg, "uUseGamut")
+                uASrcGamut = GLES30.glGetUniformLocation(animeSrcProg, "uGamutMatrix")
+                uAUpMat = GLES30.glGetUniformLocation(animeUpProg, "uTexMatrix")
+                uAUpTex = GLES30.glGetUniformLocation(animeUpProg, "uTexture")
+                uAUpSize = GLES30.glGetUniformLocation(animeUpProg, "uSourceSize")
+                if (uScreenMat < 0) {
+                    uScreenMat = GLES30.glGetUniformLocation(screenProg, "uTexMatrix")
+                    uScreenTex = GLES30.glGetUniformLocation(screenProg, "uTexture")
+                }
+            }
             GLES30.glGenTextures(3, yuvTex, 0)
             for (i in 0..2) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, yuvTex[i])
@@ -169,6 +216,7 @@ class LightVideoView(
             }
             texW.fill(0); texH.fill(0)
             fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0)
+            fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0
             lastReportAt = SystemClock.elapsedRealtime()
             geometryLogged = false
         }
@@ -196,9 +244,9 @@ class LightVideoView(
 
             val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs))
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
-            val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, 4f / 3f)
+            val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
             val cropMat = LightSmpteCrop.cropMatrix(crop)
-            val rect = LightSmpteCrop.viewportRect(viewW, viewH, 4f / 3f)
+            val rect = LightSmpteCrop.viewportRect(viewW, viewH, displayAspect)
 
             if (!geometryLogged) {
                 geometryLogged = true
@@ -209,37 +257,85 @@ class LightVideoView(
                     aspectMode.label, sw * (1f - 2f * crop), ratio, governor.profile.label))
             }
 
-            val useLight = governor.profile == ImageProfile.LIGHT && lightOk && ensureFbos(sw, sh)
-            if (useLight) {
-                // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
-                GLES30.glViewport(0, 0, sw, sh)
-                drawYuv(I4, colorMat, sw, sh, action)
+            val requested = governor.profile
+            val fbo1xOk = if (requested != ImageProfile.PURIST) ensureFbos(sw, sh) else false
+            val fbo2xOk = if (requested == ImageProfile.ANIME_90S && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
+            if (requested != ImageProfile.ANIME_90S && fbo2x != 0) releaseFbo2x()
+            val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk)
+            if (active != requested) {
+                val reason = when {
+                    requested == ImageProfile.ANIME_90S && !animeOk -> "shader Anime 90s"
+                    requested == ImageProfile.ANIME_90S && !fbo2xOk -> "FBO 2×"
+                    !lightOk -> "shader Léger"
+                    else -> "FBO 1×"
+                }
+                governor.forceFallback(reason, active)?.let { msg ->
+                    LightLog.w(msg)
+                    main.post { onFallback(msg) }
+                }
+            }
 
-                // Passe 2 (DVD 720×480 -> FBO 1) : light.frag (netteté, couleur, gamut SMPTE-C, rognage SMPTE + overscan)
-                val lightMat = LightSmpteCrop.multiply(
-                    LightSmpteCrop.overscanMatrix(LightFilterParams.OVERSCAN_X, LightFilterParams.OVERSCAN_Y),
-                    cropMat,
-                )
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
-                GLES30.glViewport(0, 0, sw, sh)
-                drawLight(fboTex[0], lightMat, sw, sh)
+            when (active) {
+                ImageProfile.ANIME_90S -> {
+                    // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto ELA
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
+                    GLES30.glViewport(0, 0, sw, sh)
+                    drawYuv(I4, colorMat, sw, sh, action)
 
-                // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire)
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                GLES30.glViewport(0, 0, viewW, viewH)
-                GLES30.glClearColor(0f, 0f, 0f, 1f)
-                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                drawScreen(fboTex[1], I4)
-            } else {
-                // Puriste (1 passe directe -> écran : YUV -> RVB + SMPTE + désentrelacement auto)
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                GLES30.glViewport(0, 0, viewW, viewH)
-                GLES30.glClearColor(0f, 0f, 0f, 1f)
-                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                drawYuv(cropMat, colorMat, sw, sh, action)
+                    // Passe 2 (DVD 720×480 -> FBO 1) : anime90s_source.frag (deblock, deband, chroma, couleur, gamut, SMPTE + overscan)
+                    val animeMat = LightSmpteCrop.multiply(
+                        LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y),
+                        cropMat,
+                    )
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
+                    GLES30.glViewport(0, 0, sw, sh)
+                    drawAnime90sSource(fboTex[0], animeMat, sw, sh)
+
+                    // Passe 3 (2× 1440×960 -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales)
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo2x)
+                    GLES30.glViewport(0, 0, sw * 2, sh * 2)
+                    drawAnime90sUpscale(fboTex[1], sw, sh)
+
+                    // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire pure)
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    GLES30.glViewport(0, 0, viewW, viewH)
+                    GLES30.glClearColor(0f, 0f, 0f, 1f)
+                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                    GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+                    drawScreen(fbo2xTex, I4)
+                }
+                ImageProfile.LIGHT -> {
+                    // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
+                    GLES30.glViewport(0, 0, sw, sh)
+                    drawYuv(I4, colorMat, sw, sh, action)
+
+                    // Passe 2 (DVD 720×480 -> FBO 1) : light.frag (netteté, couleur, gamut SMPTE-C, rognage SMPTE + overscan)
+                    val lightMat = LightSmpteCrop.multiply(
+                        LightSmpteCrop.overscanMatrix(LightFilterParams.OVERSCAN_X, LightFilterParams.OVERSCAN_Y),
+                        cropMat,
+                    )
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
+                    GLES30.glViewport(0, 0, sw, sh)
+                    drawLight(fboTex[0], lightMat, sw, sh)
+
+                    // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire)
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    GLES30.glViewport(0, 0, viewW, viewH)
+                    GLES30.glClearColor(0f, 0f, 0f, 1f)
+                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                    GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+                    drawScreen(fboTex[1], I4)
+                }
+                ImageProfile.PURIST -> {
+                    // Puriste (1 passe directe -> écran : YUV -> RVB + SMPTE + désentrelacement auto)
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                    GLES30.glViewport(0, 0, viewW, viewH)
+                    GLES30.glClearColor(0f, 0f, 0f, 1f)
+                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                    GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+                    drawYuv(cropMat, colorMat, sw, sh, action)
+                }
             }
 
             val renderMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -316,6 +412,37 @@ class LightVideoView(
             drawQuad(quadFbo)
         }
 
+        private fun drawAnime90sSource(srcTex: Int, texMat: FloatArray, sw: Int, sh: Int) {
+            GLES30.glUseProgram(animeSrcProg)
+            GLES30.glUniformMatrix4fv(uASrcMat, 1, false, texMat, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
+            GLES30.glUniform1i(uASrcTex, 0)
+            GLES30.glUniform2f(uASrcSize, sw.toFloat(), sh.toFloat())
+            GLES30.glUniform2f(uASrcStep, 1f / sw, 1f / sh)
+            GLES30.glUniform1f(uASrcDeblock, Anime90sFilterParams.DEBLOCK_STRENGTH)
+            GLES30.glUniform1f(uASrcDeband, Anime90sFilterParams.DEBAND_STRENGTH)
+            GLES30.glUniform1f(uASrcChroma, Anime90sFilterParams.CHROMA_SHARPEN)
+            GLES30.glUniform1i(uASrcUseColor, 1)
+            GLES30.glUniform3f(uASrcGain, 1f, 1f, 1f)
+            GLES30.glUniform1f(uASrcBlack, Anime90sFilterParams.BLACK_LIFT)
+            GLES30.glUniform1f(uASrcGamma, Anime90sFilterParams.GAMMA)
+            GLES30.glUniform1f(uASrcSat, Anime90sFilterParams.SATURATION)
+            GLES30.glUniform1i(uASrcUseGamut, 1)
+            GLES30.glUniformMatrix3fv(uASrcGamut, 1, false, LightFilterParams.GAMUT_NTSC_SMPTE_C, 0)
+            drawQuad(quadFbo)
+        }
+
+        private fun drawAnime90sUpscale(srcTex: Int, sw: Int, sh: Int) {
+            GLES30.glUseProgram(animeUpProg)
+            GLES30.glUniformMatrix4fv(uAUpMat, 1, false, I4, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
+            GLES30.glUniform1i(uAUpTex, 0)
+            GLES30.glUniform2f(uAUpSize, sw.toFloat(), sh.toFloat())
+            drawQuad(quadFbo)
+        }
+
         private fun drawScreen(srcTex: Int, texMat: FloatArray) {
             GLES30.glUseProgram(screenProg)
             GLES30.glUniformMatrix4fv(uScreenMat, 1, false, texMat, 0)
@@ -362,6 +489,41 @@ class LightVideoView(
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             fboW = w; fboH = h
             return true
+        }
+
+        private fun ensureFbo2x(w: Int, h: Int): Boolean {
+            if (fbo2x != 0 && fbo2xW == w && fbo2xH == h) return true
+            releaseFbo2x()
+            val fb = IntArray(1)
+            val tx = IntArray(1)
+            GLES30.glGenFramebuffers(1, fb, 0)
+            GLES30.glGenTextures(1, tx, 0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tx[0])
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb[0])
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tx[0], 0)
+            if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                GLES30.glDeleteFramebuffers(1, fb, 0)
+                GLES30.glDeleteTextures(1, tx, 0)
+                return false
+            }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            fbo2x = fb[0]; fbo2xTex = tx[0]; fbo2xW = w; fbo2xH = h
+            return true
+        }
+
+        private fun releaseFbo2x() {
+            if (fbo2x != 0) {
+                GLES30.glDeleteFramebuffers(1, intArrayOf(fbo2x), 0)
+                GLES30.glDeleteTextures(1, intArrayOf(fbo2xTex), 0)
+                fbo2x = 0; fbo2xTex = 0; fbo2xW = 0; fbo2xH = 0
+            }
         }
 
         private fun loadAsset(path: String): String =

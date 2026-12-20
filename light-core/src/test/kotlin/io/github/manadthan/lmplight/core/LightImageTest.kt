@@ -134,5 +134,87 @@ class LightImageTest {
         assertEquals(AspectMode.RAW, s2.aspectMode)
         assertFalse(s2.shadersEnabled)
         assertTrue(s2.diagLowBudget)
+        s.imageProfile = ImageProfile.ANIME_90S
+        assertEquals(ImageProfile.ANIME_90S, LightSettings(store).imageProfile)
+    }
+
+    /** FEAT-036 A1 — repli progressif Anime 90s → Léger → Puriste (> 2 % retard sur ≥ 100 images), 1 message par palier. */
+    @Test fun feat036A1GovernorSteppedFallback() {
+        val g = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE, budgetMs = 33.3)
+        // Fenêtre 1 : 2 % de retard exactement (≤ 2 %) -> reste en Anime 90s
+        repeat(98) { g.record(14.0, 12.0, deinterlaced = false) }
+        repeat(2) { g.record(40.0, 38.0, deinterlaced = false) }
+        val r1 = g.take()!!
+        assertNull("≤ 2 % de retard : pas de repli", r1.fallbackMessage)
+        assertEquals(ImageProfile.ANIME_90S, g.profile)
+        assertTrue("label Anime 90s dans Rendu bilan", r1.line.startsWith("Rendu bilan Anime 90s ("))
+        val re = Regex("""Rendu bilan .+ images=\d+ retard=\d+ \([\d.]+ %\) rendu_médian=[\d.]+ ms rendu_p95=[\d.]+ ms budget=[\d.]+ ms""")
+        assertTrue("format Rendu bilan compatible rp6-report : ${r1.line}", re.containsMatchIn(r1.line))
+
+        // Fenêtre 2 : 4 % de retard (> 2 %) -> repli d'un cran Anime 90s → Léger
+        repeat(96) { g.record(18.0, 16.0, deinterlaced = false) }
+        repeat(4) { g.record(42.0, 40.0, deinterlaced = false) }
+        val r2 = g.take()!!
+        assertNotNull("message attendu au repli Anime 90s → Léger", r2.fallbackMessage)
+        assertTrue("message mentionne Léger : ${r2.fallbackMessage}", r2.fallbackMessage!!.contains("Léger"))
+        assertEquals(ImageProfile.LIGHT, g.profile)
+
+        // Fenêtre 3 : 1 % de retard en Léger -> reste en Léger
+        repeat(99) { g.record(8.0, 7.0, deinterlaced = false) }
+        g.record(35.0, 34.0, deinterlaced = false)
+        val r3 = g.take()!!
+        assertNull(r3.fallbackMessage)
+        assertEquals(ImageProfile.LIGHT, g.profile)
+
+        // Fenêtre 4 : 5 % de retard en Léger -> second repli Léger → Puriste
+        repeat(95) { g.record(10.0, 9.0, deinterlaced = false) }
+        repeat(5) { g.record(45.0, 43.0, deinterlaced = false) }
+        val r4 = g.take()!!
+        assertNotNull("message attendu au repli Léger → Puriste", r4.fallbackMessage)
+        assertTrue("message mentionne Puriste : ${r4.fallbackMessage}", r4.fallbackMessage!!.contains("Puriste"))
+        assertEquals(ImageProfile.PURIST, g.profile)
+
+        // Fenêtre 5 : déjà en Puriste -> plus aucun message
+        repeat(100) { g.record(50.0, null, deinterlaced = false) }
+        val r5 = g.take()!!
+        assertNull("aucun message supplémentaire en Puriste", r5.fallbackMessage)
+        assertEquals(ImageProfile.PURIST, g.profile)
+    }
+
+    /** FEAT-036 A3 — repli propre sur erreur shader ou FBO 2× incomplet (aucune exception). */
+    @Test fun feat036A3GlErrorFallback() {
+        // Tout disponible → Anime 90s
+        assertEquals(
+            ImageProfile.ANIME_90S,
+            RenderPipelineChoice.resolve(ImageProfile.ANIME_90S, lightOk = true, anime90sOk = true, fbo1xOk = true, fbo2xOk = true),
+        )
+        // Échec shader Anime 90s → bascule Léger
+        assertEquals(
+            ImageProfile.LIGHT,
+            RenderPipelineChoice.resolve(ImageProfile.ANIME_90S, lightOk = true, anime90sOk = false, fbo1xOk = true, fbo2xOk = true),
+        )
+        // Échec FBO 2× → bascule Léger
+        assertEquals(
+            ImageProfile.LIGHT,
+            RenderPipelineChoice.resolve(ImageProfile.ANIME_90S, lightOk = true, anime90sOk = true, fbo1xOk = true, fbo2xOk = false),
+        )
+        // Échec FBO 1× ou lightOk=false → bascule Puriste
+        assertEquals(
+            ImageProfile.PURIST,
+            RenderPipelineChoice.resolve(ImageProfile.ANIME_90S, lightOk = false, anime90sOk = false, fbo1xOk = false, fbo2xOk = false),
+        )
+        assertEquals(
+            ImageProfile.PURIST,
+            RenderPipelineChoice.resolve(ImageProfile.LIGHT, lightOk = true, anime90sOk = true, fbo1xOk = false, fbo2xOk = true),
+        )
+        // Gouverneur : forceFallback descend proprement et renvoie un message journalisable
+        val g = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE)
+        val m1 = g.forceFallback("FBO 2× incomplet", ImageProfile.LIGHT)
+        assertNotNull(m1)
+        assertEquals(ImageProfile.LIGHT, g.profile)
+        val m2 = g.forceFallback("shader Léger invalide", ImageProfile.PURIST)
+        assertNotNull(m2)
+        assertEquals(ImageProfile.PURIST, g.profile)
+        assertNull(g.forceFallback("déjà Puriste", ImageProfile.PURIST))
     }
 }

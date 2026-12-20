@@ -63,7 +63,7 @@ class LibraryTest {
         // non reconnus : à la fin, grisés (recognized = false), raison au toucher
         assertTrue(items[4].reason!!.contains("AUTRE_SERIE_4"))
         assertTrue(items[5].reason!!.contains("Ouvrir quand même"))
-        assertEquals("non reconnu", items[5].subCaption)
+        assertEquals("DVD", items[5].subCaption)
         assertEquals("Vol. 2 — ép. 7 à 12", items[1].label)
         // volume à 5 épisodes (Vol. 23 : 133-137)
         assertEquals("Vol. 23 — ép. 133 à 137", LightLibrary.build(listOf(iso("i23", "DBZ 23.iso"))) { null }.single().label)
