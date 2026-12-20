@@ -149,6 +149,30 @@ exactes** de l'épisode (secteurs des cellules) et du FLAC de la piste ; aucune 
   401 / 403 / 503 / délai) avec le vrai `FluxRunner` et les vrais extracteurs (A1, A6), et simulateur à horloge simulée
   (vrai `FluxEngine`, vraie `BufferGate`, modèle du chargement de Media3 ; A1-A6 sur l'épisode complet).
 
+### Bibliothèque et confort (FEAT-030d)
+- **Bibliothèque** (accueil) : grille des volumes du dossier des ISO (3 colonnes en paysage, 2 en portrait), triée par
+  numéro de volume ; volume d'après le disque déjà ouvert sur l'appareil (étiquette, `discId`), sinon le nom de l'ISO
+  (« DBZ » / « Dragon Ball » + numéro) — aucune lecture d'ISO pour la grille ; non reconnus à la fin, grisés, raison au
+  toucher et « Ouvrir quand même ». Jaquettes : ordre de Plus (`CloudLibrary.chooseCover` : image à côté de l'ISO, au nom
+  de l'ISO, à l'étiquette / `discId`) par `CloudMediaCache.findCover` (FEAT-014), réduites à la taille d'affichage
+  (RGB 565, LRU 12 Mo) ; liste des ISO gardée en mémoire du processus.
+- **Épisodes** : « Épisode N », « Reprise m:ss » ou « Vu » (aperçu atteint), « VF · JP · ST FR EN JA ». Fichiers du
+  dossier des FLAC par `CloudMediaCache.listMedia` : liste relue si elle a plus de 60 s (SRT déposé appli ouverte),
+  catalogues gardés sur disque (ETag).
+- **Sous-titres** : `DBZ_<ép>_FR|EN|JA.srt` (ou `.vtt`) dans le dossier des FLAC ou un sous-dossier (`SUBTITLE/`),
+  `SubtitleNames` (plus-sync) ; parseur `SrtParser` (light-core : UTF-8 / UTF-16 avec BOM / Windows-1252, répliques
+  illisibles ignorées et comptées au journal) ; rendu maison (texte blanc à contour, bas de l'image 4:3, 3 tailles), sans
+  `media3-ui`. Les temps SRT sont sur l'axe vidéo : la réplique est cherchée à `EpisodePlayer.positionMs` = horloge FLAC
+  convertie par `FlacTimeMap.toVideoMs` (la conversion des images) ; prochain changement programmé à l'instant exact.
+  Choix FR / EN / JA / Aucun dans la barre ; le dernier choix devient la préférence.
+- **Enchaînement** : fin de l'épisode → carte « Épisode N dans 5 s » (« Annuler », « Lire maintenant ») → suivant du
+  volume au début, même piste, mêmes sous-titres ; fin du volume / réglage « non » → liste.
+- **Réglages** : piste préférée, sous-titres par défaut, taille, enchaînement, dossiers des ISO et des FLAC (défaut :
+  le même), déconnexion Google, export des journaux, Décodeurs, version.
+- Tests JVM (`light-core`) : `LibraryTest` (A1), `EpisodeRowsTest` (A2), `SubtitlesTest` (A3, `-Plight.subtitles=<dossier>`
+  pour des SRT réels), `NextEpisodeTest` (A4), `LightSettingsTest` (A5). Journal : `Bibliothèque : …`, `Sous-titres ép. N
+  XX : n répliques`, `Sous-titres choisis : …`, `Fin de l'épisode N → …`.
+
 ## État des commits DBZ
 ```
 git log --oneline master..dbz/main                 # commits DBZ

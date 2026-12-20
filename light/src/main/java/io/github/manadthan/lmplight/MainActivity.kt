@@ -2,6 +2,7 @@ package io.github.manadthan.lmplight
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -15,20 +16,28 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.GridView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
+import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.DecoderRule
 import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.DriveFolder
-import io.github.manadthan.lmplight.core.EpisodeRef
 import io.github.manadthan.lmplight.core.EpisodeChapters
+import io.github.manadthan.lmplight.core.EpisodeRef
+import io.github.manadthan.lmplight.core.EpisodeRow
+import io.github.manadthan.lmplight.core.EpisodeRows
+import io.github.manadthan.lmplight.core.EpisodeSubtitles
 import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.EpisodeTrack
 import io.github.manadthan.lmplight.core.EpisodeTracks
@@ -36,74 +45,97 @@ import io.github.manadthan.lmplight.core.FlacFile
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
 import io.github.manadthan.lmplight.core.KeyValueStore
+import io.github.manadthan.lmplight.core.KnownDisc
+import io.github.manadthan.lmplight.core.LibraryItem
 import io.github.manadthan.lmplight.core.LightCatalog
+import io.github.manadthan.lmplight.core.LightDisc
+import io.github.manadthan.lmplight.core.LightLibrary
+import io.github.manadthan.lmplight.core.LightSettings
+import io.github.manadthan.lmplight.core.NextEpisode
 import io.github.manadthan.lmplight.core.ResumePoint
 import io.github.manadthan.lmplight.core.ResumeStore
-import io.github.manadthan.lmpplus.catalog.CatalogMerger
-import io.github.manadthan.lmpplus.catalog.DvdCatalog
-import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.SECTOR
+import io.github.manadthan.lmplight.core.SrtParser
+import io.github.manadthan.lmplight.core.SubtitleSize
+import io.github.manadthan.lmplight.core.SubtitleTrack
 import io.github.manadthan.lmplight.core.VideoDecoderChoice
 import io.github.manadthan.lmplight.core.VideoDecoderRule
+import io.github.manadthan.lmplight.core.WatchedStore
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
-import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
+import io.github.manadthan.lmpplus.catalog.CatalogMerger
+import io.github.manadthan.lmpplus.catalog.DvdCatalog
+import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudIso
+import io.github.manadthan.lmpplus.stream.CloudMediaCache
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.DriveConfig
+import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.HttpByteSource
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * FEAT-030a — LMP Light : connexion Google, choix du dossier Drive (accueil), liste des ISO, liste des épisodes,
- * lecture vidéo plein écran ; écran « Décodeurs » et export des journaux depuis l'accueil.
- * FEAT-030b — son FLAC maître : pistes de l'épisode (catalogues du dossier + embarqué, FLAC du dossier), barre de
- * lecture (pause, ±10 s, chapitres, curseur, piste), points de reprise par épisode.
- * Retour : lecture → épisodes → ISO → choix du dossier (sous-dossier → parent) → sortie.
+ * FEAT-030a — LMP Light : connexion Google, choix du dossier Drive, ISO, épisodes, lecture vidéo plein écran ; écran
+ * « Décodeurs » et export des journaux.
+ * FEAT-030b — son FLAC maître : pistes de l'épisode, barre de lecture, points de reprise par épisode.
+ * FEAT-030d — bibliothèque (accueil) : grille des volumes à jaquettes ; liste des épisodes avec pistes, sous-titres,
+ * « Reprise », « Vu » ; sous-titres FR / EN / JA pendant la lecture ; enchaînement de l'épisode suivant ; réglages.
+ * Retour : lecture → épisodes → bibliothèque → sortie ; réglages → bibliothèque.
  * Interface en vues Android simples (pas de Compose, pas d'AppCompat) : APK léger.
  */
 @UnstableApi
 class MainActivity : Activity() {
-    private enum class Screen { HOME, ISOS, EPISODES, EPISODE_MENU, PLAYER, DECODERS }
+    private enum class Screen { FOLDERS, LIBRARY, ISO_INFO, SETTINGS, EPISODES, EPISODE_MENU, PLAYER, DECODERS }
+    /** Dossier choisi par l'écran des dossiers : celui des ISO ou celui des FLAC (réglages). */
+    private enum class FolderTarget { ISO, FLAC }
 
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-work").apply { isDaemon = true } }
+    /** FEAT-030d : jaquettes et sous-titres, hors du fil des écrans. */
+    private val side = Executors.newFixedThreadPool(2) { Thread(it, "LmpLight-side").apply { isDaemon = true } }
     private lateinit var auth: GoogleAuth
-    private var screen = Screen.HOME
+    private var screen = Screen.FOLDERS
     /** Génération : un résultat d'arrière-plan d'un écran quitté est ignoré. */
     private var gen = 0
 
-    private val folders = ArrayList<DriveFolder>()           // chemin depuis « Mon Drive »
-    private var isos: List<CloudIso> = emptyList()
+    /** Dossier des ISO (chemin depuis « Mon Drive ») et chemin parcouru par l'écran des dossiers. */
+    private val isoPath = ArrayList<DriveFolder>()
+    private val browse = ArrayList<DriveFolder>()
+    private var folderTarget = FolderTarget.ISO
+    private var foldersFromSettings = false
     private var iso: CloudIso? = null
     private var source: HttpByteSource? = null
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
     private var glView: VideoDecoderGLSurfaceView? = null
-    /** FEAT-030b : catalogues fusionnés et FLAC du dossier (chargés avec l'ISO), points de reprise du disque. */
+    /** FEAT-030b : catalogues, FLAC et sous-titres du dossier des FLAC ; points de reprise et « Vu » du disque. */
     private var media: FolderMedia? = null
     private var resumes: ResumeStore? = null
+    private var watched: WatchedStore? = null
+    private var rows: List<EpisodeRow> = emptyList()
     private var playing: Playing? = null
+    private var subtitles: SubtitleOverlay? = null
+    private var countdown: Runnable? = null
+    private var libraryGrid: GridView? = null
 
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
+    private val settings by lazy { LightSettings(PrefsStore(prefs)) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LightLog.init(this)
         auth = GoogleAuth(this)
         LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
-        folders += DriveFolder("root", "Mon Drive")
-        val saved = prefs.getString("folder_id", null)
-        if (auth.connected && saved != null) {
-            prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") folders += DriveFolder(it[0], it[1]) }
-            showIsos()
-        } else showHome()
+        isoPath += DriveFolder("root", "Mon Drive")
+        prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") isoPath += DriveFolder(it[0], it[1]) }
+        if (auth.connected && prefs.getString("folder_id", null) != null) showLibrary() else showFolders(FolderTarget.ISO, fromSettings = false)
     }
 
     override fun onDestroy() {
         player?.release(); player = null
         runCatching { source?.close() }
-        work.shutdownNow()
+        work.shutdownNow(); side.shutdownNow()
         super.onDestroy()
     }
 
@@ -119,16 +151,26 @@ class MainActivity : Activity() {
         glView?.onResume()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        libraryGrid?.numColumns = columns()            // Q2 : 3 colonnes en paysage, 2 en portrait
+    }
+
     @Deprecated("Retour Android (API 28)")
     override fun onBackPressed() {
         when (screen) {
-            Screen.PLAYER -> { saveResume(); stopPlayer(); showEpisodes() }
-            Screen.EPISODES -> showIsos(reload = false)
+            Screen.PLAYER -> { cancelCountdown(); saveResume(); stopPlayer(); showEpisodes() }
+            Screen.EPISODES -> showLibrary()
             Screen.EPISODE_MENU -> showEpisodes()
-            Screen.ISOS -> showHome()
-            Screen.DECODERS -> showHome()
-            Screen.HOME -> if (folders.size > 1) { folders.removeAt(folders.size - 1); showHome() } else {
-                @Suppress("DEPRECATION") super.onBackPressed()
+            Screen.ISO_INFO -> showLibrary()
+            Screen.SETTINGS -> showLibrary()
+            Screen.DECODERS -> if (auth.connected && prefs.getString("folder_id", null) != null) showSettings()
+                else showFolders(folderTarget, foldersFromSettings)
+            Screen.LIBRARY -> { @Suppress("DEPRECATION") super.onBackPressed() }
+            Screen.FOLDERS -> when {
+                browse.size > 1 -> { browse.removeAt(browse.size - 1); showFolders(folderTarget, foldersFromSettings, keepPath = true) }
+                foldersFromSettings -> showSettings()
+                else -> { @Suppress("DEPRECATION") super.onBackPressed() }
             }
         }
     }
@@ -147,6 +189,7 @@ class MainActivity : Activity() {
     private fun page(title: String, vararg header: View): LinearLayout {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.decorView.systemUiVisibility = 0
+        libraryGrid = null
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12)) }
         col.addView(text(title, 24f, bold = true))
         if (header.isNotEmpty()) {
@@ -169,10 +212,13 @@ class MainActivity : Activity() {
         return lv
     }
 
-    /** S4 : message avec la cause et « Réessayer » ; aucun plantage. */
-    private fun error(col: LinearLayout, message: String, retry: () -> Unit) {
+    /** S4 / FEAT-030d S8 : message avec la cause, « Réessayer » et le lien vers les réglages ; aucun plantage. */
+    private fun error(col: LinearLayout, message: String, retry: (() -> Unit)?) {
         col.addView(text(message, 19f).apply { setTextColor(Color.rgb(255, 170, 120)) })
-        col.addView(button("Réessayer", retry))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        if (retry != null) row.addView(button("Réessayer", retry))
+        if (auth.connected) row.addView(button("Réglages") { showSettings() })
+        col.addView(row)
     }
 
     /** Travail hors du fil principal ; le résultat n'est rendu que si l'écran n'a pas changé entre-temps. */
@@ -184,34 +230,55 @@ class MainActivity : Activity() {
         }
     }
 
-    // --- accueil : compte Google et choix du dossier ---------------------------------------------------------
+    // --- dossiers Drive : ISO (accueil de la 1re fois) ou FLAC (réglages) -------------------------------------
 
-    private fun showHome() {
-        screen = Screen.HOME
+    private fun showFolders(target: FolderTarget, fromSettings: Boolean, keepPath: Boolean = false) {
+        screen = Screen.FOLDERS
         gen++
+        folderTarget = target
+        foldersFromSettings = fromSettings
+        if (!keepPath) {
+            browse.clear()
+            if (target == FolderTarget.ISO) browse += isoPath
+            else { browse += DriveFolder("root", "Mon Drive"); settings.flacFolder?.let { if (it.id != "root") browse += it } }
+        }
         if (!auth.connected) return showSignIn()
-        val folder = folders.last()
-        val col = page("LMP Light",
+        val folder = browse.last()
+        val title = if (target == FolderTarget.ISO) "Dossier des ISO" else "Dossier des FLAC et sous-titres"
+        val col = page(title,
             button("Décodeurs") { showDecoders() },
-            button("Exporter les journaux") { exportLogs() },
-            button("Déconnecter Google") { auth.forget(); LightLog.i("Google : déconnecté"); showHome() })
-        col.addView(text("Dossier : " + folders.joinToString(" › ") { it.name }, 18f))
-        col.addView(button("Choisir ce dossier") {
-            prefs.edit().putString("folder_id", folder.id)
-                .putString("folder_path", folders.joinToString("\u0001") { it.id + "\u0001" + it.name }).apply()
-            LightLog.i("Dossier choisi (profondeur ${folders.size - 1})")
-            showIsos()
+            button("Exporter les journaux") { exportLogs() })
+        col.addView(text("Dossier : " + browse.joinToString(" › ") { it.name }, 18f))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(button("Choisir ce dossier") {
+            if (target == FolderTarget.ISO) {
+                isoPath.clear(); isoPath += browse
+                prefs.edit().putString("folder_id", folder.id)
+                    .putString("folder_path", isoPath.joinToString("\u0001") { it.id + "\u0001" + it.name }).apply()
+                LibraryMemory.clear()
+                LightLog.i("Dossier des ISO choisi (profondeur ${isoPath.size - 1})")
+            } else {
+                settings.flacFolder = folder
+                LightLog.i("Dossier des FLAC choisi (profondeur ${browse.size - 1})")
+            }
+            if (fromSettings) showSettings() else showLibrary()
         })
+        if (target == FolderTarget.FLAC) row.addView(button("Même dossier que les ISO") {
+            settings.flacFolder = null
+            LightLog.i("Dossier des FLAC : celui des ISO")
+            showSettings()
+        })
+        col.addView(row)
         val status = text("Chargement des sous-dossiers…", 16f)
         col.addView(status)
         background({ DriveBrowser(auth).folders(folder.id) }) { r ->
             r.onSuccess { subs ->
                 status.text = if (subs.isEmpty()) "Aucun sous-dossier." else "Sous-dossiers :"
-                list(col, subs.map { "📁 " + it.name }) { i -> folders += subs[i]; showHome() }
+                list(col, subs.map { "📁 " + it.name }) { i -> browse += subs[i]; showFolders(target, fromSettings, keepPath = true) }
             }.onFailure { e ->
                 LightLog.e("Dossiers Drive : ${DriveBrowser.message(e)}")
                 col.removeView(status)
-                error(col, DriveBrowser.message(e)) { showHome() }
+                error(col, DriveBrowser.message(e)) { showFolders(target, fromSettings, keepPath = true) }
             }
         }
     }
@@ -233,142 +300,267 @@ class MainActivity : Activity() {
             if (secret.text.isNotBlank() || auth.clientId != id.text.toString().trim()) auth.setClient(id.text.toString(), secret.text.toString())
             status.text = "Connexion dans le navigateur… revenir ici ensuite."
             auth.signIn(this) { err ->
-                if (err == null) showHome() else status.text = "Connexion Google impossible ($err)."
+                if (err == null) { if (prefs.getString("folder_id", null) != null) showLibrary() else showFolders(FolderTarget.ISO, false) }
+                else status.text = "Connexion Google impossible ($err)."
             }
         })
         col.addView(status)
     }
 
-    // --- ISO, épisodes ---------------------------------------------------------------------------------------
+    // --- FEAT-030d : bibliothèque ----------------------------------------------------------------------------
 
-    private fun drive() = DriveClient(DriveConfig(folders.last().id), auth)
+    private fun isoFolderId() = isoPath.last().id
+    private fun drive() = DriveClient(DriveConfig(isoFolderId()), auth)
+    private fun flacFolderId() = settings.flacFolder?.id ?: isoFolderId()
 
-    private fun showIsos(reload: Boolean = true) {
-        screen = Screen.ISOS
-        runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null
-        val col = page("ISO — " + folders.last().name)
-        if (!reload && isos.isNotEmpty()) return isoList(col)
+    /** Cache des fichiers auxiliaires (liste relue après 60 s, jaquettes, sous-titres, catalogues) d'un dossier. */
+    private fun mediaCache(folderId: String): CloudMediaCache = LibraryMemory.caches.getOrPut(folderId) {
+        CloudMediaCache(DriveClient(DriveConfig(folderId), auth), File(cacheDir, "media/" + folderId.hashCode().toUInt().toString(16)), 64L shl 20)
+    }
+
+    private fun columns() = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
+
+    private fun showLibrary(reload: Boolean = false) {
+        screen = Screen.LIBRARY
+        if (!auth.connected) return showFolders(FolderTarget.ISO, fromSettings = false)
+        runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null; watched = null
+        val col = page("LMP Light — " + isoPath.last().name,
+            button("Réglages") { showSettings() },
+            button("Actualiser") { LibraryMemory.clear(); showLibrary(reload = true) })
+        val memo = LibraryMemory.isos.takeIf { !reload && LibraryMemory.folderId == isoFolderId() }
+        if (memo != null) { gen++; return libraryGrid(col, memo) }          // S1 : liste en mémoire, ≤ 2 s
         val status = text("Liste des ISO…", 16f)
         col.addView(status)
         val t0 = SystemClock.elapsedRealtime()
         background({ drive().listIsos() }) { r ->
             col.removeView(status)
             r.onSuccess { list ->
-                isos = list
+                LibraryMemory.isos = list; LibraryMemory.folderId = isoFolderId()
                 LightLog.i("ISO listés : ${list.size} en ${SystemClock.elapsedRealtime() - t0} ms")
-                isoList(col)
+                libraryGrid(col, list)
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")
-                error(col, DriveBrowser.message(e)) { showIsos() }
+                error(col, folderMessage(e, "des ISO")) { showLibrary(reload = true) }
             }
         }
     }
 
-    private fun isoList(col: LinearLayout) {
-        if (isos.isEmpty()) { col.addView(text("Aucun ISO dans ce dossier ni ses sous-dossiers.")); return }
-        list(col, isos.map { String.format(Locale.ROOT, "%s  (%.1f Go)", it.name, it.size / 1e9) }) { i -> iso = isos[i]; showEpisodes() }
+    /** S8 — dossier supprimé ou renommé : message clair (et le lien vers les réglages, [error]). */
+    private fun folderMessage(e: Throwable, which: String): String =
+        if (e is DriveException && e.kind == DriveException.Kind.NOT_FOUND)
+            "Dossier $which introuvable sur Google Drive (supprimé ou renommé ?) : le choisir à nouveau dans les réglages."
+        else DriveBrowser.message(e)
+
+    private fun libraryGrid(col: LinearLayout, list: List<CloudIso>) {
+        val t0 = SystemClock.elapsedRealtime()
+        if (list.isEmpty()) {
+            col.addView(text("Aucun ISO dans ce dossier ni ses sous-dossiers.", 19f))
+            col.addView(button("Réglages") { showSettings() })
+            return
+        }
+        val items = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
+        val grid = GridView(this).apply {
+            numColumns = columns()
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            horizontalSpacing = dp(12); verticalSpacing = dp(12)
+            setPadding(0, dp(8), 0, dp(8)); clipToPadding = false
+        }
+        libraryGrid = grid
+        val cache = mediaCache(isoFolderId())
+        val pending = HashSet<String>()
+        val missing = HashSet<String>()
+        grid.adapter = object : BaseAdapter() {
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val item = items[position]
+                val cell = convertView as? LinearLayout ?: newCell()
+                val frame = cell.getChildAt(0) as FrameLayout
+                val image = frame.getChildAt(0) as ImageView
+                val placeholder = frame.getChildAt(1) as TextView
+                (cell.getChildAt(1) as TextView).text = item.caption
+                (cell.getChildAt(2) as TextView).text = item.subCaption
+                cell.alpha = if (item.recognized) 1f else 0.45f            // S1 : non reconnu grisé
+                val bmp = CoverBitmaps.get(item.iso.key)
+                image.setImageBitmap(bmp)
+                placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "?"
+                placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
+                val width = (parent.width / columns()).coerceAtLeast(dp(120))
+                if (bmp == null && item.iso.key !in pending && item.iso.key !in missing) {
+                    pending += item.iso.key
+                    val g = gen
+                    side.execute {
+                        val b = runCatching { LightLibrary.cover(item, cache)?.let { CoverBitmaps.load(item.iso.key, it, width) } }.getOrNull()
+                        main.post {
+                            pending -= item.iso.key
+                            if (b == null) missing += item.iso.key
+                            if (g == gen && screen == Screen.LIBRARY && b != null) notifyDataSetChanged()
+                        }
+                    }
+                }
+                return cell
+            }
+        }
+        grid.setOnItemClickListener { _, _, pos, _ ->
+            val item = items[pos]
+            iso = item.iso
+            if (item.recognized) showEpisodes() else showIsoInfo(item)
+        }
+        col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        LightLog.i("Bibliothèque : ${items.count { it.recognized }} volumes reconnus, ${items.count { !it.recognized }} non reconnus, " +
+            "grille en ${SystemClock.elapsedRealtime() - t0} ms")
     }
+
+    private fun newCell(): LinearLayout {
+        val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        val frame = CoverFrame(this).apply { setBackgroundColor(Color.rgb(40, 44, 52)) }
+        frame.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        frame.addView(TextView(this).apply { textSize = 30f; gravity = Gravity.CENTER; setTextColor(Color.rgb(230, 200, 120)) },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        cell.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        cell.addView(text("", 19f, bold = true).apply { gravity = Gravity.CENTER; maxLines = 2 })
+        cell.addView(text("", 16f).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(4)) })
+        return cell
+    }
+
+    /** FEAT-030 S8 — ISO non reconnu : la raison, et l'ouvrir quand même (l'étiquette du disque est alors lue). */
+    private fun showIsoInfo(item: LibraryItem) {
+        screen = Screen.ISO_INFO
+        val col = page(item.title)
+        col.addView(text(item.reason ?: "Non reconnu.", 19f))
+        col.addView(button("Ouvrir quand même") { showEpisodes() })
+        col.addView(button("Retour") { showLibrary() })
+    }
+
+    // --- épisodes ----------------------------------------------------------------------------------------------
 
     private fun showEpisodes() {
         screen = Screen.EPISODES
-        val target = iso ?: return showIsos(reload = false)
+        val target = iso ?: return showLibrary()
         val col = page(target.name.substringAfterLast('/'))
-        val d = disc
-        if (d != null) return episodeList(col, d)
-        val status = text("Ouverture de l'ISO (système de fichiers, IFO)…", 16f)
+        val status = text(if (disc == null) "Ouverture de l'ISO (système de fichiers, IFO)…" else "Liste des pistes et sous-titres…", 16f)
         col.addView(status)
         val t0 = SystemClock.elapsedRealtime()
         background({
-            runCatching { source?.close() }
-            val s = drive().rangeSource(target)
-            source = s
-            val opened = LightDisc.open(s)
-            opened to loadMedia(opened)
+            val opened = disc ?: run {
+                runCatching { source?.close() }
+                val s = drive().rangeSource(target)
+                source = s
+                LightDisc.open(s)
+            }
+            // S4 : liste du dossier des FLAC relue si elle a plus de 60 s (sous-titres déposés pendant que l'appli tourne)
+            val m = runCatching { loadMedia(opened) }
+            opened to m
         }) { r ->
             col.removeView(status)
             r.onSuccess { (opened, m) ->
-                disc = opened
-                media = m
-                resumes = ResumeStore(PrefsStore(prefs), opened.discId)
-                LightLog.i("ISO ouvert en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
-                    "${opened.titleCount} titres, volume ${opened.volume ?: "non reconnu"}")
-                episodeList(col, opened)
+                if (disc == null) {
+                    disc = opened
+                    resumes = ResumeStore(PrefsStore(prefs), opened.discId)
+                    watched = WatchedStore(PrefsStore(prefs), opened.discId)
+                    prefs.edit().putString("disc|" + target.key, KnownDisc(opened.volume, opened.label, opened.discId).encode()).apply()
+                    LightLog.i("ISO ouvert en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
+                        "${opened.titleCount} titres, volume ${opened.volume ?: "non reconnu"}")
+                }
+                m.onSuccess { media = it }.onFailure { e ->
+                    LightLog.e("Dossier des FLAC : ${DriveBrowser.message(e)}")
+                    media = null
+                }
+                episodeList(col, opened, m.exceptionOrNull())
             }.onFailure { e ->
                 LightLog.e("Ouverture de l'ISO : ${DriveBrowser.message(e)}")
-                error(col, DriveBrowser.message(e)) { showEpisodes() }
+                error(col, folderMessage(e, "des ISO")) { showEpisodes() }
             }
         }
     }
 
-    private fun episodeList(col: LinearLayout, d: LightDisc) {
+    private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?) {
         if (d.volume == null) {
             // S3 : volume absent des catalogues
             LightLog.w("Volume non reconnu (étiquette ${d.label})")
             col.addView(text("Volume non reconnu (étiquette ${d.label.ifEmpty { "vide" }})", 20f))
             return
         }
-        col.addView(text("Vol. ${d.volume} — ${d.episodes.size} épisodes", 16f))
-        val points = d.episodes.map { resumes?.get(it.episode) }
-        val lv = list(col, d.episodes.mapIndexed { i, e -> e.label + (points[i]?.let { "   —   " + it.label } ?: "") }) { i ->
-            openEpisode(d.episodes[i], points[i])
-        }
-        // S4 : appui long → « Depuis le début » (ou reprise)
+        val m = media
+        val first = d.episodes.first().episode
+        col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 17f))
+        if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture impossible sans les FLAC.") { showEpisodes() }
+        rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched)
+        val lv = list(col, rows.map { it.text }) { i -> openEpisode(rows[i].ref, rows[i].resume) }
+        // FEAT-030b S4 : appui long → « Depuis le début » (ou reprise)
         lv.setOnItemLongClickListener { _, _, i, _ ->
-            val p = points[i]
-            val c = page(d.episodes[i].label)
-            if (p != null) c.addView(button(p.label) { openEpisode(d.episodes[i], p) })
-            c.addView(button("Depuis le début") { openEpisode(d.episodes[i], null) })
+            val p = rows[i].resume
+            val c = page(rows[i].title)
+            if (p != null) c.addView(button(p.label) { openEpisode(rows[i].ref, p) })
+            c.addView(button("Depuis le début") { openEpisode(rows[i].ref, null) })
             c.addView(button("Retour") { showEpisodes() })
             screen = Screen.EPISODE_MENU
             true
         }
     }
 
-    /** FEAT-030b Q2 — catalogues (`*.catalog.json` du dossier + embarqué) et FLAC du dossier et de ses sous-dossiers. */
+    private fun tracksOf(d: LightDisc, m: FolderMedia?, e: EpisodeRef): List<EpisodeTrack> {
+        m ?: return emptyList()
+        val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, e.episode)
+        return EpisodeTracks.forEpisode(e.episode, mapping, m.flacs, m.catalog.defaultTrackPreference)
+    }
+
+    /**
+     * FEAT-030b Q2 / FEAT-030d S4 — catalogues (`*.catalog.json` + embarqué), FLAC et sous-titres du dossier des FLAC
+     * et de ses sous-dossiers, par `CloudMediaCache` : liste relue après 60 s, catalogues gardés sur disque (ETag).
+     */
     private fun loadMedia(d: LightDisc): FolderMedia {
         val t0 = SystemClock.elapsedRealtime()
-        val files = drive().listFiles("", setOf("flac", "json"))
+        val cache = mediaCache(flacFolderId())
+        val files = cache.listMedia("", maxAgeMs = CloudMediaCache.SESSION_LIST_MAX_AGE_MS)
+        LibraryMemory.media?.takeIf { it.files === files && it.folderId == flacFolderId() }?.let { return it }
         val flacs = files.filter { it.path.endsWith(".flac", ignoreCase = true) }.map { FlacFile(it.key, it.path, it.size) }
+        val subs = files.filter { EpisodeSubtitles.READABLE.contains(it.path.substringAfterLast('.').lowercase(Locale.ROOT)) }
         val catalogs = files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }
-            .mapNotNull { f -> runCatching { f.path to String(drive().get(f.key, 4_000_000), Charsets.UTF_8) }
+            .mapNotNull { f -> runCatching { f.path to cache.fetch(f, 4_000_000).readText(Charsets.UTF_8) }
                 .onFailure { LightLog.w("Catalogue ${f.path.substringAfterLast('/')} illisible : ${DriveBrowser.message(it)}") }.getOrNull() }
         val embedded = runCatching { assets.open(LightCatalog.EMBEDDED).use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
         val merged = LightCatalog.merge(catalogs, embedded)
         merged.errors.forEach { LightLog.w("Catalogue : $it") }
         val discEntry = merged.catalog.findDisc(d.discId, d.label) ?: merged.catalog.findDiscByVolume(d.volume)
-        LightLog.i("FLAC du dossier : ${flacs.size} ; catalogues : ${merged.loadedSources.size} (${catalogs.size} du dossier) ; " +
+        LightLog.i("FLAC du dossier : ${flacs.size} ; sous-titres : ${subs.size} ; catalogues : ${merged.loadedSources.size} (${catalogs.size} du dossier) ; " +
             "disque ${if (discEntry != null) "au catalogue (${discEntry.episodes.size} épisodes)" else "absent des catalogues"} ; " +
             "${SystemClock.elapsedRealtime() - t0} ms")
-        return FolderMedia(merged.catalog, flacs)
+        return FolderMedia(merged.catalog, flacs, subs, files, flacFolderId()).also { LibraryMemory.media = it }
     }
 
     // --- lecture ---------------------------------------------------------------------------------------------
 
     /**
      * FEAT-030b S1 / S7 — ouvre l'épisode : pistes FLAC (catalogue puis nom de fichier), piste jouée (reprise, sinon
-     * dernier choix, sinon `default_track_preference`), chronologie et chapitres, puis lecture à [resume] ou au début.
+     * réglage), chronologie et chapitres, puis lecture à [resume] ou au début. FEAT-030d : [next] = épisode enchaîné
+     * (même piste, mêmes sous-titres que le précédent) ; sous-titres préchargés.
      */
-    private fun openEpisode(ref: EpisodeRef, resume: ResumePoint?) {
+    private fun openEpisode(ref: EpisodeRef, resume: ResumePoint?, next: AfterEpisode.Next? = null) {
         val d = disc ?: return
         val src = source ?: return
         val target = iso ?: return
-        val m = media ?: return
-        val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, ref.episode)
-        val pref = m.catalog.defaultTrackPreference
-        val tracks = EpisodeTracks.forEpisode(ref.episode, mapping, m.flacs, pref)
+        val m = media
+        val tracks = tracksOf(d, m, ref)
         if (tracks.isEmpty()) {
             // S7 : pas de son du DVD en v1 (FEAT-030 Q5) → pas de lecture
-            val where = folders.last().name
-            LightLog.w("Pas de piste FLAC pour l'épisode ${ref.episode} (catalogue : ${if (mapping != null) "oui" else "non"}, ${m.flacs.size} FLAC dans le dossier)")
+            val where = settings.flacFolder?.name ?: isoPath.last().name
+            LightLog.w("Pas de piste FLAC pour l'épisode ${ref.episode} (${m?.flacs?.size ?: 0} FLAC dans le dossier)")
             val col = page(ref.label)
             col.addView(text("Pas de piste FLAC pour l'épisode ${ref.episode} dans $where", 20f))
             col.addView(button("Retour") { showEpisodes() })
+            col.addView(button("Réglages") { showSettings() })
             screen = Screen.EPISODE_MENU
             return
         }
-        val chosen = tracks.firstOrNull { it.id == resume?.trackId } ?: EpisodeTracks.choose(tracks, prefs.getString("track_pref", null))!!
+        val chosen = if (next != null) NextEpisode.track(tracks, next, settings)!! else settings.startTrack(tracks, resume)!!
+        val subs = EpisodeSubtitles.forEpisode(ref.episode, m?.subtitles.orEmpty())
+        val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
         LightLog.i("Pistes ép. ${ref.episode} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
-            " → ${chosen.id}")
+            " → ${chosen.id} ; sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}" +
+            if (next != null) " (enchaîné)" else "")
         val decoders = Diagnostics.decoders()
         // FEAT-030a2 S2 / S4 : MediaCodec s'il existe, sinon le décodeur intégré, sinon le message (pas d'écran noir)
         val choice = VideoDecoderRule.choose(decoders, Mpeg2Native.status)
@@ -385,6 +577,8 @@ class MainActivity : Activity() {
         col.addView(text("Préparation de l'épisode (cellules, packs NAV)…", 16f))
         screen = Screen.PLAYER
         val t0 = SystemClock.elapsedRealtime()
+        val now = Playing(ref, tracks, subs)
+        preloadSubtitles(now)
         background({
             val cells = d.cells(ref)
             val tl = EpisodeTimeline.build(cells, parallel = 6) { s -> src.read(s * SECTOR, SECTOR) }
@@ -393,12 +587,33 @@ class MainActivity : Activity() {
             tl to chapters
         }) { r ->
             r.onSuccess { (tl, chapters) ->
-                playing = Playing(ref, chapters, tracks)
+                now.chapters = chapters
+                now.subtitleLang = subLang
+                playing = now
                 startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
-                error(c, DriveBrowser.message(e)) { openEpisode(ref, resume) }
+                error(c, DriveBrowser.message(e)) { openEpisode(ref, resume, next) }
+            }
+        }
+    }
+
+    /** FEAT-030d S3 — les sous-titres de l'épisode lus d'avance (cache disque) : changement de langue ≤ 0,5 s. */
+    private fun preloadSubtitles(p: Playing) {
+        val cache = mediaCache(flacFolderId())
+        for ((lang, f) in p.subtitleFiles) side.execute {
+            val r = runCatching { SrtParser.parse(cache.fetch(f, 4_000_000).readBytes()) }
+            main.post {
+                r.onSuccess { parsed ->
+                    if (parsed.ignored > 0) LightLog.w("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} : ${parsed.ignored} réplique(s) illisible(s) ignorée(s)")
+                    LightLog.i("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} : ${parsed.cues.size} répliques (${parsed.charset})")
+                    p.loaded[lang] = SubtitleTrack(lang, parsed.cues)
+                    if (playing === p && p.subtitleLang == lang && subtitles?.track?.lang != lang) subtitles?.show(p.loaded[lang])
+                }.onFailure { e ->
+                    LightLog.e("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} illisibles : ${DriveBrowser.message(e)}")
+                    p.failedSubs += lang
+                }
             }
         }
     }
@@ -451,13 +666,18 @@ class MainActivity : Activity() {
                 overlay.visibility = View.VISIBLE
                 bar.hide()
             }
-            override fun onEnded() { saveResume(); stopPlayer(); showEpisodes() }
+            override fun onEnded() { episodeEnded(root, overlay, bar) }
             override fun onBuffering(percent: Int?) {
                 if (percent == null) buffering.visibility = View.GONE
                 else { buffering.text = "Mise en mémoire… $percent %"; buffering.visibility = View.VISIBLE }
             }
         })
         player = p
+        // FEAT-030d S3 : sous-titres sur l'image 4:3, position = horloge FLAC convertie sur l'axe vidéo
+        val subs = SubtitleOverlay(frame, { p.positionMs }, { p.player.isPlaying })
+        subs.setSize(settings.subtitleSize)
+        subtitles = subs
+        playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
         root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
         p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs)
@@ -465,8 +685,55 @@ class MainActivity : Activity() {
     }
 
     /**
+     * FEAT-030d S5 — fin de l'épisode (après l'aperçu) : « Vu », puis carte « Épisode N dans 5 s » + « Annuler » ; sans
+     * action, l'épisode suivant du volume démarre au début avec la même piste et les mêmes sous-titres ; fin du volume,
+     * enchaînement désactivé ou « Annuler » → liste des épisodes (FEAT-030 Q12).
+     */
+    private fun episodeEnded(root: FrameLayout, overlay: LinearLayout, bar: PlayerBar) {
+        val now = playing
+        saveResume()
+        now?.let { watched?.mark(it.ref.episode) }
+        val d = disc
+        val decision = if (now == null || d == null) AfterEpisode.ToList
+            else NextEpisode.after(now.ref, d.episodes, settings.autoplay, player?.track?.id, now.subtitleLang)
+        LightLog.i("Fin de l'épisode ${now?.ref?.episode} → " + when (decision) {
+            is AfterEpisode.Next -> "épisode ${decision.ref.episode} dans ${NextEpisode.COUNTDOWN_S} s"
+            AfterEpisode.ToList -> "liste des épisodes"
+        })
+        if (decision !is AfterEpisode.Next) { stopPlayer(); showEpisodes(); return }
+        bar.hide()
+        subtitles?.show(null)
+        overlay.removeAllViews()
+        val label = text("", 24f).apply { setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+        overlay.addView(label)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        row.addView(button("Annuler") { LightLog.i("Enchaînement annulé"); cancelCountdown(); stopPlayer(); showEpisodes() })
+        row.addView(button("Lire maintenant") { cancelCountdown(); playNext(decision) })
+        overlay.addView(row)
+        overlay.visibility = View.VISIBLE
+        var left = NextEpisode.COUNTDOWN_S
+        val tick = object : Runnable {
+            override fun run() {
+                if (left <= 0) { countdown = null; playNext(decision); return }
+                label.text = "Épisode ${decision.ref.episode} dans $left s"
+                left--
+                main.postDelayed(this, 1_000)
+            }
+        }
+        countdown = tick
+        tick.run()
+    }
+
+    private fun playNext(next: AfterEpisode.Next) {
+        stopPlayer()
+        openEpisode(next.ref, null, next)
+    }
+
+    private fun cancelCountdown() { countdown?.let { main.removeCallbacks(it) }; countdown = null }
+
+    /**
      * FEAT-030b Q3 — barre en surimpression au toucher (masquée après 3 s de lecture) : lecture/pause, −10 s, +10 s,
-     * chapitre précédent / suivant, curseur (position pendant le glissement, saut au relâcher), bouton « Piste ».
+     * chapitre précédent / suivant, curseur, bouton « Piste ». FEAT-030d : bouton « Sous-titres » (FR / EN / JA / Aucun).
      */
     private inner class PlayerBar(root: FrameLayout) {
         private val panel = LinearLayout(this@MainActivity).apply {
@@ -475,9 +742,11 @@ class MainActivity : Activity() {
         private val time = text("", 18f).apply { setTextColor(Color.WHITE) }
         private val seek = SeekBar(this@MainActivity)
         private val buttons = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        private val tracksRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
+        private val choices = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
+        private var choicesKind = ""
         private lateinit var pause: Button
         private lateinit var trackButton: Button
+        private lateinit var subButton: Button
         private var dragging = false
         private var p: EpisodePlayer? = null
         private var chapters: EpisodeChapters? = null
@@ -489,6 +758,7 @@ class MainActivity : Activity() {
                 if (!dragging) render(pl.positionMs)
                 pause.text = if (pl.isPlaying) "Pause" else "Lecture"
                 trackButton.text = "Piste : ${pl.track?.shortLabel ?: "—"}"
+                subButton.text = "Sous-titres : ${EpisodeSubtitles.label(playing?.subtitleLang)}"
                 maybeSaveResume()
                 main.postDelayed(this, 500)
             }
@@ -498,7 +768,7 @@ class MainActivity : Activity() {
             val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(seek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(time)
-            panel.addView(tracksRow)
+            panel.addView(choices)
             panel.addView(row)
             panel.addView(buttons)
             root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
@@ -518,8 +788,9 @@ class MainActivity : Activity() {
             fun act(kind: JumpKind, target: (Long) -> Long?) {
                 val to = target(pl.positionMs) ?: return
                 pl.seekTo(to, kind); render(to); show()
+                subtitles?.refresh()
             }
-            pause = button("Pause") { pl.togglePause(); show() }
+            pause = button("Pause") { pl.togglePause(); show(); subtitles?.refresh() }
             buttons.addView(button("⏮ Chapitre") { act(JumpKind.PREV_CHAPTER) { Jumps.previousChapter(it, ch) } })
             buttons.addView(button("−10 s") { act(JumpKind.BACK10) { Jumps.back10(it, ch) } })
             buttons.addView(pause)
@@ -527,6 +798,8 @@ class MainActivity : Activity() {
             buttons.addView(button("Chapitre ⏭") { act(JumpKind.NEXT_CHAPTER) { Jumps.nextChapter(it, ch) } })
             trackButton = button("Piste") { toggleTracks() }
             buttons.addView(trackButton)
+            subButton = button("Sous-titres") { toggleSubtitles() }
+            buttons.addView(subButton)
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
                     if (fromUser) time.text = "  ${Jumps.clock(progress * ch.durationMs / 1000)} / ${Jumps.clock(ch.durationMs)}"
@@ -535,6 +808,7 @@ class MainActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar) {
                     dragging = false
                     pl.seekTo(Jumps.slider(sb.progress * ch.durationMs / 1000, ch), JumpKind.SLIDER)
+                    subtitles?.refresh()
                     show()
                 }
             })
@@ -544,18 +818,43 @@ class MainActivity : Activity() {
         private fun toggleTracks() {
             val pl = p ?: return
             val now = playing ?: return
-            if (tracksRow.visibility == View.VISIBLE) { tracksRow.visibility = View.GONE; return }
-            tracksRow.removeAllViews()
+            if (choices.visibility == View.VISIBLE && choicesKind == "piste") { choices.visibility = View.GONE; return }
+            choices.removeAllViews(); choicesKind = "piste"
             for (t in now.tracks.filter { it.id !in now.failed }) {
-                tracksRow.addView(button((if (t.id == pl.track?.id) "● " else "") + t.shortLabel) {
-                    tracksRow.visibility = View.GONE
-                    prefs.edit().putString("track_pref", t.id).apply()        // S2 / Q5 : préférence globale
+                choices.addView(button((if (t.id == pl.track?.id) "● " else "") + t.shortLabel) {
+                    choices.visibility = View.GONE
+                    settings.trackPref = t.id                                  // S2 / Q5 : préférence globale
                     LightLog.i("Piste choisie : ${t.id}")
                     pl.switchTrack(t)
+                    subtitles?.refresh()
                     show()
                 })
             }
-            tracksRow.visibility = View.VISIBLE
+            choices.visibility = View.VISIBLE
+            show()
+        }
+
+        /** FEAT-030d S3 — FR / EN / JA (langues trouvées pour l'épisode) / Aucun ; le choix devient la préférence (Q6). */
+        private fun toggleSubtitles() {
+            val now = playing ?: return
+            if (choices.visibility == View.VISIBLE && choicesKind == "st") { choices.visibility = View.GONE; return }
+            choices.removeAllViews(); choicesKind = "st"
+            val langs: List<String?> = now.subtitleFiles.keys.filter { it !in now.failedSubs } + listOf(null)
+            if (langs.size == 1) choices.addView(text("Aucun sous-titre pour cet épisode", 17f).apply { setTextColor(Color.WHITE) })
+            for (lang in langs) {
+                choices.addView(button((if (lang == now.subtitleLang) "● " else "") + EpisodeSubtitles.label(lang)) {
+                    choices.visibility = View.GONE
+                    now.subtitleLang = lang
+                    settings.subtitleLang = lang
+                    val t0 = SystemClock.elapsedRealtime()
+                    val track = lang?.let { now.loaded[it] }
+                    subtitles?.show(track)
+                    LightLog.i("Sous-titres choisis : ${EpisodeSubtitles.label(lang)}" +
+                        if (lang != null && track == null) " (lecture du fichier en cours)" else " (affichés en ${SystemClock.elapsedRealtime() - t0} ms)")
+                    show()
+                })
+            }
+            choices.visibility = View.VISIBLE
             show()
         }
 
@@ -565,7 +864,7 @@ class MainActivity : Activity() {
             main.postDelayed(hide, 3_000)
         }
 
-        fun hide() { panel.visibility = View.GONE; tracksRow.visibility = View.GONE }
+        fun hide() { panel.visibility = View.GONE; choices.visibility = View.GONE }
 
         fun toggle() { if (panel.visibility == View.VISIBLE) hide() else show() }
     }
@@ -577,18 +876,71 @@ class MainActivity : Activity() {
         if (ResumeStore.due(t, now.lastSave)) { now.lastSave = t; saveResume() }
     }
 
-    /** S4 — enregistre (ou efface : début < 10 s, aperçu atteint) le point de reprise de l'épisode en cours. */
+    /** S4 — enregistre (ou efface : début < 10 s, aperçu atteint) le point de reprise ; FEAT-030d : « Vu » à l'aperçu. */
     private fun saveResume() {
         val now = playing ?: return
         val p = player ?: return
-        resumes?.save(now.ref.episode, p.positionMs, now.chapters, p.track?.id)
+        val ch = now.chapters ?: return
+        val pos = p.positionMs
+        resumes?.save(now.ref.episode, pos, ch, p.track?.id)
+        watched?.update(now.ref.episode, pos, ch)
     }
 
     private fun stopPlayer() {
+        subtitles?.stop(); subtitles = null
         player?.release(); player = null
         playing = null
         glView = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    // --- FEAT-030d : réglages ----------------------------------------------------------------------------------
+
+    private fun showSettings() {
+        screen = Screen.SETTINGS
+        gen++
+        val col = page("Réglages")
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        fun section(title: String) = body.addView(text(title, 19f, bold = true).apply { setPadding(dp(4), dp(14), dp(4), dp(2)) })
+        fun choices(vararg options: Pair<String, Boolean>, pick: (Int) -> Unit) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            options.forEachIndexed { i, (label, on) -> row.addView(button((if (on) "● " else "") + label) { pick(i); showSettings() }) }
+            body.addView(row)
+        }
+        section("Piste préférée")
+        val tp = settings.trackPref
+        choices("VF" to (tp == "fr_vf"), "JP TV" to (tp == "jp_broadcast_tv")) { i ->
+            settings.trackPref = if (i == 0) "fr_vf" else "jp_broadcast_tv"; LightLog.i("Réglage piste préférée : ${settings.trackPref}")
+        }
+        section("Sous-titres par défaut")
+        val langs = listOf<String?>(null) + EpisodeSubtitles.LANGS
+        choices(*langs.map { EpisodeSubtitles.label(it) to (it == settings.subtitleLang) }.toTypedArray()) { i ->
+            settings.subtitleLang = langs[i]; LightLog.i("Réglage sous-titres : ${EpisodeSubtitles.label(langs[i])}")
+        }
+        section("Taille des sous-titres")
+        choices(*SubtitleSize.values().map { it.label to (it == settings.subtitleSize) }.toTypedArray()) { i ->
+            settings.subtitleSize = SubtitleSize.values()[i]; LightLog.i("Réglage taille des sous-titres : ${settings.subtitleSize}")
+        }
+        section("Enchaînement automatique de l'épisode suivant")
+        choices("Oui" to settings.autoplay, "Non" to !settings.autoplay) { i ->
+            settings.autoplay = i == 0; LightLog.i("Réglage enchaînement : ${settings.autoplay}")
+        }
+        section("Dossiers Google Drive")
+        body.addView(text("ISO : " + isoPath.joinToString(" › ") { it.name }, 17f))
+        body.addView(button("Changer le dossier des ISO") { showFolders(FolderTarget.ISO, fromSettings = true) })
+        body.addView(text("FLAC et sous-titres : " + (settings.flacFolder?.name ?: "même dossier que les ISO"), 17f))
+        body.addView(button("Changer le dossier des FLAC") { showFolders(FolderTarget.FLAC, fromSettings = true) })
+        section("Compte Google")
+        body.addView(button("Déconnecter Google") {
+            auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
+        })
+        section("Diagnostic")
+        val diag = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        diag.addView(button("Exporter les journaux") { exportLogs() })
+        diag.addView(button("Décodeurs") { showDecoders() })
+        body.addView(diag)
+        body.addView(text("Version : ${Diagnostics.version(this)}", 16f))
     }
 
     // --- diagnostic ------------------------------------------------------------------------------------------
@@ -611,13 +963,31 @@ class MainActivity : Activity() {
     }
 }
 
-/** FEAT-030b — catalogues fusionnés et FLAC du dossier choisi. */
-class FolderMedia(val catalog: DvdCatalog, val flacs: List<FlacFile>)
+/**
+ * FEAT-030d S1 / S4 — ce qui reste en mémoire tant que le processus vit : la liste des ISO (bibliothèque affichée sans
+ * attendre Drive), les caches de fichiers auxiliaires par dossier, les médias du dossier des FLAC (relus après 60 s).
+ */
+object LibraryMemory {
+    var folderId: String? = null
+    var isos: List<CloudIso>? = null
+    var media: FolderMedia? = null
+    val caches = HashMap<String, CloudMediaCache>()
 
-/** FEAT-030b — l'épisode en cours : pour le point de reprise et le changement de piste. */
-class Playing(val ref: EpisodeRef, val chapters: EpisodeChapters, val tracks: List<EpisodeTrack>) {
+    fun clear() { folderId = null; isos = null; media = null; caches.values.forEach { it.invalidateList() } }
+}
+
+/** FEAT-030b / 030d — catalogues fusionnés, FLAC et sous-titres du dossier des FLAC ; [files] : la liste lue. */
+class FolderMedia(val catalog: DvdCatalog, val flacs: List<FlacFile>, val subtitles: List<CloudFile>, val files: List<CloudFile>,
+                  val folderId: String)
+
+/** FEAT-030b — l'épisode en cours : reprise, pistes ; FEAT-030d : sous-titres trouvés, lus, choisis. */
+class Playing(val ref: EpisodeRef, val tracks: List<EpisodeTrack>, val subtitleFiles: Map<String, CloudFile>) {
+    var chapters: EpisodeChapters? = null
     val failed = HashSet<String>()
     var lastSave = 0L
+    var subtitleLang: String? = null
+    val loaded = HashMap<String, SubtitleTrack>()
+    val failedSubs = HashSet<String>()
 }
 
 /** Préférences Android vues comme [KeyValueStore] (points de reprise). */

@@ -1,0 +1,146 @@
+package io.github.manadthan.lmplight.core
+
+import io.github.manadthan.lmpplus.progress.ProgressKeys
+import io.github.manadthan.lmpplus.stream.CloudFile
+
+/** FEAT-030d S6 — taille des sous-titres : hauteur d'une ligne en fraction de la hauteur de l'image 4:3. */
+enum class SubtitleSize(val label: String, val ofFrameHeight: Float) {
+    SMALL("Petite", 0.045f), MEDIUM("Moyenne", 0.058f), LARGE("Grande", 0.075f)
+}
+
+/**
+ * FEAT-030d S6 / A5 — réglages de LMP Light (préférences de l'appareil). Clés de FEAT-030a / 030b gardées
+ * (`track_pref`, `folder_id`, `folder_path`). Défauts : piste = celle du catalogue (`default_track_preference`),
+ * sous-titres Aucun (Q6), taille moyenne, enchaînement automatique (Q5), dossier des FLAC = dossier des ISO.
+ */
+class LightSettings(private val store: KeyValueStore) {
+    /** Piste préférée (`fr_vf`, `jp_broadcast_tv`) ; null : ordre du catalogue. Le dernier choix devient la préférence. */
+    var trackPref: String?
+        get() = store.get(TRACK)?.ifEmpty { null }
+        set(v) { if (v == null) store.remove(TRACK) else store.put(TRACK, v) }
+
+    /** Sous-titres par défaut (`fr`, `en`, `ja`) ; null : Aucun (Q6, le dernier choix devient la préférence). */
+    var subtitleLang: String?
+        get() = store.get(SUBTITLES)?.takeIf { it in EpisodeSubtitles.LANGS }
+        set(v) { store.put(SUBTITLES, v ?: NONE) }
+
+    var subtitleSize: SubtitleSize
+        get() = store.get(SIZE)?.let { s -> SubtitleSize.values().firstOrNull { it.name == s } } ?: SubtitleSize.MEDIUM
+        set(v) { store.put(SIZE, v.name) }
+
+    var autoplay: Boolean
+        get() = store.get(AUTOPLAY) != "0"
+        set(v) { store.put(AUTOPLAY, if (v) "1" else "0") }
+
+    /** Dossier des FLAC (et des sous-titres) ; null : celui des ISO. */
+    var flacFolder: DriveFolder?
+        get() {
+            val id = store.get(FLAC_ID)?.ifEmpty { null } ?: return null
+            return DriveFolder(id, store.get(FLAC_NAME) ?: id)
+        }
+        set(v) {
+            if (v == null) { store.remove(FLAC_ID); store.remove(FLAC_NAME) }
+            else { store.put(FLAC_ID, v.id); store.put(FLAC_NAME, v.name) }
+        }
+
+    /** Piste jouée au début d'un épisode : celle du point de reprise, sinon la préférence, sinon la 1re (FEAT-030b). */
+    fun startTrack(tracks: List<EpisodeTrack>, resume: ResumePoint?): EpisodeTrack? =
+        tracks.firstOrNull { it.id == resume?.trackId } ?: EpisodeTracks.choose(tracks, trackPref)
+
+    /** Sous-titres au début d'un épisode : la langue préférée si l'épisode l'a, sinon aucun. */
+    fun startSubtitle(available: Map<String, CloudFile>): String? = subtitleLang?.takeIf { it in available }
+
+    companion object {
+        const val TRACK = "track_pref"
+        const val SUBTITLES = "subtitle_lang"
+        const val SIZE = "subtitle_size"
+        const val AUTOPLAY = "autoplay"
+        const val FLAC_ID = "flac_folder_id"
+        const val FLAC_NAME = "flac_folder_name"
+        private const val NONE = "none"
+    }
+}
+
+/**
+ * FEAT-030d S2 — « Vu » : épisode regardé jusqu'au début de l'aperçu (FEAT-030b Q6), mémorisé par disque
+ * (clé `DVD_VIDEO|<discId>` comme les points de reprise) ; pas de « Marquer comme non vu » (hors périmètre).
+ */
+class WatchedStore(private val store: KeyValueStore, discId: String) {
+    private val discKey = ProgressKeys.dvd(discId)
+    private fun key(episode: Int) = "watched|$discKey|$episode"
+
+    fun isWatched(episode: Int): Boolean = store.get(key(episode)) == "1"
+    fun mark(episode: Int) = store.put(key(episode), "1")
+
+    /** Marque l'épisode si [positionMs] (axe vidéo) a atteint l'aperçu ; renvoie vrai si l'épisode est « vu ». */
+    fun update(episode: Int, positionMs: Long, chapters: EpisodeChapters): Boolean {
+        if (positionMs >= chapters.previewStartMs) mark(episode)
+        return isWatched(episode)
+    }
+}
+
+/** FEAT-030d S2 / A2 — une ligne de la liste des épisodes. */
+data class EpisodeRow(
+    val ref: EpisodeRef,
+    val title: String,
+    val tracks: List<EpisodeTrack>,
+    val subtitles: Map<String, CloudFile>,
+    val resume: ResumePoint?,
+    val watched: Boolean,
+) {
+    /** « Reprise m:ss », sinon « Vu », sinon null. */
+    val status: String? get() = resume?.label ?: if (watched) "Vu" else null
+
+    /** « VF · JP · ST FR EN JA » ; sans piste : « aucune piste FLAC ». */
+    val media: String get() {
+        val t = tracks.map { short(it.id) ?: it.shortLabel }.ifEmpty { listOf("aucune piste FLAC") }
+        val st = if (subtitles.isEmpty()) emptyList() else listOf("ST " + subtitles.keys.joinToString(" ") { EpisodeSubtitles.label(it) })
+        return (t + st).joinToString(" · ")
+    }
+
+    val text: String get() = title + (status?.let { "   —   $it" } ?: "") + "\n" + media
+
+    companion object {
+        fun short(id: String): String? = when (id) { "fr_vf" -> "VF"; "jp_broadcast_tv" -> "JP"; else -> null }
+    }
+}
+
+/** FEAT-030d S2 / Q7 — lignes de la liste : titre « Épisode N » (le catalogue n'a pas de titres d'épisode). */
+object EpisodeRows {
+    fun build(
+        episodes: List<EpisodeRef>,
+        tracksOf: (EpisodeRef) -> List<EpisodeTrack>,
+        files: List<CloudFile>,
+        resumes: ResumeStore?,
+        watched: WatchedStore?,
+    ): List<EpisodeRow> = episodes.map { e ->
+        EpisodeRow(e, e.label, tracksOf(e), EpisodeSubtitles.forEpisode(e.episode, files), resumes?.get(e.episode),
+            watched?.isWatched(e.episode) == true)
+    }
+}
+
+/** FEAT-030d S5 / A4 — ce qui suit la fin d'un épisode. */
+sealed interface AfterEpisode {
+    /** Carte « Épisode N dans 5 s » puis [ref] au début, même piste, mêmes sous-titres (s'il les a). */
+    data class Next(val ref: EpisodeRef, val trackId: String?, val subtitleLang: String?) : AfterEpisode
+    /** Retour à la liste des épisodes (fin du volume, enchaînement désactivé, « Annuler »). */
+    data object ToList : AfterEpisode
+}
+
+object NextEpisode {
+    const val COUNTDOWN_S = 5
+
+    fun after(current: EpisodeRef, episodes: List<EpisodeRef>, autoplay: Boolean, trackId: String?, subtitleLang: String?): AfterEpisode {
+        if (!autoplay) return AfterEpisode.ToList
+        val i = episodes.indexOfFirst { it.episode == current.episode }
+        val next = episodes.getOrNull(i + 1)?.takeIf { i >= 0 } ?: return AfterEpisode.ToList
+        return AfterEpisode.Next(next, trackId, subtitleLang)
+    }
+
+    /** Piste de l'épisode enchaîné : la même (même id) si elle est proposée, sinon la règle des réglages. */
+    fun track(tracks: List<EpisodeTrack>, next: AfterEpisode.Next, settings: LightSettings): EpisodeTrack? =
+        tracks.firstOrNull { it.id == next.trackId } ?: settings.startTrack(tracks, null)
+
+    /** Sous-titres de l'épisode enchaîné : la même langue s'il l'a, sinon aucun. */
+    fun subtitle(available: Map<String, CloudFile>, next: AfterEpisode.Next): String? = next.subtitleLang?.takeIf { it in available }
+}
