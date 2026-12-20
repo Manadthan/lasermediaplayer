@@ -129,6 +129,8 @@ class MainActivity : Activity() {
     private var subtitles: SubtitleOverlay? = null
     private var countdown: Runnable? = null
     private var libraryGrid: GridView? = null
+    private lateinit var updater: LightUpdater
+    private var updateBanner: Button? = null
     private var lastProgressSyncAt = 0L
 
     private companion object { const val PARALLEL_LISTING = 4 }
@@ -141,7 +143,10 @@ class MainActivity : Activity() {
         System.setProperty("http.maxConnections", "8")
         LightLog.init(this)
         auth = GoogleAuth(this)
+        updater = LightUpdater(this, side, main)
+        updater.flow.listener = { refreshUpdateBanner() }
         LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
+        if (settings.autoCheckUpdates) updater.check()
         isoPath += DriveFolder("root", "Mon Drive")
         prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") isoPath += DriveFolder(it[0], it[1]) }
         if (auth.connected && prefs.getString("folder_id", null) != null) showLibrary() else showFolders(FolderTarget.ISO, fromSettings = false)
@@ -380,6 +385,15 @@ class MainActivity : Activity() {
         val t0 = SystemClock.elapsedRealtime()
         val status = text("", 16f)
         col.addView(status)
+        // FEAT-032 : bannière de mise à jour en 2 clics (masquée si à jour)
+        val banner = button("") { updater.flow.click() }.apply {
+            setBackgroundColor(Color.rgb(25, 90, 140))
+            setTextColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        col.addView(banner)
+        updateBanner = banner
+        refreshUpdateBanner()
         // correction 2 : la dernière liste connue tout de suite (mémoire, sinon disque), sans attendre Drive
         val known = listing.peek()
         var shown: List<String>? = null
@@ -1112,11 +1126,39 @@ class MainActivity : Activity() {
         diag.addView(button("Exporter les journaux") { exportLogs() })
         diag.addView(button("Décodeurs") { showDecoders() })
         body.addView(diag)
+        val updateStatus = text("", 16f).apply { visibility = View.GONE }
+        body.addView(button("Vérifier les mises à jour") {
+            updateStatus.text = "Vérification…"
+            updateStatus.visibility = View.VISIBLE
+            updater.check { rel, err ->
+                updateStatus.text = when {
+                    err != null -> "Vérification impossible : $err"
+                    rel == null -> "Déjà à jour (v${BuildConfig.VERSION_CODE})"
+                    else -> "Mise à jour v${rel.build} disponible — retournez à la bibliothèque pour l'installer"
+                }
+            }
+        })
+        body.addView(updateStatus)
+        body.addView(text("Vérifier les mises à jour au démarrage :", 16f))
+        choices("Oui" to settings.autoCheckUpdates, "Non" to !settings.autoCheckUpdates) { i ->
+            settings.autoCheckUpdates = i == 0; LightLog.i("Réglage vérification mises à jour : ${settings.autoCheckUpdates}")
+        }
         body.addView(text("Test repli Léger (seuil bas, A8) :", 16f))
         choices("Non" to !settings.diagLowBudget, "Oui (0,5 ms)" to settings.diagLowBudget) { i ->
             settings.diagLowBudget = i == 1; LightLog.i("Réglage diagnostic seuil bas Léger : ${settings.diagLowBudget}")
         }
         body.addView(text("Version : ${Diagnostics.version(this)}", 16f))
+    }
+
+    private fun refreshUpdateBanner() {
+        val b = updateBanner ?: return
+        val label = LightUpdater.label(updater.flow.state)
+        if (label == null) {
+            b.visibility = View.GONE
+        } else {
+            b.text = label
+            b.visibility = View.VISIBLE
+        }
     }
 
     // --- diagnostic ------------------------------------------------------------------------------------------
