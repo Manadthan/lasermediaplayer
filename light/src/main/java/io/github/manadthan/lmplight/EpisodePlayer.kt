@@ -174,6 +174,8 @@ class EpisodePlayer(
     private lateinit var token: GoogleToken
     lateinit var chapters: EpisodeChapters; private set
     var track: EpisodeTrack? = null; private set
+    var dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(); private set
+    var dvdAudioIndex: Int = 0; private set
     private var map = FlacTimeMap(null)
     @Volatile private var videoSequence: SequenceInfo? = null
 
@@ -245,8 +247,12 @@ class EpisodePlayer(
         val r = runner ?: return
         // tampon de Media3 de chaque flux : dernier échantillon chargé − position (axe du FLAC)
         val posUs = player.currentPosition.coerceAtLeast(0) * 1000
-        r.buffered(loaded.bufferedMs(0, posUs), loaded.bufferedMs(1, posUs))
-        val (ahead, complete) = r.locked { e -> minOf(e.aheadMs(0), e.aheadMs(1)) to (e.complete(0) && e.complete(1)) }
+        if (track != null) r.buffered(loaded.bufferedMs(0, posUs), loaded.bufferedMs(1, posUs))
+        else r.buffered(loaded.bufferedMs(0, posUs))
+        val (ahead, complete) = r.locked { e ->
+            if (e.streams.size > 1) minOf(e.aheadMs(0), e.aheadMs(1)) to (e.complete(0) && e.complete(1))
+            else e.aheadMs(0) to e.complete(0)
+        }
         val now = SystemClock.elapsedRealtime()
         val wasBuffering = gate.buffering
         val go = !userPlay || !firstFrameLogged || jump != null || gate.update(ahead, complete, now)
@@ -293,8 +299,9 @@ class EpisodePlayer(
             val d = netMark
             netMark = m
             netTotalSeconds += s
+            val flacAhead = if (e.streams.size > 1) aheadText(e.aheadMs(1)) else "dvd"
             String.format(Locale.ROOT, "%s %d s débit=%s avance_vidéo=%s avance_flac=%s reçus=%.1f Mo requêtes=%d nouveaux_essais=%d " +
-                "mises_en_mémoire=%d (%d ms) mémoire=%d Mo cache_flac=%d Mo", prefix, s, mbps(r), aheadText(e.aheadMs(0)), aheadText(e.aheadMs(1)),
+                "mises_en_mémoire=%d (%d ms) mémoire=%d Mo cache_flac=%d Mo", prefix, s, mbps(r), aheadText(e.aheadMs(0)), flacAhead,
                 (m.bytes - d.bytes) / 1e6, m.requests - d.requests, m.retries - d.retries, m.stalls - d.stalls, m.stalledMs - d.stalledMs,
                 e.memoryBytes shr 20, flacCache.usedBytes() shr 20)
         }
@@ -317,7 +324,7 @@ class EpisodePlayer(
         val s = syncSeconds
         syncSeconds = 0
         val w = probe.stats.take() ?: return
-        LightLog.i(w.line(s.toDouble(), track?.id ?: "aucune", map.offsetAt(positionMs), prefix))
+        LightLog.i(w.line(s.toDouble(), track?.id ?: dvdAudioTracks.getOrNull(dvdAudioIndex)?.label ?: "dvd", map.offsetAt(positionMs), prefix))
     }
 
     /** Position courante sur l'axe de la vidéo (ms). */
@@ -333,33 +340,44 @@ class EpisodePlayer(
         return flac to DriveRangeFetcher(flacUrl, token)
     }
 
-    /** FEAT-030c — flux de la piste [t] : vidéo de l'épisode (mémoire) + FLAC (cache disque). */
-    private fun flux(t: EpisodeTrack, initialVideoByte: Long? = null): FluxRunner {
+    /** FEAT-030c / FEAT-035 — flux de la piste [t] (vidéo + FLAC) ou flux VOB seul si [t] == null (audio du DVD). */
+    private fun flux(t: EpisodeTrack?, initialVideoByte: Long? = null): FluxRunner {
         runner?.let { old -> logNet(); old.close() }
-        val (flac, flacFetcher) = flacStreamOf(t)
         val video = FluxStream("vidéo", timeline.totalSectors * SECTOR, RamStorage(), FluxStream.videoClock(timeline))
-        val engine = FluxEngine(listOf(video, flac))
+        val videoFetcher = EpisodeRangeFetcher(timeline, DriveRangeFetcher(isoUrl, token))
+        val streams: List<FluxStream>
+        val fetchers: List<io.github.manadthan.lmplight.core.RangeFetcher>
+        if (t != null) {
+            val (flac, flacFetcher) = flacStreamOf(t)
+            streams = listOf(video, flac)
+            fetchers = listOf(videoFetcher, flacFetcher)
+        } else {
+            streams = listOf(video)
+            fetchers = listOf(videoFetcher)
+        }
+        val engine = FluxEngine(streams)
         if (initialVideoByte != null && initialVideoByte > 0) engine.reader(0, initialVideoByte.coerceIn(0, video.size))
-        val r = FluxRunner(engine,
-            listOf(EpisodeRangeFetcher(timeline, DriveRangeFetcher(isoUrl, token)), flacFetcher),
-            onBytes = { net.bytes.addAndGet(it) })
+        val r = FluxRunner(engine, fetchers, onBytes = { net.bytes.addAndGet(it) })
         runner = r
         netMark = NetMark(net.bytes.get(), 0, 0, gate.stalls, gate.stalledMs)
         return r
     }
 
-    private fun source(t: EpisodeTrack, r: FluxRunner): MediaSource {
-        val m = FlacTimeMap(t.track)
+    private fun source(t: EpisodeTrack?, r: FluxRunner): MediaSource {
+        val m = FlacTimeMap(t?.track)
+        val dvdAudio = if (t == null) dvdAudioTracks else emptyList()
         val video = ProgressiveMediaSource.Factory(
                 DataSource.Factory { FluxDataSource(r, 0, onRead = { jump?.markVideoNet(SystemClock.elapsedRealtime()) }) },
                 ExtractorsFactory {
                     arrayOf(EpisodeExtractor(timeline, m, probe.skips, loaded, probe.flags,
                         initialSequence = videoSequence,
                         onSequenceSeen = { if (videoSequence == null) videoSequence = it },
-                        onKeyFrame = { jump?.markGop(SystemClock.elapsedRealtime()) }))
+                        onKeyFrame = { jump?.markGop(SystemClock.elapsedRealtime()) },
+                        dvdAudioTracks = dvdAudio))
                 })
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
             .createMediaSource(MediaItem.fromUri("lmplight://episode"))
+        if (t == null) return video
         val flac = ProgressiveMediaSource.Factory(
                 DataSource.Factory { FlacDataSource(r, t.file.name) },
                 ExtractorsFactory { arrayOf(LoadedExtractor(FlacExtractor(), loaded, 1) { jump?.markFlac(SystemClock.elapsedRealtime()) }) })
@@ -372,13 +390,16 @@ class EpisodePlayer(
         return MergingMediaSource(video, clipped)
     }
 
-    fun play(timeline: EpisodeTimeline, chapters: EpisodeChapters, mediaUrl: String, token: GoogleToken, track: EpisodeTrack,
-             startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null) {
+    fun play(timeline: EpisodeTimeline, chapters: EpisodeChapters, mediaUrl: String, token: GoogleToken, track: EpisodeTrack?,
+             startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null,
+             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList()) {
         this.timeline = timeline
         this.chapters = chapters
         this.isoUrl = mediaUrl
         this.token = token
         this.videoSequence = initialSequence
+        this.dvdAudioTracks = dvdAudioTracks.filter { it.codec.supported }
+        this.dvdAudioIndex = 0
         startedAt = SystemClock.elapsedRealtime() - openMs
         // FEAT-030e : LightVideoView (GLES 3.0, SMPTE + désentrelacement auto + Léger) branchée comme VideoDecoderOutputBufferRenderer
         val lv = surface as? LightVideoView
@@ -428,24 +449,48 @@ class EpisodePlayer(
         main.postDelayed(tick, 1_000)
     }
 
+    /** FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). */
+    fun selectDvdAudio(index: Int) {
+        val wanted = dvdAudioTracks.getOrNull(index) ?: return
+        dvdAudioIndex = index
+        val targetId = "dvd-${wanted.streamId}"
+        for (group in player.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until group.length) {
+                if (group.getTrackFormat(i).id == targetId) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .addOverride(androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, i))
+                        .build()
+                    LightLog.i("Piste audio DVD choisie : ${wanted.label}")
+                    return
+                }
+            }
+        }
+    }
+
     /**
      * (Re)construit la chaîne pour [t] et la démarre à [videoMs] (axe vidéo). Si [reuseRunner] est vrai (changement de
      * piste, A10), le flux vidéo et ses blocs en mémoire sont gardés intacts et seul le flux FLAC est remplacé.
      */
-    private fun start(t: EpisodeTrack, videoMs: Long, kind: JumpKind?, reuseRunner: Boolean) {
-        val from = if (track != null) positionMs else 0L
+    private fun start(t: EpisodeTrack?, videoMs: Long, kind: JumpKind?, reuseRunner: Boolean) {
+        val from = if (track != null || dvdAudioTracks.isNotEmpty()) positionMs else 0L
         track = t
-        map = FlacTimeMap(t.track)
+        map = FlacTimeMap(t?.track)
         probe.skips.clear(); probe.stats.clear(); probe.flags.clear(); syncSeconds = 0
-        LightLog.i("Piste ${t.id} « ${t.track.label} » " +
-            (if (t.fromCatalog) "catalogue" else "nom de fichier, décalage 0 (hors catalogue)") +
-            " décalage=${t.track.offsetMs} ms paliers=${map.steps.size} rate=${t.track.rateFactor}")
+        if (t != null) {
+            LightLog.i("Piste ${t.id} « ${t.track.label} » " +
+                (if (t.fromCatalog) "catalogue" else "nom de fichier, décalage 0 (hors catalogue)") +
+                " décalage=${t.track.offsetMs} ms paliers=${map.steps.size} rate=${t.track.rateFactor}")
+        } else {
+            LightLog.i("Audio DVD (${dvdAudioTracks.size} piste(s) : ${dvdAudioTracks.joinToString { it.label }})")
+        }
         jump = kind?.let { Jump(it, from, videoMs, SystemClock.elapsedRealtime()) }
         gate.restart()
         loaded.reset()
         val videoByte = if (videoMs > 0) timeline.seekPoint(videoMs * 90).first * SECTOR else 0L
         val existing = runner
-        val r = if (reuseRunner && existing != null) {
+        val r = if (reuseRunner && existing != null && t != null) {
             val (flac, flacFetcher) = flacStreamOf(t)
             existing.switchStream(1, flac, flacFetcher)
             existing.locked { it.reader(0, videoByte) }

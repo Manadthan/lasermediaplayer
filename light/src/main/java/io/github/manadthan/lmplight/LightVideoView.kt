@@ -41,6 +41,7 @@ class LightVideoView(
     private val aspectMode: AspectMode,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
     diagLowBudget: Boolean = false,
+    private val displayAspect: Float = 4f / 3f,
     private val onFallback: (String) -> Unit = {},
 ) : GLSurfaceView(context), VideoDecoderOutputBufferRenderer {
 
@@ -196,9 +197,9 @@ class LightVideoView(
 
             val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs))
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
-            val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, 4f / 3f)
+            val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
             val cropMat = LightSmpteCrop.cropMatrix(crop)
-            val rect = LightSmpteCrop.viewportRect(viewW, viewH, 4f / 3f)
+            val rect = LightSmpteCrop.viewportRect(viewW, viewH, displayAspect)
 
             if (!geometryLogged) {
                 geometryLogged = true

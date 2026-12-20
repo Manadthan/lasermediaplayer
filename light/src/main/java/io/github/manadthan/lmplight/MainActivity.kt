@@ -491,10 +491,10 @@ class MainActivity : Activity() {
         grid.setOnItemClickListener { _, _, pos, _ ->
             val item = items[pos]
             iso = item.iso
-            if (item.recognized) showEpisodes() else showIsoInfo(item)
+            showEpisodes()
         }
         col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        LightLog.i("Bibliothèque : ${items.count { it.recognized }} volumes reconnus, ${items.count { !it.recognized }} non reconnus, " +
+        LightLog.i("Bibliothèque : ${items.count { it.recognized }} volumes reconnus, ${items.count { it.generic }} DVD génériques, " +
             "grille en ${SystemClock.elapsedRealtime() - t0} ms")
     }
 
@@ -563,17 +563,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?) {
+    private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?, showAllGeneric: Boolean = false) {
         if (d.volume == null) {
-            // S3 : volume absent des catalogues
-            LightLog.w("Volume non reconnu (étiquette ${d.label})")
-            col.addView(text("Volume non reconnu (étiquette ${d.label.ifEmpty { "vide" }})", 20f))
+            genericTitleList(col, d, showAllGeneric)
             return
         }
         val m = media
         val first = d.episodes.first().episode
         col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 17f))
-        if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture impossible sans les FLAC.") { showEpisodes() }
+        if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture possible avec le son du DVD en secours.") { showEpisodes() }
         rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched)
         val lv = list(col, rows.map { it.text }) { i -> openEpisode(rows[i].ref, rows[i].resume) }
         // FEAT-030b S4 : appui long → « Depuis le début » (ou reprise)
@@ -582,6 +580,41 @@ class MainActivity : Activity() {
             val c = page(rows[i].title)
             if (p != null) c.addView(button(p.label) { openEpisode(rows[i].ref, p) })
             c.addView(button("Depuis le début") { openEpisode(rows[i].ref, null) })
+            c.addView(button("Retour") { showEpisodes() })
+            screen = Screen.EPISODE_MENU
+            true
+        }
+    }
+
+    /** FEAT-035 — liste des titres d'un DVD hors catalogue DBZ (durée ≥ 60 s par défaut, bouton « Afficher tous »). */
+    private fun genericTitleList(col: LinearLayout, d: LightDisc, showAll: Boolean) {
+        val all = d.allTitles()
+        val shown = if (showAll) all else d.genericTitles()
+        if (shown.isEmpty()) {
+            col.addView(text("Aucun titre lisible trouvé dans cet ISO (${d.label.ifEmpty { "vide" }})", 20f))
+            return
+        }
+        col.addView(text("DVD : ${d.label.ifEmpty { iso?.name?.substringAfterLast('/') ?: "" }} — ${shown.size} titre(s)", 17f))
+        if (!showAll && all.size > shown.size) {
+            col.addView(button("Afficher tous les titres (${all.size})") {
+                val c = page(iso?.name?.substringAfterLast('/') ?: d.label)
+                genericTitleList(c, d, showAll = true)
+            })
+        }
+        val labels = shown.map { t ->
+            val rp = resumes?.get(t.title)
+            val status = rp?.label ?: if (watched?.isWatched(t.title) == true) "Vu" else null
+            val langs = t.audioTracks.filter { it.codec.supported }.joinToString(" · ") { it.label }.ifEmpty { "aucune piste audio supportée" }
+            val ratio = if (t.aspect > 1.5f) "16:9" else "4:3"
+            "Titre ${t.title} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs"
+        }
+        val lv = list(col, labels) { i -> openEpisode(shown[i].ref, resumes?.get(shown[i].title)) }
+        lv.setOnItemLongClickListener { _, _, i, _ ->
+            val t = shown[i]
+            val p = resumes?.get(t.title)
+            val c = page(t.ref.label)
+            if (p != null) c.addView(button(p.label) { openEpisode(t.ref, p) })
+            c.addView(button("Depuis le début") { openEpisode(t.ref, null) })
             c.addView(button("Retour") { showEpisodes() })
             screen = Screen.EPISODE_MENU
             true
@@ -651,24 +684,32 @@ class MainActivity : Activity() {
         val src = source ?: return
         val target = iso ?: return
         val m = media
-        val tracks = tracksOf(d, m, ref)
-        if (tracks.isEmpty()) {
-            // S7 : pas de son du DVD en v1 (FEAT-030 Q5) → pas de lecture
-            val where = settings.flacFolder?.name ?: isoPath.last().name
-            LightLog.w("Pas de piste FLAC pour l'épisode ${ref.episode} (${m?.flacs?.size ?: 0} FLAC dans le dossier)")
+        val tracks = if (ref.generic) emptyList() else tracksOf(d, m, ref)
+        val dvdAudio = if (tracks.isEmpty()) d.dvdAudioTracks(ref).filter { it.codec.supported } else emptyList()
+        val aspect = d.aspectOf(ref)
+        if (tracks.isEmpty() && dvdAudio.isEmpty()) {
+            val rawAudio = d.dvdAudioTracks(ref)
+            val why = if (rawAudio.any { it.codec == io.github.manadthan.lmplight.core.DvdAudioCodec.DTS })
+                "Piste audio DTS non supportée sur cet appareil."
+            else "Aucune piste audio (FLAC ou AC-3/MP2/LPCM) trouvée pour ${ref.label}."
+            LightLog.w("Pas de piste audio pour ${ref.label} ($why)")
             val col = page(ref.label)
-            col.addView(text("Pas de piste FLAC pour l'épisode ${ref.episode} dans $where", 20f))
+            col.addView(text(why, 20f))
             col.addView(button("Retour") { showEpisodes() })
             col.addView(button("Réglages") { showSettings() })
             screen = Screen.EPISODE_MENU
             return
         }
-        val chosen = if (next != null) NextEpisode.track(tracks, next, settings)!! else settings.startTrack(tracks, resume)!!
-        val subs = EpisodeSubtitles.forEpisode(ref.episode, m?.subtitles.orEmpty())
+        val chosen: EpisodeTrack? = if (tracks.isEmpty()) null else if (next != null) NextEpisode.track(tracks, next, settings) else settings.startTrack(tracks, resume)
+        val subs = if (ref.generic) emptyMap() else EpisodeSubtitles.forEpisode(ref.episode, m?.subtitles.orEmpty())
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
-        LightLog.i("Pistes ép. ${ref.episode} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
-            " → ${chosen.id} ; sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}" +
-            if (next != null) " (enchaîné)" else "")
+        if (chosen != null) {
+            LightLog.i("Pistes ép. ${ref.episode} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
+                " → ${chosen.id} ; sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}" +
+                if (next != null) " (enchaîné)" else "")
+        } else {
+            LightLog.i("Audio DVD ${ref.label} : ${dvdAudio.joinToString { it.label }} ; ratio=${if (aspect > 1.5f) "16:9" else "4:3"}")
+        }
         val decoders = Diagnostics.decoders()
         // FEAT-030a2 S2 / S4 : MediaCodec s'il existe, sinon le décodeur intégré, sinon le message (pas d'écran noir)
         val choice = VideoDecoderRule.choose(decoders, Mpeg2Native.status)
@@ -682,7 +723,7 @@ class MainActivity : Activity() {
         LightLog.i("Décodeurs MPEG-2 : " + (decoders.filter { it.mime == "video/mpeg2" }
             .joinToString { "${it.name} (${DecoderRule.kind(it)})" }.ifEmpty { "aucun MediaCodec" }) + " → " + choice.log)
         val col = page(ref.label)
-        col.addView(text("Préparation de l'épisode (cellules, packs NAV)…", 16f))
+        col.addView(text("Préparation (cellules, packs NAV)…", 16f))
         screen = Screen.PLAYER
         val t0 = SystemClock.elapsedRealtime()
         val now = Playing(ref, tracks, subs)
@@ -697,14 +738,14 @@ class MainActivity : Activity() {
             }
             val seq = headBytes.get()?.let { EpisodeTimeline.probeSequence(tl, it) }
             val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
-            LightLog.i("Épisode ${ref.episode} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms")
+            LightLog.i("${ref.label} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms")
             Triple(tl, chapters, seq)
         }) { r ->
             r.onSuccess { (tl, chapters, seq) ->
                 now.chapters = chapters
                 now.subtitleLang = subLang
                 playing = now
-                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq)
+                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
@@ -732,14 +773,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, chapters: EpisodeChapters, track: EpisodeTrack, startMs: Long,
-                            target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null) {
+    private fun startPlayer(ref: EpisodeRef, tl: EpisodeTimeline, chapters: EpisodeChapters, track: EpisodeTrack?, startMs: Long,
+                            target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null,
+                            dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
+                            aspect: Float = 4f / 3f) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val frame = AspectFrame(this, 4f / 3f)
+        val frame = AspectFrame(this, aspect)
         // FEAT-030e : bannière discrète en haut si le profil Léger revient automatiquement à Puriste (Q4)
         val notice = text("", 17f).apply {
             setTextColor(Color.WHITE); gravity = Gravity.CENTER; setBackgroundColor(Color.argb(180, 0, 0, 0))
@@ -747,7 +790,7 @@ class MainActivity : Activity() {
         }
         // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger) si shaders GPU activés
         val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
-            LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget) { msg ->
+            LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget, displayAspect = aspect) { msg ->
                 notice.text = msg
                 notice.visibility = View.VISIBLE
                 main.postDelayed({ notice.visibility = View.GONE }, 5_000)
@@ -805,7 +848,7 @@ class MainActivity : Activity() {
         playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
         root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
-        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence)
+        p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence, dvdAudioTracks)
         bar.show()
     }
 
@@ -882,7 +925,7 @@ class MainActivity : Activity() {
                 if (player !== pl) return
                 if (!dragging) render(pl.positionMs)
                 pause.text = if (pl.isPlaying) "Pause" else "Lecture"
-                trackButton.text = "Piste : ${pl.track?.shortLabel ?: "—"}"
+                trackButton.text = "Piste : ${pl.track?.shortLabel ?: pl.dvdAudioTracks.getOrNull(pl.dvdAudioIndex)?.label ?: "—"}"
                 subButton.text = "Sous-titres : ${EpisodeSubtitles.label(playing?.subtitleLang)}"
                 maybeSaveResume()
                 main.postDelayed(this, 500)
@@ -945,15 +988,25 @@ class MainActivity : Activity() {
             val now = playing ?: return
             if (choices.visibility == View.VISIBLE && choicesKind == "piste") { choices.visibility = View.GONE; return }
             choices.removeAllViews(); choicesKind = "piste"
-            for (t in now.tracks.filter { it.id !in now.failed }) {
-                choices.addView(button((if (t.id == pl.track?.id) "● " else "") + t.shortLabel) {
-                    choices.visibility = View.GONE
-                    settings.trackPref = t.id                                  // S2 / Q5 : préférence globale
-                    LightLog.i("Piste choisie : ${t.id}")
-                    pl.switchTrack(t)
-                    subtitles?.refresh()
-                    show()
-                })
+            if (pl.track == null && pl.dvdAudioTracks.isNotEmpty()) {
+                pl.dvdAudioTracks.forEachIndexed { idx, t ->
+                    choices.addView(button((if (idx == pl.dvdAudioIndex) "● " else "") + t.label) {
+                        choices.visibility = View.GONE
+                        pl.selectDvdAudio(idx)
+                        show()
+                    })
+                }
+            } else {
+                for (t in now.tracks.filter { it.id !in now.failed }) {
+                    choices.addView(button((if (t.id == pl.track?.id) "● " else "") + t.shortLabel) {
+                        choices.visibility = View.GONE
+                        settings.trackPref = t.id                                  // S2 / Q5 : préférence globale
+                        LightLog.i("Piste choisie : ${t.id}")
+                        pl.switchTrack(t)
+                        subtitles?.refresh()
+                        show()
+                    })
+                }
             }
             choices.visibility = View.VISIBLE
             show()
