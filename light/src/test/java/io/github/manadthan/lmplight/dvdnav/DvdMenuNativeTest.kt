@@ -1,0 +1,148 @@
+package io.github.manadthan.lmplight.dvdnav
+
+import io.github.manadthan.lmplight.core.RangeFetcher
+import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * FEAT-031a A1/A2 — tests JVM sur la bibliothèque hôte `liblmplight.so` (`libdvdread 6.1.3` + `libdvdnav 6.1.1`)
+ * avec le vrai ISO Vol. 18 : menu racine ≤ 2 s, boutons non vides, activation → titre du catalogue, ≤ 15 Mo lus,
+ * 0 fuite native sur 5 cycles ouvrir/fermer.
+ */
+class DvdMenuNativeTest {
+
+    private fun vol18Iso(): File {
+        val prop = System.getProperty("light.iso")
+        if (!prop.isNullOrBlank()) return File(prop)
+        val mediaDir = System.getenv("MEDIA_DIR") ?: "${System.getProperty("user.home")}/lab-media"
+        return File(mediaDir, "dvd/DBZ_Vol18.iso")
+    }
+
+    private fun fileFetcher(file: File): Pair<RangeFetcher, AutoCloseable> {
+        val raf = RandomAccessFile(file, "r")
+        val ch = raf.channel
+        val f = RangeFetcher { pos, len, sink ->
+            val avail = (file.length() - pos).coerceAtLeast(0L)
+            var rem = minOf(len, avail)
+            val arr = ByteArray(65536)
+            var cur = pos
+            while (rem > 0L) {
+                val want = minOf(rem, arr.size.toLong()).toInt()
+                val bb = ByteBuffer.wrap(arr, 0, want)
+                var got = 0
+                while (got < want) {
+                    val n = ch.read(bb, cur + got)
+                    if (n <= 0) break
+                    got += n
+                }
+                if (got <= 0) break
+                sink(arr, 0, got)
+                cur += got
+                rem -= got
+            }
+        }
+        return f to raf
+    }
+
+    /** A1 — Vol. 18 réel : ouverture sans erreur, menu racine ≤ 2 s, boutons non vides, activation → titre catalogue. */
+    @Test fun a1Vol18RootMenuButtonsAndTitleHandoff() {
+        assumeTrue("liblmplight.so hôte absente", DvdNavNative.available)
+        val iso = vol18Iso()
+        assumeTrue("ISO Vol. 18 absent : $iso", iso.isFile)
+        assertTrue(DvdNavNative.version().contains("libdvdnav"))
+
+        val (fetcher, closeable) = fileFetcher(iso)
+        closeable.use {
+            val reader = BlockCachedReader(fetcher, iso.length())
+            val menuReady = CountDownLatch(1)
+            val titleLatch = CountDownLatch(1)
+            val frames = AtomicInteger(0)
+            val entered = AtomicReference<Pair<Int, Int>?>(null)
+            val err = AtomicReference<String?>(null)
+            val t0 = System.nanoTime()
+            var menuMs = -1L
+
+            val session = DvdMenuSession(
+                reader = reader,
+                onFrame = { _, w, h ->
+                    if (w > 0 && h > 0) frames.incrementAndGet()
+                },
+                onButtons = { btns, _ ->
+                    if (btns.isNotEmpty() && menuReady.count > 0) {
+                        menuMs = (System.nanoTime() - t0) / 1_000_000L
+                        menuReady.countDown()
+                    }
+                },
+                onTitleEntered = { title, part ->
+                    entered.set(title to part)
+                    titleLatch.countDown()
+                },
+                onError = { err.set(it) },
+            )
+            session.start()
+            try {
+                assertTrue("menu racine atteint en ≤ 2 s (err=${err.get()})", menuReady.await(2500, TimeUnit.MILLISECONDS))
+                assertTrue("temps menu racine ≤ 2000 ms (mesuré ${menuMs} ms)", menuMs <= 2000L)
+                val btns = session.buttons
+                assertTrue("liste de boutons non vide (${btns.size})", btns.isNotEmpty())
+                // A2 contrôle volume : ≤ 15 Mo lus avant le 1er affichage du menu
+                val bytesBeforeMenu = reader.fetchedBytes.get()
+                assertTrue(
+                    "octets lus avant 1er menu ≤ 15 Mo (mesuré ${bytesBeforeMenu shr 20} Mo, ${reader.fetchCount.get()} requêtes)",
+                    bytesBeforeMenu <= 15L * 1024 * 1024,
+                )
+                // Active le 1er bouton (Play All ou épisode 103 selon le menu Vol. 18)
+                session.activateButton(btns.first().id)
+                assertTrue("bascule vers un titre après clic bouton", titleLatch.await(3000, TimeUnit.MILLISECONDS))
+                val (title, _) = entered.get()!!
+                assertTrue("titre DVD valide (1..8), obtenu $title", title in 1..8)
+            } finally {
+                session.close()
+            }
+            assertEquals("0 session libdvdnav ouverte après close()", 0, DvdNavNative.nativeOpenCount())
+        }
+    }
+
+    /** A2 — 5 cycles ouvrir/fermer sur Vol. 18 : 0 session restante et 0 fuite mémoire native significative. */
+    @Test fun a2FiveOpenCloseCyclesNoNativeLeak() {
+        assumeTrue("liblmplight.so hôte absente", DvdNavNative.available)
+        val iso = vol18Iso()
+        assumeTrue("ISO Vol. 18 absent : $iso", iso.isFile)
+
+        val (fetcher, closeable) = fileFetcher(iso)
+        closeable.use {
+            val reader = BlockCachedReader(fetcher, iso.length())
+            // 1er cycle d'échauffement
+            val err = arrayOfNulls<String>(1)
+            val h0 = DvdNavNative.nativeOpen(reader, err)
+            assertTrue("nativeOpen failed: ${err[0]}", h0 != 0L)
+            DvdNavNative.nativeClose(h0)
+            val memBefore = Mpeg2Native.nativeMallocBytes()
+
+            repeat(5) {
+                val h = DvdNavNative.nativeOpen(reader, null)
+                assertTrue("handle != 0 au cycle $it", h != 0L)
+                val buf = ByteArray(2048)
+                val meta = IntArray(6)
+                repeat(20) { DvdNavNative.nativeNextBlock(h, buf, meta) }
+                DvdNavNative.nativeClose(h)
+            }
+            assertEquals("0 session libdvdnav ouverte après 5 cycles", 0, DvdNavNative.nativeOpenCount())
+            val memAfter = Mpeg2Native.nativeMallocBytes()
+            if (memBefore >= 0L && memAfter >= 0L) {
+                val deltaKb = (memAfter - memBefore) / 1024L
+                assertTrue("fuite mémoire native ≤ 4096 Kio sur 5 cycles (mesuré ${deltaKb} Kio)", deltaKb <= 4096L)
+            }
+        }
+    }
+}
