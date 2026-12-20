@@ -32,6 +32,21 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(AUTOPLAY) != "0"
         set(v) { store.put(AUTOPLAY, if (v) "1" else "0") }
 
+    /** FEAT-030e Q5 — profil d'image : Puriste par défaut, ou Léger. */
+    var imageProfile: ImageProfile
+        get() = store.get(IMAGE_PROFILE)?.let { s -> ImageProfile.values().firstOrNull { it.name == s } } ?: ImageProfile.PURIST
+        set(v) { store.put(IMAGE_PROFILE, v.name) }
+
+    /** FEAT-030e Q1 — proportions : SMPTE par défaut, ou Brutes. */
+    var aspectMode: AspectMode
+        get() = store.get(ASPECT_MODE)?.let { s -> AspectMode.values().firstOrNull { it.name == s } } ?: AspectMode.SMPTE
+        set(v) { store.put(ASPECT_MODE, v.name) }
+
+    /** FEAT-030e A8 — option de diagnostic : seuil bas (0,5 ms) pour vérifier le retour automatique Léger → Puriste. */
+    var diagLowBudget: Boolean
+        get() = store.get(DIAG_LOW_BUDGET) == "1"
+        set(v) { store.put(DIAG_LOW_BUDGET, if (v) "1" else "0") }
+
     /** Dossier des FLAC (et des sous-titres) ; null : celui des ISO. */
     var flacFolder: DriveFolder?
         get() {
@@ -55,6 +70,9 @@ class LightSettings(private val store: KeyValueStore) {
         const val SUBTITLES = "subtitle_lang"
         const val SIZE = "subtitle_size"
         const val AUTOPLAY = "autoplay"
+        const val IMAGE_PROFILE = "image_profile"
+        const val ASPECT_MODE = "aspect_mode"
+        const val DIAG_LOW_BUDGET = "diag_low_budget"
         const val FLAC_ID = "flac_folder_id"
         const val FLAC_NAME = "flac_folder_name"
         private const val NONE = "none"

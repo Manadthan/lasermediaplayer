@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import io.github.manadthan.lmplight.core.FrameFlagMap
 import io.github.manadthan.lmplight.core.FrameSkips
 import io.github.manadthan.lmplight.core.SyncStats
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Stats
@@ -18,10 +19,17 @@ import io.github.manadthan.lmplight.mpeg2.Mpeg2VideoRenderer
 import java.nio.ByteBuffer
 
 /**
- * FEAT-030b — ce que partagent l'extracteur et le renderer vidéo d'une lecture : images à ne pas présenter
- * ([FrameSkips], horodatages de la période) et mesure de l'écart image / son au rendu ([SyncStats], S9).
+ * FEAT-030b / 030e — ce que partagent l'extracteur et le renderer vidéo d'une lecture : images à ne pas présenter
+ * ([FrameSkips]), drapeaux MPEG-2 par horodatage ([FrameFlagMap], désentrelacement auto) et mesure de l'écart
+ * image / son au rendu ([SyncStats], S9).
  */
-class SyncProbe(val skips: FrameSkips = FrameSkips(), val stats: SyncStats = SyncStats()) {
+class SyncProbe(
+    val skips: FrameSkips = FrameSkips(),
+    val stats: SyncStats = SyncStats(),
+    val flags: FrameFlagMap = FrameFlagMap(),
+) {
+    @Volatile var onStreamOffset: ((Long) -> Unit)? = null
+
     /**
      * Écart (µs) d'une image d'horodatage [bufferUs] (domaine du renderer) affichée à [releaseNanoTime]
      * (`System.nanoTime`) : horloge de lecture (son) extrapolée depuis ([positionUs], [elapsedRealtimeUs]).
@@ -82,11 +90,13 @@ class LightRenderersFactory(
     private val mpeg2: Mpeg2Stats?,
     private val threads: Int,
 ) : DefaultRenderersFactory(context) {
+    @Volatile var mpeg2Renderer: Mpeg2VideoRenderer? = null; private set
+
     override fun buildVideoRenderers(
         context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
         eventHandler: Handler, eventListener: VideoRendererEventListener, allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
     ) {
-        out += if (mpeg2 != null) Mpeg2VideoRenderer(eventHandler, eventListener, threads, mpeg2, probe)
+        out += if (mpeg2 != null) Mpeg2VideoRenderer(eventHandler, eventListener, threads, mpeg2, probe).also { mpeg2Renderer = it }
             else LightVideoRenderer(context, mediaCodecSelector, eventHandler, eventListener, probe)
     }
 

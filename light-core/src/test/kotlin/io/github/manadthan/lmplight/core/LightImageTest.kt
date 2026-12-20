@@ -1,0 +1,135 @@
+package io.github.manadthan.lmplight.core
+
+import io.github.manadthan.lmpplus.stream.FileByteSource
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+
+/** FEAT-030e — A1 (proportions SMPTE = SmpteCrop de Plus), A2 (désentrelacement auto), S4/Q4/S6 (RenderGovernor), réglages. */
+class LightImageTest {
+    @Test fun a1SmpteProportions() {
+        val f = LightSmpteCrop.sideFraction(enabled = true, width = 720, height = 480, aspect = 4f / 3f)
+        assertEquals(6f / 720f, f, 1e-7f)
+        assertEquals(708, Math.round(720 * (1f - 2f * f)))
+        assertEquals(0f, LightSmpteCrop.sideFraction(false, 720, 480, 4f / 3f), 0f)
+        assertEquals(0f, LightSmpteCrop.sideFraction(true, 704, 480, 4f / 3f), 0f)
+        assertEquals(0f, LightSmpteCrop.sideFraction(true, 1920, 1080, 16f / 9f), 0f)
+        assertEquals(0f, LightSmpteCrop.sideFraction(true, 720, 540, 720f / 540f), 0f)
+
+        // Écrans 2048×1536 (Tab S3 paysage), 1536×2048 (portrait), 1920×1080 (16:9)
+        for ((vw, vh, expRect) in listOf(
+            Triple(2048, 1536, LightSmpteCrop.Rect(0, 0, 2048, 1536)),
+            Triple(1536, 2048, LightSmpteCrop.Rect(0, 448, 1536, 1152)),
+            Triple(1920, 1080, LightSmpteCrop.Rect(240, 0, 1440, 1080)),
+        )) {
+            val rect = LightSmpteCrop.viewportRect(vw, vh, 4f / 3f)
+            assertEquals("${vw}x$vh", expRect, rect)
+            val smpteRatio = LightSmpteCrop.smpteCircleRatio(720, 480, rect, f)
+            assertEquals("SMPTE rond ${vw}x$vh", 1.0f, smpteRatio, 0.01f)
+            val rawRatio = LightSmpteCrop.smpteCircleRatio(720, 480, rect, 0f)
+            assertTrue("brutes plus étroit que SMPTE ($rawRatio)", rawRatio < smpteRatio)
+        }
+
+        val m = LightSmpteCrop.cropMatrix(f)
+        fun apply(u: Float, v: Float) = floatArrayOf(m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13])
+        assertArrayEquals(floatArrayOf(f, 0f), apply(0f, 0f), 1e-6f)
+        assertArrayEquals(floatArrayOf(1f - f, 1f), apply(1f, 1f), 1e-6f)
+        assertArrayEquals(floatArrayOf(0.5f, 0.5f), apply(0.5f, 0.5f), 1e-6f)
+    }
+
+    @Test fun a2DeinterlaceRuleMixedSynthetic() {
+        val stream = listOf(
+            FrameFlags(progressiveFrame = true, topFieldFirst = true, repeatFirstField = false) to DeinterlaceAction.NONE,
+            FrameFlags(progressiveFrame = true, topFieldFirst = false, repeatFirstField = true) to DeinterlaceAction.NONE,
+            FrameFlags(progressiveFrame = false, topFieldFirst = true, repeatFirstField = false) to DeinterlaceAction.TOP_FIELD,
+            FrameFlags(progressiveFrame = false, topFieldFirst = false, repeatFirstField = false) to DeinterlaceAction.BOTTOM_FIELD,
+            FrameFlags(progressiveFrame = true, topFieldFirst = true, repeatFirstField = false) to DeinterlaceAction.NONE,
+            FrameFlags(progressiveFrame = false, topFieldFirst = true, repeatFirstField = false) to DeinterlaceAction.TOP_FIELD,
+        )
+        for ((flags, expected) in stream) {
+            assertEquals(expected, DeinterlaceRule.decide(flags))
+        }
+        assertEquals(DeinterlaceAction.NONE, DeinterlaceRule.decide(null))
+
+        val map = FrameFlagMap(maxEntries = 3)
+        map.put(100, stream[0].first); map.put(200, stream[2].first); map.put(300, stream[3].first); map.put(400, stream[5].first)
+        assertNull(map.get(100))
+        assertEquals(DeinterlaceAction.TOP_FIELD, DeinterlaceRule.decide(map.get(200)))
+        assertEquals(DeinterlaceAction.BOTTOM_FIELD, DeinterlaceRule.decide(map.get(300)))
+        assertEquals(3, map.size())
+    }
+
+    /** A2 avec médias — Vol. 18 ép. 103 : 0 image désentrelacée sur 35 473 images progressives. */
+    @Test fun a2Vol18Ep103ZeroDeinterlaced() {
+        val iso = System.getProperty("light.iso")?.let(::File)?.takeIf { it.isFile }
+        assumeTrue("ISO de référence absent (-Plight.iso)", iso != null)
+        FileByteSource(iso!!).use { file ->
+            val disc = LightDisc.open(file)
+            val tl = EpisodeTimeline.build(disc.cells(disc.episodes.first())) { s -> file.read(s * SECTOR, SECTOR) }
+            var total = 0
+            var deinterlaced = 0
+            demuxEpisode(file, tl, object : VideoSink {
+                override fun onFrame(frame: VideoFrame) {
+                    total++
+                    val action = DeinterlaceRule.decide(FrameFlags(frame.progressiveFrame, frame.topFieldFirst, frame.repeatFirstField))
+                    if (action != DeinterlaceAction.NONE) deinterlaced++
+                }
+            })
+            assertEquals(35_473, total)
+            assertEquals("0 image désentrelacée sur Vol. 18 ép. 103", 0, deinterlaced)
+        }
+    }
+
+    @Test fun s4q4GovernorFallbackAndRp6ReportFormat() {
+        val g = RenderGovernor(ImageProfile.LIGHT, AspectMode.SMPTE, budgetMs = 33.3)
+        // Fenêtre 1 : 1 % de retard (≤ 2 %) -> reste en Léger
+        repeat(99) { g.record(6.0, 5.2, deinterlaced = false) }
+        g.record(40.0, 38.0, deinterlaced = false)
+        val r1 = g.take()!!
+        assertNull("≤ 2 % de retard : pas de repli", r1.fallbackMessage)
+        assertEquals(ImageProfile.LIGHT, g.profile)
+        // Vérifier que la ligne correspond à RENDER_RE de tools/rp6_report.py
+        val re = Regex("""Rendu bilan .+ images=\d+ retard=\d+ \([\d.]+ %\) rendu_médian=[\d.]+ ms rendu_p95=[\d.]+ ms budget=[\d.]+ ms""")
+        assertTrue("format Rendu bilan : ${r1.line}", re.containsMatchIn(r1.line))
+
+        // Fenêtre 2 : 5 % de retard (> 2 %) -> repli automatique à Puriste avec message
+        repeat(95) { g.record(10.0, 9.0, deinterlaced = true) }
+        repeat(5) { g.record(45.0, 42.0, deinterlaced = true) }
+        val r2 = g.take()!!
+        assertNotNull("repli attendu à > 2 % de retard", r2.fallbackMessage)
+        assertEquals(ImageProfile.PURIST, g.profile)
+        assertEquals(100.0, r2.deinterlacedPct, 0.1)
+
+        // Fenêtre 3 : déjà en Puriste -> plus de second message
+        repeat(100) { g.record(45.0, null, deinterlaced = false) }
+        val r3 = g.take()!!
+        assertNull("message une seule fois par lecture", r3.fallbackMessage)
+        assertEquals(ImageProfile.PURIST, g.profile)
+    }
+
+    @Test fun imageSettingsDefaultsAndPersistence() {
+        val backing = HashMap<String, String>()
+        val store = object : KeyValueStore {
+            override fun get(key: String) = backing[key]
+            override fun put(key: String, value: String) { backing[key] = value }
+            override fun remove(key: String) { backing.remove(key) }
+        }
+        val s = LightSettings(store)
+        assertEquals(ImageProfile.PURIST, s.imageProfile)
+        assertEquals(AspectMode.SMPTE, s.aspectMode)
+        assertFalse(s.diagLowBudget)
+        s.imageProfile = ImageProfile.LIGHT
+        s.aspectMode = AspectMode.RAW
+        s.diagLowBudget = true
+        val s2 = LightSettings(store)
+        assertEquals(ImageProfile.LIGHT, s2.imageProfile)
+        assertEquals(AspectMode.RAW, s2.aspectMode)
+        assertTrue(s2.diagLowBudget)
+    }
+}

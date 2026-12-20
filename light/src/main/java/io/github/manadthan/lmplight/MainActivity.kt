@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -30,6 +31,7 @@ import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
 import io.github.manadthan.lmplight.core.AfterEpisode
+import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.CachedListing
 import io.github.manadthan.lmplight.core.DiskText
 import io.github.manadthan.lmplight.core.DriveTree
@@ -46,6 +48,7 @@ import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.EpisodeTrack
 import io.github.manadthan.lmplight.core.EpisodeTracks
 import io.github.manadthan.lmplight.core.FlacFile
+import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
 import io.github.manadthan.lmplight.core.KeyValueStore
@@ -112,7 +115,7 @@ class MainActivity : Activity() {
     private var source: HttpByteSource? = null
     private var disc: LightDisc? = null
     private var player: EpisodePlayer? = null
-    private var glView: VideoDecoderGLSurfaceView? = null
+    private var glView: GLSurfaceView? = null
     /** FEAT-030b : catalogues, FLAC et sous-titres du dossier des FLAC ; points de reprise et « Vu » du disque. */
     private var media: FolderMedia? = null
     private var resumes: ResumeStore? = null
@@ -709,11 +712,22 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val frame = AspectFrame(this, 4f / 3f)
-        // décodeur intégré : images YUV converties en GL ; MediaCodec : SurfaceView simple (FEAT-030a)
-        val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated) VideoDecoderGLSurfaceView(this).also { glView = it }
-            else SurfaceView(this)
+        // FEAT-030e : bannière discrète en haut si le profil Léger revient automatiquement à Puriste (Q4)
+        val notice = text("", 17f).apply {
+            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setBackgroundColor(Color.argb(180, 0, 0, 0))
+            setPadding(dp(14), dp(6), dp(14), dp(6)); visibility = View.GONE
+        }
+        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger) pour le décodeur intégré
+        val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated) {
+            LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget) { msg ->
+                notice.text = msg
+                notice.visibility = View.VISIBLE
+                main.postDelayed({ notice.visibility = View.GONE }, 5_000)
+            }.also { glView = it }
+        } else SurfaceView(this)
         frame.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.argb(200, 0, 0, 0)); visibility = View.GONE
         }
@@ -1005,6 +1019,14 @@ class MainActivity : Activity() {
         choices(*SubtitleSize.values().map { it.label to (it == settings.subtitleSize) }.toTypedArray()) { i ->
             settings.subtitleSize = SubtitleSize.values()[i]; LightLog.i("Réglage taille des sous-titres : ${settings.subtitleSize}")
         }
+        section("Image")
+        choices(*ImageProfile.values().map { it.label to (it == settings.imageProfile) }.toTypedArray()) { i ->
+            settings.imageProfile = ImageProfile.values()[i]; LightLog.i("Réglage image : ${settings.imageProfile.label}")
+        }
+        section("Proportions")
+        choices(*AspectMode.values().map { it.label to (it == settings.aspectMode) }.toTypedArray()) { i ->
+            settings.aspectMode = AspectMode.values()[i]; LightLog.i("Réglage proportions : ${settings.aspectMode.label}")
+        }
         section("Enchaînement automatique de l'épisode suivant")
         choices("Oui" to settings.autoplay, "Non" to !settings.autoplay) { i ->
             settings.autoplay = i == 0; LightLog.i("Réglage enchaînement : ${settings.autoplay}")
@@ -1023,6 +1045,10 @@ class MainActivity : Activity() {
         diag.addView(button("Exporter les journaux") { exportLogs() })
         diag.addView(button("Décodeurs") { showDecoders() })
         body.addView(diag)
+        body.addView(text("Test repli Léger (seuil bas, A8) :", 16f))
+        choices("Non" to !settings.diagLowBudget, "Oui (0,5 ms)" to settings.diagLowBudget) { i ->
+            settings.diagLowBudget = i == 1; LightLog.i("Réglage diagnostic seuil bas Léger : ${settings.diagLowBudget}")
+        }
         body.addView(text("Version : ${Diagnostics.version(this)}", 16f))
     }
 
