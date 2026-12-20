@@ -1355,7 +1355,7 @@ class MainActivity : Activity() {
             settings.subtitleSize = SubtitleSize.values()[i]; LightLog.i("Réglage taille des sous-titres : ${settings.subtitleSize}")
         }
         section("Image")
-        body.addView(text("Shaders GPU (SMPTE, désentrelacement auto, profil Léger) :", 16f))
+        body.addView(text("Shaders GPU (SMPTE, désentrelacement auto, profils) :", 16f))
         choices("Activés" to settings.shadersEnabled, "Désactivés (rendu direct)" to !settings.shadersEnabled) { i ->
             settings.shadersEnabled = i == 0; LightLog.i("Réglage shaders GPU : ${settings.shadersEnabled}")
         }
