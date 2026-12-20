@@ -18,6 +18,8 @@ object FluxPolicy {
      */
     const val START_MARGIN_MS = 2_000L
     const val START_UNBLOCK_MS = 2_000L
+    /** FEAT-030b A10/A11 — tampon requis par Media3 pour repartir après un saut ou un changement de piste (> FLOOR_MS). */
+    const val SEEK_START_MS = 800L
     /** Q1 — mise en mémoire sous 2 s d'avance… */
     const val STALL_MS = 2_000L
     /** … reprise quand l'avance est revenue à 10 s. */

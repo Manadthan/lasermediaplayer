@@ -106,5 +106,24 @@ class EpisodeTimeline(val cells: List<TimedCell>) {
             }
             return EpisodeTimeline(timed)
         }
+
+        /**
+         * FEAT-030b A10/A11 — lit l'en-tête de séquence MPEG-2 dans les premiers secteurs de la 1re cellule (déjà lus
+         * pour le pack NAV, 0 requête réseau en plus) : permet à `EpisodeExtractor.init()` d'annoncer le format tout de
+         * suite sans lire l'octet 0 lors d'une reprise ou d'un changement de piste.
+         */
+        fun probeSequence(timeline: EpisodeTimeline, headBytes: ByteArray): SequenceInfo? {
+            var found: SequenceInfo? = null
+            val d = VobDemuxer(timeline, object : VideoSink {
+                override fun onSequence(info: SequenceInfo) { if (found == null) found = info }
+                override fun onFrame(frame: VideoFrame) {}
+            })
+            val sectors = headBytes.size / SECTOR
+            for (i in 0 until sectors) {
+                d.feed(i.toLong(), headBytes, i * SECTOR)
+                if (found != null) break
+            }
+            return found
+        }
     }
 }

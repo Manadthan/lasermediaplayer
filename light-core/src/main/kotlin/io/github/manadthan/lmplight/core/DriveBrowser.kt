@@ -104,8 +104,8 @@ class DriveBrowser(
     }
 
     companion object {
-        /** FEAT-030d (correction 1, retour Tab S3 : 15,7 s pour renouveler le jeton) : connexion 4 s, 2 essais. */
-        const val CONNECT_TIMEOUT_MS = 4_000
+        /** FEAT-030d / 030b (retour Tab S3 : adresses IPv6 injoignables au démarrage) : connexion 2 s, 2 essais. */
+        const val CONNECT_TIMEOUT_MS = 2_000
         const val CONNECT_ATTEMPTS = 2
         private val JSON = Json { ignoreUnknownKeys = true }
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
