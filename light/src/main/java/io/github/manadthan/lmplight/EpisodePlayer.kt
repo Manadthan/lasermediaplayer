@@ -43,12 +43,14 @@ import io.github.manadthan.lmplight.core.FlacTimeMap
 import io.github.manadthan.lmplight.core.BufferGate
 import io.github.manadthan.lmplight.core.DriveRangeFetcher
 import io.github.manadthan.lmplight.core.EpisodeRangeFetcher
+import io.github.manadthan.lmplight.core.FileRangeFetcher
 import io.github.manadthan.lmplight.core.FluxEngine
 import io.github.manadthan.lmplight.core.FluxException
 import io.github.manadthan.lmplight.core.FluxPolicy
 import io.github.manadthan.lmplight.core.FluxRunner
 import io.github.manadthan.lmplight.core.FluxStream
 import io.github.manadthan.lmplight.core.RamStorage
+import io.github.manadthan.lmplight.core.RangeFetcher
 import io.github.manadthan.lmplight.core.SECTOR
 import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.JumpKind
@@ -59,6 +61,7 @@ import io.github.manadthan.lmplight.core.VideoDecoderChoice
 import io.github.manadthan.lmplight.mpeg2.Mpeg2DecoderException
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Stats
 import io.github.manadthan.lmpplus.stream.GoogleToken
+import java.io.File
 import java.io.IOException
 import java.util.Locale
 
@@ -332,7 +335,18 @@ class EpisodePlayer(
 
     val durationMs: Long get() = if (::chapters.isInitialized) chapters.durationMs else 0
 
-    private fun flacStreamOf(t: EpisodeTrack): Pair<FluxStream, DriveRangeFetcher> {
+    private var localIsoFile: File? = null
+    private var localMediaDir: File? = null
+    private val localCloseables = ArrayList<AutoCloseable>()
+
+    private fun flacStreamOf(t: EpisodeTrack): Pair<FluxStream, RangeFetcher> {
+        val localFile = localMediaDir?.let { File(it, t.file.name.substringAfterLast('/')) }?.takeIf { it.isFile }
+        if (localFile != null) {
+            LightLog.i("Réseau FLAC ${t.id} lu hors-ligne (fichier local, aucune requête)")
+            val fetcher = FileRangeFetcher(localFile).also { localCloseables += it }
+            val flac = FluxStream("flac", localFile.length(), RamStorage(), FlacClock(localFile.length(), timeline.duration / 90))
+            return flac to fetcher
+        }
         val flacUrl = "https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media"
         val flacStore = flacCache.open(t.file.key, t.file.size)
         if (flacStore.wasComplete) LightLog.i("Réseau FLAC ${t.id} lu depuis le cache disque (aucune requête)")
@@ -340,13 +354,17 @@ class EpisodePlayer(
         return flac to DriveRangeFetcher(flacUrl, token)
     }
 
-    /** FEAT-030c / FEAT-035 — flux de la piste [t] (vidéo + FLAC) ou flux VOB seul si [t] == null (audio du DVD). */
+    /** FEAT-030c / FEAT-034 / FEAT-035 — flux de la piste [t] (vidéo locale ou Drive + FLAC) ou flux VOB seul si [t] == null (audio du DVD). */
     private fun flux(t: EpisodeTrack?, initialVideoByte: Long? = null): FluxRunner {
         runner?.let { old -> logNet(); old.close() }
         val video = FluxStream("vidéo", timeline.totalSectors * SECTOR, RamStorage(), FluxStream.videoClock(timeline))
-        val videoFetcher = EpisodeRangeFetcher(timeline, DriveRangeFetcher(isoUrl, token))
+        val isoFetcher: RangeFetcher = localIsoFile?.let {
+            LightLog.i("Lecture vidéo hors-ligne (FileRangeFetcher, aucune requête Drive)")
+            FileRangeFetcher(it).also { f -> localCloseables += f }
+        } ?: DriveRangeFetcher(isoUrl, token)
+        val videoFetcher = EpisodeRangeFetcher(timeline, isoFetcher)
         val streams: List<FluxStream>
-        val fetchers: List<io.github.manadthan.lmplight.core.RangeFetcher>
+        val fetchers: List<RangeFetcher>
         if (t != null) {
             val (flac, flacFetcher) = flacStreamOf(t)
             streams = listOf(video, flac)
@@ -392,7 +410,8 @@ class EpisodePlayer(
 
     fun play(timeline: EpisodeTimeline, chapters: EpisodeChapters, mediaUrl: String, token: GoogleToken, track: EpisodeTrack?,
              startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null,
-             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList()) {
+             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
+             localIsoFile: File? = null, localMediaDir: File? = null) {
         this.timeline = timeline
         this.chapters = chapters
         this.isoUrl = mediaUrl
@@ -400,6 +419,8 @@ class EpisodePlayer(
         this.videoSequence = initialSequence
         this.dvdAudioTracks = dvdAudioTracks.filter { it.codec.supported }
         this.dvdAudioIndex = 0
+        this.localIsoFile = localIsoFile
+        this.localMediaDir = localMediaDir
         startedAt = SystemClock.elapsedRealtime() - openMs
         // FEAT-030e : LightVideoView (GLES 3.0, SMPTE + désentrelacement auto + Léger) branchée comme VideoDecoderOutputBufferRenderer
         val lv = surface as? LightVideoView
@@ -590,6 +611,8 @@ class EpisodePlayer(
         main.removeCallbacks(tick)
         player.release()
         runner?.close(); runner = null
+        localCloseables.forEach { runCatching { it.close() } }
+        localCloseables.clear()
     }
 
     companion object {
