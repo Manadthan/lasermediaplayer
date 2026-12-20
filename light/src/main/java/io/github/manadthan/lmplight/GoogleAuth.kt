@@ -28,10 +28,12 @@ class GoogleAuth(context: Context) : GoogleToken {
 
     val clientId: String get() = secrets.get(K_ID)
     val connected: Boolean get() = secrets.get(K_REFRESH).isNotEmpty()
+    /** FEAT-033 Q1 — vrai si l'utilisateur a accordé la portée d'écriture Drive (`SCOPE_WRITE`). */
+    val hasWriteScope: Boolean get() = secrets.get(K_WRITE) == "1"
 
     fun setClient(id: String, secret: String) { secrets.put(K_ID, id); secrets.put(K_SECRET, secret) }
 
-    fun forget() { secrets.put(K_REFRESH, null); access = null }
+    fun forget() { secrets.put(K_REFRESH, null); secrets.put(K_WRITE, null); access = null }
 
     override fun get(): String = access?.takeIf { SystemClock.elapsedRealtime() < expiresAt } ?: refresh()
 
@@ -50,23 +52,25 @@ class GoogleAuth(context: Context) : GoogleToken {
     }
 
     /** Ouvre l'écran Google dans le navigateur ; [done] reçoit null (connecté) ou la cause, sur le fil principal. */
-    fun signIn(activity: Activity, done: (String?) -> Unit) {
+    fun signIn(activity: Activity, writeScope: Boolean = false, done: (String?) -> Unit) {
         flow?.close()
-        val f = try { GoogleOAuth.LoopbackAuth(secrets.get(K_ID), secrets.get(K_SECRET), DriveClient.SCOPE) } catch (e: Exception) {
+        val scope = if (writeScope) DriveClient.SCOPE_WRITE else DriveClient.SCOPE
+        val f = try { GoogleOAuth.LoopbackAuth(secrets.get(K_ID), secrets.get(K_SECRET), scope) } catch (e: Exception) {
             done(e.message ?: e.javaClass.simpleName); return
         }
         flow = f
         try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(f.authorizeUrl))) } catch (e: Exception) {
             f.close(); flow = null; done("navigateur introuvable"); return
         }
-        LightLog.i("Google : connexion par le navigateur ouverte")
+        LightLog.i("Google : connexion par le navigateur ouverte (${if (writeScope) "drive" else "drive.readonly"})")
         Thread({
             val err: String? = try {
                 f.use { val r = it.awaitToken()
                     access = r.accessToken
                     expiresAt = SystemClock.elapsedRealtime() + (r.expiresInSec - 60).coerceAtLeast(60) * 1000
-                    r.refreshToken?.takeIf { t -> t.isNotBlank() }?.let { t -> secrets.put(K_REFRESH, t) } }
-                LightLog.i("Google : connecté (drive.readonly)")
+                    r.refreshToken?.takeIf { t -> t.isNotBlank() }?.let { t -> secrets.put(K_REFRESH, t) }
+                    secrets.put(K_WRITE, if (writeScope) "1" else "0") }
+                LightLog.i("Google : connecté (${if (writeScope) "drive" else "drive.readonly"})")
                 null
             } catch (e: DriveException) {
                 LightLog.w("Google : échec de la connexion (${e.reason ?: e.kind})"); e.reason ?: e.kind.name
@@ -88,5 +92,6 @@ class GoogleAuth(context: Context) : GoogleToken {
         private const val K_ID = "client_id"
         private const val K_SECRET = "client_secret"
         private const val K_REFRESH = "refresh_token"
+        private const val K_WRITE = "write_scope"
     }
 }

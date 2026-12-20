@@ -15,18 +15,31 @@ data class Cell(val firstSector: Long, val lastVobuStart: Long, val lastSector: 
     val sectors: Long get() = lastSector - firstSector + 1
 }
 
-/** Un épisode du disque : titre DVD et, pour Play All, ses chapitres (1-based, inclus). */
-data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null) {
-    val label: String get() = "Épisode $episode"
+/** Un épisode ou titre du disque : titre DVD et, pour Play All, ses chapitres (1-based, inclus). */
+data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false) {
+    val label: String get() = if (generic) "Titre $title" else "Épisode $episode"
+}
+
+/** FEAT-035 — un titre d'un DVD générique (hors catalogue DBZ), avec sa durée BCD, ses chapitres, son audio et son ratio. */
+data class GenericTitle(
+    val title: Int,
+    val chapters: Int,
+    val durationMs: Long,
+    val audioTracks: List<DvdAudioTrack>,
+    val aspect: Float,
+    val isPal: Boolean,
+) {
+    val ref: EpisodeRef get() = EpisodeRef(episode = title, title = title, chapters = null, generic = true)
+    val durationLabel: String get() = "${durationMs / 60_000} min"
 }
 
 /** L'image n'est pas lisible par Light (pas de DVD-Video, IFO absent…). */
 class DiscException(message: String) : Exception(message)
 
 /**
- * FEAT-030a — un ISO de DVD-Video ouvert pour la lecture : système de fichiers (UDF, sinon ISO 9660), VMG et VTS
- * utiles, étiquettes, et épisodes selon la disposition Pony Canyon (catalogue de plus-sync). Ne lit que la tête du
- * disque ([HEAD_SECTORS] : volume, UDF, en général VIDEO_TS.IFO) et les IFO, chacun en une requête (aucun VOB).
+ * FEAT-030a / FEAT-035 — un ISO de DVD-Video ouvert pour la lecture : système de fichiers (UDF, sinon ISO 9660), VMG et
+ * VTS utiles, étiquettes, épisodes Pony Canyon et titres génériques hors catalogue. Ne lit que la tête du disque
+ * ([HEAD_SECTORS]) et les IFO, chacun en une requête (aucun VOB).
  */
 class LightDisc private constructor(
     private val reader: SectorReader,
@@ -42,7 +55,7 @@ class LightDisc private constructor(
 
     val titleCount: Int get() = vmg.titles.size
 
-    /** N° de volume Pony Canyon reconnu, ou null (S3 : « Volume non reconnu »). */
+    /** N° de volume Pony Canyon reconnu, ou null (DVD générique hors catalogue). */
     val volume: Int? by lazy { recognize(listOfNotNull(udfLabel, isoLabel), vmg.titles.size) }
 
     /** Épisodes individuels (titres 3..), vide si le volume n'est pas reconnu. */
@@ -62,6 +75,39 @@ class LightDisc private constructor(
         }
     }
 
+    /** FEAT-035 — tous les titres du DVD (sans filtrage), avec durée BCD, chapitres, pistes audio et ratio. */
+    fun allTitles(): List<GenericTitle> = vmg.titles.mapIndexedNotNull { idx, t ->
+        runCatching {
+            val v = vts(t.titleSet)
+            GenericTitle(
+                title = idx + 1,
+                chapters = v.chapterCountOf(t.vtsTitle),
+                durationMs = v.durationMsOf(t.vtsTitle),
+                audioTracks = v.audioTracks,
+                aspect = v.aspect,
+                isPal = v.isPal,
+            )
+        }.getOrNull()
+    }
+
+    /** FEAT-035 Q1 — titres principaux (durée ≥ [minDurationMs], défaut 60 s) ; si aucun, renvoie tous les titres. */
+    fun genericTitles(minDurationMs: Long = MIN_GENERIC_TITLE_MS): List<GenericTitle> {
+        val all = allTitles()
+        return all.filter { it.durationMs >= minDurationMs }.ifEmpty { all }
+    }
+
+    /** FEAT-035 — pistes audio intégrées au VTS du titre [ref]. */
+    fun dvdAudioTracks(ref: EpisodeRef): List<DvdAudioTrack> {
+        val t = vmg.titles.getOrNull(ref.title - 1) ?: return emptyList()
+        return runCatching { vts(t.titleSet).audioTracks }.getOrDefault(emptyList())
+    }
+
+    /** FEAT-035 — rapport largeur/hauteur (4:3 ou 16:9) du VTS du titre [ref]. */
+    fun aspectOf(ref: EpisodeRef): Float {
+        val t = vmg.titles.getOrNull(ref.title - 1) ?: return 4f / 3f
+        return runCatching { vts(t.titleSet).aspect }.getOrDefault(4f / 3f)
+    }
+
     fun vts(titleSet: Int): VtsIfo = vtsCache.getOrPut(titleSet) {
         val e = ifoEntry(titleSet) ?: throw DiscException("${ifoName(titleSet)} absent")
         try { VtsIfo.parse(reader.bytes(e.sector, e.length)) } catch (x: IllegalArgumentException) {
@@ -79,13 +125,14 @@ class LightDisc private constructor(
     }
 
     /**
-     * FEAT-030b — chapitre de l'épisode (1..5 : OP, partie A, partie B, ED, aperçu — `PonyCanyonLayout`) de chaque
-     * cellule de [cells] ; au-delà du 5e (cellule de fin du titre), rattaché au 5e.
+     * FEAT-030b / FEAT-035 — chapitre de chaque cellule de [cells] ; sur un volume DBZ, borné à 1..5 (`PonyCanyonLayout`),
+     * sur un DVD générique, tous les chapitres du titre sont gardés.
      */
     fun cellChapters(ref: EpisodeRef): List<Int> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: throw DiscException("titre ${ref.title} absent")
         val first = ref.chapters?.first ?: 1
-        return vts(t.titleSet).cellChaptersOf(t.vtsTitle, ref.chapters).map { (it - first + 1).coerceIn(1, EpisodeChapters.COUNT) }
+        val raw = vts(t.titleSet).cellChaptersOf(t.vtsTitle, ref.chapters).map { (it - first + 1).coerceAtLeast(1) }
+        return if (ref.generic) raw else raw.map { it.coerceAtMost(EpisodeChapters.COUNT) }
     }
 
     /** FEAT-030b — `DVDDiscID` de libdvdread (MD5 des IFO, = Plus) : clé `DVD_VIDEO|<discId>` du point de reprise. */
@@ -106,6 +153,7 @@ class LightDisc private constructor(
 
     companion object {
         const val HEAD_SECTORS = 512L
+        const val MIN_GENERIC_TITLE_MS = 60_000L
         private val DBZ = Regex("""(?i)(dbz|dragon[\s_]*ball)""")
 
         private fun ifoName(n: Int) = if (n == 0) "VIDEO_TS.IFO" else "VTS_%02d_0.IFO".format(n)

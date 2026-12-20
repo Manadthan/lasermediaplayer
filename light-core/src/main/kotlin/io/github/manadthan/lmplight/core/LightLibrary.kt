@@ -24,11 +24,13 @@ data class KnownDisc(val volume: Int?, val label: String, val discId: String?) {
     }
 }
 
-/** FEAT-030d S1 — une case de la bibliothèque : l'ISO, son volume (null : non reconnu, [reason] dit pourquoi). */
+/** FEAT-030d / FEAT-035 — une case de la bibliothèque : volume DBZ reconnu ou DVD générique ouvrable. */
 data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, val reason: String?, val known: KnownDisc?) {
     val recognized: Boolean get() = volume != null
+    /** FEAT-035 — ISO hors catalogue DBZ, ouvrable comme DVD générique (titres + audio du DVD). */
+    val generic: Boolean get() = volume == null
 
-    /** Épisodes du volume (Pony Canyon), vide si non reconnu. */
+    /** Épisodes du volume (Pony Canyon), vide si DVD générique. */
     val episodes: IntRange get() = volume?.let { v ->
         val first = PonyCanyonLayout.firstEpisode(v)
         first until first + PonyCanyonLayout.episodesInVolume(v)
@@ -37,8 +39,8 @@ data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, v
     /** « Vol. 18 » / nom de l'ISO. */
     val caption: String get() = volume?.let { "Vol. $it" } ?: title
 
-    /** « ép. 103-108 » ; non reconnu : « non reconnu ». */
-    val subCaption: String get() = if (recognized) "ép. ${episodes.first}-${episodes.last}" else "non reconnu"
+    /** « ép. 103-108 » ; DVD générique : « DVD ». */
+    val subCaption: String get() = if (recognized) "ép. ${episodes.first}-${episodes.last}" else "DVD"
 
     /** « Vol. 18 — ép. 103 à 108 » (journal, accessibilité). */
     val label: String get() = if (recognized) "Vol. $volume — ép. ${episodes.first} à ${episodes.last}" else title
