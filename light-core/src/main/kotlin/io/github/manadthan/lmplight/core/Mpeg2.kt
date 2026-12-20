@@ -255,18 +255,30 @@ class Mpeg2EsParser(private val sink: VideoSink) {
     private fun u(i: Int) = buf[i].toInt() and 0xFF
 }
 
+/** FEAT-035 — sortie des paquets audio multiplexés dans le VOB (AC-3, MP2, LPCM) avec PTS 90 kHz recalé par cellule. */
+fun interface AudioSink {
+    fun onAudio(streamId: Int, codec: DvdAudioCodec, pts90k: Long, data: ByteArray, offset: Int, length: Int)
+}
+
 /**
- * FEAT-030a — démuxeur des secteurs d'un épisode (flux virtuel de [EpisodeTimeline]) : packs de 2048 octets, paquets
- * PES vidéo `0xE0` seulement, PTS recalés par cellule. Après [resync] (saut), il repart au pack NAV suivant.
+ * FEAT-030a / FEAT-035 — démuxeur des secteurs d'un épisode ou titre (flux virtuel de [EpisodeTimeline]) : packs de
+ * 2048 octets, paquets PES vidéo `0xE0` et, si [audioSink] est fourni, pistes audio DVD (AC-3 `0xBD/0x80..0x87`,
+ * LPCM `0xBD/0xA0..0xA7`, MP2 `0xC0..0xC7`), PTS recalés par cellule. Après [resync] (saut), repart au pack NAV suivant.
  */
-class VobDemuxer(private val timeline: EpisodeTimeline, sink: VideoSink) {
+class VobDemuxer(
+    private val timeline: EpisodeTimeline,
+    sink: VideoSink,
+    private val audioSink: AudioSink? = null,
+) {
     private val es = Mpeg2EsParser(sink)
     private var waitNav = false
+    private val lastAudioPts = HashMap<Int, Long>()
 
     var packs = 0L; private set
     var badPacks = 0L; private set
     var scrambledPackets = 0L; private set
     var videoBytes = 0L; private set
+    var audioBytes = 0L; private set
     val frames get() = es.frames
     val inferredPts get() = es.inferredPts
     val unanchored get() = es.unanchored
@@ -298,6 +310,32 @@ class VobDemuxer(private val timeline: EpisodeTimeline, sink: VideoSink) {
                     videoBytes += next - payload
                     es.feed(b, payload, next - payload, pts, ci)
                 }
+            } else if (audioSink != null && (id == 0xBD || id in 0xC0..0xC7)) {
+                val flags = b.u8(o + 7)
+                val hlen = b.u8(o + 8)
+                val payload = o + 9 + hlen
+                val rawPts = if (flags and 0x80 != 0 && o + 14 <= next) readPts(b, o + 9) + offset else null
+                if (id == 0xBD && payload < next) {
+                    val sub = b.u8(payload)
+                    val (codec, skip) = when (sub) {
+                        in 0x80..0x87 -> DvdAudioCodec.AC3 to 4
+                        in 0xA0..0xA7 -> DvdAudioCodec.LPCM to 7
+                        else -> null to 0
+                    }
+                    if (codec != null && payload + skip < next) {
+                        val pts = rawPts ?: lastAudioPts[sub] ?: offset
+                        lastAudioPts[sub] = pts
+                        val len = next - (payload + skip)
+                        audioBytes += len
+                        audioSink.onAudio(sub, codec, pts, b, payload + skip, len)
+                    }
+                } else if (id in 0xC0..0xC7 && payload < next) {
+                    val pts = rawPts ?: lastAudioPts[id] ?: offset
+                    lastAudioPts[id] = pts
+                    val len = next - payload
+                    audioBytes += len
+                    audioSink.onAudio(id, DvdAudioCodec.MP2, pts, b, payload, len)
+                }
             }
             o = next
         }
@@ -305,7 +343,7 @@ class VobDemuxer(private val timeline: EpisodeTimeline, sink: VideoSink) {
 
     fun flush() = es.flush()
 
-    fun resync() { es.resync(); waitNav = true }
+    fun resync() { es.resync(); lastAudioPts.clear(); waitNav = true }
 
     companion object {
         fun readPts(b: ByteArray, o: Int): Long =

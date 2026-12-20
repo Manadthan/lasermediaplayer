@@ -28,8 +28,34 @@ data class CellPlayback(
     }
 }
 
-/** Une PGC : ses cellules (1..n) et la 1re cellule de chaque programme (1..p). */
-class Pgc(val cells: List<CellPlayback>, val programFirstCell: List<Int>) {
+/** FEAT-035 — codec audio d'une piste multiplexée dans un VOB DVD. */
+enum class DvdAudioCodec(val label: String, val mime: String?) {
+    AC3("AC-3", "audio/ac3"),
+    MP2("MPEG", "audio/mpeg-L2"),
+    LPCM("LPCM", "audio/raw"),
+    DTS("DTS", null),
+    OTHER("Inconnu", null);
+
+    val supported: Boolean get() = mime != null
+}
+
+/** FEAT-035 — une piste audio déclarée dans `VTS_nn_0.IFO` (index 0..7, flux PES/sous-flux, langue ISO-639-1). */
+data class DvdAudioTrack(
+    val index: Int,
+    val streamId: Int,
+    val codec: DvdAudioCodec,
+    val channels: Int,
+    val lang: String,
+) {
+    val label: String get() = buildString {
+        if (lang.isNotEmpty()) append(lang.uppercase()).append(" · ")
+        append(codec.label)
+        if (channels > 0) append(' ').append(if (channels == 6) "5.1" else "$channels.0")
+    }
+}
+
+/** Une PGC : ses cellules (1..n), la 1re cellule de chaque programme (1..p) et sa durée BCD (ms). */
+class Pgc(val cells: List<CellPlayback>, val programFirstCell: List<Int>, val durationMs: Long = 0L) {
     /** Cellules (indices 1-based) du programme [pgn]. */
     fun programCells(pgn: Int): IntRange {
         require(pgn in 1..programFirstCell.size) { "programme $pgn absent (${programFirstCell.size})" }
@@ -43,10 +69,27 @@ class Pgc(val cells: List<CellPlayback>, val programFirstCell: List<Int>) {
 data class Ptt(val pgcn: Int, val pgn: Int)
 
 /**
- * FEAT-030a — le VTS (VTS_nn_0.IFO) complet pour la lecture : chapitres (PTT) de chaque titre du VTS et PGC (cellules,
- * programmes). Étend `plus-stream/Ifo` (titres et 1er secteur des chapitres) sans le modifier. Offsets : libdvdread.
+ * FEAT-030a / FEAT-035 — le VTS (VTS_nn_0.IFO) complet pour la lecture : chapitres (PTT), PGC (cellules, programmes,
+ * durée BCD), attributs vidéo (4:3 / 16:9, NTSC / PAL) et pistes audio (AC-3, MP2, LPCM, langue, canaux).
  */
-class VtsIfo(val vtsttVobs: Long, val titles: List<List<Ptt>>, val pgcs: List<Pgc>) {
+class VtsIfo(
+    val vtsttVobs: Long,
+    val titles: List<List<Ptt>>,
+    val pgcs: List<Pgc>,
+    val is16x9: Boolean = false,
+    val isPal: Boolean = false,
+    val audioTracks: List<DvdAudioTrack> = emptyList(),
+) {
+    val aspect: Float get() = if (is16x9) 16f / 9f else 4f / 3f
+
+    /** Durée estimée (ms) d'un titre du VTS à partir des durées BCD de ses PGC distinctes. */
+    fun durationMsOf(vtsTitle: Int): Long {
+        val ptts = titles.getOrNull(vtsTitle - 1) ?: return 0L
+        return ptts.map { it.pgcn }.distinct().sumOf { pgcs.getOrNull(it - 1)?.durationMs ?: 0L }
+    }
+
+    /** Nombre de chapitres du titre [vtsTitle] du VTS. */
+    fun chapterCountOf(vtsTitle: Int): Int = titles.getOrNull(vtsTitle - 1)?.size ?: 0
 
     /**
      * Cellules lues pour les chapitres [chapters] (1-based, inclus) du titre [vtsTitle] du VTS, dans l'ordre, sans
@@ -81,6 +124,20 @@ class VtsIfo(val vtsttVobs: Long, val titles: List<List<Ptt>>, val pgcs: List<Pg
     }
 
     companion object {
+        private fun bcd(v: Int): Int = ((v ushr 4) and 0xF) * 10 + (v and 0xF)
+
+        /** Durée BCD 4 octets d'une PGC DVD (`hh:mm:ss:ff`, bits 7-6 de `ff` = cadence 1=25 i/s PAL, 3=30 i/s NTSC). */
+        internal fun parseBcdDurationMs(b: ByteArray, o: Int): Long {
+            if (o + 4 > b.size) return 0L
+            val h = bcd(b.u8(o))
+            val m = bcd(b.u8(o + 1))
+            val s = bcd(b.u8(o + 2))
+            val fb = b.u8(o + 3)
+            val fps = if ((fb ushr 6) == 1) 25 else 30
+            val f = bcd(fb and 0x3F)
+            return ((h * 3600L + m * 60L + s) * 1000L) + (f * 1000L / fps)
+        }
+
         fun parse(b: ByteArray): VtsIfo {
             require(b.size >= 12 && String(b, 0, 12, Charsets.US_ASCII) == "DVDVIDEO-VTS") { "VTS_nn_0.IFO sans signature" }
             val vobs = b.be32(0xC4)
@@ -99,6 +156,7 @@ class VtsIfo(val vtsttVobs: Long, val titles: List<List<Ptt>>, val pgcs: List<Pg
                 val pgc = pgcit + b.be32(pgcit + 8 + i * 8 + 4).toInt()
                 val nPrograms = b.u8(pgc + 2)
                 val nCells = b.u8(pgc + 3)
+                val durationMs = parseBcdDurationMs(b, pgc + 4)
                 val progMap = pgc + b.be16(pgc + 0xE6)
                 val cellTab = pgc + b.be16(pgc + 0xE8)
                 val cells = (0 until nCells).map { c ->
@@ -111,9 +169,44 @@ class VtsIfo(val vtsttVobs: Long, val titles: List<List<Ptt>>, val pgcs: List<Pg
                         lastSector = b.be32(e + 20),
                     )
                 }
-                Pgc(cells, (0 until nPrograms).map { b.u8(progMap + it) })
+                Pgc(cells, (0 until nPrograms).map { b.u8(progMap + it) }, durationMs)
             }
-            return VtsIfo(vobs, titles, pgcs)
+            // FEAT-035 : attributs vidéo (0x200) et table audio (0x202 + 8 × 8 octets à 0x204)
+            var is16x9 = false
+            var isPal = false
+            val audioTracks = ArrayList<DvdAudioTrack>()
+            if (b.size >= 0x244) {
+                val vAttr = b.be16(0x200)
+                isPal = ((vAttr ushr 12) and 3) == 1
+                is16x9 = ((vAttr ushr 10) and 3) == 3
+                val nAudio = b.be16(0x202).coerceIn(0, 8)
+                for (i in 0 until nAudio) {
+                    val o = 0x204 + i * 8
+                    val b0 = b.u8(o)
+                    val b1 = b.u8(o + 1)
+                    val codec = when ((b0 ushr 5) and 7) {
+                        0 -> DvdAudioCodec.AC3
+                        2, 3 -> DvdAudioCodec.MP2
+                        4 -> DvdAudioCodec.LPCM
+                        6 -> DvdAudioCodec.DTS
+                        else -> DvdAudioCodec.OTHER
+                    }
+                    val channels = (b1 and 7) + 1
+                    val lang = if (((b0 ushr 2) and 3) == 1) {
+                        val c1 = b.u8(o + 2); val c2 = b.u8(o + 3)
+                        if (c1 in 0x41..0x7A && c2 in 0x41..0x7A) "${c1.toChar()}${c2.toChar()}".lowercase() else ""
+                    } else ""
+                    val streamId = when (codec) {
+                        DvdAudioCodec.AC3 -> 0x80 + i
+                        DvdAudioCodec.LPCM -> 0xA0 + i
+                        DvdAudioCodec.MP2 -> 0xC0 + i
+                        DvdAudioCodec.DTS -> 0x88 + i
+                        DvdAudioCodec.OTHER -> 0x80 + i
+                    }
+                    audioTracks += DvdAudioTrack(i, streamId, codec, channels, lang)
+                }
+            }
+            return VtsIfo(vobs, titles, pgcs, is16x9, isPal, audioTracks)
         }
     }
 }
