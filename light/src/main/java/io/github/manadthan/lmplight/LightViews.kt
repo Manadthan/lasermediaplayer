@@ -201,3 +201,38 @@ class ThinProgressBar(context: Context) : View(context) {
         }
     }
 }
+
+/**
+ * FEAT-040 S3 — tampon réutilisable 720×480 (ou 720×576) pour les sous-titres bitmap VOBSUB : évite l'allocation de
+ * deux `Bitmap` ARGB_8888 à chaque réplique.
+ */
+class ReusableVobSubCanvas {
+    private var bitmap: Bitmap? = null
+    private var canvas: Canvas? = null
+    private var height: Int = 0
+
+    fun render(pixels: IntArray, width: Int, subHeight: Int, x: Int, y: Int): Bitmap {
+        val canvasH = if (y + subHeight > 480) 576 else 480
+        var bmp = bitmap
+        if (bmp == null || bmp.isRecycled || height != canvasH) {
+            bmp?.recycle()
+            bmp = Bitmap.createBitmap(720, canvasH, Bitmap.Config.ARGB_8888)
+            bitmap = bmp
+            canvas = Canvas(bmp)
+            height = canvasH
+        }
+        bmp.eraseColor(Color.TRANSPARENT)
+        if (width > 0 && subHeight > 0 && pixels.size >= width * subHeight) {
+            @Suppress("DEPRECATION")
+            canvas?.drawBitmap(pixels, 0, width, x.toFloat(), y.toFloat(), width, subHeight, true, null)
+        }
+        return bmp
+    }
+
+    fun release() {
+        bitmap?.recycle()
+        bitmap = null
+        canvas = null
+        height = 0
+    }
+}

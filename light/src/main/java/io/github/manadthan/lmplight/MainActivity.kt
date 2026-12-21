@@ -46,6 +46,7 @@ import io.github.manadthan.lmplight.core.UiBadge
 import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.CachedListing
+import io.github.manadthan.lmplight.core.DiscIndexCache
 import io.github.manadthan.lmplight.core.DiskText
 import io.github.manadthan.lmplight.core.DriveTree
 import io.github.manadthan.lmplight.core.FolderListing
@@ -174,6 +175,8 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
     private val settings by lazy { LightSettings(PrefsStore(prefs)) }
     private val lastPlayed by lazy { LastPlayedStore(PrefsStore(prefs)) }
+    private val discCache by lazy { DiscIndexCache(File(cacheDir, "disc-index")) }
+    private val vobCanvas = ReusableVobSubCanvas()
     private var pendingQuickResume: LastPlayed? = null
     private val offline by lazy {
         LightOfflineStore(
@@ -776,14 +779,27 @@ class MainActivity : Activity() {
         col.addView(status)
         val t0 = SystemClock.elapsedRealtime()
         background({
+            var fromDiskCache = false
             val opened = disc ?: run {
                 runCatching { source?.close() }
                 val s: ByteSource = if (pinned != null) FileByteSource(pinned.isoFile) else drive().rangeSource(target)
                 source = s
+                val etag = target.etag ?: ""
+                val cached = runCatching { discCache.loadDisc(target.key, etag, target.size) }.getOrNull()
+                if (cached != null) {
+                    runCatching {
+                        LightDisc.fromCache(cached, s).also { fromDiskCache = true }
+                    }.onFailure {
+                        LightLog.w("Cache IFO invalide pour ${target.name}, relecture depuis Drive : ${it.message}")
+                    }.getOrNull()
+                } else null
+            } ?: run {
+                val s = source!!
                 LightDisc.open(s).also { d ->
                     // Précharger les champs paresseux réseau (IFO) hors du fil principal (évite NetworkOnMainThreadException)
                     d.discId
                     if (d.volume == null) d.allTitles()
+                    runCatching { discCache.saveDisc(d.toCachedDisc(target.key, target.etag ?: "", target.size)) }
                 }
             }
             val m = if (pinned != null) {
@@ -792,16 +808,21 @@ class MainActivity : Activity() {
                 // correction 3 : la liste du dossier des FLAC gardée (mémoire, disque) ; lue ici seulement la 1re fois
                 runCatching { loadMedia(opened, flacListing().peek() ?: flacListing().get()) }
             }
-            opened to m
+            Triple(opened, m, fromDiskCache)
         }) { r ->
             col.removeView(status)
-            r.onSuccess { (opened, m) ->
+            r.onSuccess { (opened, m, fromDiskCache) ->
                 if (disc == null) {
                     disc = opened
                     resumes = ResumeStore(PrefsStore(prefs), opened.discId)
                     watched = WatchedStore(PrefsStore(prefs), opened.discId)
                     prefs.edit().putString("disc|" + target.key, KnownDisc(opened.volume, opened.label, opened.discId).encode()).apply()
-                    LightLog.i("ISO ouvert${if (pinned != null) " (hors-ligne)" else ""} en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
+                    val how = when {
+                        fromDiskCache -> " (cache disque)"
+                        pinned != null -> " (hors-ligne)"
+                        else -> ""
+                    }
+                    LightLog.i("ISO ouvert$how en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
                         "${opened.titleCount} titres, volume ${opened.volume ?: "non reconnu"}")
                 }
                 m.onSuccess { media = it }.onFailure { e ->
@@ -1350,16 +1371,32 @@ class MainActivity : Activity() {
         val now = Playing(ref, tracks, subs, dvdSpu)
         preloadSubtitles(now)
         background({
-            val cells = d.cells(ref)
-            val firstSector = cells.firstOrNull()?.firstSector
-            val headBytes = java.util.concurrent.atomic.AtomicReference<ByteArray?>()
-            val tl = EpisodeTimeline.build(cells, parallel = 6) { s ->
-                if (s == firstSector) src.read(s * SECTOR, 4 * SECTOR).also { headBytes.set(it) }
-                else src.read(s * SECTOR, SECTOR)
+            val etag = target.etag ?: ""
+            val cachedEp = runCatching { discCache.loadTimeline(target.key, etag, target.size, ref) }.getOrNull()
+            val tl: EpisodeTimeline
+            val seq: SequenceInfo?
+            val fromCache: Boolean
+            if (cachedEp != null) {
+                tl = cachedEp.timeline
+                seq = cachedEp.sequence
+                fromCache = true
+            } else {
+                val cells = d.cells(ref)
+                val firstSector = cells.firstOrNull()?.firstSector
+                val headBytes = java.util.concurrent.atomic.AtomicReference<ByteArray?>()
+                tl = EpisodeTimeline.build(cells, parallel = 6) { s ->
+                    if (s == firstSector) src.read(s * SECTOR, 4 * SECTOR).also { headBytes.set(it) }
+                    else src.read(s * SECTOR, SECTOR)
+                }
+                seq = headBytes.get()?.let { EpisodeTimeline.probeSequence(tl, it) }
+                fromCache = false
+                runCatching {
+                    discCache.saveTimeline(target.key, etag, target.size, ref, tl, seq)
+                    discCache.saveDisc(d.toCachedDisc(target.key, etag, target.size))
+                }
             }
-            val seq = headBytes.get()?.let { EpisodeTimeline.probeSequence(tl, it) }
             val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
-            LightLog.i("${ref.label} : ${cells.size} cellules, chronologie en ${SystemClock.elapsedRealtime() - t0} ms" +
+            LightLog.i("${ref.label} : ${tl.cells.size} cellules, chronologie${if (fromCache) " (cache disque)" else ""} en ${SystemClock.elapsedRealtime() - t0} ms" +
                 if (dvdSpu.isNotEmpty()) ", ${dvdSpu.size} piste(s) VOBSUB (${dvdSpu.joinToString { it.label }})" else "")
             Triple(tl, chapters, seq)
         }) { r ->
@@ -1705,8 +1742,13 @@ class MainActivity : Activity() {
                 subButton.text = playing?.activeVobSub?.label ?: EpisodeSubtitles.label(playing?.subtitleLang)
                 (glView as? LightVideoView)?.let { lv -> imageButton?.text = lv.activeProfile.label }
                 maybeSaveResume()
-                main.postDelayed(this, 500)
+                if (pl.isPlaying || visible) main.postDelayed(this, 500)
             }
+        }
+
+        private fun ensureUpdateTick() {
+            main.removeCallbacks(update)
+            main.post(update)
         }
 
         private fun renderVobSub(pl: EpisodePlayer) {
@@ -1720,11 +1762,7 @@ class MainActivity : Activity() {
                 v.visibility = View.GONE
             } else {
                 val img = cur.image
-                val canvasH = if (img.y + img.height > 480) 576 else 480
-                val full = android.graphics.Bitmap.createBitmap(720, canvasH, android.graphics.Bitmap.Config.ARGB_8888)
-                val sub = android.graphics.Bitmap.createBitmap(img.pixels, img.width, img.height, android.graphics.Bitmap.Config.ARGB_8888)
-                android.graphics.Canvas(full).drawBitmap(sub, img.x.toFloat(), img.y.toFloat(), null)
-                v.setImageBitmap(full)
+                v.setImageBitmap(vobCanvas.render(img.pixels, img.width, img.height, img.x, img.y))
                 v.visibility = View.VISIBLE
             }
         }
@@ -1975,6 +2013,7 @@ class MainActivity : Activity() {
                     v.animate().alpha(1f).setDuration(180).start()
                 }
             }
+            ensureUpdateTick()
             main.postDelayed(hide, 3_500)
         }
 
@@ -2035,6 +2074,7 @@ class MainActivity : Activity() {
     private fun stopPlayer() {
         offlinePaused = false                          // FEAT-034 S3 : reprise auto du téléchargement hors-ligne
         subtitles?.stop(); subtitles = null
+        vobCanvas.release()
         player?.release(); player = null
         playing = null
         glView = null
@@ -2170,9 +2210,15 @@ class MainActivity : Activity() {
             auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
         })
         section("Diagnostic")
+        val idxKb = discCache.totalBytes() shr 10
         body.addView(LightStyle.scrollRow(this, listOf(
             button("Exporter les journaux") { exportLogs() },
             button("Décodeurs") { showDecoders() },
+            button("Vider cache index ($idxKb Ko)") {
+                val n = discCache.clear()
+                LightLog.i("Cache d'index IFO/NAV vidé ($n fichier(s))")
+                showSettings(scroll.scrollY)
+            },
         ), gapDp = 8), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         val updateStatus = text("", 16f).apply { visibility = View.GONE }
         body.addView(button("Vérifier les mises à jour") {
