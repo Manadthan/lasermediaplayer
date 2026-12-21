@@ -9,7 +9,7 @@
         android:icon="@drawable/ic_light"
         android:label="@string/app_name"
         android:supportsRtl="false"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/Theme.LmpLight">
 
         <activity
             android:name=".MainActivity"
