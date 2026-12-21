@@ -119,6 +119,14 @@ class WatchedStore(private val store: KeyValueStore, discId: String) {
 
     fun isWatched(episode: Int): Boolean = store.get(key(episode)) == "1"
     fun mark(episode: Int) = store.put(key(episode), "1")
+    /** FEAT-042 S4 — retire le statut « Vu » (supprime la clé, compatible avec LightProgressBridge). */
+    fun unmark(episode: Int) = store.remove(key(episode))
+    /** FEAT-042 S4 — bascule le statut « Vu » et renvoie le nouvel état. */
+    fun toggle(episode: Int): Boolean {
+        val next = !isWatched(episode)
+        if (next) mark(episode) else unmark(episode)
+        return next
+    }
 
     /** Marque l'épisode si [positionMs] (axe vidéo) a atteint l'aperçu ; renvoie vrai si l'épisode est « vu ». */
     fun update(episode: Int, positionMs: Long, chapters: EpisodeChapters): Boolean {

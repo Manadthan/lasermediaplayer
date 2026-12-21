@@ -11,8 +11,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,6 +23,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -71,7 +74,9 @@ import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
 import io.github.manadthan.lmplight.core.KeyValueStore
 import io.github.manadthan.lmplight.core.KnownDisc
+import io.github.manadthan.lmplight.core.LibraryFilter
 import io.github.manadthan.lmplight.core.LibraryItem
+import io.github.manadthan.lmplight.core.LibrarySearch
 import io.github.manadthan.lmplight.core.LightCatalog
 import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.LightLibrary
@@ -90,6 +95,7 @@ import io.github.manadthan.lmplight.core.SubtitleTrack
 import io.github.manadthan.lmplight.core.DvdSpuDecoder
 import io.github.manadthan.lmplight.core.VideoDecoderChoice
 import io.github.manadthan.lmplight.core.VideoDecoderRule
+import io.github.manadthan.lmplight.core.VolumeProgress
 import io.github.manadthan.lmplight.core.WatchedStore
 import io.github.manadthan.lmplight.dvdnav.BlockCachedReader
 import io.github.manadthan.lmplight.dvdnav.DvdMenuSession
@@ -164,6 +170,9 @@ class MainActivity : Activity() {
     private var lastProgressSyncAt = 0L
     /** FEAT-034 : mode hors-ligne (épinglage, pause auto en lecture, filtre bibliothèque). */
     private var offlineOnly = false
+    /** FEAT-042 : recherche textuelle et filtre actif de la bibliothèque (conservés pendant la session). */
+    private var libraryQuery = ""
+    private var libraryFilter = LibraryFilter.ALL
     @Volatile private var offlinePaused = false
     @Volatile private var offlineCancel = false
     @Volatile private var offlineDownloadingKey: String? = null
@@ -582,7 +591,116 @@ class MainActivity : Activity() {
         })
     }
 
-    /** FEAT-034 S4 — grille des volumes épinglés hors-ligne (zéro requête Drive). */
+    /** FEAT-042 S1/S2 — barre de recherche instantanée + rangée de puces de filtres (0 réseau). */
+    private fun addLibraryControls(
+        col: LinearLayout,
+        allItems: List<LibraryItem>,
+        isPinned: (LibraryItem) -> Boolean,
+        progressOf: (LibraryItem) -> VolumeProgress,
+        showFilterChips: Boolean,
+        onChanged: () -> Unit,
+    ): Pair<LinearLayout, () -> Unit> {
+        col.isFocusableInTouchMode = true
+        col.requestFocus()
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = LightStyle.roundedBg(this@MainActivity, LightPalette.SURFACE, 10, strokeColor = LightPalette.BORDER, strokeDp = 1)
+            setPadding(dp(12), dp(2), dp(6), dp(2))
+        }
+        val edit = EditText(this).apply {
+            setText(libraryQuery)
+            hint = "Rechercher un volume, un épisode (ex. 105), un DVD…"
+            setTextColor(LightPalette.TEXT_PRIMARY)
+            setHintTextColor(LightPalette.TEXT_SECONDARY)
+            textSize = 15f
+            isSingleLine = true
+            background = null
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(0, dp(8), dp(8), dp(8))
+        }
+        val clearBtn = Button(this).apply {
+            text = "×"
+            textSize = 18f
+            setTextColor(LightPalette.TEXT_SECONDARY)
+            background = LightStyle.ripple(this@MainActivity, Color.TRANSPARENT, radiusDp = 8)
+            minWidth = dp(40); minimumWidth = dp(40)
+            minHeight = dp(40); minimumHeight = dp(40)
+            setPadding(0, 0, 0, 0)
+            visibility = if (libraryQuery.isNotEmpty()) View.VISIBLE else View.GONE
+            setOnClickListener { edit.setText("") }
+        }
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString().orEmpty()
+                if (q != libraryQuery) {
+                    libraryQuery = q
+                    clearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+                    onChanged()
+                }
+            }
+        })
+        searchRow.addView(edit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        searchRow.addView(clearBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+        col.addView(searchRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
+
+        val chipButtons = LinkedHashMap<LibraryFilter, Button>()
+        fun refreshChipStyles() {
+            for ((f, btn) in chipButtons) {
+                val sel = libraryFilter == f
+                btn.background = LightStyle.ripple(
+                    this,
+                    fill = if (sel) LightPalette.ACCENT else LightPalette.SURFACE_ELEVATED,
+                    radiusDp = 20,
+                    strokeColor = if (sel) LightPalette.ACCENT else LightPalette.BORDER,
+                    darkRipple = sel,
+                )
+                btn.setTextColor(if (sel) LightPalette.ACCENT_ON else LightPalette.TEXT_PRIMARY)
+            }
+        }
+        if (showFilterChips) {
+            val counts = LibrarySearch.counts(allItems, isPinned, progressOf)
+            val chips = LibraryFilter.values().map { f ->
+                val n = counts[f] ?: 0
+                LightStyle.chip(this, "${f.label} ($n)", selected = libraryFilter == f) {
+                    libraryFilter = f
+                    refreshChipStyles()
+                    onChanged()
+                }.also { chipButtons[f] = it }
+            }
+            col.addView(LightStyle.scrollRow(this, chips, gapDp = 8),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(8)
+                })
+        }
+        val emptyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(28), dp(16), dp(20))
+            visibility = View.GONE
+        }
+        emptyBox.addView(text("Aucun volume ne correspond à la recherche ou au filtre.", 16.5f, secondary = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(12))
+        })
+        val resetFn = {
+            libraryQuery = ""
+            libraryFilter = LibraryFilter.ALL
+            if (edit.text.isNotEmpty()) edit.setText("")
+            clearBtn.visibility = View.GONE
+            refreshChipStyles()
+            onChanged()
+        }
+        emptyBox.addView(button("Réinitialiser les filtres", accent = true) { resetFn() })
+        return emptyBox to resetFn
+    }
+
+    /** FEAT-034 S4 + FEAT-042 S6 — grille des volumes épinglés hors-ligne (zéro requête Drive). */
     private fun offlineLibraryGrid(col: LinearLayout, pinned: List<PinnedVolume>) {
         if (pinned.isEmpty()) {
             col.addView(text("Aucun volume téléchargé hors-ligne.", 17f, secondary = true))
@@ -590,8 +708,11 @@ class MainActivity : Activity() {
         }
         val isos = pinned.map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
         addResumeCard(col, isos)
-        val items = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
+        val allItems = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
         val pinnedByKey = pinned.associateBy { it.isoKey }
+        val store = PrefsStore(prefs)
+        val progressByKey = allItems.associate { it.iso.key to VolumeProgress.compute(it, store) }
+        val visibleItems = ArrayList<LibraryItem>()
         val grid = GridView(this).apply {
             numColumns = columns()
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
@@ -600,27 +721,45 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(12)); clipToPadding = false
         }
         libraryGrid = grid
-        grid.adapter = object : BaseAdapter() {
-            override fun getCount() = items.size
-            override fun getItem(position: Int) = items[position]
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = visibleItems.size
+            override fun getItem(position: Int) = visibleItems[position]
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val item = items[position]
+                val item = visibleItems[position]
                 val cell = convertView as? LinearLayout ?: newCell()
                 val localCover = pinnedByKey[item.iso.key]?.mediaDir?.listFiles()
                     ?.firstOrNull { it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp") }
                 val bmp = CoverBitmaps.get(item.iso.key) ?: localCover?.let {
                     CoverBitmaps.load(item.iso.key, it, (parent.width / columns()).coerceAtLeast(dp(120)))
                 }
-                bindCell(cell, item, bmp, EpisodeBadges.forVolume(pinned = true, downloadingPercent = null, partialPercent = null), animateFade = false)
+                val progBadge = EpisodeBadges.forVolumeProgress(progressByKey[item.iso.key] ?: VolumeProgress.UNKNOWN)
+                bindCell(cell, item, bmp, EpisodeBadges.forVolume(pinned = true, downloadingPercent = null, partialPercent = null), progBadge, animateFade = false)
                 return cell
             }
         }
+        grid.adapter = adapter
+        lateinit var emptyBox: LinearLayout
+        fun applyFilter() {
+            visibleItems.clear()
+            visibleItems += LibrarySearch.filter(
+                allItems, libraryQuery, LibraryFilter.ALL,
+                isPinned = { true },
+                progressOf = { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN },
+            )
+            adapter.notifyDataSetChanged()
+            val empty = visibleItems.isEmpty()
+            grid.visibility = if (empty) View.GONE else View.VISIBLE
+            emptyBox.visibility = if (empty) View.VISIBLE else View.GONE
+        }
+        emptyBox = addLibraryControls(col, allItems, { true }, { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN }, showFilterChips = false, onChanged = ::applyFilter).first
         grid.setOnItemClickListener { _, _, pos, _ ->
-            iso = items[pos].iso
+            iso = visibleItems[pos].iso
             showEpisodes()
         }
+        col.addView(emptyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        applyFilter()
     }
 
     /** Correction 3 : dossier des FLAC distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
@@ -646,9 +785,12 @@ class MainActivity : Activity() {
             return
         }
         addResumeCard(col, list)
-        val items = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
+        val allItems = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
         val pinnedKeys = offline.listPinned().associateBy { it.isoKey }
         val partialByKey = offline.listPartials().associateBy { it.isoKey }
+        val store = PrefsStore(prefs)
+        val progressByKey = allItems.associate { it.iso.key to VolumeProgress.compute(it, store) }
+        val visibleItems = ArrayList<LibraryItem>()
         val grid = GridView(this).apply {
             numColumns = columns()
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
@@ -661,21 +803,22 @@ class MainActivity : Activity() {
         val pending = HashSet<String>()
         val missing = HashSet<String>()
         val freshlyLoaded = HashSet<String>()
-        grid.adapter = object : BaseAdapter() {
-            override fun getCount() = items.size
-            override fun getItem(position: Int) = items[position]
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = visibleItems.size
+            override fun getItem(position: Int) = visibleItems[position]
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val item = items[position]
+                val item = visibleItems[position]
                 val cell = convertView as? LinearLayout ?: newCell()
                 val overlayBadge = EpisodeBadges.forVolume(
                     pinned = item.iso.key in pinnedKeys,
                     downloadingPercent = if (offlineDownloadingKey == item.iso.key) offlinePercent else null,
                     partialPercent = partialByKey[item.iso.key]?.percent,
                 )
+                val progBadge = EpisodeBadges.forVolumeProgress(progressByKey[item.iso.key] ?: VolumeProgress.UNKNOWN)
                 val bmp = CoverBitmaps.get(item.iso.key)
                 val animate = freshlyLoaded.remove(item.iso.key)
-                bindCell(cell, item, bmp, overlayBadge, animateFade = animate)
+                bindCell(cell, item, bmp, overlayBadge, progBadge, animateFade = animate)
                 val width = (parent.width / columns()).coerceAtLeast(dp(120))
                 if (bmp == null && item.iso.key !in pending && item.iso.key !in missing) {
                     pending += item.iso.key
@@ -695,13 +838,36 @@ class MainActivity : Activity() {
                 return cell
             }
         }
+        grid.adapter = adapter
+        lateinit var emptyBox: LinearLayout
+        fun applyFilter() {
+            visibleItems.clear()
+            visibleItems += LibrarySearch.filter(
+                allItems, libraryQuery, libraryFilter,
+                isPinned = { it.iso.key in pinnedKeys },
+                progressOf = { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN },
+            )
+            adapter.notifyDataSetChanged()
+            val empty = visibleItems.isEmpty()
+            grid.visibility = if (empty) View.GONE else View.VISIBLE
+            emptyBox.visibility = if (empty) View.VISIBLE else View.GONE
+        }
+        emptyBox = addLibraryControls(
+            col, allItems,
+            isPinned = { it.iso.key in pinnedKeys },
+            progressOf = { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN },
+            showFilterChips = true,
+            onChanged = ::applyFilter,
+        ).first
         grid.setOnItemClickListener { _, _, pos, _ ->
-            val item = items[pos]
+            val item = visibleItems[pos]
             iso = item.iso
             showEpisodes()
         }
+        col.addView(emptyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        LightLog.i("Bibliothèque : ${items.count { it.recognized }} volumes reconnus, ${items.count { it.generic }} DVD génériques, " +
+        applyFilter()
+        LightLog.i("Bibliothèque : ${allItems.count { it.recognized }} volumes reconnus, ${allItems.count { it.generic }} DVD génériques, " +
             "grille en ${SystemClock.elapsedRealtime() - t0} ms")
     }
 
@@ -724,6 +890,9 @@ class MainActivity : Activity() {
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val badgeSlot = FrameLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
         frame.addView(badgeSlot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+        // FEAT-042 S3 : badge d'avancement en bas à gauche (zéro chevauchement avec le badge hors-ligne en haut à droite)
+        val progressSlot = FrameLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        frame.addView(progressSlot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
         cell.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         cell.addView(text("", 16.5f, bold = true).apply {
             gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
@@ -736,11 +905,19 @@ class MainActivity : Activity() {
         return cell
     }
 
-    private fun bindCell(cell: LinearLayout, item: LibraryItem, bmp: android.graphics.Bitmap?, overlayBadge: UiBadge?, animateFade: Boolean) {
+    private fun bindCell(
+        cell: LinearLayout,
+        item: LibraryItem,
+        bmp: android.graphics.Bitmap?,
+        overlayBadge: UiBadge?,
+        progressBadge: UiBadge? = null,
+        animateFade: Boolean,
+    ) {
         val frame = cell.getChildAt(0) as FrameLayout
         val image = frame.getChildAt(0) as ImageView
         val placeholder = frame.getChildAt(1) as TextView
         val badgeSlot = frame.getChildAt(2) as FrameLayout
+        val progressSlot = frame.getChildAt(3) as FrameLayout
         (cell.getChildAt(1) as TextView).text = item.caption
         (cell.getChildAt(2) as TextView).text = item.subCaption
         cell.alpha = 1f
@@ -760,6 +937,13 @@ class MainActivity : Activity() {
             badgeSlot.visibility = View.VISIBLE
         } else {
             badgeSlot.visibility = View.GONE
+        }
+        progressSlot.removeAllViews()
+        if (progressBadge != null) {
+            progressSlot.addView(LightStyle.badge(this, progressBadge))
+            progressSlot.visibility = View.VISIBLE
+        } else {
+            progressSlot.visibility = View.GONE
         }
     }
 
@@ -969,12 +1153,28 @@ class MainActivity : Activity() {
             }
         }
         lv.setOnItemClickListener { _, _, i, _ -> openEpisode(rows[i].ref, rows[i].resume) }
-        // FEAT-030b S4 : appui long → « Depuis le début » (ou reprise)
+        // FEAT-030b S4 + FEAT-042 S4 : appui long → reprise, depuis le début, vu/non vu, effacer reprise
         lv.setOnItemLongClickListener { _, _, i, _ ->
-            val p = rows[i].resume
-            val c = page(rows[i].title)
-            if (p != null) c.addView(button(p.label, accent = true) { openEpisode(rows[i].ref, p) })
-            c.addView(button("Depuis le début") { openEpisode(rows[i].ref, null) })
+            val row = rows[i]
+            val ep = row.ref.episode
+            val p = row.resume
+            val isWatched = watched?.isWatched(ep) == true
+            val c = page(row.title)
+            if (p != null) c.addView(button(p.label, accent = true) { openEpisode(row.ref, p) })
+            c.addView(button("Depuis le début") { openEpisode(row.ref, null) })
+            c.addView(button(if (isWatched) "Marquer comme non vu" else "Marquer comme vu") {
+                watched?.toggle(ep)
+                if (settings.progressSyncEnabled) syncProgress(manual = false)
+                showEpisodes()
+            })
+            if (p != null) {
+                c.addView(button("Effacer la reprise") {
+                    resumes?.clear(ep)
+                    if (lastPlayed.get()?.let { it.discId == d.discId && it.episode == ep } == true) lastPlayed.clear()
+                    if (settings.progressSyncEnabled) syncProgress(manual = false)
+                    showEpisodes()
+                })
+            }
             c.addView(button("Retour") { showEpisodes() })
             screen = Screen.EPISODE_MENU
             true

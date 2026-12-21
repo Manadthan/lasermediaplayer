@@ -91,4 +91,12 @@ object EpisodeBadges {
         partialPercent != null -> UiBadge("⏳ $partialPercent %", BadgeKind.PARTIAL)
         else -> null
     }
+
+    /** FEAT-042 S3 — badge d'avancement discret sur la jaquette (`3/6` ou `✓ 6/6`), null si 0/6 sans reprise ou inconnu. */
+    fun forVolumeProgress(progress: VolumeProgress): UiBadge? = when {
+        progress.isComplete -> UiBadge("✓ ${progress.watchedCount}/${progress.totalCount}", BadgeKind.WATCHED)
+        progress.totalCount > 0 && (progress.watchedCount > 0 || progress.hasResume) ->
+            UiBadge("${progress.watchedCount}/${progress.totalCount}", if (progress.hasResume) BadgeKind.RESUME else BadgeKind.AUDIO)
+        else -> null
+    }
 }
