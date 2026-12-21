@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FEAT-038 — thème sombre cinéma LMP Light (API 28+, zéro dépendance AppCompat/Material) -->
+    <style name="Theme.LmpLight" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF11161F</item>
+        <item name="android:colorBackground">#FF11161F</item>
+        <item name="android:colorPrimary">#FF1B2330</item>
+        <item name="android:colorPrimaryDark">#FF0B0E14</item>
+        <item name="android:colorAccent">#FFF2A33A</item>
+        <item name="android:statusBarColor">#FF11161F</item>
+        <item name="android:navigationBarColor">#FF0B0E14</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:textColorPrimary">#FFEEF2F7</item>
+        <item name="android:textColorSecondary">#FF9AA6B8</item>
+        <item name="android:textColorHint">#FF768396</item>
+        <item name="android:colorControlHighlight">#33FFFFFF</item>
+    </style>
+</resources>

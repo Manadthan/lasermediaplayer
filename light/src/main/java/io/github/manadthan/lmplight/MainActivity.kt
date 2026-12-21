@@ -4,12 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.SurfaceHolder
@@ -23,6 +25,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -31,6 +34,9 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
+import io.github.manadthan.lmplight.core.EpisodeBadges
+import io.github.manadthan.lmplight.core.LightPalette
+import io.github.manadthan.lmplight.core.UiBadge
 import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.CachedListing
@@ -241,35 +247,65 @@ class MainActivity : Activity() {
 
     // --- vues ------------------------------------------------------------------------------------------------
 
-    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    private fun dp(v: Int) = LightStyle.dp(this, v)
 
-    private fun text(s: String, size: Float = 18f, bold: Boolean = false) = TextView(this).apply {
-        text = s; textSize = size; setPadding(dp(4), dp(6), dp(4), dp(6))
+    private fun text(s: String, size: Float = 17f, bold: Boolean = false, secondary: Boolean = false) = TextView(this).apply {
+        text = s; textSize = size; setPadding(dp(2), dp(6), dp(2), dp(6))
+        setTextColor(if (secondary) LightPalette.TEXT_SECONDARY else LightPalette.TEXT_PRIMARY)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
 
-    private fun button(s: String, onClick: () -> Unit) = Button(this).apply { text = s; isAllCaps = false; textSize = 17f; setOnClickListener { onClick() } }
+    private fun button(s: String, accent: Boolean = false, iconRes: Int? = null, onClick: () -> Unit) =
+        LightStyle.button(this, s, accent = accent, iconRes = iconRes, onClick = onClick)
 
     private fun page(title: String, vararg header: View): LinearLayout {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = 0
+        window.statusBarColor = LightPalette.BG
+        window.navigationBarColor = LightPalette.BG_DEEP
         libraryGrid = null
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(12)) }
-        col.addView(text(title, 24f, bold = true))
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(LightPalette.BG)
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        col.addView(text(title, 24f, bold = true).apply {
+            setPadding(dp(2), dp(2), dp(2), dp(8))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
         if (header.isNotEmpty()) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            header.forEach { row.addView(it) }
-            col.addView(row)
+            val row = LightStyle.scrollRow(this, header.toList(), gapDp = 8)
+            col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            })
         }
         setContentView(col)
         return col
     }
 
     private fun list(col: LinearLayout, items: List<String>, onClick: (Int) -> Unit): ListView {
-        val lv = ListView(this)
+        val lv = ListView(this).apply {
+            divider = ColorDrawable(Color.TRANSPARENT)
+            dividerHeight = dp(8)
+            selector = ColorDrawable(Color.TRANSPARENT)
+            setPadding(0, dp(4), 0, dp(8))
+            clipToPadding = false
+        }
         lv.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-                (super.getView(position, convertView, parent) as TextView).apply { textSize = 20f; minHeight = dp(56) }
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = (convertView as? TextView) ?: TextView(this@MainActivity).apply {
+                    textSize = 17f
+                    setTextColor(LightPalette.TEXT_PRIMARY)
+                    minHeight = dp(56)
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = LightStyle.ripple(this@MainActivity, LightPalette.SURFACE, radiusDp = 12, strokeColor = LightPalette.BORDER)
+                    setPadding(dp(16), dp(12), dp(16), dp(12))
+                }
+                tv.text = items[position]
+                return tv
+            }
         }
         lv.setOnItemClickListener { _, _, pos, _ -> onClick(pos) }
         col.addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -278,11 +314,14 @@ class MainActivity : Activity() {
 
     /** S4 / FEAT-030d S8 : message avec la cause, « Réessayer » et le lien vers les réglages ; aucun plantage. */
     private fun error(col: LinearLayout, message: String, retry: (() -> Unit)?) {
-        col.addView(text(message, 19f).apply { setTextColor(Color.rgb(255, 170, 120)) })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        if (retry != null) row.addView(button("Réessayer", retry))
-        if (auth.connected) row.addView(button("Réglages") { showSettings() })
-        col.addView(row)
+        col.addView(text(message, 17f).apply { setTextColor(LightPalette.WARNING) })
+        val actions = ArrayList<View>()
+        if (retry != null) actions += button("Réessayer", accent = true, onClick = retry)
+        if (auth.connected) actions += button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() }
+        if (actions.isNotEmpty()) {
+            col.addView(LightStyle.scrollRow(this, actions, gapDp = 8),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        }
     }
 
     /** Travail hors du fil principal ; le résultat n'est rendu que si l'écran n'a pas changé entre-temps. */
@@ -352,14 +391,17 @@ class MainActivity : Activity() {
             button("Décodeurs") { showDecoders() },
             button("Exporter les journaux") { exportLogs() })
         col.addView(text("ID client OAuth « appli de bureau » (le même que Laser Media Player Plus) et son secret, " +
-            "saisis une fois ; la connexion se fait ensuite dans le navigateur (lecture seule de Google Drive).", 16f))
-        val id = EditText(this).apply { hint = "ID client (…apps.googleusercontent.com)"; setSingleLine(); setText(auth.clientId) }
-        val secret = EditText(this).apply {
+            "saisis une fois ; la connexion se fait ensuite dans le navigateur (lecture seule de Google Drive).", 15f, secondary = true))
+        val id = LightStyle.styleEditText(this, EditText(this).apply {
+            hint = "ID client (…apps.googleusercontent.com)"; setSingleLine(); setText(auth.clientId)
+        })
+        val secret = LightStyle.styleEditText(this, EditText(this).apply {
             hint = "Secret client"; setSingleLine(); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        col.addView(id); col.addView(secret)
-        val status = text("", 16f)
-        col.addView(button("Se connecter avec Google") {
+        })
+        col.addView(id, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+        col.addView(secret, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10); bottomMargin = dp(14) })
+        val status = text("", 15f, secondary = true)
+        col.addView(button("Se connecter avec Google", accent = true) {
             if (id.text.isBlank()) { status.text = "ID client manquant."; return@button }
             if (secret.text.isNotBlank() || auth.clientId != id.text.toString().trim()) auth.setClient(id.text.toString(), secret.text.toString())
             status.text = "Connexion dans le navigateur… revenir ici ensuite."
@@ -420,22 +462,24 @@ class MainActivity : Activity() {
         val pinnedList = offline.listPinned()
         if (!auth.connected && pinnedList.isEmpty()) return showFolders(FolderTarget.ISO, fromSettings = false)
         runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null; watched = null
-        val offlineBtn = button((if (offlineOnly) "● " else "") + "Hors-ligne (${pinnedList.size})") {
+        val offlineBtn = LightStyle.chip(this, "Hors-ligne (${pinnedList.size})", selected = offlineOnly) {
             offlineOnly = !offlineOnly; showLibrary()
         }
         val col = page("LMP Light — " + if (offlineOnly || !auth.connected) "Hors-ligne" else isoPath.last().name,
             offlineBtn,
-            button("Réglages") { showSettings() },
-            button("Actualiser") { showLibrary(reload = true) })
+            button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() },
+            button("Actualiser", iconRes = R.drawable.ic_hud_refresh) { showLibrary(reload = true) })
         gen++
         val g = gen
         // FEAT-032 : bannière de mise à jour en 2 clics (masquée si à jour)
         val banner = button("") { updater.flow.click() }.apply {
-            setBackgroundColor(Color.rgb(25, 90, 140))
-            setTextColor(Color.WHITE)
+            background = LightStyle.ripple(this@MainActivity, LightPalette.UPDATE_BANNER, radiusDp = 10)
+            setTextColor(LightPalette.TEXT_PRIMARY)
             visibility = View.GONE
         }
-        col.addView(banner)
+        col.addView(banner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(8)
+        })
         updateBanner = banner
         refreshUpdateBanner()
         if (offlineOnly || !auth.connected) {
@@ -445,7 +489,7 @@ class MainActivity : Activity() {
         val listing = listingOf(isoFolderId())
         if (reload) listing.expire()
         val t0 = SystemClock.elapsedRealtime()
-        val status = text("", 16f)
+        val status = text("", 15f, secondary = true)
         col.addView(status)
         // correction 2 : la dernière liste connue tout de suite (mémoire, sinon disque), sans attendre Drive
         val known = listing.peek()
@@ -481,7 +525,7 @@ class MainActivity : Activity() {
     /** FEAT-034 S4 — grille des volumes épinglés hors-ligne (zéro requête Drive). */
     private fun offlineLibraryGrid(col: LinearLayout, pinned: List<PinnedVolume>) {
         if (pinned.isEmpty()) {
-            col.addView(text("Aucun volume téléchargé hors-ligne.", 19f))
+            col.addView(text("Aucun volume téléchargé hors-ligne.", 17f, secondary = true))
             return
         }
         val isos = pinned.map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
@@ -490,8 +534,9 @@ class MainActivity : Activity() {
         val grid = GridView(this).apply {
             numColumns = columns()
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(12); verticalSpacing = dp(12)
-            setPadding(0, dp(8), 0, dp(8)); clipToPadding = false
+            horizontalSpacing = dp(16); verticalSpacing = dp(18)
+            selector = ColorDrawable(Color.TRANSPARENT)
+            setPadding(0, dp(8), 0, dp(12)); clipToPadding = false
         }
         libraryGrid = grid
         grid.adapter = object : BaseAdapter() {
@@ -501,20 +546,12 @@ class MainActivity : Activity() {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val item = items[position]
                 val cell = convertView as? LinearLayout ?: newCell()
-                val frame = cell.getChildAt(0) as FrameLayout
-                val image = frame.getChildAt(0) as ImageView
-                val placeholder = frame.getChildAt(1) as TextView
-                (cell.getChildAt(1) as TextView).text = item.caption
-                (cell.getChildAt(2) as TextView).text = "${item.subCaption} · ✓ Hors-ligne"
-                cell.alpha = 1f
                 val localCover = pinnedByKey[item.iso.key]?.mediaDir?.listFiles()
                     ?.firstOrNull { it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp") }
                 val bmp = CoverBitmaps.get(item.iso.key) ?: localCover?.let {
                     CoverBitmaps.load(item.iso.key, it, (parent.width / columns()).coerceAtLeast(dp(120)))
                 }
-                image.setImageBitmap(bmp)
-                placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "DVD"
-                placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
+                bindCell(cell, item, bmp, EpisodeBadges.forVolume(pinned = true, downloadingPercent = null, partialPercent = null), animateFade = false)
                 return cell
             }
         }
@@ -543,8 +580,8 @@ class MainActivity : Activity() {
         val images = listing.images
         val t0 = SystemClock.elapsedRealtime()
         if (list.isEmpty()) {
-            col.addView(text("Aucun ISO dans ce dossier ni ses sous-dossiers.", 19f))
-            col.addView(button("Réglages") { showSettings() })
+            col.addView(text("Aucun ISO dans ce dossier ni ses sous-dossiers.", 17f, secondary = true))
+            col.addView(button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() })
             return
         }
         val items = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
@@ -553,13 +590,15 @@ class MainActivity : Activity() {
         val grid = GridView(this).apply {
             numColumns = columns()
             stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(12); verticalSpacing = dp(12)
-            setPadding(0, dp(8), 0, dp(8)); clipToPadding = false
+            horizontalSpacing = dp(16); verticalSpacing = dp(18)
+            selector = ColorDrawable(Color.TRANSPARENT)
+            setPadding(0, dp(8), 0, dp(12)); clipToPadding = false
         }
         libraryGrid = grid
         val cache = mediaCache(isoFolderId())
         val pending = HashSet<String>()
         val missing = HashSet<String>()
+        val freshlyLoaded = HashSet<String>()
         grid.adapter = object : BaseAdapter() {
             override fun getCount() = items.size
             override fun getItem(position: Int) = items[position]
@@ -567,22 +606,14 @@ class MainActivity : Activity() {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val item = items[position]
                 val cell = convertView as? LinearLayout ?: newCell()
-                val frame = cell.getChildAt(0) as FrameLayout
-                val image = frame.getChildAt(0) as ImageView
-                val placeholder = frame.getChildAt(1) as TextView
-                (cell.getChildAt(1) as TextView).text = item.caption
-                val badge = when {
-                    item.iso.key in pinnedKeys -> " · ✓ Hors-ligne"
-                    offlineDownloadingKey == item.iso.key -> " · ⬇ $offlinePercent %"
-                    item.iso.key in partialByKey -> " · ⏳ ${partialByKey[item.iso.key]!!.percent} %"
-                    else -> ""
-                }
-                (cell.getChildAt(2) as TextView).text = item.subCaption + badge
-                cell.alpha = 1f                                            // FEAT-035 : tous les DVD ISO sont lisibles
+                val overlayBadge = EpisodeBadges.forVolume(
+                    pinned = item.iso.key in pinnedKeys,
+                    downloadingPercent = if (offlineDownloadingKey == item.iso.key) offlinePercent else null,
+                    partialPercent = partialByKey[item.iso.key]?.percent,
+                )
                 val bmp = CoverBitmaps.get(item.iso.key)
-                image.setImageBitmap(bmp)
-                placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "DVD"
-                placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
+                val animate = freshlyLoaded.remove(item.iso.key)
+                bindCell(cell, item, bmp, overlayBadge, animateFade = animate)
                 val width = (parent.width / columns()).coerceAtLeast(dp(120))
                 if (bmp == null && item.iso.key !in pending && item.iso.key !in missing) {
                     pending += item.iso.key
@@ -592,7 +623,10 @@ class MainActivity : Activity() {
                         main.post {
                             pending -= item.iso.key
                             if (b == null) missing += item.iso.key
-                            if (g == gen && screen == Screen.LIBRARY && b != null) notifyDataSetChanged()
+                            else {
+                                freshlyLoaded += item.iso.key
+                                if (g == gen && screen == Screen.LIBRARY) notifyDataSetChanged()
+                            }
                         }
                     }
                 }
@@ -610,16 +644,61 @@ class MainActivity : Activity() {
     }
 
     private fun newCell(): LinearLayout {
-        val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-        val frame = CoverFrame(this).apply { setBackgroundColor(Color.rgb(40, 44, 52)) }
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val frame = CoverFrame(this).apply {
+            background = LightStyle.coverPlaceholderBg(this@MainActivity)
+            elevation = dp(4).toFloat()
+            LightStyle.clipRounded(this, 10)
+        }
         frame.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP },
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        frame.addView(TextView(this).apply { textSize = 30f; gravity = Gravity.CENTER; setTextColor(Color.rgb(230, 200, 120)) },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        frame.addView(TextView(this).apply {
+            textSize = 28f; gravity = Gravity.CENTER
+            setTextColor(LightPalette.ACCENT)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val badgeSlot = FrameLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        frame.addView(badgeSlot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
         cell.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        cell.addView(text("", 19f, bold = true).apply { gravity = Gravity.CENTER; maxLines = 2 })
-        cell.addView(text("", 16f).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(4)) })
+        cell.addView(text("", 16.5f, bold = true).apply {
+            gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(4), dp(8), dp(4), dp(2))
+        })
+        cell.addView(text("", 13.5f, secondary = true).apply {
+            gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
         return cell
+    }
+
+    private fun bindCell(cell: LinearLayout, item: LibraryItem, bmp: android.graphics.Bitmap?, overlayBadge: UiBadge?, animateFade: Boolean) {
+        val frame = cell.getChildAt(0) as FrameLayout
+        val image = frame.getChildAt(0) as ImageView
+        val placeholder = frame.getChildAt(1) as TextView
+        val badgeSlot = frame.getChildAt(2) as FrameLayout
+        (cell.getChildAt(1) as TextView).text = item.caption
+        (cell.getChildAt(2) as TextView).text = item.subCaption
+        cell.alpha = 1f
+        image.animate().cancel()
+        image.setImageBitmap(bmp)
+        if (bmp != null && animateFade) {
+            image.alpha = 0f
+            image.animate().alpha(1f).setDuration(150).start()
+        } else {
+            image.alpha = 1f
+        }
+        placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "DVD"
+        placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
+        badgeSlot.removeAllViews()
+        if (overlayBadge != null) {
+            badgeSlot.addView(LightStyle.badge(this, overlayBadge))
+            badgeSlot.visibility = View.VISIBLE
+        } else {
+            badgeSlot.visibility = View.GONE
+        }
     }
 
     /** FEAT-030 S8 — ISO non reconnu : la raison, et l'ouvrir quand même (l'étiquette du disque est alors lue). */
@@ -699,59 +778,99 @@ class MainActivity : Activity() {
     }
 
     private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?, target: CloudIso, showAllGeneric: Boolean = false) {
-        // FEAT-031a Q1 : bouton « Menu DVD » en haut du volume (liste des épisodes conservée par défaut)
-        col.addView(button("Menu DVD") { showDvdMenu() })
-        // FEAT-034 : barre d'actions hors-ligne (télécharger / reprendre / annuler / supprimer)
-        val offlineRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        // FEAT-031a Q1 + FEAT-034 + FEAT-038 : barre d'actions compacte (Menu DVD + hors-ligne)
+        val actions = ArrayList<View>()
+        actions += button("Menu DVD", accent = true, iconRes = R.drawable.ic_hud_menu) { showDvdMenu() }
         val pinned = offline.findPinned(target.key)
         val partial = offline.findPartial(target.key)
         offlineStatusView = null
         when {
             pinned != null -> {
-                offlineRow.addView(text("✓ Hors-ligne (${pinned.bytesTotal shr 20} Mo) ", 16f))
-                offlineRow.addView(button("Supprimer hors-ligne") {
+                actions += text("✓ Hors-ligne (${pinned.bytesTotal shr 20} Mo)", 15f).apply { setTextColor(LightPalette.SUCCESS) }
+                actions += button("Supprimer hors-ligne") {
                     offline.deletePinned(target.key)
                     LightLog.i("Hors-ligne supprimé : ${target.name}")
                     showEpisodes()
-                })
+                }
             }
             offlineDownloadingKey == target.key -> {
-                val st = text("⬇ Téléchargement hors-ligne : $offlinePercent % ", 16f).also { offlineStatusView = it }
-                offlineRow.addView(st)
-                offlineRow.addView(button("Annuler") { offlineCancel = true })
+                val st = text("↓ Téléchargement : $offlinePercent %", 15f).apply { setTextColor(LightPalette.ACCENT) }.also { offlineStatusView = it }
+                actions += st
+                actions += button("Annuler") { offlineCancel = true }
             }
             partial != null -> {
-                if (auth.connected) offlineRow.addView(button("Reprendre hors-ligne (${partial.percent} %)") { startOfflineDownload(target, d) })
-                offlineRow.addView(button("Supprimer le partiel") {
+                if (auth.connected) actions += button("Reprendre (${partial.percent} %)", iconRes = R.drawable.ic_hud_offline) { startOfflineDownload(target, d) }
+                actions += button("Supprimer le partiel") {
                     offline.deletePartial(partial.id)
                     showEpisodes()
-                })
+                }
             }
             auth.connected -> {
-                offlineRow.addView(button("Télécharger hors-ligne") { startOfflineDownload(target, d) })
+                actions += button("Télécharger hors-ligne", iconRes = R.drawable.ic_hud_offline) { startOfflineDownload(target, d) }
             }
         }
-        col.addView(offlineRow)
+        col.addView(LightStyle.scrollRow(this, actions, gapDp = 8),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         if (d.volume == null) {
             genericTitleList(col, d, showAllGeneric)
             return
         }
         val m = media
         val first = d.episodes.first().episode
-        col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 17f))
+        col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 15.5f, secondary = true))
         if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture possible avec le son du DVD en secours.") { showEpisodes() }
         rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched)
-        val lv = list(col, rows.map { it.text }) { i -> openEpisode(rows[i].ref, rows[i].resume) }
+        val lv = ListView(this).apply {
+            divider = ColorDrawable(Color.TRANSPARENT)
+            dividerHeight = dp(10)
+            selector = ColorDrawable(Color.TRANSPARENT)
+            setPadding(0, dp(6), 0, dp(12))
+            clipToPadding = false
+        }
+        lv.adapter = object : BaseAdapter() {
+            override fun getCount() = rows.size
+            override fun getItem(position: Int) = rows[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = rows[position]
+                val card = (convertView as? LinearLayout) ?: LightStyle.card(this@MainActivity, clickable = false).apply {
+                    minimumHeight = dp(68)
+                    addView(TextView(this@MainActivity).apply {
+                        textSize = 18f
+                        setTextColor(LightPalette.TEXT_PRIMARY)
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    })
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(6)
+                    })
+                }
+                (card.getChildAt(0) as TextView).text = row.title
+                val badgeRow = card.getChildAt(1) as LinearLayout
+                badgeRow.removeAllViews()
+                EpisodeBadges.forEpisode(row).forEachIndexed { idx, b ->
+                    val v = LightStyle.badge(this@MainActivity, b)
+                    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    if (idx > 0) lp.marginStart = dp(6)
+                    badgeRow.addView(v, lp)
+                }
+                return card
+            }
+        }
+        lv.setOnItemClickListener { _, _, i, _ -> openEpisode(rows[i].ref, rows[i].resume) }
         // FEAT-030b S4 : appui long → « Depuis le début » (ou reprise)
         lv.setOnItemLongClickListener { _, _, i, _ ->
             val p = rows[i].resume
             val c = page(rows[i].title)
-            if (p != null) c.addView(button(p.label) { openEpisode(rows[i].ref, p) })
+            if (p != null) c.addView(button(p.label, accent = true) { openEpisode(rows[i].ref, p) })
             c.addView(button("Depuis le début") { openEpisode(rows[i].ref, null) })
             c.addView(button("Retour") { showEpisodes() })
             screen = Screen.EPISODE_MENU
             true
         }
+        col.addView(lv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
     /**
@@ -1217,12 +1336,13 @@ class MainActivity : Activity() {
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val frame = AspectFrame(this, aspect)
-        // FEAT-030e : bannière discrète en haut si le profil Léger revient automatiquement à Puriste (Q4)
-        val notice = text("", 17f).apply {
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setBackgroundColor(Color.argb(180, 0, 0, 0))
-            setPadding(dp(14), dp(6), dp(14), dp(6)); visibility = View.GONE
+        // FEAT-030e + FEAT-038 : bannière discrète en pilule sombre en haut si repli auto
+        val notice = text("", 15.5f).apply {
+            setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER
+            background = LightStyle.roundedBg(this@MainActivity, LightPalette.HUD_PILL_BG, radiusDp = 20, strokeColor = LightPalette.BORDER)
+            setPadding(dp(18), dp(8), dp(18), dp(8)); visibility = View.GONE
         }
-        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger) si shaders GPU activés
+        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger / Anime 90s) si shaders GPU activés
         val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
             LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget, displayAspect = aspect) { msg ->
                 notice.text = msg
@@ -1237,18 +1357,24 @@ class MainActivity : Activity() {
         lastTimedSpu = null
         frame.addView(vobView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
-        root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(16)
+        })
         val overlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.argb(200, 0, 0, 0)); visibility = View.GONE
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+            setBackgroundColor(LightPalette.HUD_SCRIM)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            visibility = View.GONE
         }
-        val overlayText = text("", 20f).apply { setTextColor(Color.WHITE); gravity = Gravity.CENTER }
+        val overlayText = text("", 20f).apply { setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER }
         overlay.addView(overlayText)
-        val bar = PlayerBar(root)
+        val bar = PlayerBar(root, ref.label)
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        // FEAT-030c S3 / S5 : « Mise en mémoire… n % » au centre, sans bouton (reprise automatique)
-        val buffering = text("", 20f).apply {
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER; setBackgroundColor(Color.argb(150, 0, 0, 0))
-            setPadding(dp(16), dp(8), dp(16), dp(8)); visibility = View.GONE
+        // FEAT-030c S3 / S5 + FEAT-038 : pilule « Mise en mémoire… n % » au centre
+        val buffering = text("", 17f).apply {
+            setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER
+            background = LightStyle.roundedBg(this@MainActivity, LightPalette.HUD_PILL_BG, radiusDp = 22, strokeColor = LightPalette.BORDER)
+            setPadding(dp(20), dp(10), dp(20), dp(10)); visibility = View.GONE
         }
         root.addView(buffering, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
@@ -1259,17 +1385,20 @@ class MainActivity : Activity() {
                 overlayText.text = message
                 val now = playing
                 val current = player?.track
+                val actions = ArrayList<View>()
                 if (flacFailed && now != null && current != null) {
                     // S8 : la piste illisible n'est plus proposée ; l'autre l'est
                     now.failed += current.id
                     now.tracks.filter { it.id !in now.failed }.forEach { t ->
-                        overlay.addView(button("Écouter ${t.shortLabel}") { overlay.visibility = View.GONE; player?.retryWith(t) })
+                        actions += button("Écouter ${t.shortLabel}", accent = true) { overlay.visibility = View.GONE; player?.retryWith(t) }
                     }
                 } else if (reconnect) {
                     // FEAT-030c S6 : accès révoqué → reconnexion (la position est gardée par la reprise)
-                    overlay.addView(button("Se reconnecter") { saveResume(); stopPlayer(); showSignIn() })
-                } else overlay.addView(button("Réessayer") { overlay.visibility = View.GONE; player?.retry() })
-                overlay.addView(button("Retour") { onBackPressed() })
+                    actions += button("Se reconnecter", accent = true) { saveResume(); stopPlayer(); showSignIn() }
+                } else actions += button("Réessayer", accent = true) { overlay.visibility = View.GONE; player?.retry() }
+                actions += button("Retour") { onBackPressed() }
+                overlay.addView(LightStyle.scrollRow(this@MainActivity, actions, gapDp = 12, centered = true),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
                 overlay.visibility = View.VISIBLE
                 bar.hide()
             }
@@ -1314,12 +1443,19 @@ class MainActivity : Activity() {
         bar.hide()
         subtitles?.show(null)
         overlay.removeAllViews()
-        val label = text("", 24f).apply { setTextColor(Color.WHITE); gravity = Gravity.CENTER }
-        overlay.addView(label)
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        row.addView(button("Annuler") { LightLog.i("Enchaînement annulé"); cancelCountdown(); stopPlayer(); showEpisodes() })
-        row.addView(button("Lire maintenant") { cancelCountdown(); playNext(decision) })
-        overlay.addView(row)
+        val card = LightStyle.card(this).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(28), dp(22), dp(28), dp(22))
+        }
+        val label = text("", 22f, bold = true).apply { setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER }
+        card.addView(label)
+        val actions = listOf(
+            button("Annuler") { LightLog.i("Enchaînement annulé"); cancelCountdown(); stopPlayer(); showEpisodes() },
+            button("Lire maintenant", accent = true, iconRes = R.drawable.ic_hud_play) { cancelCountdown(); playNext(decision) },
+        )
+        card.addView(LightStyle.scrollRow(this, actions, gapDp = 12, centered = true),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
+        overlay.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         overlay.visibility = View.VISIBLE
         var left = NextEpisode.COUNTDOWN_S
         val tick = object : Runnable {
@@ -1342,22 +1478,45 @@ class MainActivity : Activity() {
     private fun cancelCountdown() { countdown?.let { main.removeCallbacks(it) }; countdown = null }
 
     /**
-     * FEAT-030b Q3 — barre en surimpression au toucher (masquée après 3 s de lecture) : lecture/pause, −10 s, +10 s,
-     * chapitre précédent / suivant, curseur, bouton « Piste ». FEAT-030d : bouton « Sous-titres » (FR / EN / JA / Aucun).
+     * FEAT-030b Q3 / FEAT-038 S4 — HUD lecteur cinéma en surimpression (masqué après 3 s de lecture, fondu 180 ms) :
+     * bandeau supérieur (Retour + titre), panneau inférieur en dégradé avec curseur ambre-or, icônes vectorielles
+     * (chapitres, ±10 s, Lecture/Pause mis en valeur) et pilules Piste / Sous-titres / Menu.
      */
-    private inner class PlayerBar(root: FrameLayout) {
-        private val panel = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.argb(170, 0, 0, 0)); setPadding(dp(12), dp(8), dp(12), dp(8))
+    private inner class PlayerBar(root: FrameLayout, episodeTitle: String) {
+        private val topBar = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = LightStyle.hudGradient(topToBottom = true)
+            setPadding(dp(16), dp(14), dp(16), dp(22))
+            visibility = View.GONE
+            isClickable = true
         }
-        private val time = text("", 18f).apply { setTextColor(Color.WHITE) }
-        private val seek = SeekBar(this@MainActivity)
+        private val panel = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = LightStyle.hudGradient(topToBottom = false)
+            setPadding(dp(18), dp(24), dp(18), dp(14))
+            visibility = View.GONE
+            isClickable = true
+        }
+        private val time = text("", 15f).apply {
+            setTextColor(LightPalette.TEXT_PRIMARY)
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        private val seek = SeekBar(this@MainActivity).also { LightStyle.styleSeekBar(it) }
         private val buttons = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        private val choices = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
+        private val choices = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        private val choicesScroll = android.widget.HorizontalScrollView(this@MainActivity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            visibility = View.GONE
+            addView(choices, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         private var choicesKind = ""
-        private lateinit var pause: Button
+        private lateinit var pause: ImageButton
         private lateinit var trackButton: Button
         private lateinit var subButton: Button
         private var dragging = false
+        private var visible = false
         private var p: EpisodePlayer? = null
         private var chapters: EpisodeChapters? = null
         private val hide = Runnable { if (p?.isPlaying == true && !dragging) hide() }
@@ -1374,9 +1533,10 @@ class MainActivity : Activity() {
                 val pl = p ?: return
                 if (player !== pl) return
                 if (!dragging) render(pl.positionMs)
-                pause.text = if (pl.isPlaying) "Pause" else "Lecture"
-                trackButton.text = "Piste : ${pl.track?.shortLabel ?: pl.dvdAudioTracks.getOrNull(pl.dvdAudioIndex)?.label ?: "—"}"
-                subButton.text = "Sous-titres : ${playing?.activeVobSub?.label ?: EpisodeSubtitles.label(playing?.subtitleLang)}"
+                pause.setImageResource(if (pl.isPlaying) R.drawable.ic_hud_pause else R.drawable.ic_hud_play)
+                pause.contentDescription = if (pl.isPlaying) "Pause" else "Lecture"
+                trackButton.text = pl.track?.shortLabel ?: pl.dvdAudioTracks.getOrNull(pl.dvdAudioIndex)?.label ?: "Piste"
+                subButton.text = playing?.activeVobSub?.label ?: EpisodeSubtitles.label(playing?.subtitleLang)
                 maybeSaveResume()
                 main.postDelayed(this, 500)
             }
@@ -1403,15 +1563,31 @@ class MainActivity : Activity() {
         }
 
         init {
+            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_back, "Retour", sizeDp = 46) { onBackPressed() })
+            topBar.addView(text(episodeTitle, 18f, bold = true).apply {
+                setTextColor(LightPalette.TEXT_PRIMARY)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(12), 0, dp(8), 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+
             val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             row.addView(seek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(time)
-            panel.addView(choices)
-            panel.addView(row)
-            panel.addView(buttons)
+            panel.addView(choicesScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            })
+            panel.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            })
+            val btnScroll = android.widget.HorizontalScrollView(this@MainActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                isFillViewport = true
+                addView(buttons, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            panel.addView(btnScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-            panel.visibility = View.GONE
-            panel.isClickable = true                    // un toucher sur la barre ne la masque pas
         }
 
         private fun render(posMs: Long) {
@@ -1428,17 +1604,29 @@ class MainActivity : Activity() {
                 pl.seekTo(to, kind); render(to); show()
                 subtitles?.refresh()
             }
-            pause = button("Pause") { pl.togglePause(); show(); subtitles?.refresh() }
-            buttons.addView(button("⏮ Chapitre") { act(JumpKind.PREV_CHAPTER) { Jumps.previousChapter(it, ch) } })
-            buttons.addView(button("−10 s") { act(JumpKind.BACK10) { Jumps.back10(it, ch) } })
+            pause = LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_pause, "Pause", sizeDp = 56, accent = true) {
+                pl.togglePause(); show(); subtitles?.refresh()
+            }
+            buttons.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_skip_prev, "Chapitre précédent") {
+                act(JumpKind.PREV_CHAPTER) { Jumps.previousChapter(it, ch) }
+            })
+            buttons.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_replay_10, "Reculer de 10 secondes") {
+                act(JumpKind.BACK10) { Jumps.back10(it, ch) }
+            })
             buttons.addView(pause)
-            buttons.addView(button("+10 s") { act(JumpKind.FORWARD10) { Jumps.forward10(it, ch) } })
-            buttons.addView(button("Chapitre ⏭") { act(JumpKind.NEXT_CHAPTER) { Jumps.nextChapter(it, ch) } })
-            trackButton = button("Piste") { toggleTracks() }
+            buttons.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_forward_10, "Avancer de 10 secondes") {
+                act(JumpKind.FORWARD10) { Jumps.forward10(it, ch) }
+            })
+            buttons.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_skip_next, "Chapitre suivant") {
+                act(JumpKind.NEXT_CHAPTER) { Jumps.nextChapter(it, ch) }
+            })
+            trackButton = LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_audio, "Piste") { toggleTracks() }
             buttons.addView(trackButton)
-            subButton = button("Sous-titres") { toggleSubtitles() }
+            subButton = LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_subtitles, "ST") { toggleSubtitles() }
             buttons.addView(subButton)
-            buttons.addView(button("Menu") { cancelCountdown(); saveResume(); stopPlayer(); showDvdMenu() })
+            buttons.addView(LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_menu, "Menu") {
+                cancelCountdown(); saveResume(); stopPlayer(); showDvdMenu()
+            })
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
                     if (fromUser) time.text = "  ${Jumps.clock(progress * ch.durationMs / 1000)} / ${Jumps.clock(ch.durationMs)}"
@@ -1455,49 +1643,57 @@ class MainActivity : Activity() {
             main.post(vobTick)
         }
 
+        private fun addChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+            val c = LightStyle.chip(this@MainActivity, label, selected, onClick)
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4); marginEnd = dp(4)
+            }
+            choices.addView(c, lp)
+        }
+
         private fun toggleTracks() {
             val pl = p ?: return
             val now = playing ?: return
-            if (choices.visibility == View.VISIBLE && choicesKind == "piste") { choices.visibility = View.GONE; return }
+            if (choicesScroll.visibility == View.VISIBLE && choicesKind == "piste") { choicesScroll.visibility = View.GONE; return }
             choices.removeAllViews(); choicesKind = "piste"
             if (pl.track == null && pl.dvdAudioTracks.isNotEmpty()) {
                 pl.dvdAudioTracks.forEachIndexed { idx, t ->
-                    choices.addView(button((if (idx == pl.dvdAudioIndex) "● " else "") + t.label) {
-                        choices.visibility = View.GONE
+                    addChoiceChip(t.label, idx == pl.dvdAudioIndex) {
+                        choicesScroll.visibility = View.GONE
                         pl.selectDvdAudio(idx)
                         show()
-                    })
+                    }
                 }
             } else {
                 for (t in now.tracks.filter { it.id !in now.failed }) {
-                    choices.addView(button((if (t.id == pl.track?.id) "● " else "") + t.shortLabel) {
-                        choices.visibility = View.GONE
+                    addChoiceChip(t.shortLabel, t.id == pl.track?.id) {
+                        choicesScroll.visibility = View.GONE
                         settings.trackPref = t.id                                  // S2 / Q5 : préférence globale
                         LightLog.i("Piste choisie : ${t.id}")
                         pl.switchTrack(t)
                         subtitles?.refresh()
                         show()
-                    })
+                    }
                 }
             }
-            choices.visibility = View.VISIBLE
+            choicesScroll.visibility = View.VISIBLE
             show()
         }
 
         /** FEAT-030d S3 / FEAT-037 — SRT externes (prioritaires, Q1), pistes VOBSUB « (DVD) » et « Aucun » (mutuellement exclusifs). */
         private fun toggleSubtitles() {
             val now = playing ?: return
-            if (choices.visibility == View.VISIBLE && choicesKind == "st") { choices.visibility = View.GONE; return }
+            if (choicesScroll.visibility == View.VISIBLE && choicesKind == "st") { choicesScroll.visibility = View.GONE; return }
             choices.removeAllViews(); choicesKind = "st"
             val srtLangs = now.subtitleFiles.keys.filter { it !in now.failedSubs }
             val dvdTracks = now.dvdSpuTracks
             if (srtLangs.isEmpty() && dvdTracks.isEmpty()) {
-                choices.addView(text("Aucun sous-titre pour cet épisode", 17f).apply { setTextColor(Color.WHITE) })
+                choices.addView(text("Aucun sous-titre pour cet épisode", 15f, secondary = true))
             }
             for (lang in srtLangs) {
                 val active = now.activeVobSub == null && lang == now.subtitleLang
-                choices.addView(button((if (active) "● " else "") + EpisodeSubtitles.label(lang)) {
-                    choices.visibility = View.GONE
+                addChoiceChip(EpisodeSubtitles.label(lang), active) {
+                    choicesScroll.visibility = View.GONE
                     now.activeVobSub = null
                     lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
                     now.subtitleLang = lang
@@ -1508,12 +1704,12 @@ class MainActivity : Activity() {
                     LightLog.i("Sous-titres SRT choisis : ${EpisodeSubtitles.label(lang)}" +
                         if (track == null) " (lecture du fichier en cours)" else " (affichés en ${SystemClock.elapsedRealtime() - t0} ms)")
                     show()
-                })
+                }
             }
             for (spu in dvdTracks) {
                 val active = now.activeVobSub?.streamId == spu.streamId
-                choices.addView(button((if (active) "● " else "") + spu.label) {
-                    choices.visibility = View.GONE
+                addChoiceChip(spu.label, active) {
+                    choicesScroll.visibility = View.GONE
                     now.subtitleLang = null
                     subtitles?.show(null)
                     now.activeVobSub = spu
@@ -1522,11 +1718,11 @@ class MainActivity : Activity() {
                     p?.let { renderVobSub(it) }
                     LightLog.i("Sous-titres DVD choisis : ${spu.label} (flux 0x${spu.streamId.toString(16)})")
                     show()
-                })
+                }
             }
             val noneActive = now.subtitleLang == null && now.activeVobSub == null
-            choices.addView(button((if (noneActive) "● " else "") + "Aucun") {
-                choices.visibility = View.GONE
+            addChoiceChip("Aucun", noneActive) {
+                choicesScroll.visibility = View.GONE
                 now.subtitleLang = null
                 now.activeVobSub = null
                 settings.subtitleLang = null
@@ -1534,20 +1730,39 @@ class MainActivity : Activity() {
                 lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
                 LightLog.i("Sous-titres désactivés")
                 show()
-            })
-            choices.visibility = View.VISIBLE
+            }
+            choicesScroll.visibility = View.VISIBLE
             show()
         }
 
         fun show() {
-            panel.visibility = View.VISIBLE
             main.removeCallbacks(hide)
-            main.postDelayed(hide, 3_000)
+            if (!visible) {
+                visible = true
+                for (v in listOf(topBar, panel)) {
+                    v.animate().cancel()
+                    v.alpha = 0f
+                    v.visibility = View.VISIBLE
+                    v.animate().alpha(1f).setDuration(180).start()
+                }
+            }
+            main.postDelayed(hide, 3_500)
         }
 
-        fun hide() { panel.visibility = View.GONE; choices.visibility = View.GONE }
+        fun hide() {
+            main.removeCallbacks(hide)
+            choicesScroll.visibility = View.GONE
+            if (!visible) return
+            visible = false
+            for (v in listOf(topBar, panel)) {
+                v.animate().cancel()
+                v.animate().alpha(0f).setDuration(180).withEndAction {
+                    if (!visible) v.visibility = View.GONE
+                }.start()
+            }
+        }
 
-        fun toggle() { if (panel.visibility == View.VISIBLE) hide() else show() }
+        fun toggle() { if (visible) hide() else show() }
     }
 
     /** S4 / A5 — point de reprise toutes les 10 s pendant la lecture. */
@@ -1610,13 +1825,16 @@ class MainActivity : Activity() {
         screen = Screen.SETTINGS
         gen++
         val col = page("Réglages")
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(24)) }
         col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        fun section(title: String) = body.addView(text(title, 19f, bold = true).apply { setPadding(dp(4), dp(14), dp(4), dp(2)) })
+        fun section(title: String) = body.addView(text(title, 18f, bold = true).apply {
+            setTextColor(LightPalette.ACCENT)
+            setPadding(dp(2), dp(18), dp(2), dp(6))
+        })
         fun choices(vararg options: Pair<String, Boolean>, pick: (Int) -> Unit) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            options.forEachIndexed { i, (label, on) -> row.addView(button((if (on) "● " else "") + label) { pick(i); showSettings() }) }
-            body.addView(row)
+            val chips = options.mapIndexed { i, (label, on) -> LightStyle.chip(this, label, on) { pick(i); showSettings() } }
+            body.addView(LightStyle.scrollRow(this, chips, gapDp = 8),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
         }
         section("Piste préférée")
         val tp = settings.trackPref
@@ -1700,10 +1918,10 @@ class MainActivity : Activity() {
             auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
         })
         section("Diagnostic")
-        val diag = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        diag.addView(button("Exporter les journaux") { exportLogs() })
-        diag.addView(button("Décodeurs") { showDecoders() })
-        body.addView(diag)
+        body.addView(LightStyle.scrollRow(this, listOf(
+            button("Exporter les journaux") { exportLogs() },
+            button("Décodeurs") { showDecoders() },
+        ), gapDp = 8), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
         val updateStatus = text("", 16f).apply { visibility = View.GONE }
         body.addView(button("Vérifier les mises à jour") {
             updateStatus.text = "Vérification…"
