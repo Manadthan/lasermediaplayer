@@ -198,6 +198,37 @@ object RenderPipelineChoice {
     }
 }
 
+/** FEAT-041 S1 / S4 / A2 — état de l'écran partagé avant/après (borné [0,05..0,95], désactivé en Puriste). */
+object SplitCompare {
+    const val MIN_X = 0.05f
+    const val MAX_X = 0.95f
+
+    fun clamp(fraction: Float): Float = fraction.coerceIn(MIN_X, MAX_X)
+
+    fun isAllowed(profile: ImageProfile): Boolean = profile != ImageProfile.PURIST
+
+    fun splitPixelX(rectLeft: Int, rectWidth: Int, fraction: Float): Int =
+        rectLeft + (rectWidth * clamp(fraction)).toInt()
+}
+
+/** FEAT-041 S3 / A2 — rectangle source en pixels pour aligner les sous-titres bitmap VOBSUB sur le rognage SMPTE. */
+data class PixelRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+/** FEAT-041 S3 / A2 — calcule la fenêtre source VOBSUB alignée sur [LightSmpteCrop.sideFraction] (ex. 6..714 en 4:3 NTSC). */
+fun LightSmpteCrop.vobSubSourceRect(
+    smpte: Boolean,
+    width: Int,
+    height: Int,
+    displayAspect: Float = 4f / 3f,
+): PixelRect {
+    val crop = sideFraction(smpte, width, height, displayAspect)
+    val dx = kotlin.math.round(width * crop).toInt().coerceIn(0, width / 4)
+    return PixelRect(dx, 0, width - dx, height)
+}
+
 /** Résultat d'une fenêtre `Rendu bilan` (25 s) : ligne de journal (S6) et éventuel repli (Q4). */
 data class RenderReport(
     val line: String,

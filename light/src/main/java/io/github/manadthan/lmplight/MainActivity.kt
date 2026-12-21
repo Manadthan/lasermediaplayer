@@ -177,6 +177,8 @@ class MainActivity : Activity() {
     private val lastPlayed by lazy { LastPlayedStore(PrefsStore(prefs)) }
     private val discCache by lazy { DiscIndexCache(File(cacheDir, "disc-index")) }
     private val vobCanvas = ReusableVobSubCanvas()
+    private var splitOverlay: SplitDividerOverlay? = null
+    private var currentDisplayAspect: Float = 4f / 3f
     private var pendingQuickResume: LastPlayed? = null
     private val offline by lazy {
         LightOfflineStore(
@@ -1471,12 +1473,27 @@ class MainActivity : Activity() {
                 main.postDelayed({ notice.visibility = View.GONE }, 5_000)
             }.also { glView = it }
         } else SurfaceView(this)
+        currentDisplayAspect = aspect
         frame.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        // FEAT-037 S5 : surcouche bitmap VOBSUB dans le cadre vidéo (4:3 ou 16:9), sans toucher au pipeline GLES
+        // FEAT-037 S5 / FEAT-041 S3 : surcouche bitmap VOBSUB alignée SMPTE dans le cadre vidéo (4:3 ou 16:9)
         val vobView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY; visibility = View.GONE }
         vobSubView = vobView
         lastTimedSpu = null
         frame.addView(vobView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // FEAT-041 S1 : ligne de séparation interactive avant/après (Puriste | Profil actif)
+        splitOverlay = if (surface is LightVideoView) {
+            SplitDividerOverlay(this) { f -> surface.setSplitCompare(true, f) }.apply {
+                visibility = View.GONE
+                rightLabel = surface.activeProfile.label
+            }.also { div ->
+                frame.addView(div, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                surface.onSplitStateChanged = { on ->
+                    div.rightLabel = surface.activeProfile.label
+                    div.fraction = surface.currentSplitFraction
+                    div.visibility = if (on) View.VISIBLE else View.GONE
+                }
+            }
+        } else null
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(16)
@@ -1762,7 +1779,8 @@ class MainActivity : Activity() {
                 v.visibility = View.GONE
             } else {
                 val img = cur.image
-                v.setImageBitmap(vobCanvas.render(img.pixels, img.width, img.height, img.x, img.y))
+                val smpte = (glView as? LightVideoView)?.activeAspectMode == AspectMode.SMPTE || settings.aspectMode == AspectMode.SMPTE
+                v.setImageBitmap(vobCanvas.render(img.pixels, img.width, img.height, img.x, img.y, smpte = smpte, displayAspect = currentDisplayAspect))
                 v.visibility = View.VISIBLE
             }
         }
@@ -1890,7 +1908,7 @@ class MainActivity : Activity() {
             show()
         }
 
-        /** FEAT-039 S3 — bascule profil Image et proportions à chaud (0 coupure réseau, 0 rechargement FLAC). */
+        /** FEAT-039 S3 / FEAT-041 S1 — bascule profil Image, proportions et comparaison avant/après à chaud. */
         private fun toggleImage() {
             val lv = glView as? LightVideoView ?: return
             if (choicesScroll.visibility == View.VISIBLE && choicesKind == "img") { choicesScroll.visibility = View.GONE; return }
@@ -1899,6 +1917,7 @@ class MainActivity : Activity() {
                 addChoiceChip(prof.label, prof == lv.activeProfile) {
                     settings.imageProfile = prof
                     lv.setImageProfile(prof)
+                    splitOverlay?.rightLabel = prof.label
                     imageButton?.text = prof.label
                     LightLog.i("Image à chaud : profil=${prof.label}")
                     choicesScroll.visibility = View.GONE
@@ -1909,10 +1928,32 @@ class MainActivity : Activity() {
                 addChoiceChip(mode.label, mode == lv.activeAspectMode) {
                     settings.aspectMode = mode
                     lv.setAspectMode(mode)
+                    lastTimedSpu = null
                     LightLog.i("Image à chaud : proportions=${mode.label}")
                     choicesScroll.visibility = View.GONE
                     show()
                 }
+            }
+            if (lv.activeProfile != ImageProfile.PURIST) {
+                addChoiceChip("Avant / Après", lv.isSplitActive) {
+                    val next = !lv.isSplitActive
+                    lv.setSplitCompare(next)
+                    LightLog.i("Écran partagé avant/après : ${if (next) "activé" else "désactivé"}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+                val holdBtn = LightStyle.chip(this@MainActivity, "Maintenir : Original", selected = false) {}
+                holdBtn.setOnTouchListener { _, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> { main.removeCallbacks(hide); lv.setHoldOriginal(true); true }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { lv.setHoldOriginal(false); show(); true }
+                        else -> false
+                    }
+                }
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(4); marginEnd = dp(4)
+                }
+                choices.addView(holdBtn, lp)
             }
             choicesScroll.visibility = View.VISIBLE
             show()
@@ -2075,6 +2116,7 @@ class MainActivity : Activity() {
         offlinePaused = false                          // FEAT-034 S3 : reprise auto du téléchargement hors-ligne
         subtitles?.stop(); subtitles = null
         vobCanvas.release()
+        splitOverlay = null
         player?.release(); player = null
         playing = null
         glView = null

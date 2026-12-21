@@ -67,6 +67,34 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     return outCol;
 }
 
+// 1b. FEAT-041 S2 — débruitage bilatéral léger sur aplats (4 taps diagonaux 720x480, FP16, masqué hors contours)
+vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
+    vec3 nw = texture(uTexture, clamp(uv + vec2(-px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 ne = texture(uTexture, clamp(uv + vec2( px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 sw = texture(uTexture, clamp(uv + vec2(-px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 se = texture(uTexture, clamp(uv + vec2( px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
+
+    float lC = dot(col, LUMA);
+    float dNW = abs(lC - dot(nw, LUMA));
+    float dNE = abs(lC - dot(ne, LUMA));
+    float dSW = abs(lC - dot(sw, LUMA));
+    float dSE = abs(lC - dot(se, LUMA));
+    float maxDiff = max(max(dNW, dNE), max(dSW, dSE));
+
+    // Masque strict : 0 sur les traits d'encre et détails fins, actif uniquement dans les aplats/grain
+    float flatMask = 1.0 - smoothstep(0.032, 0.105, maxDiff);
+    if (flatMask <= 0.001) return col;
+
+    vec3 cNW = nw - col; float wNW = 1.0 / (1.0 + dot(cNW, cNW) * 420.0);
+    vec3 cNE = ne - col; float wNE = 1.0 / (1.0 + dot(cNE, cNE) * 420.0);
+    vec3 cSW = sw - col; float wSW = 1.0 / (1.0 + dot(cSW, cSW) * 420.0);
+    vec3 cSE = se - col; float wSE = 1.0 / (1.0 + dot(cSE, cSE) * 420.0);
+
+    float wSum = 1.0 + wNW + wNE + wSW + wSE;
+    vec3 bilat = (col + nw * wNW + ne * wNE + sw * wSW + se * wSE) / wSum;
+    return mix(col, bilat, flatMask * strength * 0.65);
+}
+
 // 2. Debanding spatial stochastique (4 taps symétriques : lisse aplats et grain léger, préserve les traits)
 vec3 applySpatialDeband(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     highp vec2 seed = uv * uSourceSize;
@@ -135,6 +163,7 @@ void main() {
         col = applyDeblock(vTexCoord, col, uTexelStep, uDeblockStrength);
     }
     if (uDebandStrength > 0.001) {
+        col = applyFlatDenoise(vTexCoord, col, uTexelStep, uDebandStrength);
         col = applySpatialDeband(vTexCoord, col, uTexelStep, uDebandStrength);
     }
     if (uChromaSharpen > 0.001) {

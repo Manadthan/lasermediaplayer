@@ -236,4 +236,22 @@ class LightImageTest {
         g.setProfile(ImageProfile.PURIST)
         assertEquals(ImageProfile.PURIST, g.profile)
     }
+
+    /** FEAT-041 A2 — écran partagé borné [0,05..0,95], désactivé en Puriste, et alignement VOBSUB SMPTE 708/720. */
+    @Test fun feat041A2SplitCompareAndVobSubSmpte() {
+        assertEquals(0.05f, SplitCompare.clamp(-0.5f), 0.0001f)
+        assertEquals(0.95f, SplitCompare.clamp(1.2f), 0.0001f)
+        assertEquals(0.50f, SplitCompare.clamp(0.50f), 0.0001f)
+        assertEquals(false, SplitCompare.isAllowed(ImageProfile.PURIST))
+        assertEquals(true, SplitCompare.isAllowed(ImageProfile.LIGHT))
+        assertEquals(true, SplitCompare.isAllowed(ImageProfile.ANIME_90S))
+        assertEquals(1024, SplitCompare.splitPixelX(0, 2048, 0.5f))
+
+        val smpteNtsc = LightSmpteCrop.vobSubSourceRect(smpte = true, width = 720, height = 480, displayAspect = 4f / 3f)
+        assertEquals(PixelRect(6, 0, 714, 480), smpteNtsc)
+        assertEquals(708, smpteNtsc.width)
+
+        val rawNtsc = LightSmpteCrop.vobSubSourceRect(smpte = false, width = 720, height = 480, displayAspect = 4f / 3f)
+        assertEquals(PixelRect(0, 0, 720, 480), rawNtsc)
+    }
 }
