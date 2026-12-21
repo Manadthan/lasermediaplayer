@@ -86,6 +86,8 @@ class SpuDecoderTest {
                 onButtons = { btns, _ ->
                     if (btns.isNotEmpty()) btnsRef.set(btns)
                 },
+                playPreMenuIntros = false,
+                pacePlayback = false,
             )
             session.start()
             try {

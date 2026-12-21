@@ -2,13 +2,20 @@ package io.github.manadthan.lmplight.dvdnav
 
 import io.github.manadthan.lmplight.core.DvdSpuDecoder
 import io.github.manadthan.lmplight.core.MenuAc3Demuxer
+import io.github.manadthan.lmplight.core.Mpeg2EsParser
 import io.github.manadthan.lmplight.core.RangeFetcher
+import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.SpuAssembler
 import io.github.manadthan.lmplight.core.SpuImage
+import io.github.manadthan.lmplight.core.VideoFrame
+import io.github.manadthan.lmplight.core.VideoSink
+import io.github.manadthan.lmplight.core.VobDemuxer
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.LinkedHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -26,30 +33,38 @@ data class DvdMenuButton(
 }
 
 /**
- * FEAT-031a — lecteur d'octets avec cache LRU par blocs de 64 Kio (cap 12 Mio) au-dessus d'un [RangeFetcher]
- * (Drive ou [io.github.manadthan.lmplight.core.FileRangeFetcher]). Évite les petites requêtes HTTP 2 Kio de
- * `libdvdread`/`libdvdnav` et compte les octets réellement lus sur le réseau (A2 : ≤ 15 Mo).
+ * FEAT-031a — lecteur d'octets avec cache LRU par blocs de 256 Kio (cap 16 Mio) + lecture anticipée séquentielle
+ * (1 bloc d'avance uniquement en lecture continue) au-dessus d'un [RangeFetcher] (Drive ou fichier local).
+ * Réduit fortement le nombre de requêtes HTTP séquentielles sur les menus animés et annonces d'avant-menu tout en
+ * gardant les lectures IFO/menu racine sous 15 Mo (A2).
  */
 class BlockCachedReader(
     private val fetcher: RangeFetcher,
     private val totalSize: Long,
-    private val blockSize: Int = 64 * 1024,
-    private val maxBlocks: Int = 192, // 12 Mio max
-) : DvdNavReader {
+    private val blockSize: Int = 256 * 1024,
+    private val maxBlocks: Int = 64, // 16 Mio max
+) : DvdNavReader, AutoCloseable {
     val fetchedBytes = AtomicLong(0)
     val fetchCount = AtomicLong(0)
 
+    private val closed = AtomicBoolean(false)
     private val cache = object : LinkedHashMap<Long, ByteArray>(maxBlocks, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean = size > maxBlocks
+    }
+    private var lastMissIdx = -2L
+    private var prefetchIdx = -1L
+    private var prefetchFuture: Future<ByteArray>? = null
+    private var prefetchExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LmpLight-dvdmenu-prefetch").apply { isDaemon = true }
     }
 
     @Synchronized
     override fun readAt(offset: Long, dst: ByteArray, len: Int): Int {
-        if (offset < 0L || offset >= totalSize || len <= 0) return 0
+        if (closed.get() || offset < 0L || offset >= totalSize || len <= 0) return 0
         val want = minOf(len.toLong(), totalSize - offset).toInt()
         var done = 0
         var pos = offset
-        while (done < want) {
+        while (done < want && !closed.get()) {
             val blockIdx = pos / blockSize
             val blockOff = (pos % blockSize).toInt()
             val block = getBlock(blockIdx)
@@ -65,33 +80,88 @@ class BlockCachedReader(
     }
 
     private fun getBlock(idx: Long): ByteArray {
-        cache[idx]?.let { return it }
+        cache[idx]?.let {
+            if (idx == lastMissIdx + 1) schedulePrefetch(idx + 1)
+            return it
+        }
+        val bytes = if (prefetchIdx == idx && prefetchFuture != null) {
+            val f = prefetchFuture!!
+            prefetchIdx = -1L
+            prefetchFuture = null
+            runCatching { f.get() }.getOrElse { fetchBlock(idx) }
+        } else {
+            fetchBlock(idx)
+        }
+        val sequential = idx == lastMissIdx + 1
+        lastMissIdx = idx
+        if (bytes.isNotEmpty()) {
+            cache[idx] = bytes
+            if (sequential) schedulePrefetch(idx + 1)
+        }
+        return bytes
+    }
+
+    private fun schedulePrefetch(nextIdx: Long) {
+        if (closed.get() || cache.containsKey(nextIdx) || prefetchIdx == nextIdx) return
+        if (nextIdx * blockSize >= totalSize) return
+        prefetchIdx = nextIdx
+        prefetchFuture = runCatching {
+            prefetchExec.submit<ByteArray> { fetchBlock(nextIdx) }
+        }.getOrNull()
+    }
+
+    private fun fetchBlock(idx: Long): ByteArray {
         val start = idx * blockSize
         val len = minOf(blockSize.toLong(), totalSize - start)
-        if (len <= 0L) return ByteArray(0)
+        if (len <= 0L || closed.get()) return ByteArray(0)
         val out = ByteArrayOutputStream(len.toInt())
         fetcher.fetch(start, len) { b, o, n -> out.write(b, o, n) }
         val bytes = out.toByteArray()
         fetchedBytes.addAndGet(bytes.size.toLong())
         fetchCount.incrementAndGet()
-        cache[idx] = bytes
         return bytes
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        prefetchFuture?.cancel(true)
+        prefetchFuture = null
+        prefetchExec.shutdownNow()
     }
 }
 
 /**
  * FEAT-031a — extrait le flux élémentaire MPEG-2 vidéo (`0xE0`) des secteurs DVD de 2 048 octets renvoyés par
- * `libdvdnav` (`DVDNAV_BLOCK_OK`) et le décode via [Mpeg2Native] (le décodeur FFmpeg intégré).
+ * `libdvdnav` (`DVDNAV_BLOCK_OK`), le découpe en unités d'accès complètes via [Mpeg2EsParser] (sans jamais couper
+ * une image en deux), et le décode via [Mpeg2Native] (le décodeur FFmpeg intégré).
  */
-class MenuVideoDecoder : AutoCloseable {
+class MenuVideoDecoder(
+    private val onAspect: (Float) -> Unit = {},
+) : AutoCloseable {
     private var mpeg2Handle: Long = 0L
-    private val videoBuf = ByteArrayOutputStream(131072)
     private var directIn: ByteBuffer = ByteBuffer.allocateDirect(262144)
     private var yuvBuf: ByteBuffer = ByteBuffer.allocateDirect(720 * 576 * 3 / 2)
     private val info = LongArray(Mpeg2Native.INFO)
+    private var currentCallback: ((ByteBuffer, Int, Int, Long) -> Unit)? = null
+    private var lastAspect: Float = 0f
     var width = 720; private set
     var height = 480; private set
     var framesDecoded = 0; private set
+
+    private val esParser = Mpeg2EsParser(object : VideoSink {
+        override fun onSequence(info: SequenceInfo) {
+            val aspect = info.displayAspect?.toFloat() ?: (4f / 3f)
+            if (aspect != lastAspect) {
+                lastAspect = aspect
+                onAspect(aspect)
+            }
+        }
+
+        override fun onFrame(frame: VideoFrame) {
+            val cb = currentCallback ?: return
+            decodeAccessUnit(frame.data, frame.pts, cb)
+        }
+    })
 
     private fun ensureOpen(): Boolean {
         if (mpeg2Handle != 0L) return true
@@ -100,11 +170,12 @@ class MenuVideoDecoder : AutoCloseable {
         return mpeg2Handle != 0L
     }
 
-    /** Alimente un secteur DVD de 2 048 octets ; retourne les octets YUV prêts si une image est décodée. */
-    fun feedSector(sector: ByteArray, len: Int, onFrame: (ByteBuffer, Int, Int) -> Unit) {
+    /** Alimente un secteur DVD de 2 048 octets ; invoque [onFrame] (yuv, w, h, pts90k) pour chaque image complète. */
+    fun feedSector(sector: ByteArray, len: Int, onFrame: (ByteBuffer, Int, Int, Long) -> Unit) {
         if (len < 14) return
         // En-tête Pack MPEG-2 : 00 00 01 BA
         if (sector[0] != 0.toByte() || sector[1] != 0.toByte() || sector[2] != 1.toByte() || (sector[3].toInt() and 0xFF) != 0xBA) return
+        currentCallback = onFrame
         val stuffing = sector[13].toInt() and 0x07
         var pos = 14 + stuffing
         while (pos + 6 <= len) {
@@ -113,43 +184,45 @@ class MenuVideoDecoder : AutoCloseable {
             val pesLen = ((sector[pos + 4].toInt() and 0xFF) shl 8) or (sector[pos + 5].toInt() and 0xFF)
             val next = if (pesLen == 0) len else minOf(len, pos + 6 + pesLen)
             if (streamId == 0xE0 && pos + 9 <= next) {
+                val flags = sector[pos + 7].toInt() and 0xFF
                 val hdrLen = sector[pos + 8].toInt() and 0xFF
                 val dataStart = pos + 9 + hdrLen
+                val pts = if ((flags and 0x80) != 0 && pos + 14 <= next) VobDemuxer.readPts(sector, pos + 9) else null
                 if (dataStart < next) {
-                    videoBuf.write(sector, dataStart, next - dataStart)
-                    if (videoBuf.size() >= 32768) flushPackets(onFrame)
+                    esParser.feed(sector, dataStart, next - dataStart, pts, 0)
                 }
             }
             pos = next
         }
     }
 
-    /** Force le décodage des octets accumulés (still frame / fin de cellule). */
-    fun flush(onFrame: (ByteBuffer, Int, Int) -> Unit) {
-        flushPackets(onFrame)
-        if (mpeg2Handle == 0L) return
-        while (Mpeg2Native.nativeDrain(mpeg2Handle, info) == 1) {
-            emitFrame(onFrame)
+    /** Force le décodage des images accumulées (still frame / fin de cellule) puis réinitialise pour la cellule suivante. */
+    fun flush(onFrame: (ByteBuffer, Int, Int, Long) -> Unit) {
+        currentCallback = onFrame
+        esParser.flush()
+        if (mpeg2Handle != 0L) {
+            while (Mpeg2Native.nativeDrain(mpeg2Handle, info) == 1) {
+                emitFrame(onFrame)
+            }
+            Mpeg2Native.nativeFlush(mpeg2Handle)
         }
-        Mpeg2Native.nativeFlush(mpeg2Handle)
+        esParser.resync()
     }
 
-    private fun flushPackets(onFrame: (ByteBuffer, Int, Int) -> Unit) {
-        if (videoBuf.size() == 0 || !ensureOpen()) return
-        val bytes = videoBuf.toByteArray()
-        videoBuf.reset()
-        if (directIn.capacity() < bytes.size) {
-            directIn = ByteBuffer.allocateDirect(maxOf(bytes.size, directIn.capacity() * 2))
+    private fun decodeAccessUnit(data: ByteArray, pts90k: Long, onFrame: (ByteBuffer, Int, Int, Long) -> Unit) {
+        if (data.isEmpty() || !ensureOpen()) return
+        if (directIn.capacity() < data.size) {
+            directIn = ByteBuffer.allocateDirect(maxOf(data.size, directIn.capacity() * 2))
         }
         directIn.clear()
-        directIn.put(bytes)
+        directIn.put(data)
         directIn.flip()
-        if (Mpeg2Native.nativeDecode(mpeg2Handle, directIn, 0, bytes.size, 0L, info) == 1) {
+        if (Mpeg2Native.nativeDecode(mpeg2Handle, directIn, 0, data.size, pts90k, info) == 1) {
             emitFrame(onFrame)
         }
     }
 
-    private fun emitFrame(onFrame: (ByteBuffer, Int, Int) -> Unit) {
+    private fun emitFrame(onFrame: (ByteBuffer, Int, Int, Long) -> Unit) {
         val w = info[0].toInt()
         val h = info[1].toInt()
         if (w <= 0 || h <= 0) return
@@ -158,16 +231,17 @@ class MenuVideoDecoder : AutoCloseable {
         if (yuvBuf.capacity() < need) yuvBuf = ByteBuffer.allocateDirect(need)
         if (Mpeg2Native.nativeCopy(mpeg2Handle, yuvBuf, w, (w + 1) / 2) == 0) {
             framesDecoded++
-            onFrame(yuvBuf, w, h)
+            onFrame(yuvBuf, w, h, info[2])
         }
     }
 
     override fun close() {
+        currentCallback = null
         if (mpeg2Handle != 0L) {
             Mpeg2Native.nativeClose(mpeg2Handle)
             mpeg2Handle = 0L
         }
-        videoBuf.reset()
+        esParser.resync()
     }
 }
 
@@ -179,12 +253,15 @@ class MenuVideoDecoder : AutoCloseable {
 class DvdMenuSession(
     private val reader: DvdNavReader,
     private val onFrame: (yuv: ByteBuffer, width: Int, height: Int) -> Unit = { _, _, _ -> },
+    private val onAspect: (Float) -> Unit = {},
     private val onButtons: (List<DvdMenuButton>, Int) -> Unit = { _, _ -> },
     private val onSpu: (SpuImage, IntArray, List<DvdMenuButton>, Int) -> Unit = { _, _, _, _ -> },
     private val onAc3Frame: (ByteArray) -> Unit = {},
     private val shouldHandoffToEpisode: (title: Int, chapter: Int) -> Boolean = { _, _ -> true },
     private val onTitleEntered: (title: Int, chapter: Int) -> Unit = { _, _ -> },
     private val onError: (String) -> Unit = {},
+    private val playPreMenuIntros: Boolean = true,
+    private val pacePlayback: Boolean = true,
 ) : AutoCloseable {
     private val closed = AtomicBoolean(false)
     private val lock = ReentrantLock()
@@ -194,6 +271,8 @@ class DvdMenuSession(
     @Volatile private var currentButtons: List<DvdMenuButton> = emptyList()
     @Volatile private var currentHighlight: Int = 1
     @Volatile private var inBonusTitle: Boolean = false
+    private var clockBasePts: Long = -1L
+    private var clockBaseWallNs: Long = 0L
     private var thread: Thread? = null
 
     val buttons: List<DvdMenuButton> get() = currentButtons
@@ -208,13 +287,15 @@ class DvdMenuSession(
         }
     }
 
-    /** Clic tactile en coordonnées DVD (0..719, 0..479/575). */
+    /** Clic tactile en coordonnées DVD (0..719, 0..479/575). Ne saute pas le still frame si le clic est hors bouton. */
     fun tap(dvdX: Int, dvdY: Int) {
         postAction {
             val h = handle
             if (h != 0L) {
-                DvdNavNative.nativeMouseActivate(h, dvdX, dvdY)
-                DvdNavNative.nativeStillSkip(h)
+                val hit = DvdNavNative.nativeMouseActivate(h, dvdX, dvdY) != 0
+                if (hit || currentButtons.isEmpty()) {
+                    DvdNavNative.nativeStillSkip(h)
+                }
             }
         }
     }
@@ -224,8 +305,9 @@ class DvdMenuSession(
         postAction {
             val h = handle
             if (h != 0L) {
-                DvdNavNative.nativeActivateButton(h, buttonId)
-                DvdNavNative.nativeStillSkip(h)
+                if (DvdNavNative.nativeActivateButton(h, buttonId) != 0) {
+                    DvdNavNative.nativeStillSkip(h)
+                }
             }
         }
     }
@@ -235,6 +317,7 @@ class DvdMenuSession(
             val h = handle
             if (h != 0L) {
                 inBonusTitle = false
+                resetClock()
                 if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
                     DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
                 }
@@ -248,6 +331,38 @@ class DvdMenuSession(
             pendingAction = action
             wake.signalAll()
         }
+    }
+
+    private fun resetClock() {
+        clockBasePts = -1L
+        clockBaseWallNs = 0L
+    }
+
+    private fun paceAndEmit(yuv: ByteBuffer, w: Int, h: Int, pts90k: Long) {
+        if (closed.get()) return
+        if (pacePlayback && pts90k >= 0L) {
+            val now = System.nanoTime()
+            if (clockBasePts < 0L || pts90k < clockBasePts) {
+                clockBasePts = pts90k
+                clockBaseWallNs = now
+            } else {
+                val targetNs = clockBaseWallNs + (pts90k - clockBasePts) * 1_000_000_000L / 90_000L
+                val waitNs = targetNs - now
+                if (waitNs > 2_000_000_000L) {
+                    // Discontinuité PTS (> 2 s) : réancrer l'horloge
+                    clockBasePts = pts90k
+                    clockBaseWallNs = now
+                } else if (waitNs > 1_000_000L) {
+                    var rem = waitNs
+                    lock.withLock {
+                        while (!closed.get() && pendingAction == null && rem > 0L) {
+                            rem = wake.awaitNanos(rem)
+                        }
+                    }
+                }
+            }
+        }
+        if (!closed.get()) onFrame(yuv, w, h)
     }
 
     private fun loop() {
@@ -265,12 +380,13 @@ class DvdMenuSession(
         val buf = ByteArray(2048)
         val meta = IntArray(6)
         val clut = IntArray(16)
-        val decoder = MenuVideoDecoder()
+        val decoder = MenuVideoDecoder(onAspect)
         val spuAssembler = SpuAssembler()
         val ac3Demuxer = MenuAc3Demuxer()
         var lastSpu: SpuImage? = null
         var jumpedToRoot = false
         var menuShown = false
+        val frameSink: (ByteBuffer, Int, Int, Long) -> Unit = { yuv, w, fh, pts -> paceAndEmit(yuv, w, fh, pts) }
         try {
             while (!closed.get()) {
                 runPendingAction()
@@ -289,8 +405,11 @@ class DvdMenuSession(
                             // FEAT-031b : bonus / titre hors catalogue lu directement avec son AC-3
                             inBonusTitle = true
                         }
-                    } else if (!jumpedToRoot) {
+                    } else if (!jumpedToRoot && (!playPreMenuIntros || shouldHandoffToEpisode(title, part))) {
+                        // Fin des annonces d'avant-menu sur un disque qui enchaîne vers Play All (ex. DBZ Vol. 18) :
+                        // comme l'utilisateur a demandé le menu DVD, bascule vers le menu racine.
                         jumpedToRoot = true
+                        resetClock()
                         if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
                             DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
                         }
@@ -302,7 +421,7 @@ class DvdMenuSession(
                 when (ev) {
                     DvdNavNative.BLOCK_OK -> {
                         val len = meta[0]
-                        decoder.feedSector(buf, len, onFrame)
+                        decoder.feedSector(buf, len, frameSink)
                         spuAssembler.feedSector(buf, len) { pkt ->
                             DvdNavNative.nativeClut(h, clut)
                             DvdSpuDecoder.decode(pkt, clut)?.let { img ->
@@ -321,20 +440,22 @@ class DvdMenuSession(
                         if (refreshButtons(h)) {
                             menuShown = true
                             lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
-                        } else if (!jumpedToRoot && !menuShown) {
-                            // Clip d'intro sans boutons (ex. logo Pony Canyon) : saut direct au menu racine (A2 ≤ 15 Mo)
+                        } else if (!playPreMenuIntros && !jumpedToRoot && !menuShown) {
+                            // Mode saut d'intro : saut direct au menu racine (A1/A2 ≤ 15 Mo)
                             if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) != 0 ||
                                 DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE) != 0) {
                                 jumpedToRoot = true
+                                resetClock()
                             }
                         }
                     }
                     DvdNavNative.STILL_FRAME -> {
-                        decoder.flush(onFrame)
+                        decoder.flush(frameSink)
+                        resetClock()
                         if (refreshButtons(h)) menuShown = true
                         lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                         val stillSec = meta[1]
-                        if (!menuShown && !jumpedToRoot) {
+                        if (!playPreMenuIntros && !menuShown && !jumpedToRoot) {
                             jumpedToRoot = true
                             DvdNavNative.nativeStillSkip(h)
                             if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
@@ -347,8 +468,9 @@ class DvdMenuSession(
                             DvdNavNative.nativeStillSkip(h)
                         }
                     }
-                    DvdNavNative.CELL_CHANGE, DvdNavNative.VTS_CHANGE -> {
-                        decoder.flush(onFrame)
+                    DvdNavNative.CELL_CHANGE, DvdNavNative.VTS_CHANGE, DvdNavNative.HOP_CHANNEL -> {
+                        decoder.flush(frameSink)
+                        resetClock()
                         spuAssembler.reset()
                         ac3Demuxer.reset()
                         DvdNavNative.nativeClut(h, clut)
@@ -360,6 +482,7 @@ class DvdMenuSession(
             if (!closed.get()) onError(t.message ?: t.javaClass.simpleName)
         } finally {
             decoder.close()
+            (reader as? AutoCloseable)?.let { runCatching { it.close() } }
             handle = 0L
             DvdNavNative.nativeClose(h)
         }
@@ -375,6 +498,7 @@ class DvdMenuSession(
     }
 
     private fun waitStill(stillSec: Int) {
+        if (!pacePlayback && stillSec in 1..254) return
         lock.withLock {
             if (closed.get() || pendingAction != null) return
             if (stillSec == 0xFF || stillSec <= 0) {
@@ -408,6 +532,7 @@ class DvdMenuSession(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         lock.withLock { wake.signalAll() }
+        (reader as? AutoCloseable)?.let { runCatching { it.close() } }
         thread?.let { t ->
             if (t !== Thread.currentThread()) runCatching { t.join(2000) }
         }
