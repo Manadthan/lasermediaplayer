@@ -217,4 +217,23 @@ class LightImageTest {
         assertEquals(ImageProfile.PURIST, g.profile)
         assertNull(g.forceFallback("déjà Puriste", ImageProfile.PURIST))
     }
+
+    /** FEAT-039 A2 — changement de profil Image et de proportions à chaud : fenêtre de mesure réinitialisée. */
+    @Test fun feat039A2GovernorHotSwapProfileAndAspect() {
+        val g = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE)
+        repeat(60) { g.record(40.0, 20.0, deinterlaced = false) }
+        g.setProfile(ImageProfile.LIGHT)
+        assertEquals(ImageProfile.LIGHT, g.profile)
+        assertNull("la fenêtre de mesure doit être remise à zéro après changement de profil", g.take())
+
+        repeat(100) { g.record(8.0, 3.0, deinterlaced = false) }
+        val r = g.take()!!
+        assertNull(r.fallbackMessage)
+        assertEquals(ImageProfile.LIGHT, g.profile)
+
+        g.setAspectMode(AspectMode.RAW)
+        assertEquals(AspectMode.RAW, g.aspectMode)
+        g.setProfile(ImageProfile.PURIST)
+        assertEquals(ImageProfile.PURIST, g.profile)
+    }
 }

@@ -40,13 +40,14 @@ import javax.microedition.khronos.opengles.GL10
 class LightVideoView(
     context: Context,
     initialProfile: ImageProfile,
-    private val aspectMode: AspectMode,
+    aspectMode: AspectMode,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
     diagLowBudget: Boolean = false,
     private val displayAspect: Float = 4f / 3f,
     private val onFallback: (String) -> Unit = {},
 ) : GLSurfaceView(context), VideoDecoderOutputBufferRenderer {
 
+    @Volatile private var aspectMode: AspectMode = aspectMode
     private val main = Handler(Looper.getMainLooper())
     private val pending = AtomicReference<VideoDecoderOutputBuffer?>()
     private val governor = RenderGovernor(
@@ -58,6 +59,24 @@ class LightVideoView(
 
     /** Décalage de période Media3 (µs) pour retrouver les drapeaux dans [flags]. */
     @Volatile var streamOffsetUs: Long = 0L
+
+    val activeProfile: ImageProfile get() = governor.profile
+    val activeAspectMode: AspectMode get() = aspectMode
+
+    /** FEAT-039 S3 — bascule de profil Image à chaud sur le fil GL sans interrompre le flux. */
+    fun setImageProfile(profile: ImageProfile) {
+        governor.setProfile(profile)
+        queueEvent { renderer.markConfigChanged() }
+        requestRender()
+    }
+
+    /** FEAT-039 S3 — bascule de proportions (SMPTE / Brutes) à chaud sur le fil GL. */
+    fun setAspectMode(mode: AspectMode) {
+        aspectMode = mode
+        governor.setAspectMode(mode)
+        queueEvent { renderer.markConfigChanged() }
+        requestRender()
+    }
 
     init {
         setEGLContextClientVersion(3)
@@ -219,6 +238,11 @@ class LightVideoView(
             fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0
             lastReportAt = SystemClock.elapsedRealtime()
             geometryLogged = false
+        }
+
+        fun markConfigChanged() {
+            geometryLogged = false
+            lastReportAt = SystemClock.elapsedRealtime()
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {

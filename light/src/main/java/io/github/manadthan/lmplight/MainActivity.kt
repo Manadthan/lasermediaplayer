@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.media.AudioManager
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.os.Handler
@@ -14,6 +15,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -35,7 +37,11 @@ import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
 import io.github.manadthan.lmplight.core.EpisodeBadges
+import io.github.manadthan.lmplight.core.GestureAction
+import io.github.manadthan.lmplight.core.LastPlayed
+import io.github.manadthan.lmplight.core.LastPlayedStore
 import io.github.manadthan.lmplight.core.LightPalette
+import io.github.manadthan.lmplight.core.PlayerGestureEngine
 import io.github.manadthan.lmplight.core.UiBadge
 import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.AspectMode
@@ -167,6 +173,8 @@ class MainActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("light", Context.MODE_PRIVATE) }
     private val settings by lazy { LightSettings(PrefsStore(prefs)) }
+    private val lastPlayed by lazy { LastPlayedStore(PrefsStore(prefs)) }
+    private var pendingQuickResume: LastPlayed? = null
     private val offline by lazy {
         LightOfflineStore(
             roots = { offlineRoots() },
@@ -522,6 +530,51 @@ class MainActivity : Activity() {
         }
     }
 
+    /** FEAT-039 S4 / S6 — carte « Reprendre la lecture » en 1 tap en haut de la bibliothèque (masquée si l'ISO n'est plus disponible). */
+    private fun addResumeCard(col: LinearLayout, available: List<CloudIso>) {
+        val (lp, matchedIso) = lastPlayed.match(available) ?: return
+        val card = LightStyle.card(this, clickable = true).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val thumbBmp = CoverBitmaps.get(lp.isoKey)
+        if (thumbBmp != null) {
+            val iv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(thumbBmp)
+                LightStyle.clipRounded(this, 6)
+            }
+            card.addView(iv, LinearLayout.LayoutParams(dp(44), dp(64)).apply { marginEnd = dp(12) })
+        }
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(text("Reprendre la lecture", 13.5f, bold = true).apply {
+            setTextColor(LightPalette.ACCENT)
+            setPadding(0, 0, 0, dp(2))
+        })
+        info.addView(text(lp.subtitle, 16f, bold = true).apply {
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, dp(6))
+        })
+        val bar = ThinProgressBar(this).apply { progress = lp.progressFraction }
+        info.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)))
+        card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val playBtn = LightStyle.hudIconButton(this, R.drawable.ic_hud_play, "Reprendre", sizeDp = 44, accent = true) {
+            iso = matchedIso
+            pendingQuickResume = lp
+            showEpisodes()
+        }
+        card.addView(playBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(12) })
+        card.setOnClickListener {
+            iso = matchedIso
+            pendingQuickResume = lp
+            showEpisodes()
+        }
+        col.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(12)
+        })
+    }
+
     /** FEAT-034 S4 — grille des volumes épinglés hors-ligne (zéro requête Drive). */
     private fun offlineLibraryGrid(col: LinearLayout, pinned: List<PinnedVolume>) {
         if (pinned.isEmpty()) {
@@ -529,6 +582,7 @@ class MainActivity : Activity() {
             return
         }
         val isos = pinned.map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
+        addResumeCard(col, isos)
         val items = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
         val pinnedByKey = pinned.associateBy { it.isoKey }
         val grid = GridView(this).apply {
@@ -584,6 +638,7 @@ class MainActivity : Activity() {
             col.addView(button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() })
             return
         }
+        addResumeCard(col, list)
         val items = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
         val pinnedKeys = offline.listPinned().associateBy { it.isoKey }
         val partialByKey = offline.listPartials().associateBy { it.isoKey }
@@ -753,9 +808,23 @@ class MainActivity : Activity() {
                     LightLog.e("Dossier des FLAC : ${DriveBrowser.message(e)}")
                     media = null
                 }
+                val qr = pendingQuickResume
+                if (qr != null && qr.isoKey == target.key) {
+                    pendingQuickResume = null
+                    val ref = opened.episodes.firstOrNull { it.episode == qr.episode }
+                        ?: opened.allTitles().firstOrNull { it.title == qr.episode }?.ref
+                    if (ref != null) {
+                        val rp = resumes?.get(qr.episode) ?: ResumePoint(qr.episode, qr.positionMs, qr.trackId)
+                        LightLog.i("Reprise rapide 1 tap : ${ref.label} à ${Jumps.clock(rp.positionMs)}")
+                        openEpisode(ref, rp)
+                        return@onSuccess
+                    }
+                }
+                pendingQuickResume = null
                 episodeList(col, opened, m.exceptionOrNull(), target)
                 if (pinned == null) refreshMediaIfStale(target)
             }.onFailure { e ->
+                pendingQuickResume = null
                 LightLog.e("Ouverture de l'ISO : ${DriveBrowser.message(e)}")
                 error(col, folderMessage(e, "des ISO")) { showEpisodes() }
             }
@@ -820,6 +889,7 @@ class MainActivity : Activity() {
         col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 15.5f, secondary = true))
         if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture possible avec le son du DVD en secours.") { showEpisodes() }
         rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched)
+        val lp = lastPlayed.get()
         val lv = ListView(this).apply {
             divider = ColorDrawable(Color.TRANSPARENT)
             dividerHeight = dp(10)
@@ -846,16 +916,30 @@ class MainActivity : Activity() {
                     }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = dp(6)
                     })
+                    addView(ThinProgressBar(this@MainActivity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)).apply {
+                        topMargin = dp(8)
+                    })
                 }
                 (card.getChildAt(0) as TextView).text = row.title
                 val badgeRow = card.getChildAt(1) as LinearLayout
                 badgeRow.removeAllViews()
                 EpisodeBadges.forEpisode(row).forEachIndexed { idx, b ->
                     val v = LightStyle.badge(this@MainActivity, b)
-                    val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    if (idx > 0) lp.marginStart = dp(6)
-                    badgeRow.addView(v, lp)
+                    val lpBadge = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    if (idx > 0) lpBadge.marginStart = dp(6)
+                    badgeRow.addView(v, lpBadge)
                 }
+                val prog = card.getChildAt(2) as ThinProgressBar
+                val frac = when {
+                    row.resume != null -> {
+                        val estDur = if (lp != null && lp.discId == d.discId && lp.episode == row.ref.episode && lp.durationMs > 0L) lp.durationMs else 24L * 60_000L
+                        (row.resume!!.positionMs.toFloat() / estDur.toFloat()).coerceIn(0.05f, 0.95f)
+                    }
+                    row.watched -> 1f
+                    else -> 0f
+                }
+                prog.progress = frac
+                prog.visibility = if (frac > 0f) View.VISIBLE else View.GONE
                 return card
             }
         }
@@ -1415,7 +1499,87 @@ class MainActivity : Activity() {
         subtitles = subs
         playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
-        root.setOnClickListener { if (overlay.visibility != View.VISIBLE) bar.toggle() }
+        // FEAT-039 S1 / S2 : pilule d'indication geste (±10 s, luminosité, volume) et bouton Déverrouiller
+        val gesturePill = text("", 18f, bold = true).apply {
+            setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER
+            background = LightStyle.roundedBg(this@MainActivity, LightPalette.HUD_PILL_BG, radiusDp = 22, strokeColor = LightPalette.ACCENT)
+            setPadding(dp(20), dp(10), dp(20), dp(10)); visibility = View.GONE
+        }
+        root.addView(gesturePill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        val hideGesturePill = Runnable { gesturePill.visibility = View.GONE }
+        fun showGesture(msg: String, autoHideMs: Long = 900L) {
+            main.removeCallbacks(hideGesturePill)
+            gesturePill.text = msg
+            gesturePill.visibility = View.VISIBLE
+            if (autoHideMs > 0L) main.postDelayed(hideGesturePill, autoHideMs)
+        }
+        val gestures = PlayerGestureEngine(resources.displayMetrics.density)
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        lateinit var unlockBtn: Button
+        val hideUnlock = Runnable { unlockBtn.visibility = View.GONE }
+        unlockBtn = button("Déverrouiller", accent = true, iconRes = R.drawable.ic_hud_lock) {
+            gestures.locked = false
+            main.removeCallbacks(hideUnlock)
+            unlockBtn.visibility = View.GONE
+            bar.show()
+        }.apply { visibility = View.GONE }
+        root.addView(unlockBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(28)
+        })
+        bar.onLockRequested = {
+            gestures.locked = true
+            bar.hide()
+            main.removeCallbacks(hideUnlock)
+            unlockBtn.visibility = View.VISIBLE
+            main.postDelayed(hideUnlock, 3_000)
+        }
+        root.setOnTouchListener { v, ev ->
+            if (overlay.visibility == View.VISIBLE) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val curBright = window.attributes.screenBrightness.let { if (it < 0f) 0.5f else it }
+                    val maxVol = (audioMgr?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                    val curVol = (audioMgr?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7).toFloat() / maxVol
+                    gestures.onDown(ev.x, ev.y, v.width.toFloat(), v.height.toFloat(), curBright, curVol)
+                }
+                MotionEvent.ACTION_MOVE -> when (val act = gestures.onMove(ev.x, ev.y, v.width.toFloat(), v.height.toFloat())) {
+                    is GestureAction.DragBrightness -> {
+                        val lp = window.attributes
+                        lp.screenBrightness = act.fraction
+                        window.attributes = lp
+                        showGesture("Luminosité ${(act.fraction * 100).toInt()} %", autoHideMs = 0L)
+                    }
+                    is GestureAction.DragVolume -> {
+                        val maxVol = (audioMgr?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                        audioMgr?.setStreamVolume(AudioManager.STREAM_MUSIC, (act.fraction * maxVol).toInt().coerceIn(0, maxVol), 0)
+                        showGesture("Volume ${(act.fraction * 100).toInt()} %", autoHideMs = 0L)
+                    }
+                    else -> Unit
+                }
+                MotionEvent.ACTION_UP -> when (val act = gestures.onUp(ev.x, ev.y, v.width.toFloat(), SystemClock.elapsedRealtime())) {
+                    GestureAction.ToggleHud -> bar.toggle()
+                    GestureAction.ShowUnlockHint -> {
+                        main.removeCallbacks(hideUnlock)
+                        unlockBtn.visibility = View.VISIBLE
+                        main.postDelayed(hideUnlock, 3_000)
+                    }
+                    is GestureAction.DoubleTapSeek -> {
+                        val targetMs = if (act.deltaSec < 0) Jumps.back10(p.positionMs, chapters) else Jumps.forward10(p.positionMs, chapters)
+                        p.seekTo(targetMs, if (act.deltaSec < 0) JumpKind.BACK10 else JumpKind.FORWARD10)
+                        subtitles?.refresh()
+                        val sign = if (act.cumulativeSec > 0) "+" else "−"
+                        showGesture("$sign${kotlin.math.abs(act.cumulativeSec)} s")
+                    }
+                    GestureAction.DragEnd -> {
+                        main.removeCallbacks(hideGesturePill)
+                        main.postDelayed(hideGesturePill, 500)
+                    }
+                    else -> Unit
+                }
+                MotionEvent.ACTION_CANCEL -> gestures.reset()
+            }
+            true
+        }
         val hasDvdSpu = playing?.dvdSpuTracks?.isNotEmpty() == true
         p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence,
             dvdAudioTracks = dvdAudioTracks, localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir,
@@ -1478,11 +1642,12 @@ class MainActivity : Activity() {
     private fun cancelCountdown() { countdown?.let { main.removeCallbacks(it) }; countdown = null }
 
     /**
-     * FEAT-030b Q3 / FEAT-038 S4 — HUD lecteur cinéma en surimpression (masqué après 3 s de lecture, fondu 180 ms) :
-     * bandeau supérieur (Retour + titre), panneau inférieur en dégradé avec curseur ambre-or, icônes vectorielles
-     * (chapitres, ±10 s, Lecture/Pause mis en valeur) et pilules Piste / Sous-titres / Menu.
+     * FEAT-030b Q3 / FEAT-038 S4 / FEAT-039 S2–S3 — HUD lecteur cinéma en surimpression (masqué après 3,5 s, fondu 180 ms) :
+     * bandeau supérieur (Retour + titre + cadenas), panneau inférieur en dégradé avec curseur à repères de chapitres,
+     * icônes vectorielles et pilules Piste / Sous-titres / Chapitres / Image / Menu.
      */
     private inner class PlayerBar(root: FrameLayout, episodeTitle: String) {
+        var onLockRequested: (() -> Unit)? = null
         private val topBar = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1502,7 +1667,7 @@ class MainActivity : Activity() {
             setTextColor(LightPalette.TEXT_PRIMARY)
             typeface = android.graphics.Typeface.MONOSPACE
         }
-        private val seek = SeekBar(this@MainActivity).also { LightStyle.styleSeekBar(it) }
+        private val seek = ChapterSeekBar(this@MainActivity).also { LightStyle.styleSeekBar(it) }
         private val buttons = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         private val choices = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         private val choicesScroll = android.widget.HorizontalScrollView(this@MainActivity).apply {
@@ -1515,6 +1680,7 @@ class MainActivity : Activity() {
         private lateinit var pause: ImageButton
         private lateinit var trackButton: Button
         private lateinit var subButton: Button
+        private var imageButton: Button? = null
         private var dragging = false
         private var visible = false
         private var p: EpisodePlayer? = null
@@ -1537,6 +1703,7 @@ class MainActivity : Activity() {
                 pause.contentDescription = if (pl.isPlaying) "Pause" else "Lecture"
                 trackButton.text = pl.track?.shortLabel ?: pl.dvdAudioTracks.getOrNull(pl.dvdAudioIndex)?.label ?: "Piste"
                 subButton.text = playing?.activeVobSub?.label ?: EpisodeSubtitles.label(playing?.subtitleLang)
+                (glView as? LightVideoView)?.let { lv -> imageButton?.text = lv.activeProfile.label }
                 maybeSaveResume()
                 main.postDelayed(this, 500)
             }
@@ -1570,6 +1737,9 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(12), 0, dp(8), 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, "Verrouiller l'écran", sizeDp = 46) {
+                onLockRequested?.invoke()
+            })
             root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
             val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1599,6 +1769,9 @@ class MainActivity : Activity() {
         fun attach(pl: EpisodePlayer, ch: EpisodeChapters) {
             p = pl; chapters = ch
             seek.max = 1000
+            if (ch.durationMs > 0L && ch.startsMs.size > 1) {
+                seek.setChapterFractions(ch.startsMs.map { it.toFloat() / ch.durationMs.toFloat() }.toFloatArray())
+            }
             fun act(kind: JumpKind, target: (Long) -> Long?) {
                 val to = target(pl.positionMs) ?: return
                 pl.seekTo(to, kind); render(to); show()
@@ -1624,6 +1797,14 @@ class MainActivity : Activity() {
             buttons.addView(trackButton)
             subButton = LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_subtitles, "ST") { toggleSubtitles() }
             buttons.addView(subButton)
+            if (ch.startsMs.size > 1) {
+                buttons.addView(LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_chapters, "Chapitres") { toggleChapters() })
+            }
+            if (glView is LightVideoView) {
+                val imgBtn = LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_image, settings.imageProfile.label) { toggleImage() }
+                imageButton = imgBtn
+                buttons.addView(imgBtn)
+            }
             buttons.addView(LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_menu, "Menu") {
                 cancelCountdown(); saveResume(); stopPlayer(); showDvdMenu()
             })
@@ -1649,6 +1830,54 @@ class MainActivity : Activity() {
                 marginStart = dp(4); marginEnd = dp(4)
             }
             choices.addView(c, lp)
+        }
+
+        /** FEAT-039 S3 — liste directe des chapitres dans le HUD. */
+        private fun toggleChapters() {
+            val pl = p ?: return
+            val ch = chapters ?: return
+            if (choicesScroll.visibility == View.VISIBLE && choicesKind == "chap") { choicesScroll.visibility = View.GONE; return }
+            choices.removeAllViews(); choicesKind = "chap"
+            val currentIdx = ch.indexAt(pl.positionMs)
+            ch.startsMs.forEachIndexed { idx, startMs ->
+                addChoiceChip("Ch. ${idx + 1} · ${Jumps.clock(startMs)}", idx == currentIdx) {
+                    choicesScroll.visibility = View.GONE
+                    pl.seekTo(startMs, JumpKind.SLIDER)
+                    render(startMs)
+                    subtitles?.refresh()
+                    show()
+                }
+            }
+            choicesScroll.visibility = View.VISIBLE
+            show()
+        }
+
+        /** FEAT-039 S3 — bascule profil Image et proportions à chaud (0 coupure réseau, 0 rechargement FLAC). */
+        private fun toggleImage() {
+            val lv = glView as? LightVideoView ?: return
+            if (choicesScroll.visibility == View.VISIBLE && choicesKind == "img") { choicesScroll.visibility = View.GONE; return }
+            choices.removeAllViews(); choicesKind = "img"
+            for (prof in ImageProfile.values()) {
+                addChoiceChip(prof.label, prof == lv.activeProfile) {
+                    settings.imageProfile = prof
+                    lv.setImageProfile(prof)
+                    imageButton?.text = prof.label
+                    LightLog.i("Image à chaud : profil=${prof.label}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+            }
+            for (mode in AspectMode.values()) {
+                addChoiceChip(mode.label, mode == lv.activeAspectMode) {
+                    settings.aspectMode = mode
+                    lv.setAspectMode(mode)
+                    LightLog.i("Image à chaud : proportions=${mode.label}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+            }
+            choicesScroll.visibility = View.VISIBLE
+            show()
         }
 
         private fun toggleTracks() {
@@ -1772,7 +2001,7 @@ class MainActivity : Activity() {
         if (ResumeStore.due(t, now.lastSave)) { now.lastSave = t; saveResume() }
     }
 
-    /** S4 — enregistre (ou efface : début < 10 s, aperçu atteint) le point de reprise ; FEAT-030d : « Vu » à l'aperçu. */
+    /** S4 — enregistre (ou efface : début < 10 s, aperçu atteint) le point de reprise ; FEAT-030d : « Vu » à l'aperçu ; FEAT-039 : dernier épisode lu. */
     private fun saveResume() {
         val now = playing ?: return
         val p = player ?: return
@@ -1780,6 +2009,27 @@ class MainActivity : Activity() {
         val pos = p.positionMs
         resumes?.save(now.ref.episode, pos, ch, p.track?.id)
         watched?.update(now.ref.episode, pos, ch)
+        val curIso = iso
+        val curDisc = disc
+        if (curIso != null && curDisc != null) {
+            if (pos >= ResumeStore.MIN_MS && pos < ch.previewStartMs) {
+                lastPlayed.save(LastPlayed(
+                    isoKey = curIso.key,
+                    isoName = curIso.name,
+                    volume = curDisc.volume,
+                    discId = curDisc.discId,
+                    episode = now.ref.episode,
+                    title = now.ref.label,
+                    positionMs = pos,
+                    durationMs = ch.durationMs,
+                    trackId = p.track?.id,
+                    updatedAtMs = System.currentTimeMillis(),
+                ))
+            } else if (pos >= ch.previewStartMs) {
+                val lp = lastPlayed.get()
+                if (lp != null && lp.isoKey == curIso.key && lp.episode == now.ref.episode) lastPlayed.clear()
+            }
+        }
     }
 
     private fun stopPlayer() {
@@ -1819,20 +2069,22 @@ class MainActivity : Activity() {
         }
     }
 
-    // --- FEAT-030d : réglages ----------------------------------------------------------------------------------
+    // --- FEAT-030d / FEAT-039 : réglages (position de défilement conservée au clic) ----------------------------
 
-    private fun showSettings() {
+    private fun showSettings(scrollY: Int = 0) {
         screen = Screen.SETTINGS
         gen++
         val col = page("Réglages")
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(24)) }
-        col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val scroll = ScrollView(this).apply { addView(body) }
+        col.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }
         fun section(title: String) = body.addView(text(title, 18f, bold = true).apply {
             setTextColor(LightPalette.ACCENT)
             setPadding(dp(2), dp(18), dp(2), dp(6))
         })
         fun choices(vararg options: Pair<String, Boolean>, pick: (Int) -> Unit) {
-            val chips = options.mapIndexed { i, (label, on) -> LightStyle.chip(this, label, on) { pick(i); showSettings() } }
+            val chips = options.mapIndexed { i, (label, on) -> LightStyle.chip(this, label, on) { pick(i); showSettings(scroll.scrollY) } }
             body.addView(LightStyle.scrollRow(this, chips, gapDp = 8),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
         }
