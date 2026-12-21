@@ -7,6 +7,8 @@ import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
 import io.github.manadthan.lmpplus.stream.S3Client
 import java.io.File
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * FEAT-030d — ce que l'appareil sait d'un ISO déjà ouvert : volume reconnu (ou null), étiquette, `discId` (jaquette par
@@ -102,3 +104,121 @@ object LightLibrary {
         return c.image
     }
 }
+
+/** FEAT-042 S2 — filtres rapides de la bibliothèque. */
+enum class LibraryFilter(val label: String) {
+    ALL("Tous"),
+    OFFLINE("Hors-ligne"),
+    IN_PROGRESS("En cours"),
+    UNWATCHED("Non vus"),
+    GENERIC("DVD"),
+}
+
+/**
+ * FEAT-042 S3 / A1 — avancement d'un volume calculé localement depuis `KnownDisc`, `WatchedStore` et `ResumeStore`
+ * (0 ouverture d'ISO, 0 requête réseau).
+ */
+data class VolumeProgress(
+    val watchedCount: Int,
+    val totalCount: Int,
+    val hasResume: Boolean,
+) {
+    val isComplete: Boolean get() = totalCount > 0 && watchedCount >= totalCount
+    val isInProgress: Boolean get() = hasResume || (totalCount > 0 && watchedCount in 1 until totalCount)
+    val isUnwatched: Boolean get() = watchedCount == 0 && !hasResume
+
+    companion object {
+        val UNKNOWN = VolumeProgress(0, 0, false)
+
+        fun compute(item: LibraryItem, store: KeyValueStore): VolumeProgress {
+            val eps = item.episodes
+            val total = if (eps.isEmpty()) 0 else (eps.last - eps.first + 1)
+            val discId = item.known?.discId ?: return VolumeProgress(0, total, false)
+            val watchedStore = WatchedStore(store, discId)
+            val resumeStore = ResumeStore(store, discId)
+            if (total == 0) {
+                // DVD générique : vérifie si au moins un titre (1..20) a une reprise
+                val anyResume = (1..20).any { resumeStore.get(it) != null }
+                return VolumeProgress(0, 0, anyResume)
+            }
+            var w = 0
+            var r = false
+            for (ep in eps) {
+                if (watchedStore.isWatched(ep)) w++
+                if (!r && resumeStore.get(ep) != null) r = true
+            }
+            return VolumeProgress(w, total, r)
+        }
+    }
+}
+
+/**
+ * FEAT-042 S1 / S2 / A1 — recherche instantanée en mémoire (numéro de volume, numéro d'épisode inclus dans le volume,
+ * titre ou nom d'ISO, insensible à la casse et aux accents) + filtres rapides et compteurs.
+ */
+object LibrarySearch {
+    private val DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val SPACES = Regex("\\s+")
+
+    fun normalize(s: String): String =
+        DIACRITICS.replace(Normalizer.normalize(s.trim(), Normalizer.Form.NFD), "").lowercase(Locale.ROOT)
+
+    fun matchesQuery(item: LibraryItem, rawQuery: String): Boolean {
+        val q = normalize(rawQuery)
+        if (q.isEmpty()) return true
+        val haystack = normalize(
+            buildString {
+                append(item.caption).append(' ')
+                append(item.subCaption).append(' ')
+                append(item.title).append(' ')
+                append(item.iso.name)
+                if (item.generic) append(" dvd")
+            }
+        )
+        val tokens = q.split(SPACES).filter { it.isNotEmpty() }
+        return tokens.all { tok ->
+            val num = tok.toIntOrNull()
+            if (num != null) {
+                item.volume == num || num in item.episodes || haystack.contains(tok)
+            } else {
+                haystack.contains(tok)
+            }
+        }
+    }
+
+    fun matchesFilter(
+        item: LibraryItem,
+        filter: LibraryFilter,
+        pinned: Boolean,
+        progress: VolumeProgress,
+    ): Boolean = when (filter) {
+        LibraryFilter.ALL -> true
+        LibraryFilter.OFFLINE -> pinned
+        LibraryFilter.IN_PROGRESS -> progress.isInProgress
+        LibraryFilter.UNWATCHED -> progress.isUnwatched
+        LibraryFilter.GENERIC -> item.generic
+    }
+
+    fun filter(
+        items: List<LibraryItem>,
+        query: String,
+        filter: LibraryFilter,
+        isPinned: (LibraryItem) -> Boolean,
+        progressOf: (LibraryItem) -> VolumeProgress,
+    ): List<LibraryItem> = items.filter { item ->
+        matchesFilter(item, filter, isPinned(item), progressOf(item)) && matchesQuery(item, query)
+    }
+
+    fun counts(
+        items: List<LibraryItem>,
+        isPinned: (LibraryItem) -> Boolean,
+        progressOf: (LibraryItem) -> VolumeProgress,
+    ): Map<LibraryFilter, Int> {
+        val map = LinkedHashMap<LibraryFilter, Int>(LibraryFilter.values().size)
+        for (f in LibraryFilter.values()) {
+            map[f] = items.count { matchesFilter(it, f, isPinned(it), progressOf(it)) }
+        }
+        return map
+    }
+}
+
