@@ -54,8 +54,27 @@ data class DvdAudioTrack(
     }
 }
 
-/** Une PGC : ses cellules (1..n), la 1re cellule de chaque programme (1..p) et sa durée BCD (ms). */
-class Pgc(val cells: List<CellPlayback>, val programFirstCell: List<Int>, val durationMs: Long = 0L) {
+/** FEAT-037 — une piste de sous-titres DVD (VOBSUB / SPU) déclarée dans `VTS_nn_0.IFO` (sous-flux `0x20..0x3F`). */
+data class DvdSpuTrack(
+    val index: Int,
+    val streamId: Int,
+    val lang: String,
+    val codeExtension: Int = 0,
+) {
+    val label: String get() = buildString {
+        if (lang.isNotEmpty()) append(lang.uppercase()) else append("Piste ${index + 1}")
+        append(" (DVD)")
+    }
+}
+
+/** Une PGC : ses cellules (1..n), la 1re cellule de chaque programme (1..p), sa durée BCD (ms), sa CLUT et ses SPU. */
+class Pgc(
+    val cells: List<CellPlayback>,
+    val programFirstCell: List<Int>,
+    val durationMs: Long = 0L,
+    val clut: IntArray = IntArray(16),
+    val spuStreamIds: IntArray = IntArray(32) { 0x20 + it },
+) {
     /** Cellules (indices 1-based) du programme [pgn]. */
     fun programCells(pgn: Int): IntRange {
         require(pgn in 1..programFirstCell.size) { "programme $pgn absent (${programFirstCell.size})" }
@@ -69,8 +88,8 @@ class Pgc(val cells: List<CellPlayback>, val programFirstCell: List<Int>, val du
 data class Ptt(val pgcn: Int, val pgn: Int)
 
 /**
- * FEAT-030a / FEAT-035 — le VTS (VTS_nn_0.IFO) complet pour la lecture : chapitres (PTT), PGC (cellules, programmes,
- * durée BCD), attributs vidéo (4:3 / 16:9, NTSC / PAL) et pistes audio (AC-3, MP2, LPCM, langue, canaux).
+ * FEAT-030a / FEAT-035 / FEAT-037 — le VTS (VTS_nn_0.IFO) complet pour la lecture : chapitres (PTT), PGC (cellules,
+ * programmes, durée BCD, palette CLUT 16 couleurs), attributs vidéo (4:3 / 16:9, NTSC / PAL), pistes audio et SPU.
  */
 class VtsIfo(
     val vtsttVobs: Long,
@@ -79,8 +98,15 @@ class VtsIfo(
     val is16x9: Boolean = false,
     val isPal: Boolean = false,
     val audioTracks: List<DvdAudioTrack> = emptyList(),
+    val spuTracks: List<DvdSpuTrack> = emptyList(),
 ) {
     val aspect: Float get() = if (is16x9) 16f / 9f else 4f / 3f
+
+    /** FEAT-037 — palette CLUT 16 entrées (YCbCr) de la 1re PGC du titre [vtsTitle]. */
+    fun clutOf(vtsTitle: Int): IntArray {
+        val pgcn = titles.getOrNull(vtsTitle - 1)?.firstOrNull()?.pgcn ?: 1
+        return pgcs.getOrNull(pgcn - 1)?.clut ?: IntArray(16)
+    }
 
     /** Durée estimée (ms) d'un titre du VTS à partir des durées BCD de ses PGC distinctes. */
     fun durationMsOf(vtsTitle: Int): Long {
@@ -151,6 +177,10 @@ class VtsIfo(
                 val end = if (i + 1 < nTitles) offsets[i + 1] else lastByte + 1
                 (0 until (end - off) / 4).map { c -> Ptt(b.be16(ptt + off + c * 4), b.be16(ptt + off + c * 4 + 2)) }
             }
+            // FEAT-035 : attributs vidéo (0x200) lus avant les PGC pour choisir le mapping SPU 4:3 vs 16:9
+            val isPal = b.size >= 0x202 && ((b.be16(0x200) ushr 12) and 3) == 1
+            val is16x9 = b.size >= 0x202 && ((b.be16(0x200) ushr 10) and 3) == 3
+
             val nPgc = b.be16(pgcit)
             val pgcs = (0 until nPgc).map { i ->
                 val pgc = pgcit + b.be32(pgcit + 8 + i * 8 + 4).toInt()
@@ -169,16 +199,28 @@ class VtsIfo(
                         lastSector = b.be32(e + 20),
                     )
                 }
-                Pgc(cells, (0 until nPrograms).map { b.u8(progMap + it) }, durationMs)
+                // FEAT-037 : table de mapping SPU (pgc + 0x1C, 32 × 4 octets) et palette CLUT (pgc + 0xA4, 16 × 4 octets)
+                val spuIds = IntArray(32) { 0x20 + it }
+                if (pgc + 0x9C <= b.size) {
+                    for (s in 0 until 32) {
+                        val v = b.be32(pgc + 0x1C + s * 4)
+                        if ((v and 0x80000000L) != 0L) {
+                            val id43 = ((v ushr 24) and 0x1FL).toInt()
+                            val idWide = ((v ushr 16) and 0x1FL).toInt()
+                            val chosen = if (is16x9 && idWide > 0) idWide else id43
+                            spuIds[s] = 0x20 + chosen
+                        }
+                    }
+                }
+                val clut = IntArray(16)
+                if (pgc + 0xE4 <= b.size) {
+                    for (c in 0 until 16) clut[c] = b.be32(pgc + 0xA4 + c * 4).toInt()
+                }
+                Pgc(cells, (0 until nPrograms).map { b.u8(progMap + it) }, durationMs, clut, spuIds)
             }
-            // FEAT-035 : attributs vidéo (0x200) et table audio (0x202 + 8 × 8 octets à 0x204)
-            var is16x9 = false
-            var isPal = false
+            // FEAT-035 : table audio (0x202 + 8 × 8 octets à 0x204)
             val audioTracks = ArrayList<DvdAudioTrack>()
             if (b.size >= 0x244) {
-                val vAttr = b.be16(0x200)
-                isPal = ((vAttr ushr 12) and 3) == 1
-                is16x9 = ((vAttr ushr 10) and 3) == 3
                 val nAudio = b.be16(0x202).coerceIn(0, 8)
                 for (i in 0 until nAudio) {
                     val o = 0x204 + i * 8
@@ -206,7 +248,25 @@ class VtsIfo(
                     audioTracks += DvdAudioTrack(i, streamId, codec, channels, lang)
                 }
             }
-            return VtsIfo(vobs, titles, pgcs, is16x9, isPal, audioTracks)
+            // FEAT-037 : table des sous-titres VOBSUB (0x254 + 32 × 6 octets à 0x256)
+            val spuTracks = ArrayList<DvdSpuTrack>()
+            if (b.size >= 0x256) {
+                val nSub = b.be16(0x254).coerceIn(0, 32)
+                val defaultIds = pgcs.firstOrNull()?.spuStreamIds
+                for (i in 0 until nSub) {
+                    val o = 0x256 + i * 6
+                    if (o + 6 > b.size) break
+                    val b0 = b.u8(o)
+                    val lang = if ((b0 and 3) == 1) {
+                        val c1 = b.u8(o + 2); val c2 = b.u8(o + 3)
+                        if (c1 in 0x41..0x7A && c2 in 0x41..0x7A) "${c1.toChar()}${c2.toChar()}".lowercase() else ""
+                    } else ""
+                    val codeExt = b.u8(o + 5)
+                    val streamId = defaultIds?.getOrElse(i) { 0x20 + i } ?: (0x20 + i)
+                    spuTracks += DvdSpuTrack(i, streamId, lang, codeExt)
+                }
+            }
+            return VtsIfo(vobs, titles, pgcs, is16x9, isPal, audioTracks, spuTracks)
         }
     }
 }

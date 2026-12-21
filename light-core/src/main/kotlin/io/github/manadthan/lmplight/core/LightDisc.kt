@@ -108,6 +108,18 @@ class LightDisc private constructor(
         return runCatching { vts(t.titleSet).aspect }.getOrDefault(4f / 3f)
     }
 
+    /** FEAT-037 — pistes de sous-titres DVD natifs (VOBSUB / SPU) du VTS du titre [ref]. */
+    fun dvdSpuTracks(ref: EpisodeRef): List<DvdSpuTrack> {
+        val t = vmg.titles.getOrNull(ref.title - 1) ?: return emptyList()
+        return runCatching { vts(t.titleSet).spuTracks }.getOrDefault(emptyList())
+    }
+
+    /** FEAT-037 — palette CLUT 16 couleurs (YCbCr) du PGC du titre [ref]. */
+    fun spuClutOf(ref: EpisodeRef): IntArray {
+        val t = vmg.titles.getOrNull(ref.title - 1) ?: return IntArray(16)
+        return runCatching { vts(t.titleSet).clutOf(t.vtsTitle) }.getOrDefault(IntArray(16))
+    }
+
     fun vts(titleSet: Int): VtsIfo = vtsCache.getOrPut(titleSet) {
         val e = ifoEntry(titleSet) ?: throw DiscException("${ifoName(titleSet)} absent")
         try { VtsIfo.parse(reader.bytes(e.sector, e.length)) } catch (x: IllegalArgumentException) {

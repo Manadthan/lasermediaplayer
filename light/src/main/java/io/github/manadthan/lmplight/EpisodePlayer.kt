@@ -381,6 +381,9 @@ class EpisodePlayer(
         return r
     }
 
+    /** FEAT-037 — collecteur VOBSUB/SPU natif du DVD (alimenté par les secteurs VOB déjà lus, 0 octet réseau en plus). */
+    var vobSubCollector: io.github.manadthan.lmplight.core.VobSubCollector? = null; private set
+
     private fun source(t: EpisodeTrack?, r: FluxRunner): MediaSource {
         val m = FlacTimeMap(t?.track)
         val dvdAudio = if (t == null) dvdAudioTracks else emptyList()
@@ -391,7 +394,8 @@ class EpisodePlayer(
                         initialSequence = videoSequence,
                         onSequenceSeen = { if (videoSequence == null) videoSequence = it },
                         onKeyFrame = { jump?.markGop(SystemClock.elapsedRealtime()) },
-                        dvdAudioTracks = dvdAudio))
+                        dvdAudioTracks = dvdAudio,
+                        spuSink = vobSubCollector))
                 })
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
             .createMediaSource(MediaItem.fromUri("lmplight://episode"))
@@ -411,7 +415,8 @@ class EpisodePlayer(
     fun play(timeline: EpisodeTimeline, chapters: EpisodeChapters, mediaUrl: String, token: GoogleToken, track: EpisodeTrack?,
              startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null,
              dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
-             localIsoFile: File? = null, localMediaDir: File? = null) {
+             localIsoFile: File? = null, localMediaDir: File? = null,
+             spuClut: IntArray = IntArray(16), hasDvdSpu: Boolean = false) {
         this.timeline = timeline
         this.chapters = chapters
         this.isoUrl = mediaUrl
@@ -421,6 +426,7 @@ class EpisodePlayer(
         this.dvdAudioIndex = 0
         this.localIsoFile = localIsoFile
         this.localMediaDir = localMediaDir
+        this.vobSubCollector = if (hasDvdSpu) io.github.manadthan.lmplight.core.VobSubCollector(spuClut) else null
         startedAt = SystemClock.elapsedRealtime() - openMs
         // FEAT-030e : LightVideoView (GLES 3.0, SMPTE + désentrelacement auto + Léger) branchée comme VideoDecoderOutputBufferRenderer
         val lv = surface as? LightVideoView
@@ -555,6 +561,7 @@ class EpisodePlayer(
         probe.stats.clear(); syncSeconds = 0
         gate.restart()
         loaded.reset()
+        vobSubCollector?.reset()
         val videoByte = timeline.seekPoint(to * 90).first * SECTOR
         runner?.onSeek(videoByte)
         player.seekTo(map.flacMs(to))
