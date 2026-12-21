@@ -219,10 +219,11 @@ data class RenderReport(
  */
 class RenderGovernor(
     initialProfile: ImageProfile,
-    val aspectMode: AspectMode,
+    aspectMode: AspectMode,
     val budgetMs: Double = DEFAULT_BUDGET_MS,
 ) {
     @Volatile var profile: ImageProfile = initialProfile; private set
+    @Volatile var aspectMode: AspectMode = aspectMode; private set
     private val renderMs = ArrayList<Double>(1024)
     private val gpuMs = ArrayList<Double>(1024)
     private var lateCount = 0
@@ -233,6 +234,18 @@ class RenderGovernor(
         if (frameGpuMs != null && frameGpuMs >= 0.0) gpuMs += frameGpuMs
         if (frameRenderMs > budgetMs) lateCount++
         if (deinterlaced) deinterlacedCount++
+    }
+
+    /** FEAT-039 S3 / A2 — changement de profil à chaud : bascule immédiate et remise à zéro de la fenêtre de mesure. */
+    @Synchronized fun setProfile(newProfile: ImageProfile) {
+        if (profile == newProfile) return
+        profile = newProfile
+        renderMs.clear(); gpuMs.clear(); lateCount = 0; deinterlacedCount = 0
+    }
+
+    /** FEAT-039 S3 / A2 — changement de proportions (SMPTE / Brutes) à chaud. */
+    @Synchronized fun setAspectMode(newMode: AspectMode) {
+        aspectMode = newMode
     }
 
     /** FEAT-036 S5 / A3 — repli immédiat sur erreur shader ou FBO ; renvoie un message si le profil a changé. */

@@ -152,3 +152,52 @@ class CoverFrame(context: Context) : FrameLayout(context) {
         super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(w * 3 / 2, MeasureSpec.EXACTLY))
     }
 }
+
+/** FEAT-039 S3 — SeekBar avec repères discrets aux frontières des chapitres. */
+class ChapterSeekBar(context: Context) : android.widget.SeekBar(context) {
+    private var fractions: FloatArray = FloatArray(0)
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(190, 238, 242, 247)
+        strokeWidth = LightStyle.dp(context, 2).toFloat().coerceAtLeast(2f)
+    }
+
+    fun setChapterFractions(values: FloatArray) {
+        fractions = values
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (fractions.isEmpty()) return
+        val left = paddingLeft.toFloat()
+        val trackW = (width - paddingLeft - paddingRight).toFloat()
+        if (trackW <= 0f) return
+        val cy = height / 2f
+        val halfH = LightStyle.dp(context, 5).toFloat()
+        for (f in fractions) {
+            if (f <= 0.01f || f >= 0.99f) continue
+            val x = left + trackW * f
+            canvas.drawLine(x, cy - halfH, x, cy + halfH, tickPaint)
+        }
+    }
+}
+
+/** FEAT-039 S4 — fine barre de progression horizontale (carte Reprendre et liste d'épisodes). */
+class ThinProgressBar(context: Context) : View(context) {
+    var progress: Float = 0f
+        set(value) { field = value.coerceIn(0f, 1f); invalidate() }
+
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = io.github.manadthan.lmplight.core.LightPalette.BORDER }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = io.github.manadthan.lmplight.core.LightPalette.ACCENT }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val r = h / 2f
+        canvas.drawRoundRect(0f, 0f, w, h, r, r, trackPaint)
+        if (progress > 0f) {
+            canvas.drawRoundRect(0f, 0f, (w * progress).coerceAtLeast(h), h, r, r, fillPaint)
+        }
+    }
+}
