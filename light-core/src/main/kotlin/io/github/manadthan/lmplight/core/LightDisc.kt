@@ -47,6 +47,8 @@ class LightDisc private constructor(
     val isoLabel: String?,
     val udfLabel: String?,
     private val vmg: Ifo.Vmg,
+    private val rawIfoCache: MutableMap<String, ByteArray>,
+    private val cachedDiscId: String? = null,
 ) {
     private val vtsCache = HashMap<Int, VtsIfo>()
 
@@ -121,9 +123,13 @@ class LightDisc private constructor(
     }
 
     fun vts(titleSet: Int): VtsIfo = vtsCache.getOrPut(titleSet) {
-        val e = ifoEntry(titleSet) ?: throw DiscException("${ifoName(titleSet)} absent")
-        try { VtsIfo.parse(reader.bytes(e.sector, e.length)) } catch (x: IllegalArgumentException) {
-            throw DiscException("${ifoName(titleSet)} : ${x.message}")
+        val name = ifoName(titleSet)
+        val raw = rawIfoCache[name] ?: run {
+            val e = ifoEntry(titleSet) ?: throw DiscException("$name absent")
+            reader.bytes(e.sector, e.length).also { rawIfoCache[name] = it }
+        }
+        try { VtsIfo.parse(raw) } catch (x: IllegalArgumentException) {
+            throw DiscException("$name : ${x.message}")
         }
     }
 
@@ -148,7 +154,13 @@ class LightDisc private constructor(
     }
 
     /** FEAT-030b — `DVDDiscID` de libdvdread (MD5 des IFO, = Plus) : clé `DVD_VIDEO|<discId>` du point de reprise. */
-    val discId: String by lazy { DvdIndexer.discId(reader, files) }
+    val discId: String by lazy { cachedDiscId ?: DvdIndexer.discId(reader, files) }
+
+    /** FEAT-040 — exporte un instantané disque sérialisable pour [DiscIndexCache] (inclut tous les IFO déjà lus). */
+    fun toCachedDisc(isoKey: String, etag: String, size: Long): CachedDisc {
+        val id = discId
+        return CachedDisc(isoKey, etag, size, LinkedHashMap(files), isoLabel, udfLabel, id, LinkedHashMap(rawIfoCache))
+    }
 
     /** Références (PGC, cellule) 1-based de l'épisode dans son VTS (comparaison avec `tools/dvd_cells.py`). */
     fun cellRefs(ref: EpisodeRef): List<Pair<Int, Int>> {
@@ -192,10 +204,22 @@ class LightDisc private constructor(
                 String(s16, 40, 32, Charsets.US_ASCII).trim().ifEmpty { null } else null
             val udfLabel = runCatching { Udf.volumeId(r) }.getOrNull()?.trim()?.ifEmpty { null }
             val vmgEntry = files["VIDEO_TS.IFO"]?.takeIf { it.length > 0 } ?: throw DiscException("VIDEO_TS.IFO absent")
-            val vmg = try { Ifo.vmg(r.bytes(vmgEntry.sector, vmgEntry.length)) } catch (e: IllegalArgumentException) {
+            val vmgBytes = r.bytes(vmgEntry.sector, vmgEntry.length)
+            val vmg = try { Ifo.vmg(vmgBytes) } catch (e: IllegalArgumentException) {
                 throw DiscException("VIDEO_TS.IFO : ${e.message}")
             }
-            return LightDisc(r, files, isoLabel, udfLabel, vmg)
+            val rawIfos = HashMap<String, ByteArray>().apply { put("VIDEO_TS.IFO", vmgBytes) }
+            return LightDisc(r, files, isoLabel, udfLabel, vmg, rawIfos)
+        }
+
+        /** FEAT-040 S1 — reconstruit [LightDisc] depuis [DiscIndexCache] en 0 requête réseau. */
+        fun fromCache(cached: CachedDisc, source: ByteSource): LightDisc {
+            val vmgBytes = cached.ifos["VIDEO_TS.IFO"] ?: throw DiscException("VIDEO_TS.IFO absent du cache")
+            val vmg = try { Ifo.vmg(vmgBytes) } catch (e: IllegalArgumentException) {
+                throw DiscException("VIDEO_TS.IFO (cache) : ${e.message}")
+            }
+            val r = SectorReader(source, gapSectors = 0)
+            return LightDisc(r, cached.files, cached.isoLabel, cached.udfLabel, vmg, HashMap(cached.ifos), cached.discId)
         }
     }
 }
