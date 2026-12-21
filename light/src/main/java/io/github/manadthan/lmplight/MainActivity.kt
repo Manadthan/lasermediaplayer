@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -49,6 +50,7 @@ import io.github.manadthan.lmplight.core.EpisodeSubtitles
 import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.EpisodeTrack
 import io.github.manadthan.lmplight.core.EpisodeTracks
+import io.github.manadthan.lmplight.core.FileRangeFetcher
 import io.github.manadthan.lmplight.core.FlacFile
 import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.InsufficientSpaceException
@@ -644,7 +646,11 @@ class MainActivity : Activity() {
                 runCatching { source?.close() }
                 val s: ByteSource = if (pinned != null) FileByteSource(pinned.isoFile) else drive().rangeSource(target)
                 source = s
-                LightDisc.open(s)
+                LightDisc.open(s).also { d ->
+                    // Précharger les champs paresseux réseau (IFO) hors du fil principal (évite NetworkOnMainThreadException)
+                    d.discId
+                    if (d.volume == null) d.allTitles()
+                }
             }
             val m = if (pinned != null) {
                 runCatching { loadLocalMedia(opened, pinned) }
@@ -784,38 +790,98 @@ class MainActivity : Activity() {
         var videoW = 720
         var videoH = 480
         val t0 = SystemClock.elapsedRealtime()
+        val pinned = offline.findPinned(target.key)
         val url = "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media"
-        val reader = BlockCachedReader(DriveRangeFetcher(url, auth), target.size)
+        val fetcher = if (pinned != null) FileRangeFetcher(pinned.isoFile) else DriveRangeFetcher(url, auth)
+        val reader = BlockCachedReader(fetcher, if (pinned != null) pinned.isoFile.length() else target.size)
         val audio = MenuAc3Audio().also { menuAudio = it }
+        val genericMainTitles = if (d.episodes.isEmpty()) d.genericTitles().map { it.title }.toSet() else emptySet()
+        val frameLock = Any()
+        var lastYuv: java.nio.ByteBuffer? = null
+        var lastW = 0
+        var lastH = 0
+        var firstFrameShown = false
+        fun drawLastFrame() {
+            val surf = sv.holder.surface
+            if (surf == null || !surf.isValid) return
+            synchronized(frameLock) {
+                val buf = lastYuv ?: return
+                if (lastW > 0 && lastH > 0) {
+                    Mpeg2Native.nativeRenderSurface(surf, buf, lastW, lastH, lastW, (lastW + 1) / 2)
+                }
+            }
+        }
+        sv.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = drawLastFrame()
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = drawLastFrame()
+            override fun surfaceDestroyed(holder: SurfaceHolder) {}
+        })
         val session = DvdMenuSession(
             reader = reader,
             onFrame = { yuv, w, h ->
                 videoW = w; videoH = h
-                val surf = sv.holder.surface
-                if (surf != null && surf.isValid) {
-                    Mpeg2Native.nativeRenderSurface(surf, yuv, w, h, w, (w + 1) / 2)
+                val need = w * h + 2 * ((w + 1) / 2) * ((h + 1) / 2)
+                synchronized(frameLock) {
+                    if (lastYuv == null || lastYuv!!.capacity() < need) {
+                        lastYuv = java.nio.ByteBuffer.allocateDirect(need)
+                    }
+                    val dst = lastYuv!!
+                    dst.clear()
+                    val src = yuv.duplicate()
+                    src.position(0).limit(need.coerceAtMost(src.capacity()))
+                    dst.put(src)
+                    dst.flip()
+                    lastW = w; lastH = h
+                }
+                drawLastFrame()
+                if (!firstFrameShown) {
+                    firstFrameShown = true
+                    main.post {
+                        if (screen == Screen.DVD_MENU && menuSession?.buttons.isNullOrEmpty()) {
+                            info.text = "  Annonces avant menu…"
+                        }
+                    }
+                }
+            },
+            onAspect = { ratio ->
+                main.post {
+                    if (screen == Screen.DVD_MENU) frame.ratio = ratio
                 }
             },
             onButtons = { btns, _ ->
                 main.post {
                     if (screen != Screen.DVD_MENU) return@post
                     val ms = SystemClock.elapsedRealtime() - t0
-                    info.text = "  Menu DVD (${btns.size} boutons · ${reader.fetchedBytes.get() shr 20} Mo)"
-                    LightLog.i("Menu DVD prêt en $ms ms : ${btns.size} boutons, ${reader.fetchedBytes.get() shr 20} Mo lus")
+                    if (btns.isNotEmpty()) {
+                        info.text = "  Menu DVD (${btns.size} boutons · ${reader.fetchedBytes.get() shr 20} Mo)"
+                        val rects = btns.joinToString(" ") { "#${it.id}[${it.x1},${it.y1}-${it.x2},${it.y2}]" }
+                        LightLog.i("Menu DVD prêt en $ms ms : ${btns.size} boutons ($rects), ${reader.fetchedBytes.get() shr 20} Mo lus")
+                    } else {
+                        spuView.setImageBitmap(null)
+                        info.text = if (menuSession?.playingBonus == true) "  Lecture du bonus…" else "  Annonces avant menu…"
+                    }
                 }
             },
             onSpu = { img, clut, btns, hi ->
                 val clutArgb = DvdSpuDecoder.clutToArgb(clut)
                 val active = btns.firstOrNull { it.id == hi }
                 val pixels = if (active != null) img.withHighlight(active.x1, active.y1, active.x2, active.y2, clutArgb) else img.pixels
-                val bmp = android.graphics.Bitmap.createBitmap(pixels, img.width, img.height, android.graphics.Bitmap.Config.ARGB_8888)
+                val fullW = videoW.coerceAtLeast(img.x + img.width)
+                val fullH = videoH.coerceAtLeast(img.y + img.height)
+                val sx = img.x.coerceIn(0, fullW - 1)
+                val sy = img.y.coerceIn(0, fullH - 1)
+                val cw = minOf(img.width, fullW - sx)
+                val ch = minOf(img.height, fullH - sy)
+                val bmp = android.graphics.Bitmap.createBitmap(fullW, fullH, android.graphics.Bitmap.Config.ARGB_8888)
+                if (cw > 0 && ch > 0) bmp.setPixels(pixels, 0, img.width, sx, sy, cw, ch)
                 main.post {
                     if (screen == Screen.DVD_MENU) spuView.setImageBitmap(bmp)
                 }
             },
             onAc3Frame = { frameBytes -> audio.feed(frameBytes) },
             shouldHandoffToEpisode = { title, _ ->
-                d.episodes.any { it.title == title } || (title in 1..2 && d.episodes.isNotEmpty())
+                if (d.episodes.isNotEmpty()) d.episodes.any { it.title == title } || title in 1..2
+                else title in genericMainTitles
             },
             onTitleEntered = { title, chapter ->
                 main.post {
@@ -839,7 +905,8 @@ class MainActivity : Activity() {
             if (ev.action == android.view.MotionEvent.ACTION_UP && v.width > 0 && v.height > 0) {
                 val dvdX = (ev.x * videoW / v.width).toInt().coerceIn(0, videoW - 1)
                 val dvdY = (ev.y * videoH / v.height).toInt().coerceIn(0, videoH - 1)
-                LightLog.i("Menu DVD clic tactile ($dvdX, $dvdY)")
+                val hit = session.buttons.firstOrNull { it.contains(dvdX, dvdY) }
+                LightLog.i("Menu DVD clic tactile ($dvdX, $dvdY) → ${hit?.let { "bouton #${it.id}" } ?: "hors bouton"}")
                 session.tap(dvdX, dvdY)
             }
             true
@@ -855,13 +922,16 @@ class MainActivity : Activity() {
     }
 
     private fun episodeForTitle(d: LightDisc, title: Int, chapter: Int): EpisodeRef? {
-        d.episodes.firstOrNull { it.title == title }?.let { return it }
-        // Play All : chapitre 1..5 = 1er épisode, 6..10 = 2e épisode, etc.
-        if (d.episodes.isNotEmpty() && chapter >= 1) {
-            val idx = ((chapter - 1) / 5).coerceIn(0, d.episodes.lastIndex)
-            return d.episodes[idx]
+        if (d.episodes.isNotEmpty()) {
+            d.episodes.firstOrNull { it.title == title }?.let { return it }
+            // Play All : chapitre 1..5 = 1er épisode, 6..10 = 2e épisode, etc.
+            if (chapter >= 1) {
+                val idx = ((chapter - 1) / 5).coerceIn(0, d.episodes.lastIndex)
+                return d.episodes[idx]
+            }
+            return d.episodes.firstOrNull()
         }
-        return d.episodes.firstOrNull()
+        return d.allTitles().firstOrNull { it.title == title }?.ref
     }
 
     /** FEAT-034 — télécharge l'ISO + les FLAC/SRT/catalogues du volume dans le dossier hors-ligne (pause auto pendant la lecture). */
@@ -1647,8 +1717,16 @@ class PrefsStore(private val p: android.content.SharedPreferences) : KeyValueSto
     override fun keys(): Set<String> = p.all.keys.toSet()
 }
 
-/** Cadre au rapport largeur / hauteur fixe (image 4:3 entière, centrée). */
-class AspectFrame(context: Context, private val ratio: Float) : FrameLayout(context) {
+/** Cadre au rapport largeur / hauteur contraint (4:3 par défaut, adaptable 16:9). */
+class AspectFrame(context: Context, initialRatio: Float) : FrameLayout(context) {
+    var ratio: Float = initialRatio
+        set(value) {
+            if (value != field && value in 0.5f..3.0f) {
+                field = value
+                requestLayout()
+            }
+        }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)

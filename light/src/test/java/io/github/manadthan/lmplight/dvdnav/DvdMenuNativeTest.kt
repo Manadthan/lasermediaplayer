@@ -88,6 +88,8 @@ class DvdMenuNativeTest {
                     titleLatch.countDown()
                 },
                 onError = { err.set(it) },
+                playPreMenuIntros = false,
+                pacePlayback = false,
             )
             session.start()
             try {
@@ -101,6 +103,8 @@ class DvdMenuNativeTest {
                     "octets lus avant 1er menu ≤ 15 Mo (mesuré ${bytesBeforeMenu shr 20} Mo, ${reader.fetchCount.get()} requêtes)",
                     bytesBeforeMenu <= 15L * 1024 * 1024,
                 )
+                // Un clic hors bouton ne doit pas quitter le menu
+                session.tap(0, 0)
                 // Active le 1er bouton (Play All ou épisode 103 selon le menu Vol. 18)
                 session.activateButton(btns.first().id)
                 assertTrue("bascule vers un titre après clic bouton", titleLatch.await(3000, TimeUnit.MILLISECONDS))
@@ -122,27 +126,87 @@ class DvdMenuNativeTest {
         val (fetcher, closeable) = fileFetcher(iso)
         closeable.use {
             val reader = BlockCachedReader(fetcher, iso.length())
-            // 1er cycle d'échauffement
-            val err = arrayOfNulls<String>(1)
-            val h0 = DvdNavNative.nativeOpen(reader, err)
-            assertTrue("nativeOpen failed: ${err[0]}", h0 != 0L)
-            DvdNavNative.nativeClose(h0)
-            val memBefore = Mpeg2Native.nativeMallocBytes()
+            try {
+                // 1er cycle d'échauffement
+                val err = arrayOfNulls<String>(1)
+                val h0 = DvdNavNative.nativeOpen(reader, err)
+                assertTrue("nativeOpen failed: ${err[0]}", h0 != 0L)
+                DvdNavNative.nativeClose(h0)
+                val memBefore = Mpeg2Native.nativeMallocBytes()
 
-            repeat(5) {
-                val h = DvdNavNative.nativeOpen(reader, null)
-                assertTrue("handle != 0 au cycle $it", h != 0L)
-                val buf = ByteArray(2048)
-                val meta = IntArray(6)
-                repeat(20) { DvdNavNative.nativeNextBlock(h, buf, meta) }
-                DvdNavNative.nativeClose(h)
+                repeat(5) {
+                    val h = DvdNavNative.nativeOpen(reader, null)
+                    assertTrue("handle != 0 au cycle $it", h != 0L)
+                    val buf = ByteArray(2048)
+                    val meta = IntArray(6)
+                    repeat(20) { DvdNavNative.nativeNextBlock(h, buf, meta) }
+                    DvdNavNative.nativeClose(h)
+                }
+                assertEquals("0 session libdvdnav ouverte après 5 cycles", 0, DvdNavNative.nativeOpenCount())
+                val memAfter = Mpeg2Native.nativeMallocBytes()
+                if (memBefore >= 0L && memAfter >= 0L) {
+                    val deltaKb = (memAfter - memBefore) / 1024L
+                    assertTrue("fuite mémoire native ≤ 4096 Kio sur 5 cycles (mesuré ${deltaKb} Kio)", deltaKb <= 4096L)
+                }
+            } finally {
+                reader.close()
             }
-            assertEquals("0 session libdvdnav ouverte après 5 cycles", 0, DvdNavNative.nativeOpenCount())
-            val memAfter = Mpeg2Native.nativeMallocBytes()
-            if (memBefore >= 0L && memAfter >= 0L) {
-                val deltaKb = (memAfter - memBefore) / 1024L
-                assertTrue("fuite mémoire native ≤ 4096 Kio sur 5 cycles (mesuré ${deltaKb} Kio)", deltaKb <= 4096L)
+        }
+    }
+
+    /** Régression : annonces d'avant-menu jouées (images décodées avant le menu) puis arrivée automatique au menu racine. */
+    @Test fun a3Vol18PreMenuAnnouncementsThenRootMenu() {
+        assumeTrue("liblmplight.so hôte absente", DvdNavNative.available)
+        val iso = vol18Iso()
+        assumeTrue("ISO Vol. 18 absent : $iso", iso.isFile)
+
+        val (fetcher, closeable) = fileFetcher(iso)
+        closeable.use {
+            val reader = BlockCachedReader(fetcher, iso.length())
+            val menuReady = CountDownLatch(1)
+            val titleLatch = CountDownLatch(1)
+            val preMenuFrames = AtomicInteger(0)
+            val totalFrames = AtomicInteger(0)
+            val entered = AtomicReference<Pair<Int, Int>?>(null)
+            val err = AtomicReference<String?>(null)
+
+            val session = DvdMenuSession(
+                reader = reader,
+                onFrame = { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        totalFrames.incrementAndGet()
+                        if (menuReady.count > 0) preMenuFrames.incrementAndGet()
+                    }
+                },
+                onButtons = { btns, _ ->
+                    if (btns.isNotEmpty()) menuReady.countDown()
+                },
+                onTitleEntered = { title, part ->
+                    entered.set(title to part)
+                    titleLatch.countDown()
+                },
+                onError = { err.set(it) },
+                playPreMenuIntros = true,
+                pacePlayback = false,
+            )
+            session.start()
+            try {
+                assertTrue("menu racine atteint après les annonces (err=${err.get()})", menuReady.await(15, TimeUnit.SECONDS))
+                assertTrue("annonces d'avant-menu décodées (${preMenuFrames.get()} images)", preMenuFrames.get() >= 50)
+                val btns = session.buttons
+                assertTrue("boutons du menu racine présents (${btns.size})", btns.isNotEmpty())
+                // Un clic hors bouton ne doit pas quitter le menu
+                session.tap(0, 0)
+                // Un clic tactile au centre du bouton 1 active bien le bouton via dvdnav_mouse_activate
+                val b0 = btns.first()
+                session.tap((b0.x1 + b0.x2) / 2, (b0.y1 + b0.y2) / 2)
+                assertTrue("bascule vers un titre après clic tactile sur bouton #${b0.id}", titleLatch.await(3000, TimeUnit.MILLISECONDS))
+                val (title, _) = entered.get()!!
+                assertTrue("titre DVD valide (1..8), obtenu $title", title in 1..8)
+            } finally {
+                session.close()
             }
+            assertEquals("0 session libdvdnav ouverte après close()", 0, DvdNavNative.nativeOpenCount())
         }
     }
 }
