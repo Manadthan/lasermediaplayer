@@ -6,19 +6,57 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * FEAT-031b — décodeur audio AC-3 léger pour les menus DVD et les bonus, via MediaCodec (`OMX.dolby.ac3.decoder` sur
- * Tab S3) → [AudioTrack]. Libéré immédiatement à la fermeture de la session menu (0 impact sur `EpisodePlayer`).
+ * Tab S3) → [AudioTrack] sur son propre fil dédié (non bloquant pour le fil vidéo/cadencement `LmpLight-dvdmenu`).
+ * Libéré immédiatement à la fermeture de la session menu (0 impact sur `EpisodePlayer`).
  */
 class MenuAc3Audio : AutoCloseable {
+    private val queue = ArrayBlockingQueue<ByteArray>(96) // ~3 s de trames AC-3 de 32 ms
+    private val closed = AtomicBoolean(false)
+    private var worker: Thread? = null
     private var codec: MediaCodec? = null
     private var track: AudioTrack? = null
     private var failed = false
     private val info = MediaCodec.BufferInfo()
 
+    /** Enfile une trame AC-3 sans jamais bloquer le fil de décodage vidéo du menu. */
     fun feed(ac3Frame: ByteArray) {
-        if (failed || ac3Frame.isEmpty()) return
+        if (closed.get() || failed || ac3Frame.isEmpty()) return
+        ensureWorker()
+        if (!queue.offer(ac3Frame)) {
+            queue.poll()
+            queue.offer(ac3Frame)
+        }
+    }
+
+    @Synchronized
+    private fun ensureWorker() {
+        if (worker != null || closed.get()) return
+        worker = Thread({ runAudioLoop() }, "LmpLight-dvdmenu-ac3").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun runAudioLoop() {
+        try {
+            while (!closed.get() && !failed) {
+                val frame = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                decodeFrame(frame)
+            }
+        } catch (_: InterruptedException) {
+            // arrêt normal
+        } finally {
+            releaseResources()
+        }
+    }
+
+    private fun decodeFrame(ac3Frame: ByteArray) {
         val c = ensureCodec() ?: return
         runCatching {
             val inIdx = c.dequeueInputBuffer(5_000)
@@ -28,7 +66,7 @@ class MenuAc3Audio : AutoCloseable {
                 ib?.put(ac3Frame, 0, minOf(ac3Frame.size, ib.capacity()))
                 c.queueInputBuffer(inIdx, 0, ac3Frame.size, 0L, 0)
             }
-            while (true) {
+            while (!closed.get()) {
                 val outIdx = c.dequeueOutputBuffer(info, 0)
                 when {
                     outIdx >= 0 -> {
@@ -49,7 +87,7 @@ class MenuAc3Audio : AutoCloseable {
             }
         }.onFailure {
             failed = true
-            close()
+            releaseResources()
         }
     }
 
@@ -85,7 +123,7 @@ class MenuAc3Audio : AutoCloseable {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .build()
                 )
-                .setBufferSizeInBytes(minBuf * 2)
+                .setBufferSizeInBytes(minBuf * 4)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
                 .apply { play() }
@@ -93,12 +131,24 @@ class MenuAc3Audio : AutoCloseable {
         }.onFailure { failed = true }.getOrNull()
     }
 
-    override fun close() {
+    @Synchronized
+    private fun releaseResources() {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
         codec = null
         runCatching { track?.stop() }
         runCatching { track?.release() }
         track = null
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        queue.clear()
+        val w = synchronized(this) { worker.also { worker = null } }
+        w?.interrupt()
+        if (w != null && w !== Thread.currentThread()) {
+            runCatching { w.join(1000) }
+        }
+        releaseResources()
     }
 }

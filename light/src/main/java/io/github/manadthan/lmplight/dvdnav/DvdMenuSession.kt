@@ -33,32 +33,34 @@ data class DvdMenuButton(
 }
 
 /**
- * FEAT-031a — lecteur d'octets avec cache LRU par blocs de 256 Kio (cap 16 Mio) + lecture anticipée séquentielle
- * (1 bloc d'avance uniquement en lecture continue) au-dessus d'un [RangeFetcher] (Drive ou fichier local).
- * Réduit fortement le nombre de requêtes HTTP séquentielles sur les menus animés et annonces d'avant-menu tout en
- * gardant les lectures IFO/menu racine sous 15 Mo (A2).
+ * FEAT-031a — lecteur d'octets avec cache LRU par blocs de 256 Kio (cap 24 Mio) + lecture anticipée séquentielle
+ * parallèle (jusqu'à 6 blocs = 1,5 Mio d'avance sur 3 travailleurs, uniquement en lecture continue) au-dessus d'un
+ * [RangeFetcher] (Drive ou fichier local). Élimine les saccades réseau sur les annonces d'avant-menu et les menus
+ * animés tout en gardant zéro prélecture spéculative sur les accès aléatoires IFO/UDF (A2 ≤ 15 Mo).
  */
 class BlockCachedReader(
     private val fetcher: RangeFetcher,
     private val totalSize: Long,
     private val blockSize: Int = 256 * 1024,
-    private val maxBlocks: Int = 64, // 16 Mio max
+    private val maxBlocks: Int = 96, // 24 Mio max
+    private val prefetchAhead: Int = 6,
+    private val workers: Int = 3,
 ) : DvdNavReader, AutoCloseable {
     val fetchedBytes = AtomicLong(0)
     val fetchCount = AtomicLong(0)
 
     private val closed = AtomicBoolean(false)
+    private val cacheLock = Any()
     private val cache = object : LinkedHashMap<Long, ByteArray>(maxBlocks, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean = size > maxBlocks
     }
-    private var lastMissIdx = -2L
-    private var prefetchIdx = -1L
-    private var prefetchFuture: Future<ByteArray>? = null
-    private var prefetchExec = Executors.newSingleThreadExecutor { r ->
+    private val inflight = HashMap<Long, Future<ByteArray>>()
+    private var lastBlockIdx = -2L
+    private var seqRun = 0
+    private val prefetchExec = Executors.newFixedThreadPool(workers.coerceAtLeast(1)) { r ->
         Thread(r, "LmpLight-dvdmenu-prefetch").apply { isDaemon = true }
     }
 
-    @Synchronized
     override fun readAt(offset: Long, dst: ByteArray, len: Int): Int {
         if (closed.get() || offset < 0L || offset >= totalSize || len <= 0) return 0
         val want = minOf(len.toLong(), totalSize - offset).toInt()
@@ -80,34 +82,63 @@ class BlockCachedReader(
     }
 
     private fun getBlock(idx: Long): ByteArray {
-        cache[idx]?.let {
-            if (idx == lastMissIdx + 1) schedulePrefetch(idx + 1)
-            return it
+        val future: Future<ByteArray>?
+        val cached: ByteArray?
+        synchronized(cacheLock) {
+            if (idx == lastBlockIdx + 1) {
+                seqRun++
+            } else if (idx != lastBlockIdx) {
+                seqRun = 0
+            }
+            lastBlockIdx = idx
+            cached = cache[idx]
+            if (cached != null) {
+                if (seqRun >= 1) scheduleWindowLocked(idx)
+                return cached
+            }
+            future = inflight[idx] ?: submitLocked(idx)
+            if (seqRun >= 1) scheduleWindowLocked(idx)
         }
-        val bytes = if (prefetchIdx == idx && prefetchFuture != null) {
-            val f = prefetchFuture!!
-            prefetchIdx = -1L
-            prefetchFuture = null
-            runCatching { f.get() }.getOrElse { fetchBlock(idx) }
+        val bytes = if (future != null) {
+            runCatching { future.get() }.getOrElse { ByteArray(0) }
         } else {
             fetchBlock(idx)
         }
-        val sequential = idx == lastMissIdx + 1
-        lastMissIdx = idx
-        if (bytes.isNotEmpty()) {
-            cache[idx] = bytes
-            if (sequential) schedulePrefetch(idx + 1)
+        synchronized(cacheLock) {
+            inflight.remove(idx)
+            if (bytes.isNotEmpty()) cache[idx] = bytes
         }
         return bytes
     }
 
-    private fun schedulePrefetch(nextIdx: Long) {
-        if (closed.get() || cache.containsKey(nextIdx) || prefetchIdx == nextIdx) return
-        if (nextIdx * blockSize >= totalSize) return
-        prefetchIdx = nextIdx
-        prefetchFuture = runCatching {
-            prefetchExec.submit<ByteArray> { fetchBlock(nextIdx) }
-        }.getOrNull()
+    private fun scheduleWindowLocked(currentIdx: Long) {
+        if (closed.get()) return
+        val ahead = if (seqRun >= 2) prefetchAhead else minOf(2, prefetchAhead)
+        for (d in 1..ahead) {
+            val nextIdx = currentIdx + d
+            if (nextIdx * blockSize >= totalSize) break
+            if (!cache.containsKey(nextIdx) && !inflight.containsKey(nextIdx)) {
+                submitLocked(nextIdx)
+            }
+        }
+    }
+
+    private fun submitLocked(idx: Long): Future<ByteArray>? {
+        if (closed.get() || idx * blockSize >= totalSize) return null
+        val f = runCatching {
+            prefetchExec.submit<ByteArray> {
+                val data = fetchBlock(idx)
+                if (data.isNotEmpty()) {
+                    synchronized(cacheLock) {
+                        if (!closed.get()) cache[idx] = data
+                        inflight.remove(idx)
+                    }
+                }
+                data
+            }
+        }.getOrNull() ?: return null
+        inflight[idx] = f
+        return f
     }
 
     private fun fetchBlock(idx: Long): ByteArray {
@@ -124,8 +155,10 @@ class BlockCachedReader(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        prefetchFuture?.cancel(true)
-        prefetchFuture = null
+        synchronized(cacheLock) {
+            inflight.values.forEach { it.cancel(true) }
+            inflight.clear()
+        }
         prefetchExec.shutdownNow()
     }
 }
@@ -166,7 +199,7 @@ class MenuVideoDecoder(
     private fun ensureOpen(): Boolean {
         if (mpeg2Handle != 0L) return true
         if (!Mpeg2Native.status.available) return false
-        mpeg2Handle = Mpeg2Native.nativeOpen(1, null, null)
+        mpeg2Handle = Mpeg2Native.nativeOpen(2, null, null)
         return mpeg2Handle != 0L
     }
 
@@ -287,13 +320,18 @@ class DvdMenuSession(
         }
     }
 
-    /** Clic tactile en coordonnées DVD (0..719, 0..479/575). Ne saute pas le still frame si le clic est hors bouton. */
+    /**
+     * Clic tactile en coordonnées DVD (0..719, 0..479/575).
+     * Important : ne JAMAIS appeler `nativeStillSkip` après `nativeMouseActivate` : `libdvdnav` exécute déjà la
+     * commande VM du bouton et quitte l'image fixe courante ; un `still_skip` supplémentaire sauterait l'image fixe
+     * du menu de destination (ex. sous-menu des épisodes) et mènerait à `DVDNAV_STOP`.
+     */
     fun tap(dvdX: Int, dvdY: Int) {
         postAction {
             val h = handle
             if (h != 0L) {
                 val hit = DvdNavNative.nativeMouseActivate(h, dvdX, dvdY) != 0
-                if (hit || currentButtons.isEmpty()) {
+                if (!hit && currentButtons.isEmpty()) {
                     DvdNavNative.nativeStillSkip(h)
                 }
             }
@@ -305,9 +343,7 @@ class DvdMenuSession(
         postAction {
             val h = handle
             if (h != 0L) {
-                if (DvdNavNative.nativeActivateButton(h, buttonId) != 0) {
-                    DvdNavNative.nativeStillSkip(h)
-                }
+                DvdNavNative.nativeActivateButton(h, buttonId)
             }
         }
     }
@@ -321,7 +357,6 @@ class DvdMenuSession(
                 if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
                     DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
                 }
-                DvdNavNative.nativeStillSkip(h)
             }
         }
     }
@@ -348,8 +383,8 @@ class DvdMenuSession(
             } else {
                 val targetNs = clockBaseWallNs + (pts90k - clockBasePts) * 1_000_000_000L / 90_000L
                 val waitNs = targetNs - now
-                if (waitNs > 2_000_000_000L) {
-                    // Discontinuité PTS (> 2 s) : réancrer l'horloge
+                if (waitNs > 2_000_000_000L || waitNs < -150_000_000L) {
+                    // Discontinuité PTS (> 2 s) ou retard réseau (> 150 ms) : réancrer l'horloge pour éviter les rafales
                     clockBasePts = pts90k
                     clockBaseWallNs = now
                 } else if (waitNs > 1_000_000L) {
@@ -391,7 +426,11 @@ class DvdMenuSession(
             while (!closed.get()) {
                 runPendingAction()
                 val ev = DvdNavNative.nativeNextBlock(h, buf, meta)
-                if (ev < 0 || ev == DvdNavNative.STOP) break
+                if (ev < 0) {
+                    if (!closed.get()) onError("Erreur de lecture libdvdnav")
+                    break
+                }
+                if (ev == DvdNavNative.STOP) break
                 val isVts = meta[2] != 0
                 val title = meta[3]
                 val part = meta[4]
@@ -472,6 +511,7 @@ class DvdMenuSession(
                         decoder.flush(frameSink)
                         resetClock()
                         spuAssembler.reset()
+                        lastSpu = null
                         ac3Demuxer.reset()
                         DvdNavNative.nativeClut(h, clut)
                         if (refreshButtons(h)) menuShown = true
