@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import io.github.manadthan.lmplight.core.SubtitleSize
 import io.github.manadthan.lmplight.core.SubtitleTrack
+import io.github.manadthan.lmplight.core.vobSubSourceRect
 import java.io.File
 
 /**
@@ -203,28 +204,41 @@ class ThinProgressBar(context: Context) : View(context) {
 }
 
 /**
- * FEAT-040 S3 — tampon réutilisable 720×480 (ou 720×576) pour les sous-titres bitmap VOBSUB : évite l'allocation de
- * deux `Bitmap` ARGB_8888 à chaque réplique.
+ * FEAT-040 S3 / FEAT-041 S3 — tampon réutilisable aligné sur le rognage SMPTE (ex. 708×480 en 4:3 NTSC SMPTE,
+ * 720×480/576 en mode Brut) pour les sous-titres bitmap VOBSUB, avec filtrage bilinéaire propre et 0 allocation par réplique.
  */
 class ReusableVobSubCanvas {
     private var bitmap: Bitmap? = null
     private var canvas: Canvas? = null
-    private var height: Int = 0
+    private var bufW: Int = 0
+    private var bufH: Int = 0
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    fun render(pixels: IntArray, width: Int, subHeight: Int, x: Int, y: Int): Bitmap {
+    fun render(
+        pixels: IntArray,
+        width: Int,
+        subHeight: Int,
+        x: Int,
+        y: Int,
+        smpte: Boolean = false,
+        displayAspect: Float = 4f / 3f,
+    ): Bitmap {
         val canvasH = if (y + subHeight > 480) 576 else 480
+        val srcRect = io.github.manadthan.lmplight.core.LightSmpteCrop.vobSubSourceRect(smpte, 720, canvasH, displayAspect)
+        val targetW = srcRect.width.coerceAtLeast(1)
         var bmp = bitmap
-        if (bmp == null || bmp.isRecycled || height != canvasH) {
+        if (bmp == null || bmp.isRecycled || bufW != targetW || bufH != canvasH) {
             bmp?.recycle()
-            bmp = Bitmap.createBitmap(720, canvasH, Bitmap.Config.ARGB_8888)
+            bmp = Bitmap.createBitmap(targetW, canvasH, Bitmap.Config.ARGB_8888)
             bitmap = bmp
             canvas = Canvas(bmp)
-            height = canvasH
+            bufW = targetW
+            bufH = canvasH
         }
         bmp.eraseColor(Color.TRANSPARENT)
         if (width > 0 && subHeight > 0 && pixels.size >= width * subHeight) {
             @Suppress("DEPRECATION")
-            canvas?.drawBitmap(pixels, 0, width, x.toFloat(), y.toFloat(), width, subHeight, true, null)
+            canvas?.drawBitmap(pixels, 0, width, (x - srcRect.left).toFloat(), y.toFloat(), width, subHeight, true, paint)
         }
         return bmp
     }
@@ -233,6 +247,107 @@ class ReusableVobSubCanvas {
         bitmap?.recycle()
         bitmap = null
         canvas = null
-        height = 0
+        bufW = 0
+        bufH = 0
+    }
+}
+
+/**
+ * FEAT-041 S1 — ligne de séparation verticale interactive pour la comparaison avant/après (Puriste à gauche,
+ * profil actif à droite). Intercepte uniquement le glissement près de la poignée (±44 dp).
+ */
+class SplitDividerOverlay(
+    context: Context,
+    private val onFractionChanged: (Float) -> Unit,
+) : View(context) {
+    var fraction: Float = 0.5f
+        set(value) { field = io.github.manadthan.lmplight.core.SplitCompare.clamp(value); invalidate() }
+    var rightLabel: String = "Anime 90s"
+        set(value) { field = value; invalidate() }
+
+    private var dragging = false
+    private val hitSlopPx = LightStyle.dp(context, 44).toFloat()
+    private val handleRadius = LightStyle.dp(context, 20).toFloat()
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = io.github.manadthan.lmplight.core.LightPalette.ACCENT
+        strokeWidth = LightStyle.dp(context, 2).toFloat().coerceAtLeast(2f)
+    }
+    private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = io.github.manadthan.lmplight.core.LightPalette.HUD_PILL_BG
+        style = Paint.Style.FILL
+    }
+    private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = io.github.manadthan.lmplight.core.LightPalette.ACCENT
+        style = Paint.Style.STROKE
+        strokeWidth = LightStyle.dp(context, 2).toFloat().coerceAtLeast(2f)
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = io.github.manadthan.lmplight.core.LightPalette.TEXT_PRIMARY
+        textSize = LightStyle.dp(context, 13).toFloat()
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = io.github.manadthan.lmplight.core.LightPalette.HUD_PILL_BG
+        style = Paint.Style.FILL
+    }
+
+    override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (visibility != VISIBLE || width <= 0) return false
+        val lineX = width * fraction
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                if (kotlin.math.abs(ev.x - lineX) <= hitSlopPx) {
+                    dragging = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                return false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (!dragging) return false
+                val f = io.github.manadthan.lmplight.core.SplitCompare.clamp(ev.x / width.toFloat())
+                fraction = f
+                onFractionChanged(f)
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (!dragging) return false
+                dragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return false
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (width <= 0 || height <= 0) return
+        val x = width * fraction
+        val cy = height * 0.5f
+        canvas.drawLine(x, 0f, x, height.toFloat(), linePaint)
+        canvas.drawCircle(x, cy, handleRadius, handleFill)
+        canvas.drawCircle(x, cy, handleRadius, handleStroke)
+        val arrowY = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
+        canvas.drawText("◄ ►", x, arrowY, textPaint)
+
+        // Étiquettes discrètes en haut
+        val topY = LightStyle.dp(context, 22).toFloat()
+        val padH = LightStyle.dp(context, 10).toFloat()
+        val padV = LightStyle.dp(context, 5).toFloat()
+        val gap = LightStyle.dp(context, 10).toFloat()
+        fun drawLabel(label: String, cx: Float) {
+            val tw = textPaint.measureText(label)
+            val l = cx - tw * 0.5f - padH
+            val r = cx + tw * 0.5f + padH
+            val t = topY - padV
+            val b = topY + textPaint.textSize + padV
+            canvas.drawRoundRect(l, t, r, b, LightStyle.dp(context, 8).toFloat(), LightStyle.dp(context, 8).toFloat(), pillPaint)
+            canvas.drawText(label, cx, topY + textPaint.textSize * 0.85f, textPaint)
+        }
+        val leftW = textPaint.measureText("Puriste") * 0.5f + padH
+        val rightW = textPaint.measureText(rightLabel) * 0.5f + padH
+        if (x - gap - leftW * 2 > 0f) drawLabel("Puriste", (x - gap - leftW).coerceAtLeast(leftW + gap))
+        if (x + gap + rightW * 2 < width) drawLabel(rightLabel, (x + gap + rightW).coerceAtMost(width - rightW - gap))
     }
 }

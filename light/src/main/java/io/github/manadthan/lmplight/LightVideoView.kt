@@ -63,9 +63,37 @@ class LightVideoView(
     val activeProfile: ImageProfile get() = governor.profile
     val activeAspectMode: AspectMode get() = aspectMode
 
+    @Volatile private var splitActive: Boolean = false
+    @Volatile private var splitFraction: Float = 0.5f
+    @Volatile private var holdOriginal: Boolean = false
+    @Volatile var onSplitStateChanged: ((Boolean) -> Unit)? = null
+
+    val isSplitActive: Boolean get() = splitActive && io.github.manadthan.lmplight.core.SplitCompare.isAllowed(governor.profile)
+    val currentSplitFraction: Float get() = splitFraction
+
+    /** FEAT-041 S1 / S4 — active ou déplace l'écran partagé avant/après (Puriste à gauche, profil actif à droite). */
+    fun setSplitCompare(active: Boolean, fraction: Float = splitFraction) {
+        val allowed = active && io.github.manadthan.lmplight.core.SplitCompare.isAllowed(governor.profile)
+        splitActive = allowed
+        splitFraction = io.github.manadthan.lmplight.core.SplitCompare.clamp(fraction)
+        main.post { onSplitStateChanged?.invoke(allowed) }
+        requestRender()
+    }
+
+    /** FEAT-041 S1 — aperçu temporaire « Original » (Puriste) tant que le bouton est maintenu. */
+    fun setHoldOriginal(hold: Boolean) {
+        if (holdOriginal == hold) return
+        holdOriginal = hold
+        requestRender()
+    }
+
     /** FEAT-039 S3 — bascule de profil Image à chaud sur le fil GL sans interrompre le flux. */
     fun setImageProfile(profile: ImageProfile) {
         governor.setProfile(profile)
+        if (!io.github.manadthan.lmplight.core.SplitCompare.isAllowed(profile) && splitActive) {
+            splitActive = false
+            main.post { onSplitStateChanged?.invoke(false) }
+        }
         queueEvent { renderer.markConfigChanged() }
         requestRender()
     }
@@ -299,14 +327,42 @@ class LightVideoView(
                 }
             }
 
-            when (active) {
+            val effectiveActive = if (holdOriginal) ImageProfile.PURIST else active
+            val useSplit = splitActive && !holdOriginal && io.github.manadthan.lmplight.core.SplitCompare.isAllowed(effectiveActive)
+
+            fun drawScreenOrSplit(outTex: Int) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                GLES30.glViewport(0, 0, viewW, viewH)
+                GLES30.glClearColor(0f, 0f, 0f, 1f)
+                GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+                if (useSplit) {
+                    val splitPx = io.github.manadthan.lmplight.core.SplitCompare.splitPixelX(rect.left, rect.width, splitFraction)
+                    val leftW = (splitPx - rect.left).coerceIn(0, rect.width)
+                    val rightW = (rect.width - leftW).coerceAtLeast(0)
+                    GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+                    if (leftW > 0) {
+                        GLES30.glScissor(rect.left, rect.top, leftW, rect.height)
+                        drawYuv(cropMat, colorMat, sw, sh, action)
+                    }
+                    if (rightW > 0) {
+                        GLES30.glScissor(splitPx, rect.top, rightW, rect.height)
+                        drawScreen(outTex, I4)
+                    }
+                    GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+                } else {
+                    drawScreen(outTex, I4)
+                }
+            }
+
+            when (effectiveActive) {
                 ImageProfile.ANIME_90S -> {
                     // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto ELA
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
                     GLES30.glViewport(0, 0, sw, sh)
                     drawYuv(I4, colorMat, sw, sh, action)
 
-                    // Passe 2 (DVD 720×480 -> FBO 1) : anime90s_source.frag (deblock, deband, chroma, couleur, gamut, SMPTE + overscan)
+                    // Passe 2 (DVD 720×480 -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut, SMPTE + overscan)
                     val animeMat = LightSmpteCrop.multiply(
                         LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y),
                         cropMat,
@@ -320,13 +376,8 @@ class LightVideoView(
                     GLES30.glViewport(0, 0, sw * 2, sh * 2)
                     drawAnime90sUpscale(fboTex[1], sw, sh)
 
-                    // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire pure)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                    GLES30.glViewport(0, 0, viewW, viewH)
-                    GLES30.glClearColor(0f, 0f, 0f, 1f)
-                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                    GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                    drawScreen(fbo2xTex, I4)
+                    // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire pure, ou glScissor avant/après)
+                    drawScreenOrSplit(fbo2xTex)
                 }
                 ImageProfile.LIGHT -> {
                     // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto
@@ -343,13 +394,8 @@ class LightVideoView(
                     GLES30.glViewport(0, 0, sw, sh)
                     drawLight(fboTex[0], lightMat, sw, sh)
 
-                    // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                    GLES30.glViewport(0, 0, viewW, viewH)
-                    GLES30.glClearColor(0f, 0f, 0f, 1f)
-                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                    GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                    drawScreen(fboTex[1], I4)
+                    // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire, ou glScissor avant/après)
+                    drawScreenOrSplit(fboTex[1])
                 }
                 ImageProfile.PURIST -> {
                     // Puriste (1 passe directe -> écran : YUV -> RVB + SMPTE + désentrelacement auto)
@@ -373,6 +419,10 @@ class LightVideoView(
                     LightLog.i(report.line)
                     report.fallbackMessage?.let { msg ->
                         LightLog.w(msg)
+                        if (!io.github.manadthan.lmplight.core.SplitCompare.isAllowed(governor.profile) && splitActive) {
+                            splitActive = false
+                            main.post { onSplitStateChanged?.invoke(false) }
+                        }
                         main.post { onFallback(msg) }
                     }
                 }
