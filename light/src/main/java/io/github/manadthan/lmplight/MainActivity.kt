@@ -576,10 +576,10 @@ class MainActivity : Activity() {
                     else -> ""
                 }
                 (cell.getChildAt(2) as TextView).text = item.subCaption + badge
-                cell.alpha = if (item.recognized) 1f else 0.45f            // S1 : non reconnu grisé
+                cell.alpha = 1f                                            // FEAT-035 : tous les DVD ISO sont lisibles
                 val bmp = CoverBitmaps.get(item.iso.key)
                 image.setImageBitmap(bmp)
-                placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "?"
+                placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "DVD"
                 placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
                 val width = (parent.width / columns()).coerceAtLeast(dp(120))
                 if (bmp == null && item.iso.key !in pending && item.iso.key !in missing) {
