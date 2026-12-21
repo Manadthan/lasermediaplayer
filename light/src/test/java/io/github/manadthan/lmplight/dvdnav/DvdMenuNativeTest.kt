@@ -11,6 +11,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -207,6 +208,114 @@ class DvdMenuNativeTest {
                 session.close()
             }
             assertEquals("0 session libdvdnav ouverte après close()", 0, DvdNavNative.nativeOpenCount())
+        }
+    }
+
+    /**
+     * Régression Tab S3 (APK 314) : menu principal (3 boutons) → clic bouton #3 (sous-menu Épisodes, image fixe
+     * 5 boutons) → vérifie que l'image vidéo du sous-menu est bien affichée puis qu'un clic sur un épisode bascule
+     * bien vers le titre attendu (sans saut prématuré vers DVDNAV_STOP).
+     */
+    @Test fun a4Vol18RootToEpisodesMenuStillFrameAndEpisodeTap() {
+        assumeTrue("liblmplight.so hôte absente", DvdNavNative.available)
+        val iso = vol18Iso()
+        assumeTrue("ISO Vol. 18 absent : $iso", iso.isFile)
+
+        val (fetcher, closeable) = fileFetcher(iso)
+        closeable.use {
+            val reader = BlockCachedReader(fetcher, iso.length())
+            val rootReady = CountDownLatch(1)
+            val epMenuReady = CountDownLatch(1)
+            val epMenuFrame = CountDownLatch(1)
+            val titleLatch = CountDownLatch(1)
+            val framesBeforeClick3 = AtomicInteger(0)
+            val framesAfterClick3 = AtomicInteger(0)
+            val clicked3 = AtomicBoolean(false)
+            val entered = AtomicReference<Pair<Int, Int>?>(null)
+            val err = AtomicReference<String?>(null)
+
+            val session = DvdMenuSession(
+                reader = reader,
+                onFrame = { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        if (clicked3.get()) {
+                            framesAfterClick3.incrementAndGet()
+                            epMenuFrame.countDown()
+                        } else {
+                            framesBeforeClick3.incrementAndGet()
+                        }
+                    }
+                },
+                onButtons = { btns, _ ->
+                    if (btns.size == 3 && rootReady.count > 0) rootReady.countDown()
+                    if (clicked3.get() && btns.size >= 4 && epMenuReady.count > 0) epMenuReady.countDown()
+                },
+                onTitleEntered = { title, part ->
+                    entered.set(title to part)
+                    titleLatch.countDown()
+                },
+                onError = { err.set(it) },
+                playPreMenuIntros = false,
+                pacePlayback = false,
+            )
+            session.start()
+            try {
+                assertTrue("menu racine atteint (err=${err.get()})", rootReady.await(5, TimeUnit.SECONDS))
+                val rootBtns = session.buttons
+                assertEquals("3 boutons sur le menu racine Vol. 18", 3, rootBtns.size)
+                val b3 = rootBtns[2]
+                clicked3.set(true)
+                session.tap((b3.x1 + b3.x2) / 2, (b3.y1 + b3.y2) / 2)
+                assertTrue("sous-menu épisodes atteint (err=${err.get()})", epMenuReady.await(5, TimeUnit.SECONDS))
+                assertTrue(
+                    "image vidéo du sous-menu épisodes décodée et affichée (${framesAfterClick3.get()})",
+                    epMenuFrame.await(3, TimeUnit.SECONDS) && framesAfterClick3.get() >= 1,
+                )
+                val epBtns = session.buttons
+                assertTrue("≥ 4 boutons sur le sous-menu épisodes (${epBtns.size})", epBtns.size >= 4)
+                val ep2 = epBtns[1]
+                session.tap((ep2.x1 + ep2.x2) / 2, (ep2.y1 + ep2.y2) / 2)
+                assertTrue(
+                    "bascule vers un titre après clic épisode #2 (err=${err.get()})",
+                    titleLatch.await(3, TimeUnit.SECONDS),
+                )
+                val (title, _) = entered.get()!!
+                assertTrue("titre d'épisode valide (1..8), obtenu $title", title in 1..8)
+            } finally {
+                session.close()
+            }
+            assertEquals("0 session libdvdnav ouverte après close()", 0, DvdNavNative.nativeOpenCount())
+        }
+    }
+
+    /** Régression fluidité annonces : prélecture parallèle multi-blocs en lecture séquentielle, zéro spéculation en accès aléatoire. */
+    @Test fun a5BlockCachedReaderParallelPrefetch() {
+        val blockSize = 64 * 1024
+        val totalSize = 16L * blockSize
+        val rttMs = 60L
+        val fetcher = RangeFetcher { pos, len, sink ->
+            Thread.sleep(rttMs)
+            val data = ByteArray(len.toInt()) { ((pos + it) and 0xFF).toByte() }
+            sink(data, 0, data.size)
+        }
+        val reader = BlockCachedReader(fetcher, totalSize, blockSize = blockSize, maxBlocks = 16, prefetchAhead = 4, workers = 3)
+        reader.use {
+            val dst = ByteArray(blockSize)
+            // 1er accès aléatoire : 1 seule requête HTTP (aucune prélecture spéculative)
+            assertEquals(blockSize, it.readAt(0L, dst, blockSize))
+            Thread.sleep(20)
+            assertEquals("pas de prélecture sur accès isolé", 1L, it.fetchCount.get())
+
+            // Lecture séquentielle de 8 blocs (512 Kio) : 3 travailleurs en parallèle -> bien plus rapide que 8 × 60 ms
+            val t0 = System.nanoTime()
+            for (i in 1..8) {
+                assertEquals(blockSize, it.readAt(i.toLong() * blockSize, dst, blockSize))
+            }
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+            assertTrue(
+                "prélecture parallèle plus rapide que séquentiel pur (mesuré ${elapsedMs} ms vs ${8 * rttMs} ms)",
+                elapsedMs < 8 * rttMs,
+            )
         }
     }
 }
