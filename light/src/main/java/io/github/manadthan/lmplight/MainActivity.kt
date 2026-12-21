@@ -508,8 +508,9 @@ class MainActivity : Activity() {
         val known = listing.peek()
         var shown: List<String>? = null
         if (known != null) {
+            val ageLabel = if (listing.readAtMs <= 0L) "expirée" else "${(System.currentTimeMillis() - listing.readAtMs) / 1000} s"
             LightLog.i("Bibliothèque : liste ${if (listing.fromDisk) "du cache disque" else "en mémoire"} " +
-                "(${(System.currentTimeMillis() - listing.readAtMs) / 1000} s), ${known.isos.size} ISO")
+                "($ageLabel), ${known.isos.size} ISO")
             libraryGrid(col, known)
             shown = known.isos.map { it.key }
         }
@@ -520,8 +521,9 @@ class MainActivity : Activity() {
         refreshListing(listing, { n -> if (g == gen) status.text = (if (known == null) "Liste des ISO… " else "Actualisation… ") + "$n dossiers parcourus" }) { r ->
             r.onSuccess { l ->
                 LightLog.i("ISO listés : ${l.isos.size} en ${SystemClock.elapsedRealtime() - t0} ms")
-                if (g != gen || screen != Screen.LIBRARY) return@onSuccess
-                if (l.isos.map { it.key } != shown) showLibrary() else status.visibility = View.GONE
+                if (screen != Screen.LIBRARY) return@onSuccess
+                if (l.isos.map { it.key } != shown) showLibrary()
+                else if (g == gen) status.visibility = View.GONE
                 warmFlacListing(flac)
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")

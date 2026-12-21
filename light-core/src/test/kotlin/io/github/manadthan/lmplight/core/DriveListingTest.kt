@@ -160,6 +160,28 @@ class DriveListingTest {
         assertEquals("l'ancienne liste reste servie", first.isos, broken.peek()!!.isos)
     }
 
+    /** Régression Tab S3 (APK 322) : expire() avec horloge epoch réelle ne doit pas déborder Long ni être annulé par peek(). */
+    @Test fun expireWithRealEpochClockForcesRefreshEvenWithDiskCache() {
+        val d = drive()
+        val dir = tmp()
+        val file = File(dir, "root.tsv")
+        val a = CachedListing(DiskText(file), { p -> DriveTree(DriveBrowser(Token, d.api)::children).walk("root", p) })
+        a.get()
+        assertEquals(1, a.fetches)
+        // Clic « Actualiser » sur une liste déjà en mémoire
+        a.expire()
+        assertTrue("expirée en mémoire -> stale() doit être vrai", a.stale())
+        a.get()
+        assertEquals(2, a.fetches)
+        // Nouveau processus (cache disque récent < 60 s) + clic « Actualiser » immédiat avant peek()
+        val b = CachedListing(DiskText(file), { p -> DriveTree(DriveBrowser(Token, d.api)::children).walk("root", p) })
+        b.expire()
+        assertNotNull("cache disque toujours affiché en attendant Drive", b.peek())
+        assertTrue("expirée sur cache disque -> stale() doit rester vrai", b.stale())
+        b.get()
+        assertEquals(1, b.fetches)
+    }
+
     /**
      * Correction 1 — serveur de jeton dont la 1re connexion reste sans réponse (file d'attente TCP pleine : le SYN est
      * ignoré, comme une adresse injoignable), puis qui répond : délai de connexion 4 s + 1 nouvel essai → jeton en ≤ 5 s ;

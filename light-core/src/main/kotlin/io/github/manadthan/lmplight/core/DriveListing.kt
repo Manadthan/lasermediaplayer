@@ -126,7 +126,7 @@ class CachedListing(
     val maxAgeMs: Long = MAX_AGE_MS,
 ) {
     @Volatile private var value: FolderListing? = null
-    @Volatile var readAtMs: Long = Long.MIN_VALUE; private set
+    @Volatile var readAtMs: Long = 0L; private set
     /** Nombre de lectures Drive faites (tests : « non relue à la 2e ouverture »). */
     @Volatile var fetches = 0; private set
     @Volatile var fromDisk = false; private set
@@ -141,8 +141,8 @@ class CachedListing(
         return l
     }
 
-    /** Vrai s'il faut relire (jamais lue, ou plus vieille que [maxAgeMs]). */
-    fun stale(): Boolean { peek(); return value == null || clock() - readAtMs > maxAgeMs }
+    /** Vrai s'il faut relire (jamais lue, expirée, ou plus vieille que [maxAgeMs]). */
+    fun stale(): Boolean { peek(); return value == null || readAtMs <= 0L || clock() - readAtMs > maxAgeMs }
 
     /** Relit le dossier (réseau) et met à jour la mémoire et le disque. */
     fun refresh(progress: (Int) -> Unit = {}): FolderListing {
@@ -158,8 +158,8 @@ class CachedListing(
     /** La liste à jour : celle en mémoire si elle a moins de [maxAgeMs], sinon relue. */
     fun get(progress: (Int) -> Unit = {}): FolderListing = if (stale()) refresh(progress) else value!!
 
-    /** « Actualiser » : la prochaine [get] relit. */
-    fun expire() { readAtMs = Long.MIN_VALUE }
+    /** « Actualiser » : la prochaine [get] / [stale] relit (0L évite le débordement Long de `clock() - Long.MIN_VALUE`). */
+    @Synchronized fun expire() { peek(); readAtMs = 0L }
 
     companion object {
         /** = `CloudMediaCache.SESSION_LIST_MAX_AGE_MS` (correctif de Plus `1a74b88`). */

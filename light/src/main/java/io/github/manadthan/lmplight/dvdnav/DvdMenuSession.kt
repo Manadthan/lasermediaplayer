@@ -42,9 +42,9 @@ class BlockCachedReader(
     private val fetcher: RangeFetcher,
     private val totalSize: Long,
     private val blockSize: Int = 256 * 1024,
-    private val maxBlocks: Int = 96, // 24 Mio max
-    private val prefetchAhead: Int = 6,
-    private val workers: Int = 3,
+    private val maxBlocks: Int = 112, // 28 Mio max
+    private val prefetchAhead: Int = 8,
+    private val workers: Int = 4,
 ) : DvdNavReader, AutoCloseable {
     val fetchedBytes = AtomicLong(0)
     val fetchCount = AtomicLong(0)
@@ -113,7 +113,7 @@ class BlockCachedReader(
 
     private fun scheduleWindowLocked(currentIdx: Long) {
         if (closed.get()) return
-        val ahead = if (seqRun >= 2) prefetchAhead else minOf(2, prefetchAhead)
+        val ahead = if (seqRun >= 2) prefetchAhead else minOf(4, prefetchAhead)
         for (d in 1..ahead) {
             val nextIdx = currentIdx + d
             if (nextIdx * blockSize >= totalSize) break
