@@ -17,6 +17,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -83,12 +84,18 @@ import io.github.manadthan.lmplight.core.LightLibrary
 import io.github.manadthan.lmplight.core.LightOfflineStore
 import io.github.manadthan.lmplight.core.LightProgressBridge
 import io.github.manadthan.lmplight.core.LightSettings
+import io.github.manadthan.lmplight.core.MediaKeyAction
+import io.github.manadthan.lmplight.core.MediaKeyMapper
 import io.github.manadthan.lmplight.core.NextEpisode
 import io.github.manadthan.lmplight.core.PinnedVolume
+import io.github.manadthan.lmplight.core.PlaybackSpeed
 import io.github.manadthan.lmplight.core.ResumePoint
 import io.github.manadthan.lmplight.core.ResumeStore
 import io.github.manadthan.lmplight.core.SECTOR
 import io.github.manadthan.lmplight.core.SequenceInfo
+import io.github.manadthan.lmplight.core.SkipSegmentRule
+import io.github.manadthan.lmplight.core.SleepTimerOption
+import io.github.manadthan.lmplight.core.SleepTimerState
 import io.github.manadthan.lmplight.core.SrtParser
 import io.github.manadthan.lmplight.core.SubtitleSize
 import io.github.manadthan.lmplight.core.SubtitleTrack
@@ -173,6 +180,12 @@ class MainActivity : Activity() {
     /** FEAT-042 : recherche textuelle et filtre actif de la bibliothèque (conservés pendant la session). */
     private var libraryQuery = ""
     private var libraryFilter = LibraryFilter.ALL
+    /** FEAT-043 : confort lecteur (minuteur de sommeil, vitesse de session, verrouillage et barre active). */
+    private val sleepTimer = SleepTimerState()
+    private var sessionSpeed = PlaybackSpeed.NORMAL
+    private var playerLocked = false
+    private var activePlayerBar: PlayerBar? = null
+    private var activeChapters: EpisodeChapters? = null
     @Volatile private var offlinePaused = false
     @Volatile private var offlineCancel = false
     @Volatile private var offlineDownloadingKey: String? = null
@@ -242,6 +255,30 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         libraryGrid?.numColumns = columns()            // Q2 : 3 colonnes en paysage, 2 en portrait
+    }
+
+    /** FEAT-043 S1 / S6 — commandes média matérielles (casque Bluetooth, télécommande, clavier), ignorées si verrouillé. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (screen == Screen.PLAYER && !playerLocked) {
+            val pl = player
+            val ch = activeChapters
+            val bar = activePlayerBar
+            val action = MediaKeyMapper.map(keyCode)
+            if (pl != null && ch != null && action != null) {
+                when (action) {
+                    MediaKeyAction.PLAY_PAUSE -> { pl.togglePause(); bar?.onNotify?.invoke(if (pl.isPlaying) "Lecture" else "Pause") }
+                    MediaKeyAction.PLAY -> { pl.play(); bar?.onNotify?.invoke("Lecture") }
+                    MediaKeyAction.PAUSE -> { pl.pause(); bar?.onNotify?.invoke("Pause") }
+                    MediaKeyAction.BACK_10 -> { pl.seekTo(Jumps.back10(pl.positionMs, ch), JumpKind.BACK10); bar?.onNotify?.invoke("−10 s") }
+                    MediaKeyAction.FORWARD_10 -> { pl.seekTo(Jumps.forward10(pl.positionMs, ch), JumpKind.FORWARD10); bar?.onNotify?.invoke("+10 s") }
+                    MediaKeyAction.PREV_CHAPTER -> { pl.seekTo(Jumps.previousChapter(pl.positionMs, ch), JumpKind.PREV_CHAPTER); bar?.onNotify?.invoke("Chapitre précédent") }
+                    MediaKeyAction.NEXT_CHAPTER -> Jumps.nextChapter(pl.positionMs, ch)?.let { pl.seekTo(it, JumpKind.NEXT_CHAPTER); bar?.onNotify?.invoke("Chapitre suivant") }
+                }
+                subtitles?.refresh()
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     @Deprecated("Retour Android (API 28)")
@@ -1755,6 +1792,9 @@ class MainActivity : Activity() {
         subtitles = subs
         playing?.let { now -> now.subtitleLang?.let { lang -> now.loaded[lang]?.let(subs::show) } }
         bar.attach(p, chapters)
+        activePlayerBar = bar
+        activeChapters = chapters
+        playerLocked = false
         // FEAT-039 S1 / S2 : pilule d'indication geste (±10 s, luminosité, volume) et bouton Déverrouiller
         val gesturePill = text("", 18f, bold = true).apply {
             setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER
@@ -1769,12 +1809,15 @@ class MainActivity : Activity() {
             gesturePill.visibility = View.VISIBLE
             if (autoHideMs > 0L) main.postDelayed(hideGesturePill, autoHideMs)
         }
+        bar.onNotify = { msg -> showGesture(msg, autoHideMs = 1_800L) }
         val gestures = PlayerGestureEngine(resources.displayMetrics.density)
         val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         lateinit var unlockBtn: Button
         val hideUnlock = Runnable { unlockBtn.visibility = View.GONE }
         unlockBtn = button("Déverrouiller", accent = true, iconRes = R.drawable.ic_hud_lock) {
             gestures.locked = false
+            playerLocked = false
+            bar.setLocked(false)
             main.removeCallbacks(hideUnlock)
             unlockBtn.visibility = View.GONE
             bar.show()
@@ -1784,6 +1827,8 @@ class MainActivity : Activity() {
         })
         bar.onLockRequested = {
             gestures.locked = true
+            playerLocked = true
+            bar.setLocked(true)
             bar.hide()
             main.removeCallbacks(hideUnlock)
             unlockBtn.visibility = View.VISIBLE
@@ -1840,6 +1885,7 @@ class MainActivity : Activity() {
         p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence,
             dvdAudioTracks = dvdAudioTracks, localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir,
             spuClut = spuClut, hasDvdSpu = hasDvdSpu)
+        if (sessionSpeed != PlaybackSpeed.NORMAL) p.setPlaybackSpeed(sessionSpeed.factor)
         bar.show()
     }
 
@@ -1852,6 +1898,11 @@ class MainActivity : Activity() {
         val now = playing
         saveResume()
         now?.let { watched?.mark(it.ref.episode) }
+        if (sleepTimer.isEndOfEpisode) {
+            sleepTimer.clear()
+            LightLog.i("Minuteur de sommeil : fin de l'épisode atteinte, arrêt sans enchaînement")
+            stopPlayer(); showEpisodes(); return
+        }
         val d = disc
         val decision = if (now == null || d == null) AfterEpisode.ToList
             else NextEpisode.after(now.ref, d.episodes, settings.autoplay, player?.track?.id, now.subtitleLang)
@@ -1904,6 +1955,8 @@ class MainActivity : Activity() {
      */
     private inner class PlayerBar(root: FrameLayout, episodeTitle: String) {
         var onLockRequested: (() -> Unit)? = null
+        var onNotify: ((String) -> Unit)? = null
+        private var locked = false
         private val topBar = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1937,6 +1990,22 @@ class MainActivity : Activity() {
         private lateinit var trackButton: Button
         private lateinit var subButton: Button
         private var imageButton: Button? = null
+        private lateinit var speedButton: Button
+        private lateinit var sleepButton: Button
+        private var currentSkipTargetMs: Long? = null
+        /** FEAT-043 S2 — pilule contextuelle flottante « Passer l'intro → » / « Passer le générique → ». */
+        private val skipPill = button("", accent = true) {
+            val pl = p ?: return@button
+            val target = currentSkipTargetMs ?: return@button
+            val lbl = currentSkipLabel
+            pl.seekTo(target, JumpKind.NEXT_CHAPTER)
+            render(target)
+            subtitles?.refresh()
+            currentSkipTargetMs = null
+            skipPillVisibility(false)
+            LightLog.i("Saut générique : $lbl → ${Jumps.clock(target)}")
+        }.apply { visibility = View.GONE }
+        private var currentSkipLabel = ""
         private var dragging = false
         private var visible = false
         private var p: EpisodePlayer? = null
@@ -1954,15 +2023,47 @@ class MainActivity : Activity() {
             override fun run() {
                 val pl = p ?: return
                 if (player !== pl) return
+                val nowMs = SystemClock.elapsedRealtime()
+                // FEAT-043 S3 : vérification minuteur de sommeil (active même HUD masqué)
+                if (sleepTimer.isExpired(nowMs)) {
+                    sleepTimer.clear()
+                    pl.pause()
+                    sleepButton.text = "Minuterie"
+                    onNotify?.invoke("Minuteur de sommeil : lecture en pause")
+                    LightLog.i("Minuteur de sommeil expiré : lecture en pause")
+                } else {
+                    sleepButton.text = sleepTimer.badgeLabel(nowMs) ?: "Minuterie"
+                }
                 if (!dragging) render(pl.positionMs)
+                // FEAT-043 S2 / S6 : pilule contextuelle saut intro / générique
+                val prompt = if (!locked && pl.isPlaying) chapters?.let { SkipSegmentRule.promptAt(pl.positionMs, it) } else null
+                if (prompt != null) {
+                    currentSkipTargetMs = prompt.targetMs
+                    currentSkipLabel = prompt.label
+                    if (skipPill.text != prompt.label) skipPill.text = prompt.label
+                    skipPillVisibility(true)
+                } else {
+                    currentSkipTargetMs = null
+                    skipPillVisibility(false)
+                }
                 pause.setImageResource(if (pl.isPlaying) R.drawable.ic_hud_pause else R.drawable.ic_hud_play)
                 pause.contentDescription = if (pl.isPlaying) "Pause" else "Lecture"
                 trackButton.text = pl.track?.shortLabel ?: pl.dvdAudioTracks.getOrNull(pl.dvdAudioIndex)?.label ?: "Piste"
                 subButton.text = playing?.activeVobSub?.label ?: EpisodeSubtitles.label(playing?.subtitleLang)
                 (glView as? LightVideoView)?.let { lv -> imageButton?.text = lv.activeProfile.label }
+                speedButton.text = sessionSpeed.label
                 maybeSaveResume()
                 if (pl.isPlaying || visible) main.postDelayed(this, 500)
             }
+        }
+
+        private fun skipPillVisibility(show: Boolean) {
+            skipPill.visibility = if (show) View.VISIBLE else View.GONE
+        }
+
+        fun setLocked(isLocked: Boolean) {
+            locked = isLocked
+            if (isLocked) skipPillVisibility(false)
         }
 
         private fun ensureUpdateTick() {
@@ -2016,6 +2117,10 @@ class MainActivity : Activity() {
             }
             panel.addView(btnScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            root.addView(skipPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                bottomMargin = dp(116)
+                marginEnd = dp(18)
+            })
         }
 
         private fun render(posMs: Long) {
@@ -2063,6 +2168,10 @@ class MainActivity : Activity() {
                 imageButton = imgBtn
                 buttons.addView(imgBtn)
             }
+            speedButton = LightStyle.hudPillButton(this@MainActivity, null, sessionSpeed.label) { toggleSpeed() }
+            buttons.addView(speedButton)
+            sleepButton = LightStyle.hudPillButton(this@MainActivity, null, sleepTimer.badgeLabel(SystemClock.elapsedRealtime()) ?: "Minuterie") { toggleSleepTimer() }
+            buttons.addView(sleepButton)
             buttons.addView(LightStyle.hudPillButton(this@MainActivity, R.drawable.ic_hud_menu, "Menu") {
                 cancelCountdown(); saveResume(); stopPlayer(); showDvdMenu()
             })
@@ -2088,6 +2197,43 @@ class MainActivity : Activity() {
                 marginStart = dp(4); marginEnd = dp(4)
             }
             choices.addView(c, lp)
+        }
+
+        /** FEAT-043 S4 — vitesse de lecture (horloge FLAC maître Media3). */
+        private fun toggleSpeed() {
+            val pl = p ?: return
+            if (choicesScroll.visibility == View.VISIBLE && choicesKind == "speed") { choicesScroll.visibility = View.GONE; return }
+            choices.removeAllViews(); choicesKind = "speed"
+            for (sp in PlaybackSpeed.values()) {
+                addChoiceChip(sp.label, sp == sessionSpeed) {
+                    sessionSpeed = sp
+                    pl.setPlaybackSpeed(sp.factor)
+                    speedButton.text = sp.label
+                    LightLog.i("Vitesse de lecture : ${sp.label}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+            }
+            choicesScroll.visibility = View.VISIBLE
+            show()
+        }
+
+        /** FEAT-043 S3 — minuteur de sommeil dans le HUD lecteur. */
+        private fun toggleSleepTimer() {
+            if (choicesScroll.visibility == View.VISIBLE && choicesKind == "sleep") { choicesScroll.visibility = View.GONE; return }
+            choices.removeAllViews(); choicesKind = "sleep"
+            for (opt in SleepTimerOption.values()) {
+                addChoiceChip(opt.label, opt == sleepTimer.option) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    sleepTimer.set(opt, nowMs)
+                    sleepButton.text = sleepTimer.badgeLabel(nowMs) ?: "Minuterie"
+                    LightLog.i("Minuteur de sommeil : ${opt.label}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+            }
+            choicesScroll.visibility = View.VISIBLE
+            show()
         }
 
         /** FEAT-039 S3 — liste directe des chapitres dans le HUD. */
@@ -2322,6 +2468,9 @@ class MainActivity : Activity() {
         player?.release(); player = null
         playing = null
         glView = null
+        activePlayerBar = null
+        activeChapters = null
+        playerLocked = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (settings.progressSyncEnabled) syncProgress(manual = true)
     }
