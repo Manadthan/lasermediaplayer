@@ -67,32 +67,41 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     return outCol;
 }
 
-// 1b. FEAT-041 S2 — débruitage bilatéral léger sur aplats (4 taps diagonaux 720x480, FP16, masqué hors contours)
+// 1b. FEAT-041 S2 — débruitage bilatéral 3×3 (8 taps) sur aplats avec masque Sobel (nettoie le grain 16 mm
+//     dans les aplats/peaux/ciels tout en préservant les traits d'encre et les frontières franches, FP16 à 720×480)
 vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     vec3 nw = texture(uTexture, clamp(uv + vec2(-px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 n  = texture(uTexture, clamp(uv + vec2(  0.0, -px.y), vec2(0.0), vec2(1.0))).rgb;
     vec3 ne = texture(uTexture, clamp(uv + vec2( px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 w  = texture(uTexture, clamp(uv + vec2(-px.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
+    vec3 e  = texture(uTexture, clamp(uv + vec2( px.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
     vec3 sw = texture(uTexture, clamp(uv + vec2(-px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 s  = texture(uTexture, clamp(uv + vec2(  0.0,  px.y), vec2(0.0), vec2(1.0))).rgb;
     vec3 se = texture(uTexture, clamp(uv + vec2( px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
 
-    float lC = dot(col, LUMA);
-    float dNW = abs(lC - dot(nw, LUMA));
-    float dNE = abs(lC - dot(ne, LUMA));
-    float dSW = abs(lC - dot(sw, LUMA));
-    float dSE = abs(lC - dot(se, LUMA));
-    float maxDiff = max(max(dNW, dNE), max(dSW, dSE));
+    // Gradient de Sobel 3×3 sur luminance : annule le grain aléatoire, reste élevé sur les vrais traits d'encre
+    float lnw = dot(nw, LUMA), ln = dot(n, LUMA), lne = dot(ne, LUMA);
+    float lw  = dot(w,  LUMA),                     le  = dot(e,  LUMA);
+    float lsw = dot(sw, LUMA), ls = dot(s, LUMA), lse = dot(se, LUMA);
+    float gx = (-lnw - 2.0 * lw - lsw + lne + 2.0 * le + lse) * 0.25;
+    float gy = (-lnw - 2.0 * ln - lne + lsw + 2.0 * ls + lse) * 0.25;
+    float grad = sqrt(gx * gx + gy * gy);
 
-    // Masque strict : 0 sur les traits d'encre et détails fins, actif uniquement dans les aplats/grain
-    float flatMask = 1.0 - smoothstep(0.032, 0.105, maxDiff);
+    float flatMask = 1.0 - smoothstep(0.065, 0.165, grad);
     if (flatMask <= 0.001) return col;
 
-    vec3 cNW = nw - col; float wNW = 1.0 / (1.0 + dot(cNW, cNW) * 420.0);
-    vec3 cNE = ne - col; float wNE = 1.0 / (1.0 + dot(cNE, cNE) * 420.0);
-    vec3 cSW = sw - col; float wSW = 1.0 / (1.0 + dot(cSW, cSW) * 420.0);
-    vec3 cSE = se - col; float wSE = 1.0 / (1.0 + dot(cSE, cSE) * 420.0);
+    vec3 dn  = n  - col; float wn  = 1.0 / (1.0 + dot(dn,  dn)  * 85.0);
+    vec3 ds  = s  - col; float ws  = 1.0 / (1.0 + dot(ds,  ds)  * 85.0);
+    vec3 dw  = w  - col; float ww  = 1.0 / (1.0 + dot(dw,  dw)  * 85.0);
+    vec3 de  = e  - col; float we  = 1.0 / (1.0 + dot(de,  de)  * 85.0);
+    vec3 dnw = nw - col; float wnw = 0.7 / (1.0 + dot(dnw, dnw) * 85.0);
+    vec3 dne = ne - col; float wne = 0.7 / (1.0 + dot(dne, dne) * 85.0);
+    vec3 dsw = sw - col; float wsw = 0.7 / (1.0 + dot(dsw, dsw) * 85.0);
+    vec3 dse = se - col; float wse = 0.7 / (1.0 + dot(dse, dse) * 85.0);
 
-    float wSum = 1.0 + wNW + wNE + wSW + wSE;
-    vec3 bilat = (col + nw * wNW + ne * wNE + sw * wSW + se * wSE) / wSum;
-    return mix(col, bilat, flatMask * strength * 0.65);
+    float wSum = 1.0 + wn + ws + ww + we + wnw + wne + wsw + wse;
+    vec3 bilat = (col + n * wn + s * ws + w * ww + e * we + nw * wnw + ne * wne + sw * wsw + se * wse) / wSum;
+    return mix(col, bilat, flatMask * clamp(strength * 1.25, 0.0, 0.90));
 }
 
 // 2. Debanding spatial stochastique (4 taps symétriques : lisse aplats et grain léger, préserve les traits)

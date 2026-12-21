@@ -310,7 +310,8 @@ class LightVideoView(
             }
 
             val requested = governor.profile
-            val fbo1xOk = if (requested != ImageProfile.PURIST) ensureFbos(sw, sh) else false
+            val needFbo1x = requested != ImageProfile.PURIST || action != DeinterlaceAction.NONE
+            val fbo1xOk = if (needFbo1x) ensureFbos(sw, sh) else false
             val fbo2xOk = if (requested == ImageProfile.ANIME_90S && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
             if (requested != ImageProfile.ANIME_90S && fbo2x != 0) releaseFbo2x()
             val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk)
@@ -398,13 +399,26 @@ class LightVideoView(
                     drawScreenOrSplit(fboTex[1])
                 }
                 ImageProfile.PURIST -> {
-                    // Puriste (1 passe directe -> écran : YUV -> RVB + SMPTE + désentrelacement auto)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                    GLES30.glViewport(0, 0, viewW, viewH)
-                    GLES30.glClearColor(0f, 0f, 0f, 1f)
-                    GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                    GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                    drawYuv(cropMat, colorMat, sw, sh, action)
+                    if (action != DeinterlaceAction.NONE && fbo1xOk && screenProg != 0) {
+                        // Puriste entrelacé : désentrelacement ELA à 1:1 dans FBO 0 puis mise à l'échelle bilinéaire propre
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
+                        GLES30.glViewport(0, 0, sw, sh)
+                        drawYuv(I4, colorMat, sw, sh, action)
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                        GLES30.glViewport(0, 0, viewW, viewH)
+                        GLES30.glClearColor(0f, 0f, 0f, 1f)
+                        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                        GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+                        drawScreen(fboTex[0], cropMat)
+                    } else {
+                        // Puriste progressif (1 passe directe -> écran : YUV -> RVB + SMPTE, 0 FBO)
+                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                        GLES30.glViewport(0, 0, viewW, viewH)
+                        GLES30.glClearColor(0f, 0f, 0f, 1f)
+                        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                        GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+                        drawYuv(cropMat, colorMat, sw, sh, action)
+                    }
                 }
             }
 
