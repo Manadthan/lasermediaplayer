@@ -3,6 +3,7 @@ package io.github.manadthan.lmplight
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioManager
@@ -40,6 +41,7 @@ import io.github.manadthan.lmplight.core.GestureAction
 import io.github.manadthan.lmplight.core.LastPlayed
 import io.github.manadthan.lmplight.core.LastPlayedStore
 import io.github.manadthan.lmplight.core.LightPalette
+import io.github.manadthan.lmplight.core.BackCover
 import io.github.manadthan.lmplight.core.PlayerGestureEngine
 import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.AspectMode
@@ -179,6 +181,9 @@ class MainActivity : Activity() {
     private var home: LightHome? = null
     private val homeState = HomeState()
     private var homeOrientation = Configuration.ORIENTATION_UNDEFINED
+    /** FEAT-051 : page du DVD affichée (vignette du dos) et dos en plein écran. */
+    private var backRow: BackCoverRow? = null
+    private var backDialog: BackCoverDialog? = null
     /** FEAT-043 : confort lecteur (minuteur de sommeil, vitesse de session, verrouillage et barre active). */
     private val sleepTimer = SleepTimerState()
     private var sessionSpeed = PlaybackSpeed.NORMAL
@@ -232,6 +237,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopDvdMenu()
+        backDialog?.dismiss()
         offlineCancel = true
         player?.release(); player = null
         runCatching { source?.close() }
@@ -255,6 +261,7 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         // FEAT-047 : jaquettes et colonnes de la nouvelle orientation (vues recréées : leur taille en dépend)
         if (home != null && newConfig.orientation != homeOrientation) showLibrary()
+        backRow?.arrange()   // FEAT-051 : vignette du dos à côté ou au-dessus, liste laissée en place
     }
 
     /** FEAT-043 S1 / S6 — commandes média matérielles (casque Bluetooth, télécommande, clavier), ignorées si verrouillé. */
@@ -328,6 +335,7 @@ class MainActivity : Activity() {
     private fun page(title: String, vararg header: View): LinearLayout {
         applyWindow(LightPalette.BG)
         home?.save(); home = null
+        backRow = null
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(LightPalette.BG)
@@ -533,8 +541,7 @@ class MainActivity : Activity() {
         val local = offlineOnly || !auth.connected
         val pinnedByKey = pinnedList.associateBy { it.isoKey }
         val covers = CoverLoader(side, main) { d ->
-            val here = pinnedByKey[d.isoKey]?.mediaDir?.listFiles()
-                ?.firstOrNull { it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp") }
+            val here = pinnedByKey[d.isoKey]?.mediaDir?.listFiles()?.let { BackCover.frontOf(it.toList()) }   // FEAT-051 : jamais le dos
             // S9 : hors-ligne, aucune requête Drive
             here ?: if (local) null else LightLibrary.cover(d.item, cache, listing.peek()?.images)
         }
@@ -820,7 +827,7 @@ class MainActivity : Activity() {
                     }
                 }
                 pendingQuickResume = null
-                episodeList(col, opened, m.exceptionOrNull(), target)
+                episodeList(withBackCover(col, opened, target), opened, m.exceptionOrNull(), target)
                 if (pinned == null) refreshMediaIfStale(target)
             }.onFailure { e ->
                 pendingQuickResume = null
@@ -843,6 +850,56 @@ class MainActivity : Activity() {
         val merged = LightCatalog.merge(catalogs, embedded)
         LightLog.i("Hors-ligne média local : ${flacs.size} FLAC, ${subs.size} sous-titres, ${merged.loadedSources.size} catalogues")
         return FolderMedia(merged.catalog, flacs, subs, subs, "offline:${pinned.id}")
+    }
+
+    // --- FEAT-051 : dos de la boîte --------------------------------------------------------------------------
+
+    /** Dos du disque dans la liste déjà lue du dossier des ISO (aucune requête). */
+    private fun backCoverFile(d: LightDisc, target: CloudIso): CloudFile? =
+        listingOf(isoFolderId()).peek()?.images?.let { BackCover.find(it, target.name, d.label, d.discId) }
+
+    /**
+     * S1 — ajoute à la page [col] la place de la liste (rendue) et, s'il existe, le dos de la boîte : lu en arrière-plan,
+     * montré à son arrivée. Disque téléchargé : seulement son dossier local (S6). Pas de dos ou erreur : page inchangée.
+     */
+    private fun withBackCover(col: LinearLayout, d: LightDisc, target: CloudIso): LinearLayout {
+        val row = BackCoverRow(this)
+        col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        backRow = row
+        val pinned = offline.findPinned(target.key)
+        val local = pinned?.let { BackCover.findLocal(it.mediaDir.listFiles()?.toList().orEmpty(), target.name, d.label, d.discId) }
+        val remote = if (pinned == null) backCoverFile(d, target) else null
+        val key = when {
+            local != null -> "back|${local.path}|${local.lastModified()}"
+            remote != null -> "back|${remote.key}|${remote.size}|${remote.etag}"
+            else -> return row.body
+        }
+        val failed = { e: Throwable -> LightLog.w("Dos de la boîte de ${target.name.substringAfterLast('/')} non affiché : ${DriveBrowser.message(e)}") }
+        val cache = mediaCache(isoFolderId())
+        val file = { local ?: remote?.let { BackCover.fetch(it, cache, failed) } }
+        val open = { openBackCover(file, failed) }
+        CoverBitmaps.get(key)?.let { row.show(it, open); return row.body }
+        side.execute {
+            val f = file() ?: return@execute
+            val b = runCatching { BackCoverImages.decode(f, BackCoverImages.THUMB_SIDE, Bitmap.Config.RGB_565) }.onFailure(failed).getOrNull()
+                ?: return@execute
+            main.post { CoverBitmaps.put(key, b); if (!isFinishing) row.show(b, open) }
+        }
+        return row.body
+    }
+
+    /** S2 — le dos en plein écran, au-dessus de la page (qui garde sa position). */
+    private fun openBackCover(file: () -> File?, failed: (Throwable) -> Unit) {
+        if (backDialog?.isShowing == true) return
+        val dialog = BackCoverDialog(this)
+        backDialog = dialog
+        dialog.show()
+        side.execute {
+            val b = file()?.let { f ->
+                runCatching { BackCoverImages.decode(f, BackCoverImages.FULL_SIDE, Bitmap.Config.ARGB_8888) }.onFailure(failed).getOrNull()
+            }
+            main.post { if (dialog.isShowing) { if (b != null) dialog.show(b) else dialog.dismiss() } }
+        }
     }
 
     private fun episodeList(col: LinearLayout, d: LightDisc, mediaError: Throwable?, target: CloudIso, showAllGeneric: Boolean = false) {
@@ -1187,6 +1244,10 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // FEAT-051 S6 : dos de la boîte
+        backCoverFile(d, target)?.takeIf { it.size <= BackCover.MAX_BYTES }?.let { cf ->
+            aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
+        }
         LightLog.i("Hors-ligne début : $title (${target.size shr 20} Mo + ${aux.size} fichiers auxiliaires)")
         showEpisodes()
         val isoFetcher = DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth)
@@ -1238,7 +1299,7 @@ class MainActivity : Activity() {
         if (!showAll && all.size > shown.size) {
             col.addView(button("Afficher tous les titres (${all.size})") {
                 val c = page(iso?.name?.substringAfterLast('/') ?: d.label)
-                genericTitleList(c, d, showAll = true)
+                genericTitleList(iso?.let { withBackCover(c, d, it) } ?: c, d, showAll = true)
             })
         }
         val labels = shown.map { t ->
