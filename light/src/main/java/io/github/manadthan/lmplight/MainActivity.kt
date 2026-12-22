@@ -636,6 +636,10 @@ class MainActivity : Activity() {
             offlineOnly = !offlineOnly
             showLibrary()
         }
+        override fun refresh() {
+            // déjà en cours : la relecture est unique par dossier, un nouvel accueil n'en verrait pas la fin
+            if (listingOf(isoFolderId()) !in LibraryMemory.refreshing) showLibrary(reload = true)
+        }
     }
 
     private fun scrollBody(col: LinearLayout): LinearLayout {
@@ -2357,7 +2361,6 @@ class MainActivity : Activity() {
         })
         section("Dossiers Google Drive")
         body.addView(text("ISO : " + isoPath.joinToString(" › ") { it.name }, 17f))
-        body.addView(button("Actualiser la liste des ISO", iconRes = R.drawable.ic_hud_refresh) { showLibrary(reload = true) })
         body.addView(button("Changer le dossier des ISO") { showFolders(FolderTarget.ISO, fromSettings = true) })
         body.addView(text("FLAC et sous-titres : " + (settings.flacFolder?.name ?: "même dossier que les ISO"), 17f))
         body.addView(button("Changer le dossier des FLAC") { showFolders(FolderTarget.FLAC, fromSettings = true) })
