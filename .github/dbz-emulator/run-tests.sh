@@ -99,7 +99,7 @@ if [ $folder = 0 ]; then
     sleep 2
   fi
   scroll_tap '^DBZ$'; sleep 2; shot selecteur-dbz
-  ui tap 'USE THIS FOLDER|Use this folder|UTILISER CE DOSSIER|Utiliser ce dossier' 10; sleep 2
+  ui tap '^USE THIS FOLDER$|^UTILISER CE DOSSIER$' 10; sleep 2
   ui tap '^ALLOW$|^Allow$|^AUTORISER$|^Autoriser$' 10; folder=$?
   check dossier-choisi $folder "Download/DBZ autorisé"
   sleep 3
