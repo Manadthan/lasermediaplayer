@@ -154,6 +154,20 @@ class Mpeg2Test {
         assertEquals(listOf(i0, i0 + 4505, i0 + 7508, i0 + 12012), c.frames.take(4).map { it.pts })
     }
 
+    /** FEAT-045 : deux images de champ, drapeau `top_field_first` toujours à 0 (norme) ; l'ordre vient de la 1re image de champ. */
+    @Test fun fieldPicturesGiveTheirFieldOrder() {
+        for (first in 1..2) {
+            val c = Collect()
+            val es = SyntheticMpeg2.sequence() + SyntheticMpeg2.gop() + (0..2).map { tr ->
+                SyntheticMpeg2.picture(SyntheticMpeg2.Pic(if (tr == 0) 1 else 2, tr, false, false, false, struct = first)) +
+                    SyntheticMpeg2.picture(SyntheticMpeg2.Pic(2, tr, false, false, false, struct = 3 - first))
+            }.reduce { a, b -> a + b }
+            Mpeg2EsParser(c).apply { feed(es, 0, es.size, 0, 0); flush() }
+            assertEquals(3, c.frames.size)
+            assertTrue("1re image de champ = $first", c.frames.all { it.topFieldFirst == (first == 1) })
+        }
+    }
+
     @Test fun fieldPicturesFormOneFrame() {
         val chunks = listOf(
             SyntheticMpeg2.sequence() + SyntheticMpeg2.gop() + SyntheticMpeg2.picture(SyntheticMpeg2.Pic(1, 0, false, true, false, struct = 1)) to i0,
@@ -213,7 +227,8 @@ class Mpeg2Test {
     @Test fun seekPointInsideCells() {
         val tl = EpisodeTimeline(listOf(TimedCell(Cell(0, 90, 99), 0, 90_000, 0, 0), TimedCell(Cell(200, 290, 299), 0, 90_000, 90_000, 100)))
         assertEquals(0L to 0L, tl.seekPoint(0))
-        assertEquals(150L to 135_000L, tl.seekPoint(135_000))
-        assertEquals(199L, tl.seekPoint(10_000_000).first)
+        // FEAT-050 : début de cellule à moins de 2,4 s de la position = point de départ (plus de prorata si près)
+        assertEquals(100L to 90_000L, tl.seekPoint(135_000))
+        assertEquals("après la fin : dernière cellule", 100L, tl.seekPoint(10_000_000).first)
     }
 }

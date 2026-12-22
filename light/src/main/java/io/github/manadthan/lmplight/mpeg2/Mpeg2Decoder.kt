@@ -7,6 +7,8 @@ import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.decoder.SimpleDecoder
 import androidx.media3.decoder.VideoDecoderOutputBuffer
 import io.github.manadthan.lmplight.core.DecodeTimes
+import io.github.manadthan.lmplight.core.FieldChooser
+import io.github.manadthan.lmplight.core.FieldVotes
 
 /** FEAT-030a2 — erreur du décodeur intégré (ouverture impossible, rendu Surface refusé). */
 @UnstableApi
@@ -35,6 +37,8 @@ class Mpeg2Decoder(
     private val stats: Mpeg2Stats,
     /** FEAT-030b : vrai pour une image à ne pas présenter (horodatage de sortie, domaine du renderer). */
     private val skip: ((Long) -> Boolean)? = null,
+    /** FEAT-045 S3 : reçoit la comparaison des trames de chaque image décodée. */
+    private val fields: FieldChooser? = null,
 ) : SimpleDecoder<DecoderInputBuffer, VideoDecoderOutputBuffer, Mpeg2DecoderException>(
     // tableaux remplis par SimpleDecoder (createInputBuffer / createOutputBuffer)
     @Suppress("UNCHECKED_CAST") (arrayOfNulls<DecoderInputBuffer>(inputBuffers) as Array<DecoderInputBuffer>),
@@ -66,7 +70,7 @@ class Mpeg2Decoder(
         Mpeg2DecoderException("erreur inattendue du décodeur intégré", error)
 
     override fun decode(inputBuffer: DecoderInputBuffer, outputBuffer: VideoDecoderOutputBuffer, reset: Boolean): Mpeg2DecoderException? {
-        if (reset) Mpeg2Native.nativeFlush(handle)
+        if (reset) { Mpeg2Native.nativeFlush(handle); fields?.reset() }
         val data = inputBuffer.data ?: return null
         val t0 = System.nanoTime()
         val got = Mpeg2Native.nativeDecode(handle, data, data.position(), data.remaining(), inputBuffer.timeUs, info)
@@ -76,6 +80,8 @@ class Mpeg2Decoder(
             val h = info[1].toInt()
             val mode = outputMode
             outputBuffer.init(info[2], mode, null)
+            fields?.onDecoded(info[2],
+                if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null, info[11] / 1e6)
             if (skip?.invoke(info[2]) == true) {          // FEAT-030b : décodée (référence), pas présentée
                 outputBuffer.shouldBeSkipped = true
                 stats.times.record(System.nanoTime() - t0)

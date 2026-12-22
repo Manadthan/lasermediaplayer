@@ -83,6 +83,12 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   disques et calcule « Reprendre » ; `light/LightHome.kt` affiche rangées, grille et recherche (RecyclerView). Choix gardés
   dans les préférences : `series_name|`, `series_disc|<identifiant Drive>`, `series_naming|` ; historique local
   `last_played|<isoKey>` et `played_at|<isoKey>`, non synchronisés.
+  Image (FEAT-044) : filtres sur les pixels exacts du DVD, recadrage (SMPTE + overscan) dans la seule passe écran
+  (`RenderGeometry`) ; primaires EBU en 576 lignes, SMPTE-C sinon ; journal `Rendu bilan` (temps GPU par passe, images
+  remplacées ; repli si > 2 % des images dépassent 33,3 ms, GPU compris) et `Affichage bilan` (régularité estimée).
+  Affichage calé (FEAT-045b) : `VsyncScheduler` (light-core) vise le rafraîchissement le plus proche de l'heure du son ; le
+  lecteur remet l'image ≈ 75 ms avant, `LightVideoView` la programme (`eglPresentationTimeANDROID`). `Affichage bilan` relit
+  l'heure réelle d'affichage (`lmp_display.c`, `EGL_ANDROID_get_frame_timestamps`) et compte les images mal placées.
 - Dos de la boîte (FEAT-051) : image `<nom de l'ISO>-back.jpg|.jpeg|.png` (ou `<discId>-back`, `<étiquette>-back`) dans le dossier
   des ISO, 15 Mo au plus. `light-core/BackCover.kt` (recherche dans la liste déjà lue, `ZoomGeometry`), `light/BackCoverViews.kt`
   (vignette sur la page du DVD, plein écran) ; téléchargé avec le disque hors-ligne, jamais pris pour la jaquette avant.
@@ -137,7 +143,7 @@ Light lit la **VF ou la JP TV** en FLAC, calée sur l'image, **sans FlacSync** (
 ### Flux optimisé (FEAT-030c)
 Les octets passent **directement de Drive à Media3** (pas de serveur HTTP local), par blocs de 128 Kio, sur les **plages
 exactes** de l'épisode (secteurs des cellules) et du FLAC de la piste ; aucune requête pour un bloc en mémoire ou en route.
-- `light-core` : `FluxPolicy` (défauts Q1-Q6 : démarrage à 2 s, mise en mémoire sous 2 s / reprise à 10 s, avance visée
+- `light-core` : `FluxPolicy` (défauts Q1-Q6 : lecteur prêt à 2 s, départ de l'image et du son à 6 s (FEAT-048), mise en mémoire sous 2 s / reprise à 10 s, avance visée
   50 s, borne mémoire 96 Mo = 80 Mo de blocs + 16 Mo de tampon Media3, cache disque FLAC 300 Mo LRU, nouveaux essais
   1 s / 2 s / 4 s, réseau perdu après 30 s) ; `FluxEngine` (décisions sans fil ni horloge : bloc urgent d'abord, puis le
   flux le moins en avance, puis le reste du FLAC ; éviction derrière au-delà de 15 s, puis devant au-delà de la cible) ;

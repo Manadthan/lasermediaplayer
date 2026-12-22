@@ -10,7 +10,7 @@ import java.net.SocketTimeoutException
  * Une seule source pour l'appli ([FluxRunner]) et le simulateur des tests (horloge simulée).
  */
 object FluxPolicy {
-    /** Q2 — démarrage dès 2 s d'avance (vidéo et FLAC), pas de « Préchargement… ». */
+    /** Q2 — tampon de Media3 pour être prêt au démarrage (vidéo et FLAC) ; le départ, lui, attend [DEPART_MS] (FEAT-048). */
     const val START_AHEAD_MS = 2_000L
     /**
      * Avant la 1re image, une lecture de Media3 n'est servie que jusqu'à 2 s + 2 s de marge (instant estimé au prorata
@@ -24,6 +24,13 @@ object FluxPolicy {
     const val STALL_MS = 2_000L
     /** … reprise quand l'avance est revenue à 10 s. */
     const val RESUME_MS = 10_000L
+    /**
+     * FEAT-048 — avance requise pour lancer l'image et le son ensemble (démarrage, saut hors mémoire). 6 s : 0 gel sur 20
+     * démarrages simulés au débit de la Tab S3 ; à 2 s, 17 sur 20 figeaient aussitôt.
+     */
+    const val DEPART_MS = 6_000L
+    /** FEAT-048 S7 — le besoin noté au journal est calculé sur les 30 s à venir. */
+    const val NEED_WINDOW_MS = 30_000L
     /** Avant le 1er « armement » (avance vue ≥ [ARM_MS] depuis le démarrage / le saut), seule une avance < [FLOOR_MS] fige. */
     const val ARM_MS = 3_000L
     const val FLOOR_MS = 500L
@@ -140,16 +147,31 @@ class RetryState {
  */
 class BufferGate {
     var buffering = false; private set
+    /** FEAT-048 — départ retenu jusqu'à l'avance requise (démarrage, saut) : 1re image fixe, son arrêté. */
+    var starting = false; private set
+    /** La lecture peut avancer. */
+    val open: Boolean get() = !buffering && !starting
     private var armed = false
     var stalls = 0; private set
     var stalledMs = 0L; private set
     private var since = 0L
 
-    /** (Re)démarrage ou saut : la porte se désarme. */
-    fun restart() { armed = false; if (buffering) buffering = false }
+    /** (Re)démarrage ou saut : la porte se désarme ; [hold] : le départ attend l'avance requise (FEAT-048). */
+    fun restart(hold: Boolean = false) {
+        armed = false
+        buffering = false
+        starting = hold
+    }
 
-    /** Renvoie true si la lecture doit avancer. [complete] : tout le reste de l'épisode est en mémoire. */
-    fun update(aheadMs: Long, complete: Boolean, now: Long): Boolean {
+    /**
+     * Renvoie true si la lecture doit avancer. [complete] : tout le reste de l'épisode est en mémoire ; [ready] : au
+     * départ, le lecteur peut jouer (les positions de lecture des flux sont donc bien celles du démarrage ou du saut).
+     */
+    fun update(aheadMs: Long, complete: Boolean, now: Long, ready: Boolean = true): Boolean {
+        if (starting) {
+            if (!ready || (!complete && aheadMs < FluxPolicy.DEPART_MS)) return false
+            starting = false
+        }
         if (aheadMs >= FluxPolicy.ARM_MS) armed = true
         if (buffering) {
             if (complete || aheadMs >= FluxPolicy.RESUME_MS) {
@@ -165,7 +187,9 @@ class BufferGate {
         return !buffering
     }
 
-    fun percent(aheadMs: Long): Int = (aheadMs * 100 / FluxPolicy.RESUME_MS).toInt().coerceIn(0, 99)
+    /** Progression affichée : vers l'avance requise au départ, ou vers la reprise à 10 s. */
+    fun percent(aheadMs: Long): Int =
+        (aheadMs.coerceAtMost(FluxPolicy.RESUME_MS) * 100 / (if (starting) FluxPolicy.DEPART_MS else FluxPolicy.RESUME_MS)).toInt().coerceIn(0, 99)
 
     /** Durée de la mise en mémoire en cours (ms), 0 sinon. */
     fun current(now: Long) = if (buffering) now - since else 0L

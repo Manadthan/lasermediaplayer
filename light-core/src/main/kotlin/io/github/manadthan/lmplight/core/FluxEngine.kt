@@ -28,15 +28,8 @@ class FluxStream(val name: String, val size: Long, val storage: BlockStorage, va
     val keepAll: Boolean get() = !storage.evictable
 
     companion object {
-        /** Vidéo de l'épisode : instant d'un octet du flux virtuel, au prorata des secteurs dans sa cellule. */
-        fun videoClock(tl: EpisodeTimeline): (Long) -> Long = { byte ->
-            val v = byte / SECTOR
-            if (tl.cells.isEmpty()) 0L else {
-                val c = tl.cells[tl.cellAt(v.coerceAtMost(tl.totalSectors - 1))]
-                val frac = ((byte - c.virtualStart * SECTOR).toDouble() / (c.cell.sectors * SECTOR)).coerceIn(0.0, 1.0)
-                ((c.outStart + frac * c.duration) / 90).toLong()
-            }
-        }
+        /** Vidéo de l'épisode : instant d'un octet du flux virtuel, d'après les mêmes repères que les sauts (FEAT-050). */
+        fun videoClock(tl: EpisodeTimeline): (Long) -> Long = { byte -> tl.timeOfByte(byte) / 90 }
     }
 }
 
@@ -160,6 +153,25 @@ class FluxEngine(streams: List<FluxStream>, private val storeBytes: Long = FluxP
         val end = contiguousEnd(s, r)
         if (end >= st.size) return Long.MAX_VALUE
         return st.rel(end)
+    }
+
+    /**
+     * FEAT-048 S7 — débit nécessaire à la lecture des [FluxPolicy.NEED_WINDOW_MS] à venir (Mbit/s, vitesse 1×) ; un flux
+     * dont tout le reste est là (FLAC en cache) ne compte pas.
+     */
+    fun needMbps(): Double = streams.indices.sumOf { s ->
+        val st = streams[s]
+        val from = st.reader ?: 0L
+        val t0 = st.timeMs(from)
+        if (from >= st.size || complete(s)) 0.0 else {
+            var lo = from; var hi = st.size                       // 1er octet à t0 + 30 s (timeMs croît avec l'octet)
+            while (hi - lo > SECTOR) {
+                val mid = (lo + hi) / 2
+                if (st.timeMs(mid) - t0 < FluxPolicy.NEED_WINDOW_MS) lo = mid else hi = mid
+            }
+            val ms = st.timeMs(hi.coerceAtMost(st.size - 1)) - t0
+            if (ms <= 0) 0.0 else (hi - from) * 8.0 / ms / 1000.0
+        }
     }
 
     /** Tout le reste du flux [s] est en mémoire. */

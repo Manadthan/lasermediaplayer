@@ -72,6 +72,11 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(DIAG_LOW_BUDGET) == "1"
         set(v) { store.put(DIAG_LOW_BUDGET, if (v) "1" else "0") }
 
+    /** FEAT-045b Q1 — diagnostic : chaque image calée sur l'écran (défaut), ou affichée dès que prête, pour comparer. */
+    var pacedDisplay: Boolean
+        get() = store.get(DIAG_PACED) != "0"
+        set(v) { store.put(DIAG_PACED, if (v) "1" else "0") }
+
     /** Dossier des FLAC (et des sous-titres) ; null : celui des ISO. */
     var flacFolder: DriveFolder?
         get() {
@@ -98,6 +103,7 @@ class LightSettings(private val store: KeyValueStore) {
         const val IMAGE_PROFILE = "image_profile"
         const val ASPECT_MODE = "aspect_mode"
         const val SHADERS_ENABLED = "shaders_enabled"
+        const val DIAG_PACED = "diag_paced_display"
         const val AUTO_CHECK_UPDATES = "auto_check_updates"
         const val PROGRESS_SYNC = "progress_sync"
         const val PROGRESS_STATUS = "progress_status"

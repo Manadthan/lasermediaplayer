@@ -39,6 +39,7 @@ class VideoFrame(
     /** 3 = image, 1 / 2 = champ (haut / bas). */
     val pictureStructure: Int,
     val progressiveFrame: Boolean,
+    /** Trame haute affichée la première. Deux images de champ : la 1re est la haute (le drapeau du flux y vaut toujours 0). */
     val topFieldFirst: Boolean,
     val repeatFirstField: Boolean,
     /** Index de la cellule de l'épisode d'où vient l'image. */
@@ -220,7 +221,8 @@ class Mpeg2EsParser(private val sink: VideoSink) {
     private fun emit(end: Int) {
         val s = seq ?: return
         val fields = if (picStruct != 3) 2 else if (picRff) 3 else 2
-        group += Pending(buf.copyOfRange(0, end), picPts, picType, picTr, picStruct, picProg, picTff, picRff, picCell,
+        val topFirst = if (picStruct == 3) picTff else picStruct == 1
+        group += Pending(buf.copyOfRange(0, end), picPts, picType, picTr, picStruct, picProg, topFirst, picRff, picCell,
             fields * s.framePeriod / 2)
         picAt = -1
     }
@@ -302,6 +304,7 @@ class VobDemuxer(
         }
         val ci = timeline.cellAt(v)
         val offset = timeline.cells[ci].offset
+        if (Nav.startCode(b, o, 0xBB)) timeline.learn(v, b, off)              // FEAT-050 : repère exact pour les sauts
         while (o + 6 <= end && b[o].toInt() == 0 && b[o + 1].toInt() == 0 && b[o + 2].toInt() == 1) {
             val id = b.u8(o + 3)
             val plen = b.be16(o + 4)

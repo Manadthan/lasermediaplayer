@@ -98,7 +98,7 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true          // android.util.Log de Media3 dans les tests JVM
         unitTests.all { t ->
-            for (p in listOf("light.iso", "light.flac", "light.flacreport", "light.ffmpeg", "light.mpeg2report")) {
+            for (p in listOf("light.iso", "light.flac", "light.flacreport", "light.ffmpeg", "light.mpeg2report", "light.fieldclips")) {
                 (findProperty(p) as String?)?.let { t.systemProperty(p, it) }
             }
             // FEAT-030a2 + 031a : bibliothèque hôte (FFmpeg + libdvdnav) pour les tests JVM
