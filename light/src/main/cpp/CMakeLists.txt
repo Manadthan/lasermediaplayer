@@ -14,7 +14,7 @@ if(NOT EXISTS "${DVDNAV_PREFIX}/lib/libdvdnav.a")
   message(FATAL_ERROR "libdvdnav absent de '${DVDNAV_PREFIX}' (light/dvdnav/build.sh)")
 endif()
 
-add_library(lmplight SHARED lmp_mpeg2.c lmp_jni.c lmp_dvdnav.c)
+add_library(lmplight SHARED lmp_mpeg2.c lmp_jni.c lmp_display.c lmp_dvdnav.c)
 set_target_properties(lmplight PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden)
 target_compile_options(lmplight PRIVATE -O2 -Wall -ffunction-sections -fdata-sections)
 target_include_directories(lmplight PRIVATE "${FFMPEG_PREFIX}/include" "${DVDNAV_PREFIX}/include")
@@ -25,7 +25,7 @@ target_link_libraries(lmplight PRIVATE
 target_link_options(lmplight PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,noexecstack -Wl,--no-undefined)
 
 if(ANDROID)
-  target_link_libraries(lmplight PRIVATE android)
+  target_link_libraries(lmplight PRIVATE android EGL)
   target_link_options(lmplight PRIVATE -Wl,-z,max-page-size=16384)
 else()
   find_package(JNI REQUIRED)

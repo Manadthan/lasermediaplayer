@@ -7,7 +7,9 @@ import kotlin.math.floor
 import kotlin.math.round
 
 /** Fenêtre de régularité close : [histogram] = images restées 0-1, 2, 3, 4 rafraîchissements ou plus. */
-data class CadenceReport(val line: String, val intervals: Int, val histogram: List<Int>, val irregular: Int, val ratio: Double) {
+data class CadenceReport(val line: String, val intervals: Int, val histogram: List<Int>, val irregular: Int, val ratio: Double,
+                         /** FEAT-045b S5 — images mal placées / images dont le rafraîchissement visé est connu. */
+                         val misplaced: Int = 0, val placed: Int = 0) {
     val irregularPct: Double get() = if (intervals > 0) irregular * 100.0 / intervals else 0.0
 }
 
@@ -26,6 +28,11 @@ class DisplayCadence(nominalHz: Double = 60.0) {
     private var lastPtsUs = 0L
     private val intervals = ArrayList<Int>(1024)
     private val ptsDeltas = ArrayList<Long>(1024)
+    private var lastShownNs = Long.MIN_VALUE
+    /** Écart affiché − visé de chaque image, en rafraîchissements. */
+    private val shifts = ArrayList<Double>(1024)
+    /** Ajout de fin de ligne : origine de la mesure et calage (« mesure=écran calage=oui »). */
+    @Volatile var suffix = ""
 
     /** Fréquence annoncée par l'écran ; affinée ensuite par [onVsync]. */
     @Synchronized fun setRefreshRate(hz: Double) {
@@ -33,6 +40,7 @@ class DisplayCadence(nominalHz: Double = 60.0) {
         periodNs = 1e9 / hz
         phaseNs = Long.MIN_VALUE
         lastIndex = Long.MIN_VALUE
+        lastShownNs = Long.MIN_VALUE
     }
 
     /** Heure d'un rafraîchissement (`Choreographer`, ~1 fois par seconde) : recale la phase et la période. */
@@ -54,7 +62,7 @@ class DisplayCadence(nominalHz: Double = 60.0) {
     }
 
     /** Pause, saut, changement de piste ou de vitesse : l'intervalle en cours n'est pas compté. */
-    @Synchronized fun discontinuity() { lastIndex = Long.MIN_VALUE }
+    @Synchronized fun discontinuity() { lastIndex = Long.MIN_VALUE; lastShownNs = Long.MIN_VALUE }
 
     /** Vitesse de lecture ; la fenêtre en cours est abandonnée si elle change. */
     @Synchronized fun setSpeed(factor: Double) {
@@ -76,9 +84,28 @@ class DisplayCadence(nominalHz: Double = 60.0) {
         lastPtsUs = ptsUs
     }
 
+    /**
+     * FEAT-045b S5 — image [ptsUs] affichée à [shownNs] (heure donnée par l'écran, ou rafraîchissement estimé) ; [targetNs] :
+     * rafraîchissement visé, null s'il n'y en avait pas.
+     */
+    @Synchronized fun onShown(shownNs: Long, ptsUs: Long, targetNs: Long?) {
+        val delta = ptsUs - lastPtsUs
+        if (lastShownNs != Long.MIN_VALUE && delta in 1..MAX_PTS_DELTA_US) {
+            intervals += round((shownNs - lastShownNs) / periodNs).toLong().coerceIn(0, 1000).toInt()
+            ptsDeltas += delta
+        }
+        if (targetNs != null) shifts += (shownNs - targetNs) / periodNs
+        lastShownNs = shownNs
+        lastPtsUs = ptsUs
+    }
+
+    /** 1er rafraîchissement à partir de [timeNs] (estimation) ; [timeNs] si la grille est inconnue. */
+    @Synchronized fun nextVsync(timeNs: Long): Long =
+        if (phaseNs == Long.MIN_VALUE) timeNs else (phaseNs + ceil((timeNs - phaseNs) / periodNs) * periodNs).toLong()
+
     private fun clear() {
-        intervals.clear(); ptsDeltas.clear()
-        lastIndex = Long.MIN_VALUE
+        intervals.clear(); ptsDeltas.clear(); shifts.clear()
+        lastIndex = Long.MIN_VALUE; lastShownNs = Long.MIN_VALUE
     }
 
     /** Clôture la fenêtre ; null s'il y a trop peu d'images pour juger. La lecture en cours reste continue. */
@@ -101,8 +128,14 @@ class DisplayCadence(nominalHz: Double = 60.0) {
             "Affichage bilan intervalles=%d écran=%.2f Hz vidéo=%.2f i/s r=%.2f 1:%d 2:%d 3:%d 4+:%d irréguliers=%d (%.1f %%)",
             n, 1e9 / periodNs, 1e9 / frameNs, ratio, hist[0], hist[1], hist[2], hist[3], irregular, irregular * 100.0 / n,
         )
-        intervals.clear(); ptsDeltas.clear()
-        return CadenceReport(line, n, hist.toList(), irregular, ratio)
+        // Un décalage constant (composition de l'écran) n'est pas un défaut : seul l'écart à la médiane compte
+        val shift = if (shifts.isEmpty()) 0.0 else shifts.sorted()[shifts.size / 2]
+        val placed = shifts.size
+        val misplaced = shifts.count { abs(it - shift) > 0.5 }
+        val tail = if (placed == 0) "" else String.format(Locale.ROOT, " mal_placées=%d/%d (%.1f %%) décalage=%.1f",
+            misplaced, placed, misplaced * 100.0 / placed, shift) + (if (suffix.isEmpty()) "" else " $suffix")
+        intervals.clear(); ptsDeltas.clear(); shifts.clear()
+        return CadenceReport(line + tail, n, hist.toList(), irregular, ratio, misplaced, placed)
     }
 
     companion object {

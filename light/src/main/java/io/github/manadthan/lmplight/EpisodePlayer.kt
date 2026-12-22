@@ -477,6 +477,7 @@ class EpisodePlayer(
         val mr = renderersFactory.mpeg2Renderer
         if (lv != null && mr != null) {
             lv.flags = probe.flags
+            mr.view = lv
             lv.onFrameRendered = {
                 if (!firstFrameLogged || jump != null) main.post { onVideoFrameRendered() }
             }
@@ -567,7 +568,7 @@ class EpisodePlayer(
             LightLog.i("Audio DVD (${dvdAudioTracks.size} piste(s) : ${dvdAudioTracks.joinToString { it.label }})")
         }
         jump = kind?.let { Jump(it, from, videoMs, SystemClock.elapsedRealtime()) }
-        (surface as? LightVideoView)?.markDiscontinuity()
+        (surface as? LightVideoView)?.markDiscontinuity(dropPending = true)
         // changement de piste : pas d'attente (la vidéo est déjà là), sauf si le départ était déjà retenu
         val t0 = depart?.t0 ?: startedAt
         if (kind != JumpKind.TRACK || gate.starting) hold(t0) else gate.restart()
@@ -617,7 +618,7 @@ class EpisodePlayer(
         val to = videoMs.coerceIn(0, durationMs)
         jump = Jump(kind, positionMs, to, SystemClock.elapsedRealtime())
         probe.stats.clear(); syncSeconds = 0
-        (surface as? LightVideoView)?.markDiscontinuity()
+        (surface as? LightVideoView)?.markDiscontinuity(dropPending = true)
         hold(SystemClock.elapsedRealtime())
         loaded.reset()
         vobSubCollector?.reset()
@@ -646,6 +647,7 @@ class EpisodePlayer(
     fun setPlaybackSpeed(factor: Float) {
         val f = factor.coerceIn(0.5f, 2.0f)
         player.setPlaybackSpeed(f)
+        probe.speed = f
         (surface as? LightVideoView)?.setPlaybackSpeed(f)
     }
 

@@ -29,6 +29,8 @@ class SyncProbe(
     val flags: FrameFlagMap = FrameFlagMap(),
 ) {
     @Volatile var onStreamOffset: ((Long) -> Unit)? = null
+    /** Vitesse de lecture : l'heure d'affichage visée est dans le futur (FEAT-045b). */
+    @Volatile var speed = 1f
 
     /**
      * Écart (µs) d'une image d'horodatage [bufferUs] (domaine du renderer) affichée à [releaseNanoTime]
@@ -37,7 +39,7 @@ class SyncProbe(
     fun record(bufferUs: Long, positionUs: Long, elapsedRealtimeUs: Long, releaseNanoTime: Long) {
         val nowNs = System.nanoTime()
         val clockNow = positionUs + (SystemClock.elapsedRealtimeNanos() / 1000 - elapsedRealtimeUs)
-        stats.record(bufferUs - (clockNow + (releaseNanoTime - nowNs) / 1000))
+        stats.record(bufferUs - (clockNow + ((releaseNanoTime - nowNs) / 1000 * speed).toLong()))
     }
 }
 

@@ -1,6 +1,7 @@
 package io.github.manadthan.lmplight.mpeg2
 
 import android.os.Handler
+import android.os.SystemClock
 import android.view.Surface
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -12,7 +13,9 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
+import io.github.manadthan.lmplight.LightVideoView
 import io.github.manadthan.lmplight.SyncProbe
+import io.github.manadthan.lmplight.core.VsyncScheduler
 import androidx.media3.exoplayer.video.DecoderVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 
@@ -32,6 +35,10 @@ class Mpeg2VideoRenderer(
 ) : DecoderVideoRenderer(0, handler, listener, 50) {
     private var decoder: Mpeg2Decoder? = null
     @Volatile private var streamOffsetUs = 0L
+    /** FEAT-045b — vue qui cale les images sur l'écran ; null : image affichée dès que rendue. */
+    @Volatile var view: LightVideoView? = null
+    /** Avance donnée à la position vue par Media3 (µs) : négative = retard ([RELEASE_COMPENSATION_US]). */
+    private var leadUs = -RELEASE_COMPENSATION_US
     private var lastPositionUs = 0L
     private var lastElapsedUs = 0L
 
@@ -68,12 +75,29 @@ class Mpeg2VideoRenderer(
      */
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         lastPositionUs = positionUs; lastElapsedUs = elapsedRealtimeUs
-        super.render(positionUs - RELEASE_COMPENSATION_US, elapsedRealtimeUs)
+        // FEAT-045b : calée, l'image est remise plus tôt et l'écran l'affiche à son heure ; sinon, comme avant
+        val v = view
+        leadUs = if (v != null && v.paced) VsyncScheduler.renderLeadUs(v.speed.toDouble()) else -RELEASE_COMPENSATION_US
+        super.render(positionUs + leadUs, elapsedRealtimeUs)
     }
 
-    /** FEAT-030b S9 : l'image est rendue tout de suite (affichée par GL à la vsync suivante). */
+    // Media3 juge le retard sur la position avancée : mêmes seuils réels qu'avant FEAT-045b
+    override fun shouldDropOutputBuffer(earlyUs: Long, elapsedRealtimeUs: Long) =
+        super.shouldDropOutputBuffer(earlyUs + leadUs + RELEASE_COMPENSATION_US, elapsedRealtimeUs)
+
+    override fun shouldDropBuffersToKeyframe(earlyUs: Long, elapsedRealtimeUs: Long) =
+        super.shouldDropBuffersToKeyframe(earlyUs + leadUs + RELEASE_COMPENSATION_US, elapsedRealtimeUs)
+
+    /** Position du son maintenant (µs, axe des images). */
+    private fun clockUs(): Long =
+        lastPositionUs + ((SystemClock.elapsedRealtimeNanos() / 1000 - lastElapsedUs) * (view?.speed ?: 1f)).toLong()
+
+    /** FEAT-030b S9 / FEAT-045b S1 : image remise à GL ; en lecture, la vue vise un rafraîchissement de l'écran. */
     override fun renderOutputBuffer(outputBuffer: VideoDecoderOutputBuffer, presentationTimeUs: Long, outputFormat: Format) {
-        if (state == Renderer.STATE_STARTED) probe?.record(outputBuffer.timeUs, lastPositionUs, lastElapsedUs, System.nanoTime())
+        val now = System.nanoTime()
+        val started = state == Renderer.STATE_STARTED
+        val shownAt = view?.plan(outputBuffer.timeUs, if (started) clockUs() else null, now)
+        if (started) probe?.record(outputBuffer.timeUs, lastPositionUs, lastElapsedUs, shownAt ?: now)
         super.renderOutputBuffer(outputBuffer, presentationTimeUs, outputFormat)
     }
 

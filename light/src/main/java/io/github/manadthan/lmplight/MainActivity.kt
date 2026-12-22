@@ -1454,7 +1454,7 @@ class MainActivity : Activity() {
         }
         // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger / Anime 90s) si shaders GPU activés
         val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
-            LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget, displayAspect = aspect) { msg ->
+            LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget, pacedDisplay = settings.pacedDisplay, displayAspect = aspect) { msg ->
                 notice.text = msg
                 notice.visibility = View.VISIBLE
                 main.postDelayed({ notice.visibility = View.GONE }, 5_000)
@@ -2381,6 +2381,10 @@ class MainActivity : Activity() {
         body.addView(text("Test repli Léger (seuil bas, A8) :", 16f))
         choices("Non" to !settings.diagLowBudget, "Oui (0,5 ms)" to settings.diagLowBudget) { i ->
             settings.diagLowBudget = i == 1; LightLog.i("Réglage diagnostic seuil bas Léger : ${settings.diagLowBudget}")
+        }
+        body.addView(text("Affichage calé (FEAT-045b, pris en compte à la prochaine lecture) :", 16f))
+        choices("Oui" to settings.pacedDisplay, "Non" to !settings.pacedDisplay) { i ->
+            settings.pacedDisplay = i == 0; LightLog.i("Réglage affichage calé : ${settings.pacedDisplay}")
         }
         body.addView(text("Version : ${Diagnostics.version(this)}", 16f))
     }

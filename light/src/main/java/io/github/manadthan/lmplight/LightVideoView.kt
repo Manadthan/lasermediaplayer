@@ -1,6 +1,8 @@
 package io.github.manadthan.lmplight
 
 import android.content.Context
+import android.opengl.EGL14
+import android.opengl.EGLExt
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.os.Debug
@@ -25,10 +27,11 @@ import io.github.manadthan.lmplight.core.LightSmpteCrop
 import io.github.manadthan.lmplight.core.RenderGeometry
 import io.github.manadthan.lmplight.core.RenderGovernor
 import io.github.manadthan.lmplight.core.RenderPipelineChoice
+import io.github.manadthan.lmplight.core.VsyncScheduler
+import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -41,7 +44,8 @@ import javax.microedition.khronos.opengles.GL10
  * - profil Puriste (1 passe directe) ou Léger (S4 : FBO à la définition du DVD + `light.frag` + `light_screen.frag`,
  *   identiques à FEAT-029b de Plus), avec retour automatique à Puriste si > 2 % de retard sur 25 s (Q4) ;
  * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`) ; FEAT-044 : temps GPU par passe, images
- *   remplacées, et `Affichage bilan` (régularité d'affichage).
+ *   remplacées, et `Affichage bilan` (régularité d'affichage) ;
+ * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
 @UnstableApi
 class LightVideoView(
@@ -50,13 +54,17 @@ class LightVideoView(
     aspectMode: AspectMode,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
     diagLowBudget: Boolean = false,
+    private val pacedDisplay: Boolean = true,
     private val displayAspect: Float = 4f / 3f,
     private val onFallback: (String) -> Unit = {},
 ) : GLSurfaceView(context), VideoDecoderOutputBufferRenderer {
 
     @Volatile private var aspectMode: AspectMode = aspectMode
     private val main = Handler(Looper.getMainLooper())
-    private val pending = AtomicReference<VideoDecoderOutputBuffer?>()
+    /** Image reçue du décodeur ; [targetNs] : rafraîchissement visé (0 : aucun), [paced] : à demander pour cette heure. */
+    private class Frame(val buffer: VideoDecoderOutputBuffer, val targetNs: Long, val paced: Boolean)
+    /** Images pas encore dessinées : une seule sans calage, [MAX_PENDING] au plus avec. */
+    private val pending = ArrayDeque<Frame>()
     private val governor = RenderGovernor(
         initialProfile = initialProfile,
         aspectMode = aspectMode,
@@ -67,7 +75,17 @@ class LightVideoView(
     // FEAT-044 S8 — régularité d'affichage ; grille de rafraîchissement relevée ~1 fois par seconde de lecture
     private val cadence = DisplayCadence()
     @Volatile private var lastVsyncAskMs = 0L
-    private val vsyncCallback = Choreographer.FrameCallback { cadence.onVsync(it) }
+    private val vsyncCallback = Choreographer.FrameCallback { cadence.onVsync(it); scheduler.onVsync(it) }
+
+    // FEAT-045b — image calée sur l'écran
+    private val scheduler = VsyncScheduler()
+    @Volatile private var presentationFailed = false
+    /** Mesures d'affichage à ignorer : celles des images d'avant la dernière coupure. */
+    @Volatile private var displayEpoch = 0
+    private var plannedNs = 0L
+    @Volatile var speed = 1f; private set
+    /** Le calage est actif : images à remettre en avance. Faux tant que l'heure de l'écran est inconnue (S4). */
+    val paced: Boolean get() = pacedDisplay && !presentationFailed && scheduler.ready
     /** La prochaine image reçue suit une coupure : celle qu'elle écrase n'est pas une image perdue. */
     @Volatile private var skipReplaced = true
 
@@ -130,25 +148,60 @@ class LightVideoView(
     @Volatile var onFrameRendered: (() -> Unit)? = null
 
     override fun setOutputBuffer(outputBuffer: VideoDecoderOutputBuffer) {
-        val old = pending.getAndSet(outputBuffer)
-        old?.release()
-        governor.recordReceived(replacedPrevious = old != null && !skipReplaced)
+        val target = plannedNs
+        plannedNs = 0L
+        val frame = Frame(outputBuffer, target, target != 0L && paced)
+        val old = synchronized(pending) {
+            val max = if (frame.paced) MAX_PENDING else 1
+            val dropped = ArrayList<Frame>()
+            while (pending.size >= max) dropped += pending.removeFirst()
+            pending.addLast(frame)
+            dropped
+        }
+        old.forEach { it.buffer.release() }
+        governor.recordReceived(replacedPrevious = old.isNotEmpty() && !skipReplaced)
         skipReplaced = false
         requestRender()
     }
 
-    /** FEAT-044 S5 / S8 — pause, reprise, saut ou changement de piste : ni image remplacée, ni intervalle compté. */
-    fun markDiscontinuity() {
+    /**
+     * FEAT-045b S1 — rafraîchissement visé (`System.nanoTime`) par l'image [ptsUs] remise juste après à [setOutputBuffer] ;
+     * [positionUs] : position du son maintenant, null hors lecture. Null : affichée dès que prête (1re image, S3, S4).
+     */
+    fun plan(ptsUs: Long, positionUs: Long?, nowNs: Long): Long? {
+        val target = positionUs?.let { scheduler.plan(ptsUs, it, nowNs) }
+        plannedNs = target ?: 0L
+        return target.takeIf { paced }
+    }
+
+    /**
+     * FEAT-044 S5 / S8 — pause, reprise, saut ou changement de piste : ni image remplacée, ni intervalle compté.
+     * [dropPending] : saut, les images d'avant pas encore dessinées ne le seront pas (FEAT-045b S3).
+     */
+    fun markDiscontinuity(dropPending: Boolean = false) {
         skipReplaced = true
+        displayEpoch++
         cadence.discontinuity()
+        scheduler.discontinuity()
+        if (dropPending) releasePending()
+    }
+
+    private fun releasePending() {
+        val old = synchronized(pending) { pending.toList().also { pending.clear() } }
+        old.forEach { it.buffer.release() }
     }
 
     /** FEAT-044 S8 — vitesse de lecture (la fenêtre de régularité en cours est abandonnée si elle change). */
-    fun setPlaybackSpeed(factor: Float) = cadence.setSpeed(factor.toDouble())
+    fun setPlaybackSpeed(factor: Float) {
+        speed = factor
+        cadence.setSpeed(factor.toDouble())
+        scheduler.setSpeed(factor.toDouble())
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        display?.refreshRate?.let { cadence.setRefreshRate(it.toDouble()) }
+        display?.refreshRate?.let { cadence.setRefreshRate(it.toDouble()); scheduler.setRefreshRate(it.toDouble()) }
+        Choreographer.getInstance().postFrameCallback(vsyncCallback)      // heure de l'écran connue avant la 1re image
     }
 
     override fun onDetachedFromWindow() {
@@ -167,13 +220,20 @@ class LightVideoView(
     fun flushReport() {
         governor.take(minFramesForFallback = Int.MAX_VALUE)?.let { LightLog.i(it.line) }
         cadence.take()?.let { LightLog.i(it.line) }
-        pending.getAndSet(null)?.release()
+        releasePending()
     }
 
     private inner class Renderer : GLSurfaceView.Renderer {
         private var viewW = 0
         private var viewH = 0
-        private var current: VideoDecoderOutputBuffer? = null
+        private var current: Frame? = null
+
+        // FEAT-045b — heures visées des deux dernières images, et images dont l'heure d'affichage est attendue
+        private var target1 = 0L
+        private var target2 = 0L
+        private var realTimes = false
+        private inner class Shown(val id: Long, val ptsUs: Long, val targetNs: Long, val epoch: Int)
+        private val shown = ArrayDeque<Shown>()
 
         private val yuvTex = IntArray(3)
         private val texW = IntArray(3)
@@ -327,16 +387,24 @@ class LightVideoView(
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
             viewW = width; viewH = height
+            shown.clear()
+            realTimes = Mpeg2Native.status.available && runCatching { Mpeg2Native.nativeDisplayInit() == 1 }.getOrDefault(false)
+            cadence.suffix = "mesure=${if (realTimes) "écran" else "estimée"} calage=${if (pacedDisplay) "oui" else "non"}"
+            LightLog.i("Affichage calé=${if (pacedDisplay) "oui" else "non"} heure_écran=${if (scheduler.ready) "connue" else "inconnue"} " +
+                "mesure=${if (realTimes) "écran" else "estimée"}")
             geometryLogged = false
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            val next = pending.getAndSet(null)
+            val (next, more) = synchronized(pending) { pending.removeFirstOrNull() to pending.isNotEmpty() }
+            if (more) requestRender()
             if (next != null) {
-                current?.release()
+                current?.buffer?.release()
                 current = next
+                if (next.paced) waitForSlot()
             }
-            val buf = current ?: return
+            val frame = current ?: return
+            val buf = frame.buffer
             val planes = buf.yuvPlanes ?: return
             val strides = buf.yuvStrides ?: return
             if (yuvProg == 0 || viewW <= 0 || viewH <= 0) return
@@ -486,8 +554,9 @@ class LightVideoView(
                 governor.record((t1 - t0) / 1_000_000.0, action != DeinterlaceAction.NONE,
                     (Debug.threadCpuTimeNanos() - cpu0) / 1_000_000.0)
             }
+            present(frame)
             if (next != null) {
-                cadence.onFrame(t1, buf.timeUs)
+                measure(next, t1)
                 askVsync()
             }
 
@@ -507,6 +576,48 @@ class LightVideoView(
                         main.post { onFallback(msg) }
                     }
                 }
+            }
+        }
+
+        /**
+         * FEAT-045b — deux images d'avance au plus chez l'écran : au-delà, `eglSwapBuffers` bloquerait et ce temps serait
+         * compté comme du rendu. Attente avant de dessiner, jusqu'à l'heure de l'avant-dernière image.
+         */
+        private fun waitForSlot() {
+            val ms = (target2 - System.nanoTime()) / 1_000_000
+            if (ms in 1..MAX_WAIT_MS) SystemClock.sleep(ms)
+        }
+
+        /** Demande l'affichage au rafraîchissement visé ; une image redessinée (réglage) ne passe pas avant son heure. */
+        private fun present(f: Frame) {
+            if (!pacedDisplay || presentationFailed) return
+            val at = if (f.paced) maxOf(System.nanoTime(), VsyncScheduler.presentationNs(f.targetNs, scheduler.period)) else System.nanoTime()
+            val ok = EGLExt.eglPresentationTimeANDROID(EGL14.eglGetCurrentDisplay(), EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW), at)
+            if (!ok) {
+                EGL14.eglGetError()
+                presentationFailed = true
+                LightLog.w("Affichage calé indisponible (eglPresentationTimeANDROID refusé) : images affichées dès que prêtes")
+            }
+        }
+
+        /** FEAT-045b S5 — heure d'affichage de l'image : donnée par l'écran quelques images plus tard, sinon estimée. */
+        private fun measure(f: Frame, drawnNs: Long) {
+            target2 = target1
+            target1 = if (f.paced) f.targetNs else 0L
+            if (!realTimes) {
+                val vsync = cadence.nextVsync(drawnNs)
+                if (f.targetNs == 0L) cadence.onFrame(drawnNs, f.buffer.timeUs)
+                else cadence.onShown(if (f.paced) maxOf(f.targetNs, vsync) else vsync, f.buffer.timeUs, f.targetNs)
+                return
+            }
+            val id = Mpeg2Native.nativeNextFrameId()
+            if (id >= 0) shown.addLast(Shown(id, f.buffer.timeUs, f.targetNs, displayEpoch))
+            while (shown.isNotEmpty()) {
+                val s = shown.first()
+                val at = Mpeg2Native.nativePresentTime(s.id)
+                if (at == -2L && shown.size <= MAX_SHOWN_WAIT) break
+                shown.removeFirst()
+                if (at > 0 && s.epoch == displayEpoch) cadence.onShown(at, s.ptsUs, s.targetNs.takeIf { it != 0L })
             }
         }
 
@@ -724,6 +835,11 @@ class LightVideoView(
 
     companion object {
         private const val VSYNC_REFRESH_MS = 1000L
+        /** FEAT-045b — images remises en avance et pas encore dessinées (le décodeur en a 8). */
+        private const val MAX_PENDING = 3
+        private const val MAX_WAIT_MS = 40L
+        /** Au-delà, une heure d'affichage toujours inconnue est abandonnée. */
+        private const val MAX_SHOWN_WAIT = 6
         // BT.601 / BT.709 limited-range YUV -> RGB (colonne-majeur, = Media3 VideoDecoderGLSurfaceView)
         private val BT601 = floatArrayOf(
             1.164f,  1.164f, 1.164f,

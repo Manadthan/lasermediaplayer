@@ -49,4 +49,12 @@ object Mpeg2Native {
     @JvmStatic external fun nativeFlush(handle: Long)
     @JvmStatic external fun nativeClose(handle: Long)
     @JvmStatic external fun nativeRenderSurface(surface: Any, data: ByteBuffer, width: Int, height: Int, yStride: Int, uvStride: Int): Int
+
+    // FEAT-045b S5 — heure réelle d'affichage (fil GL, surface EGL courante)
+    /** 1 si l'écran donne ses heures d'affichage. */
+    @JvmStatic external fun nativeDisplayInit(): Int
+    /** Numéro de l'image du prochain échange de tampons, ou -1. */
+    @JvmStatic external fun nativeNextFrameId(): Long
+    /** Heure d'affichage (`System.nanoTime`), -2 : pas encore connue, -1 : inconnue. */
+    @JvmStatic external fun nativePresentTime(frameId: Long): Long
 }
