@@ -5,7 +5,6 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * FEAT-004 — les octets d'un ISO, d'où qu'ils viennent (fichier, S3 par URL présignée, Google Drive, faux réseau des
@@ -110,7 +109,7 @@ class HttpByteSource(
         position: Long, length: Int, piece: Int, sink: ((Int, ByteArray) -> Unit)?,
     ): Pair<ByteArray, Long> {
         if (closed) throw IOException("source fermée")
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = HttpRoute.open(url)
         synchronized(open) { open += c }
         var ok = false
         try {

@@ -11,7 +11,6 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
 
@@ -374,7 +373,7 @@ class DriveClient(
     }
 
     private fun open(url: String, bearer: String, method: String, readTimeout: Int): HttpURLConnection {
-        val c = try { URL(url).openConnection() as HttpURLConnection } catch (e: IOException) { throw network(e) }
+        val c = try { HttpRoute.open(url) } catch (e: IOException) { throw network(e) }
         c.requestMethod = method
         c.connectTimeout = connectTimeoutMs
         c.readTimeout = readTimeout

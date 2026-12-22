@@ -29,11 +29,11 @@ import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.VideoFrame
 import io.github.manadthan.lmplight.core.VideoSink
 import io.github.manadthan.lmplight.core.VobDemuxer
+import io.github.manadthan.lmpplus.stream.HttpRoute
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.GoogleToken
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
 
 /** Octets reçus du réseau pendant la lecture (ligne `Lecture bilan`). */
@@ -175,7 +175,7 @@ class DriveFileDataSource(
     }
 
     private fun connect(position: Long, length: Long, bearer: String): HttpURLConnection {
-        val c = URL(mediaUrl).openConnection() as HttpURLConnection
+        val c = HttpRoute.open(mediaUrl)
         c.connectTimeout = timeoutMs
         c.readTimeout = timeoutMs
         c.instanceFollowRedirects = true

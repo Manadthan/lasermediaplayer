@@ -225,6 +225,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         System.setProperty("http.maxConnections", "8")
         LightLog.init(this)
+        LightNet.install()
         auth = GoogleAuth(this)
         updater = LightUpdater(this, side, main, busy = { offlineDownloadingKey != null })
         updater.flow.listener = { refreshUpdateBanner() }

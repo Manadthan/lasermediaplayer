@@ -1,5 +1,6 @@
 package io.github.manadthan.lmplight.core
 
+import io.github.manadthan.lmpplus.stream.HttpRoute
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.GoogleToken
@@ -13,7 +14,6 @@ import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
 
@@ -88,7 +88,7 @@ class DriveBrowser(
     private fun getOnce(url: String, bearer: String): JsonObject {
         val c = try {
             HttpConnect.open(connectAttempts) {
-                (URL(url).openConnection() as HttpURLConnection).apply {
+                HttpRoute.open(url).apply {
                     connectTimeout = connectTimeoutMs
                     readTimeout = timeoutMs
                     setRequestProperty("Authorization", "Bearer $bearer")

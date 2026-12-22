@@ -99,6 +99,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Image du disque (FEAT-053) : mêmes règles avec `-disk` (ou `-disc`), sous le dos en paysage, à côté en portrait.
 - Coffret des films (FEAT-047) : `light-core/MovieBox.kt` nomme aussi les titres DVD sur la page du disque, dans le lecteur et dans
   « Reprendre ». Les films sont les premiers titres, seuls à dépasser 35 min ; sinon les titres gardent « Titre n ».
+- **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;
+  si IPv6 est muet, les connexions passent par un relais local limité aux serveurs Google (tunnel, chiffrement de bout en bout).
+  Branché par `HttpRoute` (`plus-stream`), sans effet dans Plus. `LogWriter` écrit `light.log` sur un fil à part.
 - Dragon Ball GT (FEAT-052) : `light-core/GtBox.kt` reconnaît les disques 1 à 12 (`DBGT_01`, « Dragon Ball GT 02 ») par l'étiquette ou
   le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
   associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT

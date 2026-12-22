@@ -13,7 +13,6 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.net.UnknownHostException
@@ -188,7 +187,7 @@ object GoogleOAuth {
         val body = formEncode(params).toByteArray(Charsets.UTF_8)
         val c = try {
             HttpConnect.open(connectAttempts) {
-                (URL(tokenEndpoint).openConnection() as HttpURLConnection).apply {
+                HttpRoute.open(tokenEndpoint).apply {
                     requestMethod = "POST"
                     connectTimeout = connectTimeoutMs
                     readTimeout = 15_000

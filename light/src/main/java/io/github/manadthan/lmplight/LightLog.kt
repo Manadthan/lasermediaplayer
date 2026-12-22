@@ -2,6 +2,7 @@ package io.github.manadthan.lmplight
 
 import android.content.Context
 import android.util.Log
+import io.github.manadthan.lmplight.core.LogWriter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -27,23 +28,30 @@ object LightLog {
             val prev = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { t, e ->
                 write('E', "Plantage (${t.name}) : ${Log.getStackTraceString(e)}")
+                writer.flush()
                 prev?.uncaughtException(t, e)
             }
         }
     }
 
-    val files: List<File> get() = listOf(File(file.parentFile, "light.log.1"), file).filter { it.isFile }
+    /** Fichiers du journal, lignes en attente comprises (envoi du zip). */
+    val files: List<File> get() { writer.flush(); return listOf(File(file.parentFile, "light.log.1"), file).filter { it.isFile } }
 
     fun i(msg: String) = write('I', msg)
     fun w(msg: String) = write('W', msg)
     fun e(msg: String, t: Throwable? = null) = write('E', msg + (t?.let { " (${it.javaClass.simpleName}: ${it.message})" } ?: ""))
 
-    @Synchronized private fun write(level: Char, msg: String) {
+    private fun write(level: Char, msg: String) {
         when (level) { 'E' -> Log.e(TAG, msg); 'W' -> Log.w(TAG, msg); else -> Log.i(TAG, msg) }
         if (!::file.isInitialized) return
-        runCatching {
-            if (file.length() > MAX) file.renameTo(File(file.parentFile, "light.log.1"))
-            file.appendText("${fmt.format(Date())} $level $msg\n")
-        }
+        writer.add(Line(System.currentTimeMillis(), level, msg))
+    }
+
+    private class Line(val at: Long, val level: Char, val msg: String)
+
+    /** FEAT-054 — écriture sur un fil à part : le fil de dessin n'attend plus le stockage. */
+    private val writer = LogWriter<Line> { lines ->
+        if (file.length() > MAX) file.renameTo(File(file.parentFile, "light.log.1"))
+        file.appendText(lines.joinToString("") { "${fmt.format(Date(it.at))} ${it.level} ${it.msg}\n" })
     }
 }

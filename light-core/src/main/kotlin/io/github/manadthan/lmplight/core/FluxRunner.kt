@@ -1,12 +1,12 @@
 package io.github.manadthan.lmplight.core
 
+import io.github.manadthan.lmpplus.stream.HttpRoute
 import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.GoogleToken
 import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.HttpURLConnection
-import java.net.URL
 
 /** FEAT-030c — lit une plage d'octets d'un fichier distant, en une tentative (les nouveaux essais sont à [FluxRunner]). */
 fun interface RangeFetcher {
@@ -61,7 +61,7 @@ class DriveRangeFetcher(
     }
 
     private fun connect(position: Long, length: Long, bearer: String): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = HttpRoute.open(url)
         c.connectTimeout = minOf(timeoutMs, DriveBrowser.CONNECT_TIMEOUT_MS)   // FEAT-030d correction 1 (nouveaux essais : FluxPolicy)
         c.readTimeout = timeoutMs
         c.instanceFollowRedirects = true
