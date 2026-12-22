@@ -33,6 +33,10 @@ jobs:
           vlc=$(git ls-tree HEAD external/vlc | awk '{print substr($3,1,7)}')
           jni=$(git ls-tree HEAD external/libvlcjni | awk '{print substr($3,1,7)}')
           tag="libvlc-aar-${vlc}-${jni}-${LIBLASER_COMMIT:0:7}"
+          # Même nom que dbz-libvlc-aar.yml et dbz-android-ci.yml : empreinte des patchs DBZ sur vlc
+          if ls external/dbz-patches/vlc/*.patch >/dev/null 2>&1; then
+            tag="$tag-p$(cat external/dbz-patches/vlc/*.patch | sha256sum | cut -c1-7)"
+          fi
           mkdir -p app/libs app/src/main/assets
           gh release download "$tag" -R "${{ github.repository }}" -p libvlc-release-x86_64.aar -O app/libs/libvlc-release.aar
           gh release download "$tag" -R "${{ github.repository }}" -p bdj-jars.zip -O /tmp/bdj.zip && unzip -oq /tmp/bdj.zip -d app/src/main/assets
