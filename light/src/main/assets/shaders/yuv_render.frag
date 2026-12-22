@@ -12,6 +12,11 @@ precision mediump float;
 //   FEAT-044 S3 : en 4:2:0 entrelacé, une ligne de couleur sur deux appartient à
 //   chaque champ ; seules celles du champ gardé sont lues, interpolées à la
 //   hauteur de la ligne affichée -> aucune couleur de l'autre instant.
+// FEAT-045 S1 / S2 — 2e programme, même fichier compilé avec `#define HISTORY` : l'image
+//   d'avant (uPrev*) dit quelles zones sont fixes. Les mêmes trames sont comparées entre
+//   elles (haute avec haute, basse avec basse) ; si aucune n'a changé, les deux trames
+//   sont affichées ensemble (tout le détail), sinon la zone est reconstruite comme
+//   ci-dessus. L'image d'avant ne sert qu'à décider : rien d'elle n'est affiché.
 // =============================================================================
 
 uniform sampler2D uTexY;
@@ -20,6 +25,22 @@ uniform sampler2D uTexV;
 uniform highp mat3 uColorMatrix; // BT.601 ou BT.709 (plage limitée -> RVB)
 uniform highp vec2 uSourceSize;  // (largeur, hauteur) de la source (ex. 720, 480 ou 720, 576)
 uniform int uDeinterlace;        // 0 = aucun, 1 = champ haut, 2 = champ bas
+
+#ifdef HISTORY
+uniform sampler2D uPrevY;
+uniform sampler2D uPrevU;
+uniform sampler2D uPrevV;
+uniform sampler2D uMotion;         // yuv_motion.frag et ses mipmaps
+// Écart (0 à 1) sous lequel une zone est fixe, et au-dessus duquel elle est mobile ; mélange progressif entre les deux
+const float LUMA_STILL = 3.0 / 255.0;
+const float LUMA_MOVED = 8.0 / 255.0;
+const float CHROMA_STILL = 2.0 / 255.0;
+const float CHROMA_MOVED = 5.0 / 255.0;
+// Zone d'environ 32 pixels : part du relief qui a changé
+const float ZONE_LOD = 2.0;
+const float ZONE_STILL = 0.45;
+const float ZONE_MOVED = 0.75;
+#endif
 
 in highp vec2 vTexCoord;
 out vec4 fragColor;
@@ -43,6 +64,28 @@ highp vec2 fieldChroma(highp float x, int line, int parity) {
     return vec2(mix(texture(uTexU, a).r, texture(uTexU, b).r, w), mix(texture(uTexV, a).r, texture(uTexV, b).r, w));
 }
 
+#ifdef HISTORY
+// Changement de la ligne de luminance à la hauteur `py`, autour de `x` : deux paires de pixels voisins (moins de bruit)
+float lumaChange(vec2 cur, highp float x, highp float py, highp float dx) {
+    vec2 prev = vec2(texture(uPrevY, vec2(x - 0.5 * dx, py)).r, texture(uPrevY, vec2(x + 0.5 * dx, py)).r);
+    vec2 d = abs(cur - prev);
+    return max(d.x, d.y);
+}
+
+// Couleur des deux trames ensemble (rg) et part mobile (b) : les deux lignes de couleur voisines, une par trame
+highp vec3 frameChroma(highp float x, highp float py) {
+    highp float chromaLines = floor(uSourceSize.y * 0.5);
+    highp float k = clamp(py * chromaLines - 0.5, 0.0, chromaLines - 1.0);
+    highp float k0 = floor(k);
+    highp vec2 a = vec2(x, (k0 + 0.5) / chromaLines);
+    highp vec2 b = vec2(x, (min(k0 + 1.0, chromaLines - 1.0) + 0.5) / chromaLines);
+    vec4 cur = vec4(texture(uTexU, a).r, texture(uTexV, a).r, texture(uTexU, b).r, texture(uTexV, b).r);
+    vec4 prev = vec4(texture(uPrevU, a).r, texture(uPrevV, a).r, texture(uPrevU, b).r, texture(uPrevV, b).r);
+    vec4 d = abs(cur - prev);
+    return vec3(mix(cur.xy, cur.zw, k - k0), smoothstep(CHROMA_STILL, CHROMA_MOVED, max(max(d.x, d.y), max(d.z, d.w))));
+}
+#endif
+
 void main() {
     highp float y;
     highp float u;
@@ -53,6 +96,10 @@ void main() {
         u = texture(uTexU, vTexCoord).r;
         v = texture(uTexV, vTexCoord).r;
     } else {
+#ifdef HISTORY
+        vec2 zone = textureLod(uMotion, vTexCoord, ZONE_LOD).rg;
+        float zoneMoved = smoothstep(ZONE_STILL, ZONE_MOVED, zone.r / max(zone.g, 0.004));
+#endif
         highp float dx = 1.0 / uSourceSize.x;
         highp float dy = 1.0 / uSourceSize.y;
         int line = int(floor(vTexCoord.y * uSourceSize.y));
@@ -93,8 +140,21 @@ void main() {
             }
 
             y = yEla;
+#ifdef HISTORY
+            highp float yPos = (float(line) + 0.5) * dy;
+            vec2 mid = vec2(texture(uTexY, vec2(vTexCoord.x - 0.5 * dx, yPos)).r, texture(uTexY, vec2(vTexCoord.x + 0.5 * dx, yPos)).r);
+            float change = lumaChange(mid, vTexCoord.x, yPos, dx);
+            change = max(change, lumaChange(0.5 * vec2(yUL + yUp, yUp + yUR), vTexCoord.x, yUpPos, dx));
+            change = max(change, lumaChange(0.5 * vec2(yDL + yDn, yDn + yDR), vTexCoord.x, yDnPos, dx));
+            y = mix(texture(uTexY, vec2(vTexCoord.x, yPos)).r, yEla,
+                    max(zoneMoved, smoothstep(LUMA_STILL, LUMA_MOVED, change)));
+#endif
         }
         highp vec2 uv = fieldChroma(vTexCoord.x, line, keptParity);
+#ifdef HISTORY
+        highp vec3 both = frameChroma(vTexCoord.x, (float(line) + 0.5) * dy);
+        uv = mix(both.xy, uv, max(zoneMoved, both.z));
+#endif
         u = uv.x;
         v = uv.y;
     }
