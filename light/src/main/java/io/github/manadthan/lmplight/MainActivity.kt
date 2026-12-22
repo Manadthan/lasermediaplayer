@@ -810,6 +810,7 @@ class MainActivity : Activity() {
                     LightLog.i("ISO ouvert$how en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
                         "${opened.titleCount} titres, ${opened.shelfName ?: "volume non reconnu"}")
                     opened.gtProblem?.let { LightLog.w("Disque Dragon Ball GT à la disposition inattendue, ouvert comme un DVD quelconque : $it") }
+                    opened.filmProblem?.let { LightLog.w("Coffret des films à la disposition inattendue, titres non nommés : $it") }
                 }
                 m.onSuccess { media = it }.onFailure { e ->
                     LightLog.e("Dossier des FLAC : ${DriveBrowser.message(e)}")
@@ -1307,7 +1308,8 @@ class MainActivity : Activity() {
             col.addView(text("Aucun titre lisible trouvé dans cet ISO (${d.label.ifEmpty { "vide" }})", 20f))
             return
         }
-        col.addView(text("DVD : ${d.label.ifEmpty { iso?.name?.substringAfterLast('/') ?: "" }} — ${shown.size} titre(s)", 17f))
+        val name = d.shelfName ?: "DVD : ${d.label.ifEmpty { iso?.name?.substringAfterLast('/') ?: "" }}"
+        col.addView(text("$name — ${shown.size} titre(s)", 17f))
         if (!showAll && all.size > shown.size) {
             col.addView(button("Afficher tous les titres (${all.size})") {
                 val c = page(iso?.name?.substringAfterLast('/') ?: d.label)
@@ -1320,7 +1322,7 @@ class MainActivity : Activity() {
             val langs = t.audioTracks.filter { it.codec.supported }.joinToString(" · ") { it.label }.ifEmpty { "aucune piste audio supportée" }
             val ratio = if (t.aspect > 1.5f) "16:9" else "4:3"
             val st = iso?.let { subtitlesOf(t.ref, it, media).keys }.orEmpty()
-            "Titre ${t.title} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs" +
+            "${t.ref.label} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs" +
                 if (st.isEmpty()) "" else " · ST " + st.joinToString(" ") { EpisodeSubtitles.label(it) }
         }
         val lv = list(col, labels) { i -> openEpisode(shown[i].ref, resumes?.get(shown[i].title)) }

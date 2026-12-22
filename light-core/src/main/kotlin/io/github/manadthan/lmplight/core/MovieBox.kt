@@ -21,6 +21,19 @@ object MovieBox {
         listOf("L'Armée du Ruban rouge"),
     )
 
+    /** Un film dure de 41 à 80 min sur ces disques, tout le reste (bandes-annonces, bonus) moins de 11 min. */
+    const val MIN_FILM_MS = 35 * 60_000L
+
+    /**
+     * Les films sont les premiers titres DVD du disque, dans l'ordre, et les seuls à durer plus de [MIN_FILM_MS] (constaté
+     * sur les 8 disques) ; sinon la raison, et aucun titre n'est nommé.
+     */
+    fun layoutProblem(disc: Disc, titles: List<GenericTitle>): String? {
+        val long = titles.filter { it.durationMs >= MIN_FILM_MS }.map { it.title }
+        val expected = (1..disc.films.size).toList()
+        return if (long == expected) null else "titres de plus de 35 min : $long au lieu de $expected"
+    }
+
     /** Le disque du coffret nommé par [text] (nom de fichier ou étiquette du disque), sinon null. */
     fun find(text: String?): Disc? =
         text?.let { CODE.find(it) }?.groupValues?.get(1)?.toInt()?.let { Disc(it, FILMS[it - 1]) }

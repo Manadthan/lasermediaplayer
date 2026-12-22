@@ -15,7 +15,7 @@ import java.util.Locale
  * étiquette / `discId`, FEAT-014). Gardé dans les préférences, clé = identifiant Drive de l'ISO.
  */
 data class KnownDisc(val volume: Int?, val label: String, val discId: String?, val plain: Boolean = false) {
-    /** [plain] (FEAT-052 S7) : disque nommé GT mais ouvert comme un DVD quelconque ; écrit seulement dans ce cas. */
+    /** [plain] (FEAT-052 S7) : disque nommé GT ou coffret des films mais ouvert comme un DVD quelconque ; écrit seulement dans ce cas. */
     fun encode(): String = "${volume ?: ""}\u0001$label\u0001${discId ?: ""}" + if (plain) "\u0001plain" else ""
 
     companion object {
@@ -40,6 +40,9 @@ data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, v
         first until first + PonyCanyonLayout.episodesInVolume(v)
     } ?: gt?.let(GtBox::episodes) ?: IntRange.EMPTY
 
+    /** Disque du coffret des films ([MovieBox]), d'après le nom de l'ISO ou l'étiquette. */
+    val box: MovieBox.Disc? get() = if (volume != null || gt != null) null else MovieBox.find(title) ?: MovieBox.find(known?.label)
+
     /** Clés de progression du disque ([ResumeStore], [WatchedStore]) : épisodes DBZ, titres DVD sinon. */
     val progressKeys: IntRange get() = when {
         volume != null -> episodes
@@ -50,7 +53,8 @@ data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, v
     /** L'épisode ou le titre de clé [key]. */
     fun refOf(key: Int): EpisodeRef =
         if (recognized && volume == null) GtBox.refs(gt!!).firstOrNull { it.episode == key } ?: EpisodeRef(key, key, generic = true)
-        else EpisodeRef(key, key, generic = generic)
+        else EpisodeRef(key, key, generic = generic,
+            film = box?.takeIf { known?.plain != true }?.films?.getOrNull(key - 1))
 
     /** « Vol. 18 » / nom de l'ISO. */
     val caption: String get() = volume?.let { "Vol. $it" }

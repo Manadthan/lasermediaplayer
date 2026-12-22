@@ -148,9 +148,6 @@ object SeriesShelf {
 
     private fun fileTitle(item: LibraryItem) = CloudLibrary.titleOf(item.iso.name)
 
-    private fun boxOf(item: LibraryItem): MovieBox.Disc? =
-        if (item.volume != null || item.gt != null) null else MovieBox.find(fileTitle(item)) ?: MovieBox.find(item.known?.label)
-
     private fun folderOf(item: LibraryItem): String? =
         item.iso.name.substringBeforeLast('/', "").substringAfterLast('/').trim()
             .takeIf { it.isNotEmpty() && keyOf(it) !in PLAIN_FOLDERS }
@@ -162,13 +159,13 @@ object SeriesShelf {
         folderOf(item)?.let { return it }
         if (item.volume != null) return DBZ_NAME
         if (item.gt != null) return GtBox.NAME
-        if (boxOf(item) != null) return MovieBox.SERIES
+        if (item.box != null) return MovieBox.SERIES
         val n = DiscName.parse(fileTitle(item))
         return if (n.tagged) n.base else n.prefix
     }
 
     private class Placed(val item: LibraryItem, val name: DiscName, val series: String, val numbered: Boolean) {
-        val box: MovieBox.Disc? = boxOf(item)
+        val box: MovieBox.Disc? = item.box
         /** Disques d'un même sous-ensemble (même base, même préfixe) côte à côte, puis saison, volume, disque. */
         val group: String = keyOf(when {
             item.volume != null -> DBZ_NAME
@@ -195,7 +192,7 @@ object SeriesShelf {
             val item = if (raw.volume != null && !sure && (manual != null || folderOf(raw) != null)) raw.copy(volume = null) else raw
             val prefixKey = name.prefix?.let(::keyOf)
             val numbered = prefixKey != null && (numbers.getValue(prefixKey).size > 1 || choices.nameOf(prefixKey) != null)
-            val auto = autoName(item)?.takeIf { folderOf(item) != null || item.volume != null || item.gt != null || boxOf(item) != null || name.tagged || numbered }
+            val auto = autoName(item)?.takeIf { folderOf(item) != null || item.volume != null || item.gt != null || item.box != null || name.tagged || numbered }
             val series = manual ?: auto?.let { choices.nameOf(keyOf(it)) ?: it } ?: OTHER_NAME
             Placed(item, name, series, numbered)
         }
@@ -320,7 +317,7 @@ object ResumeShelf {
                 ?: item.progressKeys.firstNotNullOfOrNull { resumes.get(it) }
                 ?: return@mapNotNull null
             if (last != null && last.episode == point.episode) last.copy(positionMs = point.positionMs, trackId = point.trackId,
-                title = if (item.gt != null) item.refOf(point.episode).label else last.title)   // « Titre 7 » d'avant FEAT-052
+                title = if (item.gt != null || item.box != null) item.refOf(point.episode).label else last.title)   // « Titre 7 » gardé par une version plus ancienne
             else LastPlayed(item.iso.key, item.iso.name, item.volume, discId, point.episode,
                 item.refOf(point.episode).label, point.positionMs, 0L, point.trackId, 0L)
         }.sortedByDescending { it.updatedAtMs }

@@ -19,10 +19,12 @@ data class Cell(val firstSector: Long, val lastVobuStart: Long, val lastSector: 
  * Un épisode ou titre du disque : titre DVD et, pour Play All, ses chapitres (1-based, inclus). [episode] est aussi la clé de
  * la progression ; FEAT-052 : pour Dragon Ball GT, c'est le n° de titre DVD et [gt] est le n° d'épisode (voir [GtBox]).
  */
-data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false, val gt: Int? = null) {
+data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false, val gt: Int? = null,
+    /** Nom du film (coffret [MovieBox]). */
+    val film: String? = null) {
     /** N° d'épisode montré et cherché dans les noms de fichiers. */
     val number: Int get() = gt ?: episode
-    val label: String get() = if (generic) "Titre $title" else "Épisode $number"
+    val label: String get() = if (generic) film ?: "Titre $title" else "Épisode $number"
     /** « Épisode 5 — titre » (GT), sinon [label]. */
     val fullLabel: String get() = gt?.let(GtBox::titleOf)?.let { "$label — $it" } ?: label
 }
@@ -35,8 +37,9 @@ data class GenericTitle(
     val audioTracks: List<DvdAudioTrack>,
     val aspect: Float,
     val isPal: Boolean,
+    val film: String? = null,
 ) {
-    val ref: EpisodeRef get() = EpisodeRef(episode = title, title = title, chapters = null, generic = true)
+    val ref: EpisodeRef get() = EpisodeRef(episode = title, title = title, chapters = null, generic = true, film = film)
     val durationLabel: String get() = "${durationMs / 60_000} min"
 }
 
@@ -76,17 +79,29 @@ class LightDisc private constructor(
 
     /** FEAT-052 S7 — pourquoi un disque nommé GT est ouvert comme un DVD quelconque ; null si tout va bien (lit les IFO). */
     val gtProblem: String? by lazy {
-        gtNamed?.takeIf { it != GtBox.BONUS_DISC }?.let { GtBox.layoutProblem(it, allTitles()) }
+        gtNamed?.takeIf { it != GtBox.BONUS_DISC }?.let { GtBox.layoutProblem(it, readTitles()) }
     }
 
     /** FEAT-052 — disque GT reconnu (1 à 11 : épisodes ; 12 : bonus, ouvert en liste de titres), ou null. */
     val gtDisc: Int? by lazy { gtNamed?.takeIf { gtProblem == null } }
 
+    private val boxNamed: MovieBox.Disc? by lazy {
+        if (volume != null || gtNamed != null) null
+        else MovieBox.find(udfLabel) ?: MovieBox.find(isoLabel) ?: MovieBox.find(isoName)
+    }
+
+    /** Pourquoi les titres d'un disque du coffret des films gardent « Titre n » ; null si tout va bien (lit les IFO). */
+    val filmProblem: String? by lazy { boxNamed?.let { MovieBox.layoutProblem(it, readTitles()) } }
+
+    /** Disque du coffret des films dont les titres sont nommés, ou null. */
+    val filmDisc: MovieBox.Disc? by lazy { boxNamed?.takeIf { filmProblem == null } }
+
     /** Ce que l'accueil retient de ce disque. */
-    fun known(): KnownDisc = KnownDisc(volume, label, discId, plain = gtProblem != null)
+    fun known(): KnownDisc = KnownDisc(volume, label, discId, plain = gtProblem != null || filmProblem != null)
 
     /** « Vol. 18 », « Dragon Ball GT, disque 1 », ou null (DVD quelconque). */
     val shelfName: String? get() = volume?.let { "Vol. $it" } ?: gtDisc?.let { "${GtBox.NAME}, disque $it" }
+        ?: filmDisc?.let { "${MovieBox.SERIES}, disque ${it.number}" }
 
     /** Épisodes individuels (titres 3..), vide si le disque n'est ni un volume DBZ ni un disque GT à épisodes. */
     val episodes: List<EpisodeRef> by lazy {
@@ -106,7 +121,12 @@ class LightDisc private constructor(
     }
 
     /** FEAT-035 — tous les titres du DVD (sans filtrage), avec durée BCD, chapitres, pistes audio et ratio. */
-    fun allTitles(): List<GenericTitle> = vmg.titles.mapIndexedNotNull { idx, t ->
+    fun allTitles(): List<GenericTitle> {
+        val films = filmDisc?.films ?: return readTitles()
+        return readTitles().map { it.copy(film = films.getOrNull(it.title - 1)) }
+    }
+
+    private fun readTitles(): List<GenericTitle> = vmg.titles.mapIndexedNotNull { idx, t ->
         runCatching {
             val v = vts(t.titleSet)
             GenericTitle(
