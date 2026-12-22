@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
  */
 object Mpeg2Native {
     /** Taille du tableau `info` de [nativeDecode] / [nativeDrain]. */
-    const val INFO = 8
+    const val INFO = 12
     const val FLAG_KEY = 1L
     const val FLAG_INTERLACED = 2L
     const val FLAG_TFF = 4L
@@ -41,7 +41,8 @@ object Mpeg2Native {
     @JvmStatic external fun nativeMallocBytes(): Long
     /** Poignée, ou 0 (cause dans `err[0]`). */
     @JvmStatic external fun nativeOpen(threads: Int, extradata: ByteArray?, err: Array<String?>?): Long
-    /** 1 : une image est prête (`info` : largeur, hauteur, PTS, drapeaux, champs répétés, paquets, images, erreurs). */
+    /** 1 : une image est prête (`info` : largeur, hauteur, PTS, drapeaux, champs répétés, paquets, images, erreurs ;
+     * FEAT-045 : votes de l'image précédente — même image, à cheval, blocs détaillés ou -1 — et durée en ns). */
     @JvmStatic external fun nativeDecode(handle: Long, data: ByteBuffer, offset: Int, size: Int, pts: Long, info: LongArray?): Int
     @JvmStatic external fun nativeDrain(handle: Long, info: LongArray?): Int
     /** Copie l'image prête en Y, U, V contigus dans le tampon direct [dst] ; 0 si copiée. */

@@ -1,0 +1,173 @@
+package io.github.manadthan.lmplight.mpeg2
+
+import io.github.manadthan.lmplight.core.FieldChooser
+import io.github.manadthan.lmplight.core.FieldVotes
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import java.util.Random
+import java.util.zip.CRC32
+import kotlin.math.abs
+
+/**
+ * FEAT-045 A3 / A4 — choix de trame de bout en bout : vrai code natif (décodage, comparaison) et [FieldChooser], avec l'avance
+ * qu'a l'appli. Images inventées encodées en MPEG-2 entrelacé ; extraits réels du dossier `-Plight.fieldclips` (hors dépôt).
+ */
+class FieldChoiceTest {
+    private val ffmpeg = System.getProperty("light.ffmpeg") ?: "ffmpeg"
+    private val w = 720; private val h = 576
+
+    private class Choice(val bottom: Boolean, val crc: Long)
+
+    private fun choose(es: ByteArray): Pair<List<Choice>, String?> {
+        val frames = Mpeg2Host.split(es)
+        val chooser = FieldChooser()
+        val crcs = ArrayList<Long>(); val out = ArrayList<Choice>()
+        val info = LongArray(Mpeg2Native.INFO)
+        val input = ByteBuffer.allocateDirect(1 shl 20); val image = ByteBuffer.allocateDirect(w * h * 3 / 2)
+        val luma = ByteArray(w * h)
+        fun show(i: Int) { out += Choice(chooser.keepBottom(i * 40_000L), crcs[i]) }
+        Mpeg2Host(2).use { host ->
+            fun take() {
+                val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null
+                chooser.onDecoded(crcs.size * 40_000L, v, info[11] / 1e6)
+                check(Mpeg2Native.nativeCopy(host.handle, image, w, w / 2) == 0)
+                image.clear(); image.get(luma)
+                crcs += CRC32().apply { update(luma) }.value
+                // l'écran suit le décodeur avec les images que tient l'appli (à l'écran, en cours de décodage et 3 de marge ôtées)
+                if (crcs.size > FieldChooser.AHEAD) show(crcs.size - 1 - FieldChooser.AHEAD)
+            }
+            for (f in frames) {
+                input.clear(); input.put(f.data); input.flip()
+                if (Mpeg2Native.nativeDecode(host.handle, input, 0, f.data.size, 0, info) == 1) take()
+            }
+            while (Mpeg2Native.nativeDrain(host.handle, info) == 1) take()
+        }
+        for (i in out.size until crcs.size) show(i)
+        return out to chooser.take()
+    }
+
+    /** Encode [n] images entrelacées dont la trame k (haute : k pair) vient de [line]`(k, ligne de l'écran, tampon)`. */
+    private fun encode(n: Int, line: (Int, Int, ByteArray) -> Unit): ByteArray {
+        val p = ProcessBuilder(ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "${w}x$h", "-r", "25",
+            "-i", "-", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video", "-b:v", "8M", "-maxrate", "9M", "-bufsize", "1835k", "-g", "12", "-bf", "2",
+            "-flags", "+ildct+ilme", "-field_order", "tt", "-top", "1", "-f", "mpeg2video", "-")
+            .redirectError(File("/dev/null")).start()
+        val feed = Thread {
+            val img = ByteArray(w * h); val row = ByteArray(w)
+            runCatching {
+                p.outputStream.buffered(1 shl 20).use { o ->
+                    for (i in 0 until n) {
+                        for (y in 0 until h) { line(2 * i + (y and 1), y, row); System.arraycopy(row, 0, img, y * w, w) }
+                        o.write(img)
+                    }
+                }
+            }
+        }.apply { start() }
+        val es = p.inputStream.readBytes(); feed.join()
+        assertEquals("code de sortie de ffmpeg", 0, p.waitFor())
+        return es
+    }
+
+    /** Décor inventé : aplats et traits, 2 × plus large que l'écran, répété. */
+    private fun scene(seed: Long): Array<ByteArray> {
+        val r = Random(seed); val pw = 1440; val a = Array(h) { ByteArray(pw) { 90 } }
+        repeat(260) {
+            val x = r.nextInt(pw); val y = r.nextInt(h); val bw = 10 + r.nextInt(120); val bh = 8 + r.nextInt(90); val v = (30 + r.nextInt(190)).toByte()
+            for (j in y until minOf(h, y + bh)) for (i in x until x + bw) a[j][i % pw] = v
+        }
+        return a
+    }
+
+    private fun copy(s: Array<ByteArray>, y: Int, x: Int, row: ByteArray) {
+        val l = s[y]; val o = Math.floorMod(x, l.size); val n = minOf(row.size, l.size - o)
+        System.arraycopy(l, o, row, 0, n); if (n < row.size) System.arraycopy(l, 0, row, n, row.size - n)
+    }
+
+    private fun changes(c: List<Choice>) = c.zipWithNext().count { (a, b) -> a.bottom != b.bottom }
+
+    /** Dessin montré par la trame k d'un film de 24 dessins/s converti en 50 trames/s. */
+    private fun drawing(k: Int) = k * 24 / 50
+
+    private fun ready() {
+        assumeTrue("ffmpeg absent", runCatching { ProcessBuilder(ffmpeg, "-version").redirectErrorStream(true).start().let { it.inputStream.readBytes(); it.waitFor() } == 0 }.getOrDefault(false))
+        Mpeg2Host.ensureLoaded()
+    }
+
+    @Test fun convertedFilmMovesRegularly() {
+        ready(); val s = scene(1); val n = 750                                             // 30 s, 6 px par dessin
+        val (c, line) = choose(encode(n) { k, y, row -> copy(s, y, drawing(k) * 6, row) })
+        assertEquals(n, c.size)
+        fun irregular(f: (Int) -> Int) = (0 until n - 1).count { drawing(f(it + 1)) - drawing(f(it)) != 1 }
+        val rule = irregular { 2 * it + if (c[it].bottom) 1 else 0 }
+        println("FEAT-045 film converti : pas irréguliers $rule en 30 s (haute ${irregular { 2 * it }}) ; $line")
+        assertTrue("$rule pas irréguliers en 30 s", rule <= 60)
+        Mpeg2Host.report("FEAT-045 film converti", "irréguliers=$rule/30s")
+    }
+
+    /**
+     * Même film passé d'abord en vidéo NTSC (dessins sur 3 puis 2 trames, 59,94 par seconde), puis converti en 50 trames/s : une
+     * trame sur cinq environ mélange deux dessins, comme sur un vrai DVD PAL de ce type. Rend (1er dessin, part du suivant).
+     */
+    private fun ntscDrawing(k: Int): Pair<Int, Double> {
+        fun of(j: Int) = j / 5 * 2 + if (j % 5 < 3) 0 else 1
+        val u = k * 59.94 / 50; val j = u.toInt(); val f = u - j
+        val a = of(j); val b = of(j + 1)
+        return if (a == b || f <= .25) a to 0.0 else if (f >= .75) b to 0.0 else a to f
+    }
+
+    @Test fun convertedNtscFilmMovesMoreRegularly() {
+        ready(); val s = scene(6); val n = 750; val next = ByteArray(w)
+        val (c, line) = choose(encode(n) { k, y, row ->
+            val (d, f) = ntscDrawing(k); copy(s, y, d * 6, row)
+            if (f > 0) { copy(s, y, (d + 1) * 6, next); for (x in row.indices) row[x] = ((row[x].toInt() and 255) * (1 - f) + (next[x].toInt() and 255) * f).toInt().toByte() }
+        })
+        fun at(k: Int) = ntscDrawing(k).let { it.first + it.second }
+        fun irregular(f: (Int) -> Int) = (0 until n - 1).count { abs(at(f(it + 1)) - at(f(it)) - 0.96) > 0.3 }
+        val rule = irregular { 2 * it + if (c[it].bottom) 1 else 0 }; val top = irregular { 2 * it }; val low = irregular { 2 * it + 1 }
+        println("FEAT-045 film NTSC converti : pas irréguliers $rule en 30 s (haute $top, basse $low) ; $line")
+        Mpeg2Host.report("FEAT-045 film NTSC converti", "irréguliers=$rule/30s haute=$top basse=$low")
+        assertTrue("$rule pas irréguliers en 30 s", rule <= 60)
+        assertTrue("au moins 3 fois moins qu'avec la trame haute ($rule contre $top)", rule * 3 <= top)
+    }
+
+    @Test fun nothingToChooseMeansNoChange() {
+        ready(); val s = scene(2); val n = 1500; val r = Random(3)
+        val cases = listOf<Pair<String, (Int, Int, ByteArray) -> Unit>>(
+            "vidéo entrelacée" to { k, y, row -> copy(s, y, k * 3, row) },
+            "scène fixe" to { _, y, row -> copy(s, y, 0, row) },
+            "scène fixe et bruit" to { _, y, row -> copy(s, y, 0, row); for (x in row.indices) row[x] = (row[x] + r.nextInt(13) - 6).toByte() },
+            "personnage sur décor fixe" to { k, y, row ->
+                copy(s, y, 0, row); if (y in 150..420) for (x in 0 until 180) row[250 + x] = s[y][(x + drawing(k) * 6) % 1440] },
+        )
+        val res = cases.parallelStream().map { (name, f) -> val (c, l) = choose(encode(n, f)); Triple(name, changes(c), l) }.toList()
+        res.forEach { println("FEAT-045 ${it.first} : ${it.second} changement(s) en 60 s ; ${it.third}") }
+        for ((name, ch, _) in res) assertEquals("$name : changements de trame en 60 s", 0, ch)
+    }
+
+    @Test fun ruleIsBackSoonAfterACut() {
+        ready(); val a = scene(4); val b = scene(5); val n = 200; val cut = 100
+        val (c, _) = choose(encode(n) { k, y, row -> copy(if (k < 2 * cut) a else b, y, drawing(k) * if (k < 2 * cut) 6 else -8, row) })
+        val f = { i: Int -> 2 * i + if (c[i].bottom) 1 else 0 }
+        val late = (cut + 25 until n - 1).count { abs(drawing(f(it + 1)) - drawing(f(it)) - 1) > 0 }
+        println("FEAT-045 changement de plan : $late pas irréguliers de 1 à 4 s après")
+        assertTrue("$late pas irréguliers en 3 s, dès 1 s après la coupe", late <= 6)
+    }
+
+    /** A3 : trames choisies sur de vrais extraits, relues par `tools/field_cadence.py` du labo (`<extrait>.choix`). */
+    @Test fun realClips() {
+        val dir = System.getProperty("light.fieldclips")?.let(::File)?.takeIf { it.isDirectory }
+        assumeTrue("extraits absents (-Plight.fieldclips)", dir != null)
+        ready()
+        dir!!.listFiles { f -> f.extension == "vob" }!!.sorted().parallelStream().forEach { v ->
+            val p = ProcessBuilder(ffmpeg, "-v", "quiet", "-nostdin", "-i", v.path, "-map", "0:v:0", "-c", "copy", "-f", "mpeg2video", "-")
+                .redirectError(File("/dev/null")).start()
+            val (c, l) = choose(p.inputStream.readBytes())
+            File(dir, v.name + ".choix").writeText(c.joinToString("\n") { "${it.crc} ${if (it.bottom) "B" else "H"}" } + "\n")
+            println("FEAT-045 ${v.name} : $l")
+        }
+    }
+}

@@ -3,7 +3,9 @@
 
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
@@ -11,6 +13,14 @@
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libavutil/pixfmt.h>
+
+/* FEAT-045 S3 — blocs de 16 points sur 4 lignes de trame (une sur deux), à 16 points / lignes de trame des bords. */
+#define VOTE_EDGE 16
+#define VOTE_W 16
+#define VOTE_H 4
+#define VOTE_COLS ((720 - 2 * VOTE_EDGE) / VOTE_W)
+#define VOTE_LINES 128
+#define VOTE_ROWS (VOTE_LINES / VOTE_H)
 
 struct LmpMpeg2 {
     AVCodecContext *ctx;
@@ -23,6 +33,9 @@ struct LmpMpeg2 {
     int64_t received;   /* images sorties du décodeur (rendues ou jetées) depuis le dernier flush */
     LmpStats stats;
     LmpFrameInfo info;
+    int prev_w, prev_h;                                          /* 0 : pas d'image précédente à comparer */
+    uint8_t prev_bottom[VOTE_LINES][VOTE_COLS * VOTE_W];
+    int prev_inside[VOTE_ROWS][VOTE_COLS];
 };
 
 static atomic_int open_count;
@@ -92,6 +105,60 @@ static void fill_info(LmpMpeg2 *m) {
     m->info.bt709 = f->colorspace == AVCOL_SPC_BT709;
 }
 
+/* Écart entre une ligne basse et la moyenne des deux lignes hautes qui l'entourent, ajouté bloc par bloc. */
+static void vote_line(int *sum, const uint8_t *bottom, const uint8_t *top0, const uint8_t *top1, int cols) {
+    int b, x;
+    for (b = 0; b < cols; b++) {
+        int s = 0;
+        for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) s += abs((int) bottom[x] - ((top0[x] + top1[x] + 1) >> 1));
+        sum[b] += s;
+    }
+}
+
+/* FEAT-045 S3 — où est le deuxième exemplaire du dessin de la trame basse précédente : dans son image ou dans celle-ci ?
+ * Le détail vertical fixe pèse autant des deux côtés : un décor immobile ne vote pas. */
+static void vote(LmpMpeg2 *m) {
+    const AVFrame *f = m->frame;
+    int fh = f->height / 2, cols = (f->width - 2 * VOTE_EDGE) / VOTE_W, lines = (fh - 2 * VOTE_EDGE) / 2;
+    int stride = f->linesize[0], r, b, i;
+    int across[VOTE_ROWS][VOTE_COLS];
+    struct timespec t0, t1;
+    m->info.inside = m->info.across = 0;
+    m->info.detailed = -1;
+    m->info.vote_ns = 0;
+    if (cols > VOTE_COLS) cols = VOTE_COLS;
+    if (lines > VOTE_LINES) lines = VOTE_LINES;
+    lines -= lines % VOTE_H;
+    if (!m->info.interlaced || !m->info.top_field_first || cols <= 0 || lines <= 0) { m->prev_w = 0; return; }
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (m->prev_w == f->width && m->prev_h == f->height) {
+        memset(across, 0, sizeof across);
+        for (i = 0; i < lines; i++) {
+            const uint8_t *top = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i)) * stride + VOTE_EDGE;
+            vote_line(across[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
+        }
+        m->info.detailed = 0;
+        for (r = 0; r < lines / VOTE_H; r++) for (b = 0; b < cols; b++) {
+            int d = m->prev_inside[r][b] - across[r][b], s = m->prev_inside[r][b] + across[r][b];
+            if (s <= 6 * VOTE_W * VOTE_H) continue;                  /* 6 niveaux par point : bloc uni ou bruit */
+            m->info.detailed++;
+            if (10 * d > 3 * s) m->info.across++;
+            else if (-10 * d > 3 * s) m->info.inside++;
+        }
+        /* image presque unie : quelques blocs ne décident pas pour toute l'image */
+        if (m->info.detailed < cols * (lines / VOTE_H) / 14) m->info.detailed = cols * (lines / VOTE_H) / 14;
+    }
+    memset(m->prev_inside, 0, sizeof m->prev_inside);
+    for (i = 0; i < lines; i++) {
+        const uint8_t *top = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i)) * stride + VOTE_EDGE;
+        memcpy(m->prev_bottom[i], top + stride, (size_t) (cols * VOTE_W));
+        vote_line(m->prev_inside[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
+    }
+    m->prev_w = f->width; m->prev_h = f->height;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    m->info.vote_ns = (t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec);
+}
+
 /* Prend la prochaine bonne image du décodeur ; les mauvaises sont comptées et jetées. */
 static void receive(LmpMpeg2 *m) {
     while (!m->ready) {
@@ -99,6 +166,7 @@ static void receive(LmpMpeg2 *m) {
         m->received++;
         if (frame_is_bad(m->tmp)) {
             m->stats.errors++;
+            m->prev_w = 0;                      /* image manquante : les voisines ne se suivent plus */
             av_frame_unref(m->tmp);
             continue;
         }
@@ -106,6 +174,7 @@ static void receive(LmpMpeg2 *m) {
         m->ready = 1;
         m->stats.frames++;
         fill_info(m);
+        vote(m);
     }
 }
 
@@ -189,6 +258,7 @@ void lmp_mpeg2_flush(LmpMpeg2 *m) {
     m->ready = 0;
     m->draining = 0;
     m->sent = m->received = 0;
+    m->prev_w = 0;
 }
 
 void lmp_mpeg2_stats(const LmpMpeg2 *m, LmpStats *out) { *out = m->stats; }

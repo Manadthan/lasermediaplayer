@@ -18,6 +18,7 @@ import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.DeinterlaceAction
 import io.github.manadthan.lmplight.core.DeinterlaceRule
 import io.github.manadthan.lmplight.core.DisplayCadence
+import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FrameFlagMap
 import io.github.manadthan.lmplight.core.FrameTrace
 import io.github.manadthan.lmplight.core.HitchLog
@@ -43,6 +44,7 @@ import javax.microedition.khronos.opengles.GL10
  * - proportions SMPTE (S1, Q1 : 708 colonnes en 4:3 = `SmpteCrop` de Plus) ou brutes ;
  * - désentrelacement adaptatif au mouvement sur les seules images entrelacées (S2 / S3 / S5, drapeaux MPEG-2 via
  *   [flags]) ;
+ * - FEAT-045 S3 : trame gardée choisie pour que le décor avance régulièrement ([fields]) ;
  * - profil Puriste (1 passe directe) ou Léger (S4 : FBO à la définition du DVD + `light.frag` + `light_screen.frag`,
  *   identiques à FEAT-029b de Plus), avec retour automatique à Puriste si > 2 % de retard sur 25 s (Q4) ;
  * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`) ; FEAT-044 : temps GPU par passe, images
@@ -92,6 +94,9 @@ class LightVideoView(
     val paced: Boolean get() = pacedDisplay && !presentationFailed && scheduler.ready
     /** La prochaine image reçue suit une coupure : celle qu'elle écrase n'est pas une image perdue. */
     @Volatile private var skipReplaced = true
+
+    /** FEAT-045 S3 — trame à garder ; null : toujours la trame haute. */
+    @Volatile var fields: FieldChooser? = null
 
     /** Décalage de période Media3 (µs) pour retrouver les drapeaux dans [flags]. */
     @Volatile var streamOffsetUs: Long = 0L
@@ -224,6 +229,7 @@ class LightVideoView(
     fun flushReport() {
         governor.take(minFramesForFallback = Int.MAX_VALUE)?.let { LightLog.i(it.line) }
         cadence.take()?.let { LightLog.i(it.line) }
+        fields?.take()?.let { LightLog.i(it) }
         releasePending()
     }
 
@@ -429,7 +435,7 @@ class LightVideoView(
             val sh = buf.height
             uploadYuv(sw, sh, planes, strides)
 
-            val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs))
+            val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs)) { fields?.keepBottom(buf.timeUs) == true }
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
             val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
             val rect = LightSmpteCrop.viewportRect(viewW, viewH, displayAspect)
@@ -577,8 +583,11 @@ class LightVideoView(
             if (now - lastReportAt >= RenderGovernor.WINDOW_S * 1000L) {
                 lastReportAt = now
                 logCadence()
-                governor.take()?.let { report ->
+                val f = fields
+                governor.take(fieldCostMs = if (f?.enabled == true) f.medianCostMs() else 0.0)?.let { report ->
                     LightLog.i(report.line)
+                    f?.take()?.let { LightLog.i(it) }
+                    if (report.fieldChoiceOff) f?.disable()
                     report.fallbackMessage?.let { msg ->
                         LightLog.w(msg)
                         if (!io.github.manadthan.lmplight.core.SplitCompare.isAllowed(governor.profile) && splitActive) {

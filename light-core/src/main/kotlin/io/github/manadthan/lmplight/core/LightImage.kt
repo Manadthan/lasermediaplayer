@@ -110,13 +110,14 @@ data class FrameFlags(
  * FEAT-030e A2 — règle de désentrelacement automatique :
  * - `progressive_frame = 1` → [DeinterlaceAction.NONE] (S2 : images progressives intactes, 0 sur 35 473 au Vol. 18) ;
  * - `progressive_frame = 0` → [DeinterlaceAction.TOP_FIELD] si `top_field_first`, sinon [DeinterlaceAction.BOTTOM_FIELD] (S3).
+ * FEAT-045 S3 : une image trame haute d'abord peut garder sa trame basse (`keepBottom`, [FieldChooser]).
  * Le shader GPU adaptatif au mouvement n'interpole que les zones où un peigne est détecté, ce qui évite tout
  * scintillement sur une séquence à drapeaux mélangés (S5).
  */
 object DeinterlaceRule {
-    fun decide(flags: FrameFlags?): DeinterlaceAction {
+    inline fun decide(flags: FrameFlags?, keepBottom: () -> Boolean = { false }): DeinterlaceAction {
         if (flags == null || flags.progressiveFrame) return DeinterlaceAction.NONE
-        return if (flags.topFieldFirst) DeinterlaceAction.TOP_FIELD else DeinterlaceAction.BOTTOM_FIELD
+        return if (flags.topFieldFirst && !keepBottom()) DeinterlaceAction.TOP_FIELD else DeinterlaceAction.BOTTOM_FIELD
     }
 }
 
@@ -276,6 +277,8 @@ data class RenderReport(
     val gpuLatePct: Double = 0.0,
     val received: Int = 0,
     val replaced: Int = 0,
+    /** FEAT-045 S6 : le choix de trame est à arrêter. */
+    val fieldChoiceOff: Boolean = false,
 )
 
 /**
@@ -359,7 +362,7 @@ class RenderGovernor(
     }
 
     /** Clôture la fenêtre (toutes les ~25 s) ; renvoie null si aucune image mesurée. */
-    @Synchronized fun take(minFramesForFallback: Int = MIN_FRAMES): RenderReport? {
+    @Synchronized fun take(minFramesForFallback: Int = MIN_FRAMES, fieldCostMs: Double = 0.0): RenderReport? {
         val n = renderMs.size
         if (n == 0) return null
         fun q(l: List<Double>, p: Double) = l.sorted().let { it[((it.size - 1) * p).toInt()] }
@@ -393,9 +396,13 @@ class RenderGovernor(
         )
         var fallback: String? = null
         val next = profile.stepDown()
-        if (next != null) {
-            val renderSlow = n >= minFramesForFallback && latePct > FALLBACK_LATE_PCT
-            val gpuSlow = gpuTotals.size >= minFramesForFallback && gpuLatePct > FALLBACK_LATE_PCT
+        val renderSlow = n >= minFramesForFallback && latePct > FALLBACK_LATE_PCT
+        val gpuSlow = gpuTotals.size >= minFramesForFallback && gpuLatePct > FALLBACK_LATE_PCT
+        // FEAT-045 S6 : un choix de trame trop lent est arrêté d'abord ; le profil n'est jugé qu'à la fenêtre suivante
+        val fieldsOff = (renderSlow || gpuSlow) && fieldCostMs > FieldChooser.MAX_COST_MS
+        if (fieldsOff) {
+            fallback = String.format(Locale.ROOT, "Choix de trame trop lent (%.1f ms par image) : retour à la trame haute.", fieldCostMs)
+        } else if (next != null) {
             if (renderSlow || gpuSlow) {
                 val prev = profile
                 switchTo(next)
@@ -407,7 +414,7 @@ class RenderGovernor(
             }
         }
         val report = RenderReport(line, n, late, latePct, med, p95, deiPct, fallback,
-            gpuTotals.size, gpuLatePct, received, replaced)
+            gpuTotals.size, gpuLatePct, received, replaced, fieldsOff)
         clearWindow()
         return report
     }

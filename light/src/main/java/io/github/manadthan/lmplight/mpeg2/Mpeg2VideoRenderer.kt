@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
 import io.github.manadthan.lmplight.LightVideoView
 import io.github.manadthan.lmplight.SyncProbe
+import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.VsyncScheduler
 import androidx.media3.exoplayer.video.DecoderVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
@@ -53,10 +54,10 @@ class Mpeg2VideoRenderer(
     }
 
     override fun createDecoder(format: Format, cryptoConfig: CryptoConfig?): Mpeg2Decoder {
-        // 8 images d'avance (≈ 330 ms à 24 i/s) : absorbe les à-coups du fil de décodage
+        // Images d'avance : absorbe les à-coups du fil de décodage, et choix de la trame des disques entrelacés (FEAT-045)
         val input = if (format.maxInputSize != Format.NO_VALUE) format.maxInputSize else 256 * 1024
-        return Mpeg2Decoder(8, 8, input, threads, format.initializationData.firstOrNull(), stats,
-            probe?.let { p -> { timeUs: Long -> (timeUs - streamOffsetUs) in p.skips } }).also { decoder = it }
+        return Mpeg2Decoder(8, FieldChooser.OUTPUT_BUFFERS, input, threads, format.initializationData.firstOrNull(), stats,
+            probe?.let { p -> { timeUs: Long -> (timeUs - streamOffsetUs) in p.skips } }, probe?.fields).also { decoder = it }
     }
 
     override fun onStreamChanged(formats: Array<out Format>, startPositionUs: Long, offsetUs: Long,

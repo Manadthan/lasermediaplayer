@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FrameFlagMap
 import io.github.manadthan.lmplight.core.FrameSkips
 import io.github.manadthan.lmplight.core.SyncStats
@@ -27,6 +28,8 @@ class SyncProbe(
     val skips: FrameSkips = FrameSkips(),
     val stats: SyncStats = SyncStats(),
     val flags: FrameFlagMap = FrameFlagMap(),
+    /** FEAT-045 S3 : trame gardée de chaque image entrelacée. */
+    val fields: FieldChooser = FieldChooser(),
 ) {
     @Volatile var onStreamOffset: ((Long) -> Unit)? = null
     /** Vitesse de lecture : l'heure d'affichage visée est dans le futur (FEAT-045b). */

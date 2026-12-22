@@ -21,15 +21,16 @@
 /* info : 0 largeur, 1 hauteur, 2 PTS, 3 drapeaux (1 I, 2 entrelacée, 4 champ haut d'abord, 8 BT.709),
  *        4 champs répétés, 5 paquets, 6 images rendues, 7 erreurs */
 static void put_info(JNIEnv *env, LmpMpeg2 *m, jlongArray info) {
-    jlong v[8];
+    jlong v[12];
     const LmpFrameInfo *f = lmp_mpeg2_info(m);
     LmpStats s;
-    if (!info || (*env)->GetArrayLength(env, info) < 8) return;
+    if (!info || (*env)->GetArrayLength(env, info) < 12) return;
     lmp_mpeg2_stats(m, &s);
     v[0] = f->width; v[1] = f->height; v[2] = f->pts;
     v[3] = (f->key ? 1 : 0) | (f->interlaced ? 2 : 0) | (f->top_field_first ? 4 : 0) | (f->bt709 ? 8 : 0);
     v[4] = f->repeat_pict; v[5] = s.packets; v[6] = s.frames; v[7] = s.errors;
-    (*env)->SetLongArrayRegion(env, info, 0, 8, v);
+    v[8] = f->inside; v[9] = f->across; v[10] = f->detailed; v[11] = f->vote_ns;
+    (*env)->SetLongArrayRegion(env, info, 0, 12, v);
 }
 
 static jstring str(JNIEnv *env, const char *s) { return (*env)->NewStringUTF(env, s ? s : ""); }

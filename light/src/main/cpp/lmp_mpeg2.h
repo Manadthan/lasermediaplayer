@@ -23,6 +23,10 @@ typedef struct {
     int top_field_first;
     int repeat_pict;    /* champs répétés (RFF) */
     int bt709;          /* matrice de couleurs BT.709 annoncée (sinon BT.601) */
+    /* FEAT-045 S3 — image PRÉCÉDENTE (ordre d'affichage) : blocs dont la trame basse ressemble plus à la trame haute de la
+     * même image (inside) ou à celle de cette image-ci (across), blocs détaillés ; detailed = -1 : pas de comparaison. */
+    int inside, across, detailed;
+    int64_t vote_ns;    /* durée de la comparaison */
 } LmpFrameInfo;
 
 typedef struct {

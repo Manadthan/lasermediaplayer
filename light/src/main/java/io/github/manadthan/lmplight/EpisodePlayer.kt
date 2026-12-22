@@ -490,6 +490,7 @@ class EpisodePlayer(
         val mr = renderersFactory.mpeg2Renderer
         if (lv != null && mr != null) {
             lv.flags = probe.flags
+            lv.fields = probe.fields
             mr.view = lv
             lv.onFrameRendered = { shownUs ->
                 if (pendingMs == null) jump?.markShown(shownUs)

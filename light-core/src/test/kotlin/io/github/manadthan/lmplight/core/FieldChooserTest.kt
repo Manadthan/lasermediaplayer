@@ -1,0 +1,86 @@
+package io.github.manadthan.lmplight.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** FEAT-045 A4 / A5 — décision de trame (les votes viennent ici de la règle ; les vraies images : `FieldChoiceTest` de light). */
+class FieldChooserTest {
+    private val inside = FieldVotes(900, 10, 1000)
+    private val across = FieldVotes(10, 900, 1000)
+
+    /** Décode [n] images dont les votes sont [votes] (image → votes), et rend la trame de chacune avec [ahead] images d'avance. */
+    private fun run(c: FieldChooser, n: Int, ahead: Int = FieldChooser.AHEAD, votes: (Int) -> FieldVotes): List<Boolean> {
+        val out = ArrayList<Boolean>()
+        for (i in 0 until n) {
+            c.onDecoded(i * 40_000L, if (i == 0) null else votes(i - 1))
+            if (i >= ahead) out += c.keepBottom((i - ahead) * 40_000L)
+        }
+        return out
+    }
+
+    @Test fun switchesAheadOfTheChange() {
+        val r = run(FieldChooser(), 200) { if (it / 50 % 2 == 0) inside else across }
+        assertEquals("un changement par bascule du disque", 3, r.zipWithNext().count { (a, b) -> a != b })
+        val first = r.indexOf(true)
+        assertTrue("bascule quelques images avant le changement : $first", first in 40..50)
+    }
+
+    @Test fun keepsTheFieldWithoutEnoughMotionOrFramesAhead() {
+        assertFalse("un personnage bouge sur un décor fixe", run(FieldChooser(), 300) { FieldVotes(10, 250, 1000) }.any { it })
+        assertFalse("autant de votes des deux côtés", run(FieldChooser(), 300) { FieldVotes(450, 450, 1000) }.any { it })
+        assertFalse("pas assez d'images d'avance", run(FieldChooser(), 300, ahead = 5) { across }.any { it })
+    }
+
+    @Test fun redrawResetAndDisable() {
+        val c = FieldChooser()
+        run(c, 60) { across }
+        val at = 50 * 40_000L
+        assertTrue(c.keepBottom(at)); repeat(5) { assertTrue("image redessinée en pause", c.keepBottom(at)) }
+        c.reset()
+        assertTrue("l'image à l'écran garde sa trame après un saut", c.keepBottom(at))
+        c.onDecoded(10_000_000, null)
+        assertFalse("1re image après le saut : trame haute", c.keepBottom(10_000_000))
+        val d = FieldChooser(); run(d, 60) { across }; d.disable()
+        assertFalse(d.enabled); assertFalse(d.keepBottom(at)); assertFalse(d.keepBottom(at + 40_000))
+    }
+
+    @Test fun progressiveSourceIsNeverCompared() {
+        val c = FieldChooser()
+        for (i in 0..50) { c.onDecoded(i * 40_000L, null); assertFalse(c.keepBottom(i * 40_000L)) }
+        assertNull("pas de bilan sans comparaison", c.take())
+    }
+
+    @Test fun report() {
+        val c = FieldChooser(); run(c, 100) { across }
+        val line = c.take()
+        assertTrue(line!!, line.startsWith("Trame bilan images=91 basse=") && "avance_médiane=9" in line && "changements=0" in line)
+    }
+
+    @Test fun bottomFieldOnlyWhenTopFieldFirst() {
+        val tff = FrameFlags(false, true, false)
+        assertEquals(DeinterlaceAction.BOTTOM_FIELD, DeinterlaceRule.decide(tff) { true })
+        assertEquals(DeinterlaceAction.TOP_FIELD, DeinterlaceRule.decide(tff) { false })
+        assertEquals(DeinterlaceAction.NONE, DeinterlaceRule.decide(FrameFlags(true, true, false)) { error("progressive : rien à demander") })
+    }
+
+    /** S6 : le choix de trame s'arrête avant le profil, un seul message par palier ; hors de cause, il reste. */
+    @Test fun slowFieldChoiceStopsBeforeTheProfile() {
+        fun slow(g: RenderGovernor) = repeat(300) { g.record(60.0, true) }
+        val g = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE)
+        slow(g)
+        val a = g.take(fieldCostMs = 5.0)!!
+        assertTrue(a.fieldChoiceOff); assertTrue("trame haute" in a.fallbackMessage.orEmpty())
+        assertEquals(ImageProfile.ANIME_90S, g.profile)
+        slow(g)
+        val b = g.take()!!
+        assertFalse(b.fieldChoiceOff); assertEquals(ImageProfile.LIGHT, g.profile)
+        slow(g)
+        assertFalse("choix rapide : pas en cause", g.take(fieldCostMs = 0.1)!!.fieldChoiceOff)
+        assertEquals(ImageProfile.PURIST, g.profile)
+        repeat(300) { g.record(5.0, true) }
+        assertNull("rapide : aucun repli", g.take(fieldCostMs = 5.0)!!.fallbackMessage)
+    }
+}
