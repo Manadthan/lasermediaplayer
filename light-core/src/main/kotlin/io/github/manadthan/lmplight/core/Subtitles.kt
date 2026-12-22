@@ -146,7 +146,7 @@ object EpisodeSubtitles {
         }
 
     /**
-     * FEAT-049 — sous-titres du titre [title] d'un DVD hors volumes DBZ : `<ISO>_T<nn>_<LANGUE>.srt`, où `<ISO>` est le nom
+     * FEAT-050 — sous-titres du titre [title] d'un DVD hors volumes DBZ : `<ISO>_T<nn>_<LANGUE>.srt`, où `<ISO>` est le nom
      * de l'ISO [isoName] sans son extension (`FILM_T01_FR.srt` pour `FILM.iso`). Majuscules, espaces, tirets et
      * soulignés ne comptent pas ; la langue est lue dans le nom du fichier, pas dans celui de ses dossiers.
      */

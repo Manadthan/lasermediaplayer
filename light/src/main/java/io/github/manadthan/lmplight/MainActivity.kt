@@ -1170,7 +1170,7 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            // FEAT-049 : sous-titres des titres d'un DVD hors volumes DBZ
+            // FEAT-050 : sous-titres des titres d'un DVD hors volumes DBZ
             for (t in if (d.volume == null) d.allTitles() else emptyList()) for (sf in subtitlesOf(t.ref, target, m).values) {
                 if (seen.add(sf.key)) {
                     aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
@@ -1258,7 +1258,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** FEAT-030d / FEAT-049 — sous-titres externes : par numéro d'épisode (volume DBZ), par ISO et titre (autre DVD). */
+    /** FEAT-030d / FEAT-050 — sous-titres externes : par numéro d'épisode (volume DBZ), par ISO et titre (autre DVD). */
     private fun subtitlesOf(ref: EpisodeRef, target: CloudIso, m: FolderMedia?): Map<String, CloudFile> {
         val files = m?.subtitles.orEmpty()
         return if (ref.generic) EpisodeSubtitles.forTitle(target.name, ref.title, files) else EpisodeSubtitles.forEpisode(ref.episode, files)

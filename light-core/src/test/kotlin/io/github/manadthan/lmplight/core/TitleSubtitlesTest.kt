@@ -7,7 +7,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 
-/** FEAT-049 — sous-titres externes des DVD hors volumes DBZ (`<ISO>_T<nn>_<LANGUE>.srt`). Noms inventés, de même forme. */
+/** FEAT-050 — sous-titres externes des DVD hors volumes DBZ (`<ISO>_T<nn>_<LANGUE>.srt`). Noms inventés, de même forme. */
 class TitleSubtitlesTest {
     private fun files(vararg paths: String) = paths.map { CloudFile("k-$it", it, 100, null) }
     private fun paths(m: Map<String, CloudFile>) = m.mapValues { it.value.path }
@@ -73,6 +73,6 @@ class TitleSubtitlesTest {
             }
         }
         assertEquals("chaque fichier est trouvé", all.size, read)
-        println("FEAT-049 réel : $read fichiers, ${titles.size} titres")
+        println("FEAT-050 réel : $read fichiers, ${titles.size} titres")
     }
 }
