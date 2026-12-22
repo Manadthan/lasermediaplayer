@@ -6,7 +6,7 @@
  * par SHA-256, cache hors Git : $LMP_FFMPEG_CACHE, sinon ~/.cache/lmplight-ffmpeg). Même code C compilé pour l'hôte
  * (tâche hostNative) : bibliothèque chargée par les tests JVM (A1 / A2, propriété light.native).
  * Versions déclarées ici (et non dans gradle/libs.versions.toml) pour ne pas modifier les fichiers amont.
- * Numérotation (FEAT-030a Q3) : versionCode = celui de Plus pour le même commit (nombre de commits + 4),
+ * Numérotation (FEAT-030a Q3) : versionCode = celui de Plus pour le même commit (nombre de commits + 10),
  * versionName = 0.1.0-light.<n>-<commit>[-debug].
  */
 import java.security.MessageDigest
@@ -19,7 +19,7 @@ plugins {
 fun git(vararg args: String) = providers.exec { commandLine("git", *args); isIgnoreExitValue = true }
     .standardOutput.asText.map { it.trim() }.getOrElse("")
 val shallow = git("rev-parse", "--is-shallow-repository") == "true"
-val lightBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { shallow }?.plus(4) ?: 1   // = plusBuildOffset de :app
+val lightBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { shallow }?.plus(10) ?: 1   // = plusBuildOffset de :app
 val lightCommit = git("rev-parse", "--short=7", "HEAD").ifEmpty { "local" } + if (shallow) "-shallow" else ""
 
 /* FEAT-030a2 — FFmpeg réduit : préfixes d'installation dans le cache, nommés d'après l'empreinte de build.sh. */

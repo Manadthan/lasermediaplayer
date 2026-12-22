@@ -15,7 +15,7 @@ fun git(vararg args: String) = providers.exec { commandLine("git", *args); isIgn
     .standardOutput.asText.map { it.trim() }.getOrElse("")
 val plusShallow = git("rev-parse", "--is-shallow-repository") == "true"
 /* Décalage de continuité après fusion en squash des PR #14-#16 (APK 151 déjà installé sur RP6). */
-val plusBuildOffset = 4
+val plusBuildOffset = 10
 val plusBuild = git("rev-list", "--count", "HEAD").toIntOrNull()?.takeUnless { plusShallow }?.plus(plusBuildOffset) ?: 1
 val plusCommit = git("rev-parse", "--short=7", "HEAD").ifEmpty { "local" } + if (plusShallow) "-shallow" else ""
 
