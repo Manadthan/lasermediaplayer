@@ -448,6 +448,7 @@ class EpisodePlayer(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) sample() else { sample(); window.reset() }
+                (surface as? LightVideoView)?.markDiscontinuity()
                 maybeEndJump()
             }
 
@@ -523,6 +524,7 @@ class EpisodePlayer(
             LightLog.i("Audio DVD (${dvdAudioTracks.size} piste(s) : ${dvdAudioTracks.joinToString { it.label }})")
         }
         jump = kind?.let { Jump(it, from, videoMs, SystemClock.elapsedRealtime()) }
+        (surface as? LightVideoView)?.markDiscontinuity()
         gate.restart()
         loaded.reset()
         val videoByte = if (videoMs > 0) timeline.seekPoint(videoMs * 90).first * SECTOR else 0L
@@ -569,6 +571,7 @@ class EpisodePlayer(
         val to = videoMs.coerceIn(0, durationMs)
         jump = Jump(kind, positionMs, to, SystemClock.elapsedRealtime())
         probe.stats.clear(); syncSeconds = 0
+        (surface as? LightVideoView)?.markDiscontinuity()
         gate.restart()
         loaded.reset()
         vobSubCollector?.reset()
@@ -594,7 +597,11 @@ class EpisodePlayer(
     fun play() { userPlay = true; player.playWhenReady = !gate.buffering }
 
     /** FEAT-043 S4 — vitesse de lecture sur l'horloge FLAC maître Media3 (`0,75×`..`1,5×`). */
-    fun setPlaybackSpeed(factor: Float) { player.setPlaybackSpeed(factor.coerceIn(0.5f, 2.0f)) }
+    fun setPlaybackSpeed(factor: Float) {
+        val f = factor.coerceIn(0.5f, 2.0f)
+        player.setPlaybackSpeed(f)
+        (surface as? LightVideoView)?.setPlaybackSpeed(f)
+    }
 
     /** Lecture voulue par l'utilisateur (la porte de mise en mémoire peut la retenir). */
     val isPlaying: Boolean get() = userPlay

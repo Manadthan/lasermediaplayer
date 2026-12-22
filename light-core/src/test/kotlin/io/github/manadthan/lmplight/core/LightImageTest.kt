@@ -13,6 +13,12 @@ import java.io.File
 
 /** FEAT-030e — A1 (proportions SMPTE = SmpteCrop de Plus), A2 (désentrelacement auto), S4/Q4/S6 (RenderGovernor), réglages. */
 class LightImageTest {
+    /** Une image avec son temps de rendu et, si connu, son temps GPU (même période). */
+    private fun RenderGovernor.record(renderMs: Double, gpuMs: Double?, deinterlaced: Boolean) {
+        record(renderMs, deinterlaced)
+        if (gpuMs != null) recordGpu(epoch, mapOf(GpuPass.SCREEN to gpuMs))
+    }
+
     @Test fun a1SmpteProportions() {
         val f = LightSmpteCrop.sideFraction(enabled = true, width = 720, height = 480, aspect = 4f / 3f)
         assertEquals(6f / 720f, f, 1e-7f)
@@ -253,5 +259,124 @@ class LightImageTest {
 
         val rawNtsc = LightSmpteCrop.vobSubSourceRect(smpte = false, width = 720, height = 480, displayAspect = 4f / 3f)
         assertEquals(PixelRect(0, 0, 720, 480), rawNtsc)
+    }
+
+    private fun map(m: FloatArray, u: Float, v: Float) =
+        floatArrayOf(m[0] * u + m[4] * v + m[12], m[1] * u + m[5] * v + m[13])
+
+    /** FEAT-044 A2 — recadrage unique en passe écran : mêmes coins source qu'avant ; « Original » = profil actif. */
+    @Test fun feat044A2CropAppliedOnceInScreenPass() {
+        assertArrayEquals(floatArrayOf(0.3f, 0.7f), map(RenderGeometry.IDENTITY, 0.3f, 0.7f), 0f)
+        for (h in listOf(480, 576)) for (aspect in listOf(4f / 3f, 16f / 9f)) for (smpte in listOf(true, false)) {
+            val f = LightSmpteCrop.sideFraction(smpte, 720, h, aspect)
+            assertEquals(if (smpte) 6f / 720f else 0f, f, 1e-7f)
+            for (p in ImageProfile.entries) {
+                val o = if (p == ImageProfile.PURIST) 0f else 0.02f
+                val m = RenderGeometry.screenMatrix(p, f)
+                // Coins calculés à la main : rognage puis overscan (ordre d'avant FEAT-044), en pixels source
+                val x0 = (f * (1 - 2 * o) + o) * 720
+                val y0 = o * h
+                val c0 = map(m, 0f, 0f)
+                val c1 = map(m, 1f, 1f)
+                assertEquals("$p $h $aspect $smpte", x0, c0[0] * 720, 0.01f)
+                assertEquals(y0, c0[1] * h, 0.01f)
+                assertEquals(720 - x0, c1[0] * 720, 0.01f)
+                assertEquals(h - y0, c1[1] * h, 0.01f)
+            }
+        }
+        // Puriste choisi comme profil : cadre d'avant, sans overscan
+        assertArrayEquals(LightSmpteCrop.cropMatrix(6f / 720f), RenderGeometry.screenMatrix(ImageProfile.PURIST, 6f / 720f), 0f)
+    }
+
+    /** FEAT-044 A5 — primaires EBU en 576 lignes, SMPTE-C en 480 ; le blanc reste blanc. */
+    @Test fun feat044A5GamutByStandard() {
+        assertTrue(LightFilterParams.gamutFor(576) === LightFilterParams.GAMUT_PAL_EBU)
+        assertTrue(LightFilterParams.gamutFor(480) === LightFilterParams.GAMUT_NTSC_SMPTE_C)
+        for (m in listOf(LightFilterParams.GAMUT_PAL_EBU, LightFilterParams.GAMUT_NTSC_SMPTE_C)) {
+            for (row in 0..2) assertEquals("ligne $row", 1f, m[row] + m[row + 3] + m[row + 6], 0.005f)
+        }
+        // Vert EBU pur : légèrement hors sRGB (rouge négatif), comme attendu de primaires PAL
+        assertEquals(-0.0440f, LightFilterParams.GAMUT_PAL_EBU[3], 1e-6f)
+    }
+
+    /** FEAT-044 A6 — repli sur le seul temps GPU, seuils, période périmée, extension absente. */
+    @Test fun feat044A6GpuGovernor() {
+        fun gov() = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE).apply { gpuSupported = true }
+        fun RenderGovernor.gpu(ms: Double) = recordGpu(epoch, mapOf(GpuPass.SOURCE to ms * 0.4, GpuPass.UPSCALE to ms * 0.4, GpuPass.SCREEN to ms * 0.2))
+
+        // Temps de rendu bon, 3 % de mesures GPU au-delà du budget -> repli d'un cran, un seul message
+        var g = gov()
+        repeat(100) { g.record(8.0, false, threadCpuMs = 3.0) }
+        repeat(97) { g.gpu(20.0) }; repeat(3) { g.gpu(40.0) }
+        val old = g.epoch
+        var r = g.take()!!
+        assertEquals(0, r.late)
+        assertTrue(r.fallbackMessage!!, r.fallbackMessage!!.contains("GPU") && r.fallbackMessage!!.contains("Léger"))
+        assertEquals(ImageProfile.LIGHT, g.profile)
+        assertTrue(r.line, r.line.contains(" gpu=20.0 ms (source 8.0 · 2× 8.0 · écran 4.0) cpu_gl=3.0 ms gpu_retard=3/100 (3.0 %)"))
+        // Mesures tardives de l'ancien profil : ignorées
+        assertFalse(g.recordGpu(old, mapOf(GpuPass.SCREEN to 50.0)))
+        repeat(100) { g.record(8.0, false) }
+        r = g.take()!!
+        assertEquals(0, r.gpuFrames)
+        assertTrue(r.line, r.line.contains(" gpu=aucune mesure"))
+        assertNull(r.fallbackMessage)
+
+        // 2 % exactement : pas de repli
+        g = gov(); repeat(100) { g.record(8.0, false) }; repeat(98) { g.gpu(20.0) }; repeat(2) { g.gpu(40.0) }
+        assertNull(g.take()!!.fallbackMessage)
+        // 59 mesures toutes en retard : trop peu pour juger ; 60 : repli
+        g = gov(); repeat(100) { g.record(8.0, false) }; repeat(59) { g.gpu(40.0) }
+        assertNull(g.take()!!.fallbackMessage)
+        repeat(100) { g.record(8.0, false) }; repeat(60) { g.gpu(40.0) }
+        assertNotNull(g.take()!!.fallbackMessage)
+        // Changement de profil et bascule sur erreur : nouvelle période
+        g = gov(); var e = g.epoch
+        g.setProfile(ImageProfile.LIGHT); assertFalse(g.recordGpu(e, mapOf(GpuPass.SCREEN to 1.0)))
+        e = g.epoch; g.forceFallback("test", ImageProfile.PURIST); assertFalse(g.recordGpu(e, mapOf(GpuPass.SCREEN to 1.0)))
+
+        // Extension absente : journal explicite, repli sur le temps de rendu comme avant
+        g = RenderGovernor(ImageProfile.LIGHT, AspectMode.SMPTE)
+        repeat(100) { g.record(40.0, false) }
+        r = g.take()!!
+        assertTrue(r.line, r.line.contains(" gpu=indisponible"))
+        assertEquals(ImageProfile.PURIST, g.profile)
+        // Images remplacées
+        g = gov(); repeat(10) { g.recordReceived(replacedPrevious = it == 4) }; g.record(5.0, false)
+        r = g.take()!!
+        assertEquals(1 to 10, r.replaced to r.received)
+        assertTrue(r.line, r.line.endsWith(" remplacées=1/10"))
+    }
+
+    /** FEAT-044 A6 — anneau de requêtes GPU : jamais bloquant, discontinuité et retard gérés. */
+    @Test fun feat044A6GpuTimingsRing() {
+        val ns = HashMap<Int, Long>(); val ready = HashSet<Int>(); var lost = false; var open = -1
+        val t = GpuPassTimings(object : TimerQueries {
+            override fun generate(count: Int) = IntArray(count) { it + 1 }
+            override fun begin(id: Int) { assertEquals("une seule requête active", -1, open); open = id; ready -= id }
+            override fun end() { ns[open] = 2_000_000L; open = -1 }
+            override fun available(id: Int) = id in ready
+            override fun resultNs(id: Int): Long { assertTrue("lecture avant résultat", id in ready); return ns.getValue(id) }
+            override fun disjoint() = lost.also { lost = false }
+        }, ring = 4)
+        fun frame(tag: Int) {
+            t.beginFrame()
+            for (p in listOf(GpuPass.SOURCE, GpuPass.SCREEN)) { t.begin(p); t.end() }
+            t.endFrame(tag)
+        }
+        frame(7)
+        assertTrue("pas prêt : rien, sans attendre", t.poll().isEmpty())
+        ready += ns.keys
+        val f = t.poll().single()
+        assertEquals(7, f.tag); assertEquals(4.0, f.totalMs, 1e-9); assertEquals(setOf(GpuPass.SOURCE, GpuPass.SCREEN), f.passMs.keys)
+        frame(8); ready += ns.keys; lost = true
+        assertTrue("discontinuité : mesures jetées", t.poll().isEmpty())
+        assertTrue(t.poll().isEmpty())
+        assertEquals(1, t.dropped)
+        repeat(6) { frame(9) }   // résultats jamais prêts : les plus anciennes sont abandonnées
+        assertEquals(3, t.dropped)
+        t.beginFrame(); t.begin(GpuPass.DIRECT); t.abandonFrame()
+        ready += ns.keys
+        assertTrue(t.poll().all { it.tag == 9 })
     }
 }

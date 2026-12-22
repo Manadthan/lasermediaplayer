@@ -3,9 +3,11 @@ package io.github.manadthan.lmplight
 import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Choreographer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.VideoDecoderOutputBuffer
 import androidx.media3.exoplayer.video.VideoDecoderOutputBufferRenderer
@@ -13,10 +15,14 @@ import io.github.manadthan.lmplight.core.Anime90sFilterParams
 import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.DeinterlaceAction
 import io.github.manadthan.lmplight.core.DeinterlaceRule
+import io.github.manadthan.lmplight.core.DisplayCadence
 import io.github.manadthan.lmplight.core.FrameFlagMap
+import io.github.manadthan.lmplight.core.GpuPass
+import io.github.manadthan.lmplight.core.GpuPassTimings
 import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.LightFilterParams
 import io.github.manadthan.lmplight.core.LightSmpteCrop
+import io.github.manadthan.lmplight.core.RenderGeometry
 import io.github.manadthan.lmplight.core.RenderGovernor
 import io.github.manadthan.lmplight.core.RenderPipelineChoice
 import java.nio.ByteBuffer
@@ -34,7 +40,8 @@ import javax.microedition.khronos.opengles.GL10
  *   [flags]) ;
  * - profil Puriste (1 passe directe) ou Léger (S4 : FBO à la définition du DVD + `light.frag` + `light_screen.frag`,
  *   identiques à FEAT-029b de Plus), avec retour automatique à Puriste si > 2 % de retard sur 25 s (Q4) ;
- * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`).
+ * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`) ; FEAT-044 : temps GPU par passe, images
+ *   remplacées, et `Affichage bilan` (régularité d'affichage).
  */
 @UnstableApi
 class LightVideoView(
@@ -56,6 +63,13 @@ class LightVideoView(
         budgetMs = if (diagLowBudget) RenderGovernor.DIAGNOSTIC_LOW_BUDGET_MS else RenderGovernor.DEFAULT_BUDGET_MS,
     )
     private val renderer = Renderer()
+
+    // FEAT-044 S8 — régularité d'affichage ; grille de rafraîchissement relevée ~1 fois par seconde de lecture
+    private val cadence = DisplayCadence()
+    @Volatile private var lastVsyncAskMs = 0L
+    private val vsyncCallback = Choreographer.FrameCallback { cadence.onVsync(it) }
+    /** La prochaine image reçue suit une coupure : celle qu'elle écrase n'est pas une image perdue. */
+    @Volatile private var skipReplaced = true
 
     /** Décalage de période Media3 (µs) pour retrouver les drapeaux dans [flags]. */
     @Volatile var streamOffsetUs: Long = 0L
@@ -116,13 +130,44 @@ class LightVideoView(
     @Volatile var onFrameRendered: (() -> Unit)? = null
 
     override fun setOutputBuffer(outputBuffer: VideoDecoderOutputBuffer) {
-        pending.getAndSet(outputBuffer)?.release()
+        val old = pending.getAndSet(outputBuffer)
+        old?.release()
+        governor.recordReceived(replacedPrevious = old != null && !skipReplaced)
+        skipReplaced = false
         requestRender()
+    }
+
+    /** FEAT-044 S5 / S8 — pause, reprise, saut ou changement de piste : ni image remplacée, ni intervalle compté. */
+    fun markDiscontinuity() {
+        skipReplaced = true
+        cadence.discontinuity()
+    }
+
+    /** FEAT-044 S8 — vitesse de lecture (la fenêtre de régularité en cours est abandonnée si elle change). */
+    fun setPlaybackSpeed(factor: Float) = cadence.setSpeed(factor.toDouble())
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        display?.refreshRate?.let { cadence.setRefreshRate(it.toDouble()) }
+    }
+
+    override fun onDetachedFromWindow() {
+        main.removeCallbacksAndMessages(null)
+        Choreographer.getInstance().removeFrameCallback(vsyncCallback)
+        super.onDetachedFromWindow()
+    }
+
+    private fun askVsync() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastVsyncAskMs < VSYNC_REFRESH_MS) return
+        lastVsyncAskMs = now
+        main.post { if (isAttachedToWindow) Choreographer.getInstance().postFrameCallback(vsyncCallback) }
     }
 
     /** Écrit le dernier `Rendu bilan` partiel en fin de lecture. */
     fun flushReport() {
         governor.take(minFramesForFallback = Int.MAX_VALUE)?.let { LightLog.i(it.line) }
+        cadence.take()?.let { LightLog.i(it.line) }
         pending.getAndSet(null)?.release()
     }
 
@@ -176,6 +221,9 @@ class LightVideoView(
 
         // Uniforms light_screen.frag
         private var uScreenMat = -1; private var uScreenTex = -1
+
+        // FEAT-044 S5 — temps GPU par passe (null : extension absente)
+        private var gpu: GpuPassTimings? = null
 
         private var lastReportAt = 0L
         private var geometryLogged = false
@@ -264,6 +312,11 @@ class LightVideoView(
             texW.fill(0); texH.fill(0)
             fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0)
             fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0
+            // Contexte GL neuf : les anciennes requêtes ont disparu avec le précédent
+            val timer = GlTimerQueries.supported(GLES30.glGetString(GLES30.GL_EXTENSIONS))
+            gpu = if (timer) GpuPassTimings(GlTimerQueries()) else null
+            governor.gpuSupported = timer
+            if (!timer) LightLog.i("Temps GPU indisponible (${GlTimerQueries.EXTENSION} absente) : repli sur le temps de rendu seul")
             lastReportAt = SystemClock.elapsedRealtime()
             geometryLogged = false
         }
@@ -289,6 +342,9 @@ class LightVideoView(
             val strides = buf.yuvStrides ?: return
             if (yuvProg == 0 || viewW <= 0 || viewH <= 0) return
 
+            gpu?.poll()?.forEach { governor.recordGpu(it.tag, it.passMs) }
+            val epoch = governor.epoch
+            val cpu0 = Debug.threadCpuTimeNanos()
             val t0 = System.nanoTime()
             val sw = buf.width
             val sh = buf.height
@@ -297,7 +353,6 @@ class LightVideoView(
             val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs))
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
             val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
-            val cropMat = LightSmpteCrop.cropMatrix(crop)
             val rect = LightSmpteCrop.viewportRect(viewW, viewH, displayAspect)
 
             if (!geometryLogged) {
@@ -330,13 +385,21 @@ class LightVideoView(
 
             val effectiveActive = if (holdOriginal) ImageProfile.PURIST else active
             val useSplit = splitActive && !holdOriginal && io.github.manadthan.lmplight.core.SplitCompare.isAllowed(effectiveActive)
+            // FEAT-044 S1 / S2 — recadrage dans la seule passe écran, le même pour l'image d'origine et le profil actif
+            val screenMat = RenderGeometry.screenMatrix(active, crop)
+            gpu?.beginFrame()
 
-            fun drawScreenOrSplit(outTex: Int) {
+            fun beginScreen(pass: GpuPass) {
+                gpu?.begin(pass)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
                 GLES30.glViewport(0, 0, viewW, viewH)
                 GLES30.glClearColor(0f, 0f, 0f, 1f)
                 GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
                 GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
+            }
+
+            fun drawScreenOrSplit(outTex: Int) {
+                beginScreen(GpuPass.SCREEN)
                 if (useSplit) {
                     val splitPx = io.github.manadthan.lmplight.core.SplitCompare.splitPixelX(rect.left, rect.width, splitFraction)
                     val leftW = (splitPx - rect.left).coerceIn(0, rect.width)
@@ -344,91 +407,96 @@ class LightVideoView(
                     GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
                     if (leftW > 0) {
                         GLES30.glScissor(rect.left, rect.top, leftW, rect.height)
-                        drawYuv(cropMat, colorMat, sw, sh, action)
+                        // Même rendu que Puriste : direct en progressif, image désentrelacée (FBO 0) sinon
+                        if (action == DeinterlaceAction.NONE) drawYuv(screenMat, colorMat, sw, sh, action)
+                        else drawScreen(fboTex[0], screenMat)
                     }
                     if (rightW > 0) {
                         GLES30.glScissor(splitPx, rect.top, rightW, rect.height)
-                        drawScreen(outTex, I4)
+                        drawScreen(outTex, screenMat)
                     }
                     GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
                 } else {
-                    drawScreen(outTex, I4)
+                    drawScreen(outTex, screenMat)
                 }
+                gpu?.end()
+            }
+
+            // Passe 1 commune (DVD -> FBO 0) : YUV -> RVB + désentrelacement auto ELA
+            fun drawYuvToFbo() {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
+                GLES30.glViewport(0, 0, sw, sh)
+                drawYuv(RenderGeometry.IDENTITY, colorMat, sw, sh, action)
             }
 
             when (effectiveActive) {
                 ImageProfile.ANIME_90S -> {
-                    // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto ELA
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
-                    GLES30.glViewport(0, 0, sw, sh)
-                    drawYuv(I4, colorMat, sw, sh, action)
-
-                    // Passe 2 (DVD 720×480 -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut, SMPTE + overscan)
-                    val animeMat = LightSmpteCrop.multiply(
-                        LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y),
-                        cropMat,
-                    )
+                    gpu?.begin(GpuPass.SOURCE)
+                    drawYuvToFbo()
+                    // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawAnime90sSource(fboTex[0], animeMat, sw, sh)
+                    drawAnime90sSource(fboTex[0], sw, sh)
+                    gpu?.end()
 
-                    // Passe 3 (2× 1440×960 -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales)
+                    // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales)
+                    gpu?.begin(GpuPass.UPSCALE)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo2x)
                     GLES30.glViewport(0, 0, sw * 2, sh * 2)
                     drawAnime90sUpscale(fboTex[1], sw, sh)
+                    gpu?.end()
 
-                    // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire pure, ou glScissor avant/après)
+                    // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire + recadrage, ou glScissor avant/après)
                     drawScreenOrSplit(fbo2xTex)
                 }
                 ImageProfile.LIGHT -> {
-                    // Passe 1 (DVD 720×480 -> FBO 0) : YUV -> RVB + désentrelacement auto
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
-                    GLES30.glViewport(0, 0, sw, sh)
-                    drawYuv(I4, colorMat, sw, sh, action)
-
-                    // Passe 2 (DVD 720×480 -> FBO 1) : light.frag (netteté, couleur, gamut SMPTE-C, rognage SMPTE + overscan)
-                    val lightMat = LightSmpteCrop.multiply(
-                        LightSmpteCrop.overscanMatrix(LightFilterParams.OVERSCAN_X, LightFilterParams.OVERSCAN_Y),
-                        cropMat,
-                    )
+                    gpu?.begin(GpuPass.SOURCE)
+                    drawYuvToFbo()
+                    // Passe 2 (DVD -> FBO 1) : light.frag (netteté, couleur, gamut)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawLight(fboTex[0], lightMat, sw, sh)
+                    drawLight(fboTex[0], sw, sh)
+                    gpu?.end()
 
-                    // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire, ou glScissor avant/après)
+                    // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire + recadrage, ou glScissor avant/après)
                     drawScreenOrSplit(fboTex[1])
                 }
                 ImageProfile.PURIST -> {
                     if (action != DeinterlaceAction.NONE && fbo1xOk && screenProg != 0) {
                         // Puriste entrelacé : désentrelacement ELA à 1:1 dans FBO 0 puis mise à l'échelle bilinéaire propre
-                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
-                        GLES30.glViewport(0, 0, sw, sh)
-                        drawYuv(I4, colorMat, sw, sh, action)
-                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                        GLES30.glViewport(0, 0, viewW, viewH)
-                        GLES30.glClearColor(0f, 0f, 0f, 1f)
-                        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                        GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                        drawScreen(fboTex[0], cropMat)
+                        gpu?.begin(GpuPass.SOURCE)
+                        drawYuvToFbo()
+                        gpu?.end()
+                        beginScreen(GpuPass.SCREEN)
+                        drawScreen(fboTex[0], screenMat)
                     } else {
-                        // Puriste progressif (1 passe directe -> écran : YUV -> RVB + SMPTE, 0 FBO)
-                        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                        GLES30.glViewport(0, 0, viewW, viewH)
-                        GLES30.glClearColor(0f, 0f, 0f, 1f)
-                        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                        GLES30.glViewport(rect.left, rect.top, rect.width, rect.height)
-                        drawYuv(cropMat, colorMat, sw, sh, action)
+                        // Puriste progressif (1 passe directe -> écran : YUV -> RVB + recadrage, 0 FBO)
+                        beginScreen(GpuPass.DIRECT)
+                        drawYuv(screenMat, colorMat, sw, sh, action)
                     }
+                    gpu?.end()
                 }
             }
 
-            val renderMs = (System.nanoTime() - t0) / 1_000_000.0
-            governor.record(renderMs, null, action != DeinterlaceAction.NONE)
+            val t1 = System.nanoTime()
+            if (holdOriginal) {
+                // « Maintenir : Original » : rendu Puriste, à ne pas compter au profil actif
+                gpu?.abandonFrame()
+            } else {
+                gpu?.endFrame(epoch)
+                governor.record((t1 - t0) / 1_000_000.0, action != DeinterlaceAction.NONE,
+                    (Debug.threadCpuTimeNanos() - cpu0) / 1_000_000.0)
+            }
+            if (next != null) {
+                cadence.onFrame(t1, buf.timeUs)
+                askVsync()
+            }
 
             onFrameRendered?.invoke()
             val now = SystemClock.elapsedRealtime()
             if (now - lastReportAt >= RenderGovernor.WINDOW_S * 1000L) {
                 lastReportAt = now
+                cadence.take()?.let { LightLog.i(it.line) }
                 governor.take()?.let { report ->
                     LightLog.i(report.line)
                     report.fallbackMessage?.let { msg ->
@@ -481,9 +549,9 @@ class LightVideoView(
             drawQuad(quadYuv)
         }
 
-        private fun drawLight(srcTex: Int, texMat: FloatArray, sw: Int, sh: Int) {
+        private fun drawLight(srcTex: Int, sw: Int, sh: Int) {
             GLES30.glUseProgram(lightProg)
-            GLES30.glUniformMatrix4fv(uLightMat, 1, false, texMat, 0)
+            GLES30.glUniformMatrix4fv(uLightMat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
             GLES30.glUniform1i(uLightTex, 0)
@@ -495,14 +563,14 @@ class LightVideoView(
             GLES30.glUniform1f(uLightGamma, LightFilterParams.GAMMA)
             GLES30.glUniform1f(uLightSat, LightFilterParams.SATURATION)
             GLES30.glUniform1i(uLightUseGamut, 1)
-            GLES30.glUniformMatrix3fv(uLightGamut, 1, false, LightFilterParams.GAMUT_NTSC_SMPTE_C, 0)
+            GLES30.glUniformMatrix3fv(uLightGamut, 1, false, LightFilterParams.gamutFor(sh), 0)
             GLES30.glUniform1f(uLightDither, LightFilterParams.DITHER)
             drawQuad(quadFbo)
         }
 
-        private fun drawAnime90sSource(srcTex: Int, texMat: FloatArray, sw: Int, sh: Int) {
+        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int) {
             GLES30.glUseProgram(animeSrcProg)
-            GLES30.glUniformMatrix4fv(uASrcMat, 1, false, texMat, 0)
+            GLES30.glUniformMatrix4fv(uASrcMat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
             GLES30.glUniform1i(uASrcTex, 0)
@@ -517,13 +585,13 @@ class LightVideoView(
             GLES30.glUniform1f(uASrcGamma, Anime90sFilterParams.GAMMA)
             GLES30.glUniform1f(uASrcSat, Anime90sFilterParams.SATURATION)
             GLES30.glUniform1i(uASrcUseGamut, 1)
-            GLES30.glUniformMatrix3fv(uASrcGamut, 1, false, LightFilterParams.GAMUT_NTSC_SMPTE_C, 0)
+            GLES30.glUniformMatrix3fv(uASrcGamut, 1, false, LightFilterParams.gamutFor(sh), 0)
             drawQuad(quadFbo)
         }
 
         private fun drawAnime90sUpscale(srcTex: Int, sw: Int, sh: Int) {
             GLES30.glUseProgram(animeUpProg)
-            GLES30.glUniformMatrix4fv(uAUpMat, 1, false, I4, 0)
+            GLES30.glUniformMatrix4fv(uAUpMat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
             GLES30.glUniform1i(uAUpTex, 0)
@@ -656,7 +724,7 @@ class LightVideoView(
     }
 
     companion object {
-        private val I4 = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+        private const val VSYNC_REFRESH_MS = 1000L
         // BT.601 / BT.709 limited-range YUV -> RGB (colonne-majeur, = Media3 VideoDecoderGLSurfaceView)
         private val BT601 = floatArrayOf(
             1.164f,  1.164f, 1.164f,

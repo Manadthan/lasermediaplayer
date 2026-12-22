@@ -159,6 +159,39 @@ object LightFilterParams {
         0.0502f, 0.9658f, -0.0044f,
         0.0103f, 0.0164f, 1.0060f,
     )
+    /** FEAT-044 S4 — EBU Tech 3213 (PAL 625 lignes) → Rec.709 / sRGB (D65), colonne-majeur. */
+    val GAMUT_PAL_EBU = floatArrayOf(
+        1.0440f, 0.0000f, 0.0000f,
+        -0.0440f, 1.0000f, 0.0118f,
+        0.0000f, 0.0000f, 0.9882f,
+    )
+
+    /** FEAT-044 S4 / Q3 — primaires d'après le nombre de lignes : 576 (ou 288) = PAL, sinon NTSC. */
+    fun gamutFor(sourceHeight: Int): FloatArray =
+        if (sourceHeight == 576 || sourceHeight == 288) GAMUT_PAL_EBU else GAMUT_NTSC_SMPTE_C
+}
+
+/**
+ * FEAT-044 S1 / S2 — recadrage (rognage SMPTE + overscan du profil) appliqué une seule fois, dans la passe écran : les
+ * passes source et 2× travaillent sur les pixels exacts du DVD (matrice identité), sans rééchantillonnage.
+ */
+object RenderGeometry {
+    val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+
+    /**
+     * Matrice de texture de la passe écran du profil actif [profile]. L'image d'origine montrée par « Avant / Après » ou
+     * « Maintenir : Original » prend cette même matrice (Q1) ; Puriste choisi comme profil n'a pas d'overscan.
+     */
+    fun screenMatrix(profile: ImageProfile, cropFraction: Float): FloatArray {
+        val crop = LightSmpteCrop.cropMatrix(cropFraction)
+        return when (profile) {
+            ImageProfile.PURIST -> crop
+            ImageProfile.LIGHT -> LightSmpteCrop.multiply(
+                LightSmpteCrop.overscanMatrix(LightFilterParams.OVERSCAN_X, LightFilterParams.OVERSCAN_Y), crop)
+            ImageProfile.ANIME_90S -> LightSmpteCrop.multiply(
+                LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y), crop)
+        }
+    }
 }
 
 /**
@@ -239,14 +272,21 @@ data class RenderReport(
     val p95Ms: Double,
     val deinterlacedPct: Double,
     val fallbackMessage: String?,
+    val gpuFrames: Int = 0,
+    val gpuLatePct: Double = 0.0,
+    val received: Int = 0,
+    val replaced: Int = 0,
 )
 
 /**
- * FEAT-030e S4 / S6 / Q4 & FEAT-036 S4 / A1 — mesure des temps de rendu GL et gouverneur de repli automatique par
+ * FEAT-030e S4 / S6 / Q4, FEAT-036 S4 / A1 & FEAT-044 S5-S7 — mesure du rendu et gouverneur de repli automatique par
  * palier (`Anime 90s → Léger → Puriste`) :
- * - si > 2 % des images dépassent le budget sur une fenêtre de 25 s (au moins [MIN_FRAMES] images), descente d'un cran
- *   avec un message (une fois par palier) ;
- * - ligne `Rendu bilan` au format lu par `./lab.sh rp6-report` (`RENDER_RE` et `GPU_RE`).
+ * - si > 2 % des images dépassent le budget sur une fenêtre de 25 s (au moins [MIN_FRAMES] mesures), en temps de rendu
+ *   du fil GL ([record]) **ou** en temps GPU ([recordGpu]), descente d'un cran avec un message (une fois par palier) ;
+ * - ligne `Rendu bilan` au format lu par `./lab.sh rp6-report` (`RENDER_RE`, `GPU_RE`, `CPU_RE`).
+ *
+ * Les temps GPU arrivent plusieurs images plus tard : chacun porte l'[epoch] de son image, et une mesure prise avant
+ * un changement de profil est ignorée.
  */
 class RenderGovernor(
     initialProfile: ImageProfile,
@@ -255,23 +295,54 @@ class RenderGovernor(
 ) {
     @Volatile var profile: ImageProfile = initialProfile; private set
     @Volatile var aspectMode: AspectMode = aspectMode; private set
+    /** Numéro de la période de mesure : change avec le profil. */
+    @Volatile var epoch: Int = 0; private set
+    /** S7 — `false` si l'appareil n'a pas `GL_EXT_disjoint_timer_query`. */
+    @Volatile var gpuSupported: Boolean = false
     private val renderMs = ArrayList<Double>(1024)
-    private val gpuMs = ArrayList<Double>(1024)
+    private val cpuMs = ArrayList<Double>(1024)
+    private val gpuFrames = ArrayList<Map<GpuPass, Double>>(1024)
     private var lateCount = 0
     private var deinterlacedCount = 0
+    private var received = 0
+    private var replaced = 0
 
-    @Synchronized fun record(frameRenderMs: Double, frameGpuMs: Double?, deinterlaced: Boolean) {
+    /** Une image dessinée : durée sur le fil GL, dont temps processeur [threadCpuMs] (null si non mesuré). */
+    @Synchronized fun record(frameRenderMs: Double, deinterlaced: Boolean, threadCpuMs: Double? = null) {
         renderMs += frameRenderMs
-        if (frameGpuMs != null && frameGpuMs >= 0.0) gpuMs += frameGpuMs
+        if (threadCpuMs != null) cpuMs += threadCpuMs
         if (frameRenderMs > budgetMs) lateCount++
         if (deinterlaced) deinterlacedCount++
+    }
+
+    /** FEAT-044 S5 / S6 — temps GPU d'une image dessinée pendant la période [frameEpoch] ; false si elle est périmée. */
+    @Synchronized fun recordGpu(frameEpoch: Int, passMs: Map<GpuPass, Double>): Boolean {
+        if (frameEpoch != epoch || passMs.isEmpty()) return false
+        gpuFrames += passMs
+        return true
+    }
+
+    /** FEAT-044 S5 — image remise à la vue ; [replacedPrevious] : la précédente n'avait pas encore été dessinée. */
+    @Synchronized fun recordReceived(replacedPrevious: Boolean) {
+        received++
+        if (replacedPrevious) replaced++
+    }
+
+    private fun clearWindow() {
+        renderMs.clear(); cpuMs.clear(); gpuFrames.clear()
+        lateCount = 0; deinterlacedCount = 0; received = 0; replaced = 0
+    }
+
+    private fun switchTo(newProfile: ImageProfile) {
+        profile = newProfile
+        epoch++
     }
 
     /** FEAT-039 S3 / A2 — changement de profil à chaud : bascule immédiate et remise à zéro de la fenêtre de mesure. */
     @Synchronized fun setProfile(newProfile: ImageProfile) {
         if (profile == newProfile) return
-        profile = newProfile
-        renderMs.clear(); gpuMs.clear(); lateCount = 0; deinterlacedCount = 0
+        switchTo(newProfile)
+        clearWindow()
     }
 
     /** FEAT-039 S3 / A2 — changement de proportions (SMPTE / Brutes) à chaud. */
@@ -283,7 +354,7 @@ class RenderGovernor(
     @Synchronized fun forceFallback(reason: String, target: ImageProfile): String? {
         if (profile == target || target.ordinal >= profile.ordinal) return null
         val prev = profile
-        profile = target
+        switchTo(target)
         return String.format(Locale.ROOT, "Profil %s indisponible (%s) : bascule vers %s.", prev.label, reason, target.label)
     }
 
@@ -291,41 +362,54 @@ class RenderGovernor(
     @Synchronized fun take(minFramesForFallback: Int = MIN_FRAMES): RenderReport? {
         val n = renderMs.size
         if (n == 0) return null
-        val sorted = renderMs.sorted()
-        fun q(l: List<Double>, p: Double) = l[((l.size - 1) * p).toInt()]
-        val med = q(sorted, 0.5)
-        val p95 = q(sorted, 0.95)
+        fun q(l: List<Double>, p: Double) = l.sorted().let { it[((it.size - 1) * p).toInt()] }
+        val med = q(renderMs, 0.5)
+        val p95 = q(renderMs, 0.95)
         val late = lateCount
         val latePct = late * 100.0 / n
         val deiPct = deinterlacedCount * 100.0 / n
-        val gpuStr = if (gpuMs.isNotEmpty()) {
-            val gMed = q(gpuMs.sorted(), 0.5)
-            val pass = when (profile) {
-                ImageProfile.ANIME_90S -> "source+2x+écran"
-                ImageProfile.LIGHT -> "source+écran"
-                ImageProfile.PURIST -> "direct"
+        val gpuTotals = gpuFrames.map { it.values.sum() }
+        val gpuLate = gpuTotals.count { it > budgetMs }
+        val gpuLatePct = if (gpuTotals.isEmpty()) 0.0 else gpuLate * 100.0 / gpuTotals.size
+        val gpuStr = when {
+            !gpuSupported -> " gpu=indisponible"
+            gpuTotals.isEmpty() -> " gpu=aucune mesure"
+            else -> {
+                val passes = GpuPass.entries.mapNotNull { pass ->
+                    gpuFrames.mapNotNull { it[pass] }.takeIf { it.isNotEmpty() }
+                        ?.let { String.format(Locale.ROOT, "%s %.1f", pass.logName, q(it, 0.5)) }
+                }
+                String.format(Locale.ROOT, " gpu=%.1f ms (%s)", q(gpuTotals, 0.5), passes.joinToString(" · "))
             }
-            String.format(Locale.ROOT, " gpu=%.1f ms (%s %.1f)", gMed, pass, gMed)
-        } else ""
+        }
+        val cpuStr = if (cpuMs.isEmpty()) "" else String.format(Locale.ROOT, " cpu_gl=%.1f ms", q(cpuMs, 0.5))
+        val gpuLateStr = if (gpuTotals.isEmpty()) "" else
+            String.format(Locale.ROOT, " gpu_retard=%d/%d (%.1f %%)", gpuLate, gpuTotals.size, gpuLatePct)
         val label = String.format(Locale.ROOT, "%s (%s, désentrelacées=%.1f %%)", profile.label, aspectMode.label, deiPct)
         val line = String.format(
             Locale.ROOT,
-            "Rendu bilan %s images=%d retard=%d (%.1f %%) rendu_médian=%.1f ms rendu_p95=%.1f ms budget=%.1f ms%s",
-            label, n, late, latePct, med, p95, budgetMs, gpuStr,
+            "Rendu bilan %s images=%d retard=%d (%.1f %%) rendu_médian=%.1f ms rendu_p95=%.1f ms budget=%.1f ms%s%s%s remplacées=%d/%d",
+            label, n, late, latePct, med, p95, budgetMs, gpuStr, cpuStr, gpuLateStr, replaced, received,
         )
         var fallback: String? = null
         val next = profile.stepDown()
-        if (next != null && n >= minFramesForFallback && latePct > FALLBACK_LATE_PCT) {
-            val prev = profile
-            profile = next
-            fallback = String.format(
-                Locale.ROOT,
-                "Profil %s trop lent (%.1f %% de retard) : retour à %s.",
-                prev.label, latePct, next.label,
-            )
+        if (next != null) {
+            val renderSlow = n >= minFramesForFallback && latePct > FALLBACK_LATE_PCT
+            val gpuSlow = gpuTotals.size >= minFramesForFallback && gpuLatePct > FALLBACK_LATE_PCT
+            if (renderSlow || gpuSlow) {
+                val prev = profile
+                switchTo(next)
+                fallback = String.format(
+                    Locale.ROOT,
+                    "Profil %s trop lent (%.1f %% de retard%s) : retour à %s.",
+                    prev.label, if (renderSlow) latePct else gpuLatePct, if (renderSlow) "" else " GPU", next.label,
+                )
+            }
         }
-        renderMs.clear(); gpuMs.clear(); lateCount = 0; deinterlacedCount = 0
-        return RenderReport(line, n, late, latePct, med, p95, deiPct, fallback)
+        val report = RenderReport(line, n, late, latePct, med, p95, deiPct, fallback,
+            gpuTotals.size, gpuLatePct, received, replaced)
+        clearWindow()
+        return report
     }
 
     companion object {

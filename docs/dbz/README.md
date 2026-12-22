@@ -78,6 +78,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   `EpisodeDataSource` (plages HTTP sur les seules cellules de l'épisode ; flux à blocs depuis FEAT-030c) + `EpisodeExtractor` (Media3) ; journal
   `light.log`, écran « Décodeurs », export `info.txt` + `light.log`. Numérotation : `0.1.0-light.<n>-<commit>`, `n` =
   celui de Plus pour le même commit. APK : `LMPLight-<version>.apk` (release R8 ≈ 1 Mo).
+  Image (FEAT-044) : filtres sur les pixels exacts du DVD, recadrage (SMPTE + overscan) dans la seule passe écran
+  (`RenderGeometry`) ; primaires EBU en 576 lignes, SMPTE-C sinon ; journal `Rendu bilan` (temps GPU par passe, images
+  remplacées ; repli si > 2 % des images dépassent 33,3 ms, GPU compris) et `Affichage bilan` (régularité estimée).
 
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec
