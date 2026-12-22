@@ -19,31 +19,34 @@ class FieldHistory {
     private var lastW = 0
     private var lastH = 0
 
-    private var images = 0; private var alone = 0; private var cuts = 0; private var still = 0L; private var points = 0L
+    private var images = 0; private var alone = 0; private var cuts = 0; private var fixedPoints = 0L; private var points = 0L
 
     /** Une nouvelle image arrive. Vrai : la précédente peut servir. À appeler une fois par image, pas quand elle est redessinée. */
     @Synchronized fun onFrame(timeUs: Long, interlaced: Boolean, width: Int, height: Int, luma: ByteBuffer, stride: Int): Boolean {
         if (!interlaced) { reset(); return false }
         val follows = lastUs != NONE && timeUs - lastUs in 1..MAX_GAP_US && width == lastW && height == lastH
-        var sum = 0L; var diff = 0L; var fixed = 0
+        val previous = grid.copyOf()
+        var sum = 0L; var diff = 0L
         for (r in 0 until ROWS) for (c in 0 until COLS) {
             val x = (2 * c + 1) * width / (2 * COLS); val y = (2 * r + 1) * height / (2 * ROWS)
             val v = luma.get(y * stride + x).toInt() and 0xFF
             val i = r * COLS + c
-            val d = abs(v - grid[i])
-            sum += v; diff += d; if (d <= STILL) fixed++
+            sum += v; diff += abs(v - previous[i])
             grid[i] = v
         }
         val n = COLS * ROWS
         val mean = (sum / n).toInt()
         var contrast = 0L
         for (v in grid) contrast += abs(v - mean)
+        // Plan sombre : deux points différents se ressemblent vite, l'écart admis suit le contraste
+        val still = (contrast / n / 4).toInt().coerceIn(2, STILL)
+        val fixed = grid.indices.count { abs(grid[it] - previous[it]) <= still }
         lastUs = timeUs; lastW = width; lastH = height
-        val cut = follows && (diff > CUT_LEVELS * n || diff > CUT_CONTRAST * contrast + n)
+        val cut = follows && fixed < (if (contrast < DARK * n) CUT_FIXED_DARK else CUT_FIXED) * n && (diff > CUT_LEVELS * n || diff > CUT_CONTRAST * contrast + n)
         val usable = follows && !cut
         images++
         if (cut) cuts++
-        if (usable) { still += fixed; points += n } else alone++
+        if (usable) { fixedPoints += fixed; points += n } else alone++
         return usable
     }
 
@@ -54,8 +57,8 @@ class FieldHistory {
     @Synchronized fun take(active: Boolean): String? {
         val line = if (images == 0) null else String.format(Locale.ROOT,
             "Peigne bilan images=%d sans_précédente=%d coupes=%d points_fixes=%.0f %% deux_trames=%s",
-            images, alone, cuts, if (points == 0L) 0.0 else still * 100.0 / points, if (active) "oui" else "non")
-        images = 0; alone = 0; cuts = 0; still = 0; points = 0
+            images, alone, cuts, if (points == 0L) 0.0 else fixedPoints * 100.0 / points, if (active) "oui" else "non")
+        images = 0; alone = 0; cuts = 0; fixedPoints = 0; points = 0
         return line
     }
 
@@ -64,9 +67,14 @@ class FieldHistory {
         const val ROWS = 36
         /** Au plus une image manquante entre les deux (PAL : 80 ms). */
         const val MAX_GAP_US = 90_000L
-        /** Changement de plan : écart moyen au-delà de 20 niveaux, ou de la moitié du contraste de l'image (plans sombres). */
+        /** Changement de plan : peu de points fixes, et écart moyen au-delà de 20 niveaux ou de la moitié du contraste (plans sombres). */
         private const val CUT_LEVELS = 20
         private const val CUT_CONTRAST = 0.5
+        /** Une partie nette de l'image est restée fixe : pas une coupe, le shader trie zone par zone. */
+        private const val CUT_FIXED = 0.3
+        /** Plan très sombre (contraste sous [DARK] niveaux) : deux plans différents ont 30 à 40 % de points semblables. */
+        private const val DARK = 8
+        private const val CUT_FIXED_DARK = 0.5
         private const val STILL = 6
         private const val NONE = Long.MIN_VALUE
     }

@@ -141,6 +141,7 @@ void main() {
 
             y = yEla;
 #ifdef HISTORY
+            if (zoneMoved < 1.0) {                                       // zone mobile : lectures inutiles
             highp float yPos = (float(line) + 0.5) * dy;
             vec2 mid = vec2(texture(uTexY, vec2(vTexCoord.x - 0.5 * dx, yPos)).r, texture(uTexY, vec2(vTexCoord.x + 0.5 * dx, yPos)).r);
             float change = lumaChange(mid, vTexCoord.x, yPos, dx);
@@ -148,12 +149,17 @@ void main() {
             change = max(change, lumaChange(0.5 * vec2(yDL + yDn, yDn + yDR), vTexCoord.x, yDnPos, dx));
             y = mix(texture(uTexY, vec2(vTexCoord.x, yPos)).r, yEla,
                     max(zoneMoved, smoothstep(LUMA_STILL, LUMA_MOVED, change)));
+            }
 #endif
         }
-        highp vec2 uv = fieldChroma(vTexCoord.x, line, keptParity);
 #ifdef HISTORY
-        highp vec3 both = frameChroma(vTexCoord.x, (float(line) + 0.5) * dy);
-        uv = mix(both.xy, uv, max(zoneMoved, both.z));
+        highp vec3 both = vec3(0.0, 0.0, 1.0);
+        if (zoneMoved < 1.0) both = frameChroma(vTexCoord.x, (float(line) + 0.5) * dy);
+        float colorMoved = max(zoneMoved, both.z);
+        highp vec2 uv = both.xy;
+        if (colorMoved > 0.0) uv = mix(uv, fieldChroma(vTexCoord.x, line, keptParity), colorMoved);
+#else
+        highp vec2 uv = fieldChroma(vTexCoord.x, line, keptParity);
 #endif
         u = uv.x;
         v = uv.y;

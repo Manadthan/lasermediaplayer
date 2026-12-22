@@ -37,6 +37,14 @@ class FieldHistoryTest {
         for (i in 1..20) assertTrue(x.show(i, picture(1, noise = 2.0, shift = 4 * i, seed = i.toLong())))
     }
 
+    /** Éclair ou gros personnage devant un décor fixe : le décor garde ses deux trames. */
+    @Test fun largeMotionOverAStillSceneIsNotACut() {
+        val x = FieldHistory(); val still = picture(1); x.show(0, still)
+        val p = ByteBuffer.allocateDirect(w * h)
+        for (y in 0 until h) for (c in 0 until w) p.put(if (c < w * 55 / 100) (255 - (still.get(y * w + c).toInt() and 0xFF)).toByte() else still.get(y * w + c))
+        assertTrue(x.show(1, p))
+    }
+
     @Test fun breaksForgetThePreviousPicture() {
         val p = picture(1)
         val x = FieldHistory(); x.show(0, p)
