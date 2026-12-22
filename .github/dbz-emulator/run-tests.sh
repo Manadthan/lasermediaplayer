@@ -37,9 +37,9 @@ rotate() {  # <0|1> : 0 = portrait, 1 = paysage ; vérifié sur la capture, troi
     if [ "$1" = 1 ]; then wide && return 0; else wide || return 0; fi
   done
   return 1; }
-# Défilement vers le bas aux 70 % de la largeur (Options en paysage : les onglets sont à gauche), selon l'orientation.
+# Défilement vers le bas à <1> % de la largeur, selon l'orientation (70 par défaut : Options en paysage a ses onglets à gauche).
 scroll_down() {
-  local s; s="$(adb exec-out screencap -p | python3 -c 'import sys,struct; d=sys.stdin.buffer.read(24); w,h=struct.unpack(">II",d[16:24]); x=w*7//10; print(x,h*7//10,x,h*3//10,300)')"
+  local s; s="$(adb exec-out screencap -p | python3 -c 'import sys,struct; d=sys.stdin.buffer.read(24); w,h=struct.unpack(">II",d[16:24]); x=w*int(sys.argv[1])//100; print(x,h*7//10,x,h*3//10,300)' "${1:-70}")"
   adb shell input swipe $s; sleep 1; }
 landscape() { rotate 1 || echo "  (rotation paysage non obtenue)"; }
 portrait()  { rotate 0 || echo "  (rotation portrait non obtenue)"; }
@@ -112,7 +112,9 @@ sleep 2; shot panneau-paysage
 ui has 'Avancé — épisode 103' 5; check episode-103 $? "épisode identifié (Vol. 18, Title 3)"
 ui tap 'Français \(VF FLAC\)' 5; sleep 3
 ui has 'drift .* ms' 10; check synchro-flac-active $? "télémétrie de synchro affichée (VF FLAC active)"
-ui tap 'DBZ_103_fr|\(fr\)|fr\b' 5; check sous-titres-choisis $? "fichier .srt de l'épisode"
+st=1   # sous la piste audio, dans la colonne de gauche : défilement
+for _ in 1 2 3; do ui tap 'DBZ_103_fr' 3 && { st=0; break; }; scroll_down 30; done
+check sous-titres-choisis $st "fichier .srt de l'épisode"
 sleep 3; shot panneau-vf-st
 
 # 4. Manette : le focus doit être visible et parcourir le panneau
