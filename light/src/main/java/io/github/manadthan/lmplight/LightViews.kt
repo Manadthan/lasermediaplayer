@@ -130,6 +130,7 @@ object CoverBitmaps {
     }
 
     fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
 
     /** Décode [file] à au moins [width] px de large (puissance de 2 la plus proche au-dessus). */
     fun load(key: String, file: File, width: Int): Bitmap? {
