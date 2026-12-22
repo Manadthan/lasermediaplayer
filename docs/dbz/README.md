@@ -86,6 +86,10 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Image (FEAT-044) : filtres sur les pixels exacts du DVD, recadrage (SMPTE + overscan) dans la seule passe écran
   (`RenderGeometry`) ; primaires EBU en 576 lignes, SMPTE-C sinon ; journal `Rendu bilan` (temps GPU par passe, images
   remplacées ; repli si > 2 % des images dépassent 33,3 ms, GPU compris) et `Affichage bilan` (régularité estimée).
+  DVD entrelacés (FEAT-045) : `FieldChooser` garde, 9 images à l'avance, la trame qui rend le mouvement régulier ; `FieldHistory`
+  dit si l'image d'avant est comparable (saut, coupe, progressif : non). `yuv_motion.frag` fait une carte de mouvement par blocs de
+  8 × 8, puis `yuv_render.frag` compilé avec `#define HISTORY` affiche les deux trames dans les zones fixes et reconstruit les zones
+  mobiles depuis une seule. Shader ou texture refusé : une seule trame partout. Journal : `Trame bilan`, `Peigne bilan`.
   Affichage calé (FEAT-045b) : `VsyncScheduler` (light-core) vise le rafraîchissement le plus proche de l'heure du son ; le
   lecteur remet l'image ≈ 75 ms avant, `LightVideoView` la programme (`eglPresentationTimeANDROID`). `Affichage bilan` relit
   l'heure réelle d'affichage (`lmp_display.c`, `EGL_ANDROID_get_frame_timestamps`) et compte les images mal placées.

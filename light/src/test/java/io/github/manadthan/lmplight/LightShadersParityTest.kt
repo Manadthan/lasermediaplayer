@@ -40,6 +40,10 @@ class LightShadersParityTest {
         for (u in listOf("uTexY", "uTexU", "uTexV", "uColorMatrix", "uSourceSize", "uDeinterlace")) {
             assertTrue("uniform $u manquant dans yuv_render.frag", yuv.contains(u))
         }
+        val motion = findFile("light/src/main/assets/shaders/yuv_motion.frag").readText()
+        for (u in listOf("uPrevY", "uPrevU", "uPrevV", "uMotion")) assertTrue("uniform $u manquant dans yuv_render.frag", yuv.contains(u))
+        for (u in listOf("uTexY", "uPrevY", "uSourceSize")) assertTrue("uniform $u manquant dans yuv_motion.frag", motion.contains(u))
+        assertTrue("#version seul sur la 1re ligne : #define HISTORY est inséré après", yuv.startsWith("#version 300 es\n"))
         assertTrue("yuv_render.frag doit utiliser mediump (Adreno 530)", yuv.contains("precision mediump float;"))
     }
 
