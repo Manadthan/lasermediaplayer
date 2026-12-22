@@ -141,9 +141,21 @@ object EpisodeSubtitles {
      * trouvée deux fois, le `.srt` puis le chemin le plus court.
      */
     fun forEpisode(episode: Int, files: List<CloudFile>): Map<String, CloudFile> =
-        byLanguage(files.filter { SubtitleNames.matchesEpisode(nameOf(it), episode) && !TITLE_FILE.containsMatchIn(nameOf(it)) }) {
-            SubtitleNames.languageOf(it.path)
-        }
+        byLanguage(files.filter {
+            SubtitleNames.matchesEpisode(nameOf(it), episode) && !TITLE_FILE.containsMatchIn(nameOf(it)) && !GtBox.ownsFile(nameOf(it))
+        }) { SubtitleNames.languageOf(it.path) }
+
+    /**
+     * Sous-titres de [ref] dans l'ISO [isoName] : par titre (autre DVD, [forTitle]), par épisode (DBZ, [forEpisode]) ;
+     * FEAT-052 S6 : Dragon Ball GT accepte les deux formes de ses propres fichiers, l'épisode d'abord.
+     */
+    fun forRef(ref: EpisodeRef, isoName: String, files: List<CloudFile>): Map<String, CloudFile> {
+        if (ref.generic) return forTitle(isoName, ref.title, files)
+        val gt = ref.gt ?: return forEpisode(ref.episode, files)
+        val found = forTitle(isoName, ref.title, files) +
+            byLanguage(files.filter { GtBox.fileIsEpisode(nameOf(it), gt) }) { SubtitleNames.languageOf(it.path) }
+        return LANGS.filter { it in found }.associateWith { found.getValue(it) }
+    }
 
     /**
      * FEAT-049 — sous-titres du titre [title] d'un DVD hors volumes DBZ : `<ISO>_T<nn>_<LANGUE>.srt`, où `<ISO>` est le nom

@@ -765,14 +765,14 @@ class MainActivity : Activity() {
                 val cached = runCatching { discCache.loadDisc(target.key, etag, target.size) }.getOrNull()
                 if (cached != null) {
                     runCatching {
-                        LightDisc.fromCache(cached, s).also { fromDiskCache = true }
+                        LightDisc.fromCache(cached, s, target.name).also { fromDiskCache = true }
                     }.onFailure {
                         LightLog.w("Cache IFO invalide pour ${target.name}, relecture depuis Drive : ${it.message}")
                     }.getOrNull()
                 } else null
             } ?: run {
                 val s = source!!
-                LightDisc.open(s).also { d ->
+                LightDisc.open(s, target.name).also { d ->
                     // Précharger les champs paresseux réseau (IFO) hors du fil principal (évite NetworkOnMainThreadException)
                     d.discId
                     if (d.volume == null) d.allTitles()
@@ -793,14 +793,15 @@ class MainActivity : Activity() {
                     disc = opened
                     resumes = ResumeStore(PrefsStore(prefs), opened.discId)
                     watched = WatchedStore(PrefsStore(prefs), opened.discId)
-                    prefs.edit().putString("disc|" + target.key, KnownDisc(opened.volume, opened.label, opened.discId).encode()).apply()
+                    prefs.edit().putString("disc|" + target.key, opened.known().encode()).apply()
                     val how = when {
                         fromDiskCache -> " (cache disque)"
                         pinned != null -> " (hors-ligne)"
                         else -> ""
                     }
                     LightLog.i("ISO ouvert$how en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
-                        "${opened.titleCount} titres, volume ${opened.volume ?: "non reconnu"}")
+                        "${opened.titleCount} titres, ${opened.shelfName ?: "volume non reconnu"}")
+                    opened.gtProblem?.let { LightLog.w("Disque Dragon Ball GT à la disposition inattendue, ouvert comme un DVD quelconque : $it") }
                 }
                 m.onSuccess { media = it }.onFailure { e ->
                     LightLog.e("Dossier des FLAC : ${DriveBrowser.message(e)}")
@@ -878,15 +879,15 @@ class MainActivity : Activity() {
         }
         col.addView(LightStyle.scrollRow(this, actions, gapDp = 8),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
-        if (d.volume == null) {
+        if (d.episodes.isEmpty()) {
             genericTitleList(col, d, showAllGeneric)
             return
         }
         val m = media
-        val first = d.episodes.first().episode
-        col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 15.5f, secondary = true))
+        val first = d.episodes.first().number
+        col.addView(text("${d.shelfName} — ép. $first à ${d.episodes.last().number}", 15.5f, secondary = true))
         if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture possible avec le son du DVD en secours.") { showEpisodes() }
-        rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched)
+        rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched, target.name)
         val lp = lastPlayed.get(target.key)
         val lv = ListView(this).apply {
             divider = ColorDrawable(Color.TRANSPARENT)
@@ -1157,7 +1158,7 @@ class MainActivity : Activity() {
         offlineDownloadingKey = target.key
         offlineCancel = false
         offlinePercent = 0
-        val title = d.volume?.let { "Vol. $it" } ?: target.name.substringAfterLast('/')
+        val title = d.shelfName ?: target.name.substringAfterLast('/')
         val m = media
         val aux = ArrayList<Pair<String, Pair<Long, DriveRangeFetcher>>>()
         if (m != null) {
@@ -1168,14 +1169,14 @@ class MainActivity : Activity() {
                         aux += t.file.name.substringAfterLast('/') to (t.file.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media", auth))
                     }
                 }
-                for ((_, sf) in EpisodeSubtitles.forEpisode(ep.episode, m.subtitles)) {
+                for ((_, sf) in subtitlesOf(ep, target, m)) {
                     if (seen.add(sf.key)) {
                         aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
                     }
                 }
             }
             // FEAT-049 : sous-titres des titres d'un DVD hors volumes DBZ
-            for (t in if (d.volume == null) d.allTitles() else emptyList()) for (sf in subtitlesOf(t.ref, target, m).values) {
+            for (t in if (d.episodes.isEmpty()) d.allTitles() else emptyList()) for (sf in subtitlesOf(t.ref, target, m).values) {
                 if (seen.add(sf.key)) {
                     aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
                 }
@@ -1263,15 +1264,13 @@ class MainActivity : Activity() {
     }
 
     /** FEAT-030d / FEAT-049 — sous-titres externes : par numéro d'épisode (volume DBZ), par ISO et titre (autre DVD). */
-    private fun subtitlesOf(ref: EpisodeRef, target: CloudIso, m: FolderMedia?): Map<String, CloudFile> {
-        val files = m?.subtitles.orEmpty()
-        return if (ref.generic) EpisodeSubtitles.forTitle(target.name, ref.title, files) else EpisodeSubtitles.forEpisode(ref.episode, files)
-    }
+    private fun subtitlesOf(ref: EpisodeRef, target: CloudIso, m: FolderMedia?): Map<String, CloudFile> =
+        EpisodeSubtitles.forRef(ref, target.name, m?.subtitles.orEmpty())
 
     private fun tracksOf(d: LightDisc, m: FolderMedia?, e: EpisodeRef): List<EpisodeTrack> {
         m ?: return emptyList()
-        val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, e.episode)
-        return EpisodeTracks.forEpisode(e.episode, mapping, m.flacs, m.catalog.defaultTrackPreference)
+        val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, e.number)
+        return EpisodeTracks.forEpisode(e.number, mapping, m.flacs, m.catalog.defaultTrackPreference, gt = e.gt != null)
     }
 
     private fun flacListing() = listingOf(flacFolderId())
@@ -1351,7 +1350,7 @@ class MainActivity : Activity() {
         val subs = subtitlesOf(ref, target, m)
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
         if (chosen != null) {
-            LightLog.i("Pistes ép. ${ref.episode} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
+            LightLog.i("Pistes ép. ${ref.number} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
                 " → ${chosen.id} ; sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}" +
                 if (next != null) " (enchaîné)" else "")
         } else {
@@ -1522,7 +1521,7 @@ class MainActivity : Activity() {
         }
         root.addView(buffering, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
-        val p = EpisodePlayer(this, surface, "ép. ${ref.episode} (Vol. ${disc?.volume})", choice, object : EpisodePlayer.Listener {
+        val p = EpisodePlayer(this, surface, "ép. ${ref.number} (${disc?.shelfName ?: "DVD"})", choice, object : EpisodePlayer.Listener {
             override fun onError(message: String, flacFailed: Boolean, reconnect: Boolean) {
                 buffering.visibility = View.GONE
                 overlay.removeAllViews(); overlay.addView(overlayText)
@@ -1673,8 +1672,8 @@ class MainActivity : Activity() {
         val d = disc
         val decision = if (now == null || d == null) AfterEpisode.ToList
             else NextEpisode.after(now.ref, d.episodes, settings.autoplay, player?.track?.id, now.subtitleLang)
-        LightLog.i("Fin de l'épisode ${now?.ref?.episode} → " + when (decision) {
-            is AfterEpisode.Next -> "épisode ${decision.ref.episode} dans ${NextEpisode.COUNTDOWN_S} s"
+        LightLog.i("Fin de l'épisode ${now?.ref?.number} → " + when (decision) {
+            is AfterEpisode.Next -> "épisode ${decision.ref.number} dans ${NextEpisode.COUNTDOWN_S} s"
             AfterEpisode.ToList -> "liste des épisodes"
         })
         if (decision !is AfterEpisode.Next) { stopPlayer(); showEpisodes(); return }
@@ -1699,7 +1698,7 @@ class MainActivity : Activity() {
         val tick = object : Runnable {
             override fun run() {
                 if (left <= 0) { countdown = null; playNext(decision); return }
-                label.text = "Épisode ${decision.ref.episode} dans $left s"
+                label.text = "Épisode ${decision.ref.number} dans $left s"
                 left--
                 main.postDelayed(this, 1_000)
             }

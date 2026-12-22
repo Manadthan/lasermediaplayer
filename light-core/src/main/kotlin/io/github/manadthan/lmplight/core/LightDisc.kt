@@ -15,9 +15,16 @@ data class Cell(val firstSector: Long, val lastVobuStart: Long, val lastSector: 
     val sectors: Long get() = lastSector - firstSector + 1
 }
 
-/** Un épisode ou titre du disque : titre DVD et, pour Play All, ses chapitres (1-based, inclus). */
-data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false) {
-    val label: String get() = if (generic) "Titre $title" else "Épisode $episode"
+/**
+ * Un épisode ou titre du disque : titre DVD et, pour Play All, ses chapitres (1-based, inclus). [episode] est aussi la clé de
+ * la progression ; FEAT-052 : pour Dragon Ball GT, c'est le n° de titre DVD et [gt] est le n° d'épisode (voir [GtBox]).
+ */
+data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false, val gt: Int? = null) {
+    /** N° d'épisode montré et cherché dans les noms de fichiers. */
+    val number: Int get() = gt ?: episode
+    val label: String get() = if (generic) "Titre $title" else "Épisode $number"
+    /** « Épisode 5 — titre » (GT), sinon [label]. */
+    val fullLabel: String get() = gt?.let(GtBox::titleOf)?.let { "$label — $it" } ?: label
 }
 
 /** FEAT-035 — un titre d'un DVD générique (hors catalogue DBZ), avec sa durée BCD, ses chapitres, son audio et son ratio. */
@@ -49,6 +56,7 @@ class LightDisc private constructor(
     private val vmg: Ifo.Vmg,
     private val rawIfoCache: MutableMap<String, ByteArray>,
     private val cachedDiscId: String? = null,
+    private val isoName: String? = null,
 ) {
     private val vtsCache = HashMap<Int, VtsIfo>()
 
@@ -60,9 +68,29 @@ class LightDisc private constructor(
     /** N° de volume Pony Canyon reconnu, ou null (DVD générique hors catalogue). */
     val volume: Int? by lazy { recognize(listOfNotNull(udfLabel, isoLabel), vmg.titles.size) }
 
-    /** Épisodes individuels (titres 3..), vide si le volume n'est pas reconnu. */
+    /** FEAT-052 — n° de disque Dragon Ball GT d'après l'étiquette, sinon le nom de l'ISO ; null pour un volume DBZ. */
+    private val gtNamed: Int? by lazy {
+        listOfNotNull(udfLabel, isoLabel).firstNotNullOfOrNull(GtBox::discOf)
+            ?: if (volume == null) GtBox.discOf(isoName) else null
+    }
+
+    /** FEAT-052 S7 — pourquoi un disque nommé GT est ouvert comme un DVD quelconque ; null si tout va bien (lit les IFO). */
+    val gtProblem: String? by lazy {
+        gtNamed?.takeIf { it != GtBox.BONUS_DISC }?.let { GtBox.layoutProblem(it, allTitles()) }
+    }
+
+    /** FEAT-052 — disque GT reconnu (1 à 11 : épisodes ; 12 : bonus, ouvert en liste de titres), ou null. */
+    val gtDisc: Int? by lazy { gtNamed?.takeIf { gtProblem == null } }
+
+    /** Ce que l'accueil retient de ce disque. */
+    fun known(): KnownDisc = KnownDisc(volume, label, discId, plain = gtProblem != null)
+
+    /** « Vol. 18 », « Dragon Ball GT, disque 1 », ou null (DVD quelconque). */
+    val shelfName: String? get() = volume?.let { "Vol. $it" } ?: gtDisc?.let { "${GtBox.NAME}, disque $it" }
+
+    /** Épisodes individuels (titres 3..), vide si le disque n'est ni un volume DBZ ni un disque GT à épisodes. */
     val episodes: List<EpisodeRef> by lazy {
-        val v = volume ?: return@lazy emptyList()
+        val v = volume ?: return@lazy gtDisc?.let(GtBox::refs).orEmpty()
         (1..PonyCanyonLayout.episodesInVolume(v)).map {
             EpisodeRef(PonyCanyonLayout.firstEpisode(v) + it - 1, PonyCanyonLayout.FIRST_EPISODE_TITLE + it - 1)
         }
@@ -185,14 +213,14 @@ class LightDisc private constructor(
         /** Volume Pony Canyon d'après l'étiquette (`DBZ_VOL_18`, `DRAGON_BALL_Z_18`) et le nombre de titres. */
         fun recognize(labels: List<String>, titles: Int): Int? {
             for (l in labels) {
-                if (!DBZ.containsMatchIn(l)) continue
+                if (!DBZ.containsMatchIn(l) || GtBox.mentions(l)) continue
                 val v = PonyCanyonLayout.parseVolumeNumber(l) ?: continue
                 if (titles >= PonyCanyonLayout.FIRST_EPISODE_TITLE - 1 + PonyCanyonLayout.episodesInVolume(v)) return v
             }
             return null
         }
 
-        fun open(source: ByteSource): LightDisc {
+        fun open(source: ByteSource, isoName: String? = null): LightDisc {
             // gap 0 : chaque plage demandée est lue telle quelle, sans combler les trous avec des VOB (A1)
             val r = SectorReader(source, gapSectors = 0)
             if (r.totalSectors < 17) throw DiscException("image trop petite (${source.size} octets)")
@@ -209,17 +237,17 @@ class LightDisc private constructor(
                 throw DiscException("VIDEO_TS.IFO : ${e.message}")
             }
             val rawIfos = HashMap<String, ByteArray>().apply { put("VIDEO_TS.IFO", vmgBytes) }
-            return LightDisc(r, files, isoLabel, udfLabel, vmg, rawIfos)
+            return LightDisc(r, files, isoLabel, udfLabel, vmg, rawIfos, isoName = isoName)
         }
 
         /** FEAT-040 S1 — reconstruit [LightDisc] depuis [DiscIndexCache] en 0 requête réseau. */
-        fun fromCache(cached: CachedDisc, source: ByteSource): LightDisc {
+        fun fromCache(cached: CachedDisc, source: ByteSource, isoName: String? = null): LightDisc {
             val vmgBytes = cached.ifos["VIDEO_TS.IFO"] ?: throw DiscException("VIDEO_TS.IFO absent du cache")
             val vmg = try { Ifo.vmg(vmgBytes) } catch (e: IllegalArgumentException) {
                 throw DiscException("VIDEO_TS.IFO (cache) : ${e.message}")
             }
             val r = SectorReader(source, gapSectors = 0)
-            return LightDisc(r, cached.files, cached.isoLabel, cached.udfLabel, vmg, HashMap(cached.ifos), cached.discId)
+            return LightDisc(r, cached.files, cached.isoLabel, cached.udfLabel, vmg, HashMap(cached.ifos), cached.discId, isoName)
         }
     }
 }

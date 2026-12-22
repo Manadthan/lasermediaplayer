@@ -161,7 +161,7 @@ data class EpisodeRow(
     }
 }
 
-/** FEAT-030d S2 / Q7 — lignes de la liste : titre « Épisode N » (le catalogue n'a pas de titres d'épisode). */
+/** FEAT-030d S2 / Q7 — lignes de la liste : titre « Épisode N » (le catalogue n'a pas de titres d'épisode), FEAT-052 : titre traduit pour GT. */
 object EpisodeRows {
     fun build(
         episodes: List<EpisodeRef>,
@@ -169,8 +169,9 @@ object EpisodeRows {
         files: List<CloudFile>,
         resumes: ResumeStore?,
         watched: WatchedStore?,
+        isoName: String = "",
     ): List<EpisodeRow> = episodes.map { e ->
-        EpisodeRow(e, e.label, tracksOf(e), EpisodeSubtitles.forEpisode(e.episode, files), resumes?.get(e.episode),
+        EpisodeRow(e, e.fullLabel, tracksOf(e), EpisodeSubtitles.forRef(e, isoName, files), resumes?.get(e.episode),
             watched?.isWatched(e.episode) == true)
     }
 }

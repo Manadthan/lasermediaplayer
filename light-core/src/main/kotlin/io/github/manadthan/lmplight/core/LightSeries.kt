@@ -149,7 +149,7 @@ object SeriesShelf {
     private fun fileTitle(item: LibraryItem) = CloudLibrary.titleOf(item.iso.name)
 
     private fun boxOf(item: LibraryItem): MovieBox.Disc? =
-        if (item.volume != null) null else MovieBox.find(fileTitle(item)) ?: MovieBox.find(item.known?.label)
+        if (item.volume != null || item.gt != null) null else MovieBox.find(fileTitle(item)) ?: MovieBox.find(item.known?.label)
 
     private fun folderOf(item: LibraryItem): String? =
         item.iso.name.substringBeforeLast('/', "").substringAfterLast('/').trim()
@@ -161,6 +161,7 @@ object SeriesShelf {
     private fun autoName(item: LibraryItem): String? {
         folderOf(item)?.let { return it }
         if (item.volume != null) return DBZ_NAME
+        if (item.gt != null) return GtBox.NAME
         if (boxOf(item) != null) return MovieBox.SERIES
         val n = DiscName.parse(fileTitle(item))
         return if (n.tagged) n.base else n.prefix
@@ -171,12 +172,13 @@ object SeriesShelf {
         /** Disques d'un même sous-ensemble (même base, même préfixe) côte à côte, puis saison, volume, disque. */
         val group: String = keyOf(when {
             item.volume != null -> DBZ_NAME
+            item.gt != null -> GtBox.NAME
             box != null -> MovieBox.SERIES
             name.tagged -> name.base
             numbered -> name.prefix!!
             else -> name.pretty
         })
-        val number: Int? get() = item.volume ?: box?.number ?: name.volume ?: name.disc ?: name.number.takeIf { numbered }
+        val number: Int? get() = item.volume ?: item.gt ?: box?.number ?: name.volume ?: name.disc ?: name.number.takeIf { numbered }
     }
 
     fun arrange(items: List<LibraryItem>, store: KeyValueStore): List<Series> {
@@ -193,7 +195,7 @@ object SeriesShelf {
             val item = if (raw.volume != null && !sure && (manual != null || folderOf(raw) != null)) raw.copy(volume = null) else raw
             val prefixKey = name.prefix?.let(::keyOf)
             val numbered = prefixKey != null && (numbers.getValue(prefixKey).size > 1 || choices.nameOf(prefixKey) != null)
-            val auto = autoName(item)?.takeIf { folderOf(item) != null || item.volume != null || boxOf(item) != null || name.tagged || numbered }
+            val auto = autoName(item)?.takeIf { folderOf(item) != null || item.volume != null || item.gt != null || boxOf(item) != null || name.tagged || numbered }
             val series = manual ?: auto?.let { choices.nameOf(keyOf(it)) ?: it } ?: OTHER_NAME
             Placed(item, name, series, numbered)
         }
@@ -216,9 +218,9 @@ object SeriesShelf {
         .then { a, b -> natural(a.name.pretty, b.name.pretty) }
 
     private fun label(sorted: List<Placed>, numbers: Map<String, List<Int>>, naming: DiscNaming, key: String): List<SeriesDisc> {
-        val bases = sorted.filter { it.item.volume == null && it.box == null && it.name.tagged }.map { it.group }.distinct()
+        val bases = sorted.filter { it.item.volume == null && it.item.gt == null && it.box == null && it.name.tagged }.map { it.group }.distinct()
         val own = sorted.map { p ->
-            if (!p.numbered || p.item.volume != null || p.box != null || p.name.tagged) p.number
+            if (!p.numbered || p.item.volume != null || p.item.gt != null || p.box != null || p.name.tagged) p.number
             else {
                 // « DSSD10371 » : rang dans la suite ; « Film 3 » : le numéro écrit
                 val first = numbers.getValue(keyOf(p.name.prefix!!)).min()
@@ -230,7 +232,7 @@ object SeriesShelf {
             val n = p.name
             when {
                 key == OTHER_KEY -> n.pretty
-                p.item.volume != null -> p.item.caption
+                p.item.volume != null || p.item.gt != null -> p.item.caption
                 p.box != null -> "Disque ${p.box.number}"
                 n.tagged -> {
                     // plusieurs bases dans la série : « Sanctuaire, vol. 1 » plutôt que « Vol. 1 »
@@ -253,7 +255,7 @@ object SeriesShelf {
                 DiscNaming.AUTO -> if (auto.count { it == auto[i] } > 1) p.name.pretty else auto[i]   // jamais deux noms identiques
             }
             val detail = when {
-                p.item.volume != null -> p.item.subCaption
+                p.item.volume != null || p.item.gt != null -> p.item.subCaption
                 p.box != null -> p.box.films.joinToString(" · ")
                 text == file || text == p.name.pretty || p.name.tagged -> "DVD"
                 else -> file
@@ -315,11 +317,12 @@ object ResumeShelf {
             val discId = item.known?.discId ?: last?.discId ?: return@mapNotNull null
             val resumes = ResumeStore(store, discId)
             val point = last?.let { resumes.get(it.episode) }
-                ?: (if (item.generic) VolumeProgress.DVD_TITLES else item.episodes).firstNotNullOfOrNull { resumes.get(it) }
+                ?: item.progressKeys.firstNotNullOfOrNull { resumes.get(it) }
                 ?: return@mapNotNull null
-            if (last != null && last.episode == point.episode) last.copy(positionMs = point.positionMs, trackId = point.trackId)
+            if (last != null && last.episode == point.episode) last.copy(positionMs = point.positionMs, trackId = point.trackId,
+                title = if (item.gt != null) item.refOf(point.episode).label else last.title)   // « Titre 7 » d'avant FEAT-052
             else LastPlayed(item.iso.key, item.iso.name, item.volume, discId, point.episode,
-                EpisodeRef(point.episode, point.episode, generic = item.generic).label, point.positionMs, 0L, point.trackId, 0L)
+                item.refOf(point.episode).label, point.positionMs, 0L, point.trackId, 0L)
         }.sortedByDescending { it.updatedAtMs }
     }
 }
