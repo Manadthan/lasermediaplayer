@@ -1,7 +1,11 @@
 package io.github.manadthan.lmplight.mpeg2
 
+import io.github.manadthan.lmplight.core.DeinterlaceAction
+import io.github.manadthan.lmplight.core.DeinterlaceRule
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldVotes
+import io.github.manadthan.lmplight.core.FrameFlags
+import io.github.manadthan.lmplight.core.VideoFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -29,9 +33,15 @@ class FieldChoiceTest {
         val info = LongArray(Mpeg2Native.INFO)
         val input = ByteBuffer.allocateDirect(1 shl 20); val image = ByteBuffer.allocateDirect(w * h * 3 / 2)
         val luma = ByteArray(w * h)
-        fun show(i: Int) { out += Choice(chooser.keepBottom(i * 40_000L), crcs[i]) }
+        val source = ArrayList<VideoFrame>()                                     // image d'origine : drapeaux du parseur, comme l'appli
+        fun show(i: Int) {
+            val f = source[i]
+            val action = DeinterlaceRule.decide(FrameFlags(f.progressiveFrame, f.topFieldFirst, f.repeatFirstField)) { chooser.keepBottom(i * 40_000L) }
+            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i])
+        }
         Mpeg2Host(2).use { host ->
             fun take() {
+                source += frames[info[2].toInt()]
                 val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null
                 chooser.onDecoded(crcs.size * 40_000L, v, info[11] / 1e6)
                 check(Mpeg2Native.nativeCopy(host.handle, image, w, w / 2) == 0)
@@ -40,9 +50,9 @@ class FieldChoiceTest {
                 // l'écran suit le décodeur avec les images que tient l'appli (à l'écran, en cours de décodage et 3 de marge ôtées)
                 if (crcs.size > FieldChooser.AHEAD) show(crcs.size - 1 - FieldChooser.AHEAD)
             }
-            for (f in frames) {
+            for ((n, f) in frames.withIndex()) {
                 input.clear(); input.put(f.data); input.flip()
-                if (Mpeg2Native.nativeDecode(host.handle, input, 0, f.data.size, 0, info) == 1) take()
+                if (Mpeg2Native.nativeDecode(host.handle, input, 0, f.data.size, n.toLong(), info) == 1) take()
             }
             while (Mpeg2Native.nativeDrain(host.handle, info) == 1) take()
         }

@@ -197,6 +197,8 @@ class EpisodePlayer(
         var method: SeekMethod? = null
         var reads = 0
         fun markShown(us: Long) { if (shownUs < 0) shownUs = us }
+        /** Image d'avant le saut, encore dessinée après lui : plus proche du départ que de l'arrivée demandée. */
+        fun isStale(videoMs: Long): Boolean = kotlin.math.abs(videoMs - fromMs) < kotlin.math.abs(videoMs - toMs)
         fun arrival(map: FlacTimeMap): String {
             val m = method ?: return ""
             val at = if (shownUs >= 0) map.toVideoMs(shownUs / 1000) else null
@@ -493,8 +495,11 @@ class EpisodePlayer(
             lv.fields = probe.fields
             mr.view = lv
             lv.onFrameRendered = { shownUs ->
-                if (pendingMs == null) jump?.markShown(shownUs)
-                if (!firstFrameLogged || jump != null) main.post { onVideoFrameRendered() }
+                val j = jump
+                if (j?.isStale(map.toVideoMs(shownUs / 1000)) != true) {
+                    if (pendingMs == null) j?.markShown(shownUs)
+                    if (!firstFrameLogged || j != null) main.post { if (jump === j) onVideoFrameRendered() }
+                }
             }
             probe.onStreamOffset = { lv.streamOffsetUs = it }
             player.createMessage(mr).setType(Renderer.MSG_SET_VIDEO_OUTPUT).setPayload(lv).send()

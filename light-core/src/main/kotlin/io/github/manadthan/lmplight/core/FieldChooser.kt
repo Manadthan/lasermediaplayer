@@ -93,11 +93,11 @@ class FieldChooser {
     /** Durée médiane du calcul (ms) depuis le dernier bilan ; 0 sans mesure. */
     @Synchronized fun medianCostMs(): Double = if (costMs.isEmpty()) 0.0 else costMs.sorted()[costMs.size / 2]
 
-    /** Ligne `Trame bilan` et remise à zéro ; null si aucune image entrelacée comparée. */
+    /** Ligne `Trame bilan` et remise à zéro ; null si aucune image entrelacée comparée ; `images=0` : comparées, mais trame jamais demandée. */
     @Synchronized fun take(): String? {
-        val line = if (costMs.isEmpty() || shown == 0) null else String.format(Locale.ROOT,
+        val line = if (costMs.isEmpty()) null else String.format(Locale.ROOT,
             "Trame bilan images=%d basse=%d (%.1f %%) changements=%d avance_médiane=%d coût=%.2f ms choix=%s",
-            shown, shownBottom, shownBottom * 100.0 / shown, changes,
+            shown, shownBottom, shownBottom * 100.0 / shown.coerceAtLeast(1), changes,
             if (ahead.isEmpty()) 0 else ahead.sorted()[ahead.size / 2], medianCostMs(), if (disabled) "non" else "oui")
         shown = 0; shownBottom = 0; changes = 0; ahead.clear(); costMs.clear()
         return line
