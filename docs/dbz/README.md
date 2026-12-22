@@ -86,6 +86,7 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - Dos de la boîte (FEAT-051) : image `<nom de l'ISO>-back.jpg|.jpeg|.png` (ou `<discId>-back`, `<étiquette>-back`) dans le dossier
   des ISO, 15 Mo au plus. `light-core/BackCover.kt` (recherche dans la liste déjà lue, `ZoomGeometry`), `light/BackCoverViews.kt`
   (vignette sur la page du DVD, plein écran) ; téléchargé avec le disque hors-ligne, jamais pris pour la jaquette avant.
+  Image du disque (FEAT-053) : mêmes règles avec `-disk` (ou `-disc`), sous le dos en paysage, à côté en portrait.
 
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec

@@ -68,6 +68,33 @@ class BackCoverTest {
         assertNull("fichier vide", BackCover.find(listOf(img("DBZ/DBZ_Vol_18-back.jpg", size = 0)), "DBZ/DBZ_Vol_18.iso", "", null))
     }
 
+    // --- FEAT-053 : image du disque ---
+    @Test fun diskImageAndBackAreNeverMixed() {
+        val images = listOf(img("DBZ/DBZ_Vol_18.jpg"), img("DBZ/DBZ_Vol_18-disk.png"), img("DBZ/DBZ_Vol_18-back.jpg"))
+        fun of(l: List<CloudFile>, k: BoxImage) = BackCover.find(l, "DBZ/DBZ_Vol_18.iso", "DBZ_VOL_18", discId, k)?.path
+        assertEquals("DBZ/DBZ_Vol_18-disk.png", of(images, BoxImage.DISK))
+        assertEquals("DBZ/DBZ_Vol_18-back.jpg", of(images, BoxImage.BACK))
+        assertNull("disque seul : pas de dos", of(images.take(2), BoxImage.BACK))
+        assertNull("dos seul : pas de disque", of(images.takeLast(1), BoxImage.DISK))
+        // mêmes noms que le dos : discId, étiquette ; « -disc » admis
+        assertEquals("$discId-DISK.jpg", of(listOf(img("Scans/dbz vol 18-disk.jpg"), img("$discId-DISK.jpg")), BoxImage.DISK))
+        assertEquals("Scans/dbz vol 18-disc.jpg", of(listOf(img("Scans/dbz vol 18-disc.jpg")), BoxImage.DISK))
+    }
+
+    @Test fun diskImageOffline() {
+        val disk = File(dir, "DBZ_Vol_18-disk.png").apply { writeBytes(byteArrayOf(9)) }
+        val files = listOf(disk, File(dir, "DBZ_Vol_18-back.jpg").apply { writeBytes(byteArrayOf(8)) })
+        assertEquals(disk, BackCover.findLocal(files, "DBZ/DBZ_Vol_18.iso", "DBZ_VOL_18", discId, BoxImage.DISK))
+        assertNull("jamais la jaquette avant", BackCover.frontOf(files))
+    }
+
+    @Test fun frontCoverIgnoresDiskImageOnline() {
+        val drive = FakeDrive(mutableMapOf("d" to byteArrayOf(9)))
+        val l = FolderListing(listOf(DriveEntry("i18", "DBZ/DBZ_Vol_18.iso", 7_900_000_000, "i"), DriveEntry("d", "DBZ/DBZ_Vol_18-disk.png", 1, "d")))
+        val item = LightLibrary.build(l.isos) { KnownDisc(18, "DBZ_VOL_18", discId) }.single()
+        assertNull(LightLibrary.cover(item, CloudMediaCache(drive, dir), l.images))
+    }
+
     // --- A2 ---
     @Test fun frontCoverUnchangedOnline() {
         val drive = FakeDrive(mutableMapOf("k:DBZ/DBZ_Vol_18-back.jpg" to byteArrayOf(9, 9), "k:DBZ/DBZ_Vol_18.jpg" to byteArrayOf(1, 8)))
@@ -181,6 +208,6 @@ class BackCoverTest {
         assertEquals(4, BackCover.sampleSize(3000, 12000, 4096))
         assertEquals(260 to 364, BackCover.fit(1000, 1400, 260, 420))
         assertEquals(142 to 200, BackCover.fit(1000, 1400, 600, 200))
-        assertFalse(BackCover.isBack("DBZ/back.jpg"))
+        assertFalse(BackCover.isBoxImage("DBZ/back.jpg"))
     }
 }

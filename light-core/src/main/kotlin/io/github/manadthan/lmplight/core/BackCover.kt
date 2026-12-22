@@ -6,26 +6,38 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 
+/** Images de la page d'un DVD, dans l'ordre d'affichage : dos de la boîte (FEAT-051), disque (FEAT-053) ; fins de nom admises. */
+enum class BoxImage(val title: String, val suffixes: List<String>) {
+    BACK("Dos de la boîte", listOf("-back")),
+    DISK("Image du disque", listOf("-disk", "-disc")),
+}
+
 /**
- * FEAT-051 — dos de la boîte d'un DVD : une image du dossier des ISO, nommée comme la jaquette avant avec [SUFFIX] à la
- * fin (`DBZ_Vol_18-back.jpg`). Recherche dans la liste du dossier déjà lue ; aucune requête de liste.
+ * FEAT-051 / FEAT-053 — dos de la boîte et image du disque : images du dossier des ISO, nommées comme la jaquette avant
+ * avec `-back` ou `-disk` à la fin (`DBZ_Vol_18-back.jpg`). Recherche dans la liste du dossier déjà lue ; aucune requête de liste.
  */
 object BackCover {
-    const val SUFFIX = "-back"
     /** Une numérisation lisible dépasse souvent les 5 Mo admis pour une jaquette avant. */
     const val MAX_BYTES = 15L * 1024 * 1024
     private val LOCAL_COVER_EXT = CloudMediaCache.COVER_EXT + "webp"
 
-    fun isBack(path: String): Boolean = base(path).endsWith(SUFFIX, ignoreCase = true)
+    /** Nom sans la fin propre à [kind], ou null si ce n'est pas une image de cette sorte. */
+    private fun stem(path: String, kind: BoxImage): String? {
+        val b = base(path)
+        return kind.suffixes.firstOrNull { b.endsWith(it, ignoreCase = true) }?.let { b.dropLast(it.length) }
+    }
+
+    /** Dos ou disque : jamais une jaquette avant. */
+    fun isBoxImage(path: String): Boolean = BoxImage.entries.any { stem(path, it) != null }
 
     /**
-     * Dos du disque parmi [images], ou null : au nom de l'ISO dans son dossier, puis au [discId], puis au nom de l'ISO ou
+     * Image [kind] du disque parmi [images], ou null : au nom de l'ISO dans son dossier, puis au [discId], puis au nom de l'ISO ou
      * à l'étiquette [label] dans n'importe quel sous-dossier (majuscules et ponctuation ignorées, comme la jaquette avant).
      */
-    fun find(images: List<CloudFile>, isoPath: String, label: String, discId: String?): CloudFile? {
-        val backs = images.filter { it.size > 0 && isBack(it.path) && ext(it.path) in CloudMediaCache.COVER_EXT }
+    fun find(images: List<CloudFile>, isoPath: String, label: String, discId: String?, kind: BoxImage = BoxImage.BACK): CloudFile? {
+        val backs = images.filter { it.size > 0 && stem(it.path, kind) != null && ext(it.path) in CloudMediaCache.COVER_EXT }
         if (backs.isEmpty()) return null
-        fun stem(f: CloudFile) = base(f.path).dropLast(SUFFIX.length)
+        fun stem(f: CloudFile) = stem(f.path, kind).orEmpty()
         val isoBase = base(isoPath)
         backs.firstOrNull { folder(it.path) == folder(isoPath) && stem(it).equals(isoBase, ignoreCase = true) }?.let { return it }
         val id = discId?.trim().orEmpty()
@@ -37,17 +49,17 @@ object BackCover {
         return null
     }
 
-    /** Le dos téléchargé avec le disque (dossier `media/` hors-ligne), ou null. */
-    fun findLocal(files: List<File>, isoName: String, label: String, discId: String?): File? {
+    /** L'image [kind] téléchargée avec le disque (dossier `media/` hors-ligne), ou null. */
+    fun findLocal(files: List<File>, isoName: String, label: String, discId: String?, kind: BoxImage = BoxImage.BACK): File? {
         val byName = files.filter { it.isFile }.associateBy { it.name }
         val images = byName.values.map { CloudFile(it.name, it.name, it.length(), null) }
-        return find(images, isoName.substringAfterLast('/'), label, discId)?.let { byName[it.path] }
+        return find(images, isoName.substringAfterLast('/'), label, discId, kind)?.let { byName[it.path] }
     }
 
-    /** Jaquette avant d'un dossier `media/` hors-ligne : première image qui n'est pas un dos (S5). */
-    fun frontOf(files: List<File>): File? = files.firstOrNull { ext(it.name) in LOCAL_COVER_EXT && !isBack(it.name) }
+    /** Jaquette avant d'un dossier `media/` hors-ligne : première image qui n'est ni un dos ni un disque (S5). */
+    fun frontOf(files: List<File>): File? = files.firstOrNull { ext(it.name) in LOCAL_COVER_EXT && !isBoxImage(it.name) }
 
-    /** S8 — le fichier du dos (cache disque, sinon téléchargé) ; trop lourd ou en erreur : null et la cause à [onError]. */
+    /** S8 — le fichier de l'image (cache disque, sinon téléchargé) ; trop lourd ou en erreur : null et la cause à [onError]. */
     fun fetch(file: CloudFile, cache: CloudMediaCache, onError: (Throwable) -> Unit): File? = runCatching {
         if (file.size > MAX_BYTES) throw IOException("image de ${(file.size + (1 shl 20) - 1) shr 20} Mo, maximum ${MAX_BYTES shr 20} Mo")
         cache.fetch(file, MAX_BYTES)

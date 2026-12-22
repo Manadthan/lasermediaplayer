@@ -12,21 +12,26 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import io.github.manadthan.lmplight.core.BackCover
+import io.github.manadthan.lmplight.core.BoxImage
 import io.github.manadthan.lmplight.core.ZoomGeometry
 import java.io.File
 import java.io.IOException
 
-/** FEAT-051 — décodage du dos de la boîte, redressé selon l'orientation EXIF (photo prise au téléphone). Hors du fil principal. */
+/** FEAT-051 — décodage du dos de la boîte ou du disque, redressé selon l'orientation EXIF (photo prise au téléphone). Hors du fil principal. */
 object BackCoverImages {
     /** Vignette : plus grand côté affiché ≤ 420 dp. */
     const val THUMB_SIDE = 1400
+    /** Disque : affiché à 200 dp au plus. */
+    const val DISK_THUMB_SIDE = 900
     /** Plein écran : assez pour lire les petits textes agrandis. */
     const val FULL_SIDE = 4096
 
@@ -52,49 +57,72 @@ object BackCoverImages {
 }
 
 /**
- * FEAT-051 S1 — page d'un DVD : [body] (actions, liste) et la vignette du dos, à côté en paysage, au-dessus en portrait.
- * Sans dos, [body] occupe toute la place (S3).
+ * FEAT-051 S1 / FEAT-053 — page d'un DVD : [body] (actions, liste) et les vignettes du dos et du disque. Paysage : colonne à
+ * gauche, disque sous le dos ; portrait : rangée au-dessus de la liste, qui garde sa hauteur. Sans image, [body] seul (S3).
  */
 class BackCoverRow(context: Context) : LinearLayout(context) {
     val body = LinearLayout(context).apply { orientation = VERTICAL }
-    private val thumb = ImageView(context).apply {
-        visibility = View.GONE
-        scaleType = ImageView.ScaleType.FIT_CENTER
-        contentDescription = "Dos de la boîte"
+    private val bitmaps = HashMap<BoxImage, Bitmap>()
+    private val thumbs = BoxImage.entries.associateWith { kind ->
+        ImageView(context).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = kind.title
+            LightStyle.clipRounded(this, 8)
+        }
     }
-    private var bitmap: Bitmap? = null
+    private val images = LinearLayout(context).apply { thumbs.values.forEach { addView(it) } }
+    /** Défile si les deux images dépassent la hauteur de l'écran. */
+    private val side = ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        visibility = View.GONE
+        addView(images)
+    }
 
     init {
-        LightStyle.clipRounded(thumb, 8)
-        addView(thumb)
+        addView(side)
         addView(body)
         arrange()
     }
 
-    fun show(b: Bitmap, onClick: () -> Unit) {
-        bitmap = b
-        thumb.setImageBitmap(b)
-        thumb.setOnClickListener { onClick() }
-        thumb.visibility = View.VISIBLE
+    fun show(kind: BoxImage, b: Bitmap, onClick: () -> Unit) {
+        bitmaps[kind] = b
+        thumbs.getValue(kind).apply {
+            setImageBitmap(b)
+            setOnClickListener { onClick() }
+            visibility = View.VISIBLE
+        }
+        side.visibility = View.VISIBLE
         arrange()
     }
 
-    /** Place la vignette selon l'orientation de l'écran ; la liste n'est pas refaite. */
+    /** Place les vignettes selon l'orientation de l'écran ; la liste n'est pas refaite. */
     fun arrange() {
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        fun dp(v: Int) = LightStyle.dp(context, v)
         orientation = if (landscape) HORIZONTAL else VERTICAL
         body.layoutParams = if (landscape) LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             else LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        val b = bitmap ?: return
-        fun dp(v: Int) = LightStyle.dp(context, v)
-        val (w, h) = if (landscape) BackCover.fit(b.width, b.height, dp(260), dp(420)) else BackCover.fit(b.width, b.height, dp(600), dp(200))
-        thumb.layoutParams = LayoutParams(w, h).apply { if (landscape) marginEnd = dp(16) else bottomMargin = dp(10) }
+        side.layoutParams = LayoutParams(wrap, wrap).apply { if (landscape) marginEnd = dp(16) else bottomMargin = dp(10) }
+        images.orientation = if (landscape) VERTICAL else HORIZONTAL
+        images.gravity = if (landscape) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
+        for ((kind, b) in bitmaps) {
+            val (w, h) = when {
+                !landscape -> BackCover.fit(b.width, b.height, dp(340), dp(200))
+                kind == BoxImage.DISK -> BackCover.fit(b.width, b.height, dp(260), dp(200))
+                else -> BackCover.fit(b.width, b.height, dp(260), dp(420))
+            }
+            thumbs.getValue(kind).layoutParams = LayoutParams(w, h).apply {
+                if (kind == BoxImage.DISK && BoxImage.BACK in bitmaps) { if (landscape) topMargin = dp(12) else marginStart = dp(12) }
+            }
+        }
     }
 }
 
-/** FEAT-051 S2 — le dos en plein écran ; Retour ferme et rend la mémoire. La page du DVD reste en place dessous. */
-class BackCoverDialog(context: Context) : Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
-    private val view = ZoomImageView(context)
+/** FEAT-051 S2 — le dos ou le disque en plein écran ; Retour ferme et rend la mémoire. La page du DVD reste en place dessous. */
+class BackCoverDialog(context: Context, title: String) : Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+    private val view = ZoomImageView(context).apply { contentDescription = "$title, plein écran" }
 
     init {
         setContentView(view)
@@ -133,10 +161,7 @@ class ZoomImageView(context: Context) : View(context) {
         }
     })
 
-    init {
-        setBackgroundColor(Color.BLACK)
-        contentDescription = "Dos de la boîte, plein écran"
-    }
+    init { setBackgroundColor(Color.BLACK) }
 
     fun setBitmap(b: Bitmap?) { bitmap = b; measureImage(); invalidate() }
 

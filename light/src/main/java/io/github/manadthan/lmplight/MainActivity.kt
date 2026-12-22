@@ -42,6 +42,7 @@ import io.github.manadthan.lmplight.core.LastPlayed
 import io.github.manadthan.lmplight.core.LastPlayedStore
 import io.github.manadthan.lmplight.core.LightPalette
 import io.github.manadthan.lmplight.core.BackCover
+import io.github.manadthan.lmplight.core.BoxImage
 import io.github.manadthan.lmplight.core.PlayerGestureEngine
 import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.AspectMode
@@ -541,7 +542,7 @@ class MainActivity : Activity() {
         val local = offlineOnly || !auth.connected
         val pinnedByKey = pinnedList.associateBy { it.isoKey }
         val covers = CoverLoader(side, main) { d ->
-            val here = pinnedByKey[d.isoKey]?.mediaDir?.listFiles()?.let { BackCover.frontOf(it.toList()) }   // FEAT-051 : jamais le dos
+            val here = pinnedByKey[d.isoKey]?.mediaDir?.listFiles()?.let { BackCover.frontOf(it.toList()) }   // FEAT-051 / 053 : ni dos ni disque
             // S9 : hors-ligne, aucune requête Drive
             here ?: if (local) null else LightLibrary.cover(d.item, cache, listing.peek()?.images)
         }
@@ -851,46 +852,57 @@ class MainActivity : Activity() {
         return FolderMedia(merged.catalog, flacs, subs, subs, "offline:${pinned.id}")
     }
 
-    // --- FEAT-051 : dos de la boîte --------------------------------------------------------------------------
+    // --- FEAT-051 / FEAT-053 : dos de la boîte et image du disque -----------------------------------------------
 
-    /** Dos du disque dans la liste déjà lue du dossier des ISO (aucune requête). */
-    private fun backCoverFile(d: LightDisc, target: CloudIso): CloudFile? =
-        listingOf(isoFolderId()).peek()?.images?.let { BackCover.find(it, target.name, d.label, d.discId) }
+    /** Image [kind] du DVD dans la liste déjà lue du dossier des ISO (aucune requête). */
+    private fun boxImageFile(d: LightDisc, target: CloudIso, kind: BoxImage): CloudFile? =
+        listingOf(isoFolderId()).peek()?.images?.let { BackCover.find(it, target.name, d.label, d.discId, kind) }
 
     /**
-     * S1 — ajoute à la page [col] la place de la liste (rendue) et, s'il existe, le dos de la boîte : lu en arrière-plan,
-     * montré à son arrivée. Disque téléchargé : seulement son dossier local (S6). Pas de dos ou erreur : page inchangée.
+     * S1 — ajoute à la page [col] la place de la liste (rendue) et les images du DVD qui existent (dos, disque) : lues en
+     * arrière-plan, montrées à leur arrivée. DVD téléchargé : seulement son dossier local (S6). Aucune image ou erreur :
+     * page inchangée.
      */
     private fun withBackCover(col: LinearLayout, d: LightDisc, target: CloudIso): LinearLayout {
         val row = BackCoverRow(this)
         col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         backRow = row
         val pinned = offline.findPinned(target.key)
-        val local = pinned?.let { BackCover.findLocal(it.mediaDir.listFiles()?.toList().orEmpty(), target.name, d.label, d.discId) }
-        val remote = if (pinned == null) backCoverFile(d, target) else null
-        val key = when {
-            local != null -> "back|${local.path}|${local.lastModified()}"
-            remote != null -> "back|${remote.key}|${remote.size}|${remote.etag}"
-            else -> return row.body
-        }
-        val failed = { e: Throwable -> LightLog.w("Dos de la boîte de ${target.name.substringAfterLast('/')} non affiché : ${DriveBrowser.message(e)}") }
-        val cache = mediaCache(isoFolderId())
-        val file = { local ?: remote?.let { BackCover.fetch(it, cache, failed) } }
-        val open = { openBackCover(file, failed) }
-        CoverBitmaps.get(key)?.let { row.show(it, open); return row.body }
-        side.execute {
-            val f = file() ?: return@execute
-            val b = runCatching { BackCoverImages.decode(f, BackCoverImages.THUMB_SIDE, Bitmap.Config.RGB_565) }.onFailure(failed).getOrNull()
-                ?: return@execute
-            main.post { CoverBitmaps.put(key, b); if (!isFinishing) row.show(b, open) }
+        val files = pinned?.mediaDir?.listFiles()?.toList().orEmpty()
+        for (kind in BoxImage.entries) {
+            val local = if (pinned != null) BackCover.findLocal(files, target.name, d.label, d.discId, kind) else null
+            val remote = if (pinned == null) boxImageFile(d, target, kind) else null
+            showBoxImage(row, kind, local, remote, target)
         }
         return row.body
     }
 
-    /** S2 — le dos en plein écran, au-dessus de la page (qui garde sa position). */
-    private fun openBackCover(file: () -> File?, failed: (Throwable) -> Unit) {
+    private fun showBoxImage(row: BackCoverRow, kind: BoxImage, local: File?, remote: CloudFile?, target: CloudIso) {
+        val key = when {
+            local != null -> "box|${local.path}|${local.lastModified()}"
+            remote != null -> "box|${remote.key}|${remote.size}|${remote.etag}"
+            else -> return
+        }
+        val failed = { e: Throwable -> LightLog.w("${kind.title} de ${target.name.substringAfterLast('/')} : non affiché, ${DriveBrowser.message(e)}") }
+        val cache = mediaCache(isoFolderId())
+        val file = { local ?: remote?.let { BackCover.fetch(it, cache, failed) } }
+        val open = { openBoxImage(kind, file, failed) }
+        CoverBitmaps.get(key)?.let { row.show(kind, it, open); return }
+        side.execute {
+            val f = file() ?: return@execute
+            // disque détouré (PNG) : transparence gardée
+            val b = runCatching {
+                if (kind == BoxImage.DISK) BackCoverImages.decode(f, BackCoverImages.DISK_THUMB_SIDE, Bitmap.Config.ARGB_8888)
+                else BackCoverImages.decode(f, BackCoverImages.THUMB_SIDE, Bitmap.Config.RGB_565)
+            }.onFailure(failed).getOrNull() ?: return@execute
+            main.post { CoverBitmaps.put(key, b); if (!isFinishing) row.show(kind, b, open) }
+        }
+    }
+
+    /** S2 — l'image en plein écran, au-dessus de la page (qui garde sa position). */
+    private fun openBoxImage(kind: BoxImage, file: () -> File?, failed: (Throwable) -> Unit) {
         if (backDialog?.isShowing == true) return
-        val dialog = BackCoverDialog(this)
+        val dialog = BackCoverDialog(this, kind.title)
         backDialog = dialog
         dialog.show()
         side.execute {
@@ -1243,8 +1255,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        // FEAT-051 S6 : dos de la boîte
-        backCoverFile(d, target)?.takeIf { it.size <= BackCover.MAX_BYTES }?.let { cf ->
+        // FEAT-051 S6 / FEAT-053 : dos de la boîte, image du disque
+        for (cf in BoxImage.entries.mapNotNull { boxImageFile(d, target, it) }.filter { it.size <= BackCover.MAX_BYTES }) {
             aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
         }
         LightLog.i("Hors-ligne début : $title (${target.size shr 20} Mo + ${aux.size} fichiers auxiliaires)")
