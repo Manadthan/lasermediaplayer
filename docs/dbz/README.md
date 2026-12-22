@@ -83,6 +83,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   disques et calcule « Reprendre » ; `light/LightHome.kt` affiche rangées, grille et recherche (RecyclerView). Choix gardés
   dans les préférences : `series_name|`, `series_disc|<identifiant Drive>`, `series_naming|` ; historique local
   `last_played|<isoKey>` et `played_at|<isoKey>`, non synchronisés.
+  Image (FEAT-044) : filtres sur les pixels exacts du DVD, recadrage (SMPTE + overscan) dans la seule passe écran
+  (`RenderGeometry`) ; primaires EBU en 576 lignes, SMPTE-C sinon ; journal `Rendu bilan` (temps GPU par passe, images
+  remplacées ; repli si > 2 % des images dépassent 33,3 ms, GPU compris) et `Affichage bilan` (régularité estimée).
 
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec
