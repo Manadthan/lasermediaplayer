@@ -152,7 +152,6 @@ class LightVideoView(
     }
 
     override fun onDetachedFromWindow() {
-        main.removeCallbacksAndMessages(null)
         Choreographer.getInstance().removeFrameCallback(vsyncCallback)
         super.onDetachedFromWindow()
     }
