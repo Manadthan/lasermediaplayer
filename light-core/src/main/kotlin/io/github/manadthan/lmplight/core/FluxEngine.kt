@@ -28,15 +28,8 @@ class FluxStream(val name: String, val size: Long, val storage: BlockStorage, va
     val keepAll: Boolean get() = !storage.evictable
 
     companion object {
-        /** Vidéo de l'épisode : instant d'un octet du flux virtuel, au prorata des secteurs dans sa cellule. */
-        fun videoClock(tl: EpisodeTimeline): (Long) -> Long = { byte ->
-            val v = byte / SECTOR
-            if (tl.cells.isEmpty()) 0L else {
-                val c = tl.cells[tl.cellAt(v.coerceAtMost(tl.totalSectors - 1))]
-                val frac = ((byte - c.virtualStart * SECTOR).toDouble() / (c.cell.sectors * SECTOR)).coerceIn(0.0, 1.0)
-                ((c.outStart + frac * c.duration) / 90).toLong()
-            }
-        }
+        /** Vidéo de l'épisode : instant d'un octet du flux virtuel, d'après les mêmes repères que les sauts (FEAT-050). */
+        fun videoClock(tl: EpisodeTimeline): (Long) -> Long = { byte -> tl.timeOfByte(byte) / 90 }
     }
 }
 

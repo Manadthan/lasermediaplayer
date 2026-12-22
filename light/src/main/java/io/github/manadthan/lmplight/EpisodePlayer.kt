@@ -52,6 +52,7 @@ import io.github.manadthan.lmplight.core.FluxStream
 import io.github.manadthan.lmplight.core.RamStorage
 import io.github.manadthan.lmplight.core.RangeFetcher
 import io.github.manadthan.lmplight.core.SECTOR
+import io.github.manadthan.lmplight.core.SeekMethod
 import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.JumpLog
@@ -191,6 +192,18 @@ class EpisodePlayer(
         @Volatile var readyMs = -1L
         @Volatile var frameMs = -1L
 
+        /** FEAT-050 S6 — 1re image affichée (µs, axe de lecture), façon dont l'endroit a été trouvé, lectures faites pour ça. */
+        @Volatile var shownUs = -1L
+        var method: SeekMethod? = null
+        var reads = 0
+        fun markShown(us: Long) { if (shownUs < 0) shownUs = us }
+        fun arrival(map: FlacTimeMap): String {
+            val m = method ?: return ""
+            val at = if (shownUs >= 0) map.toVideoMs(shownUs / 1000) else null
+            return " arrivée=" + (at?.let { String.format(Locale.ROOT, "%.2fs écart=%+.2fs", it / 1000.0, (it - toMs) / 1000.0) } ?: "?") +
+                " méthode=${m.log} lectures=$reads"
+        }
+
         fun markVideoNet(now: Long) { if (videoNetMs < 0) videoNetMs = now - t0 }
         fun markGop(now: Long) { if (gopMs < 0) gopMs = now - t0 }
         fun markFlac(now: Long) { if (flacMs < 0) flacMs = now - t0 }
@@ -284,7 +297,7 @@ class EpisodePlayer(
     /** FEAT-030c — positions au flux, avance, porte de mise en mémoire (toutes les 250 ms). */
     private fun gateTick() {
         val r = runner ?: return
-        if (failed) return
+        if (failed || pendingMs != null) return      // FEAT-050 : le lecteur est encore à l'ancienne position
         if (!userPlay) depart = null                 // pause pendant l'attente : temps de départ sans signification
         // tampon de Media3 de chaque flux : dernier échantillon chargé − position (axe du FLAC)
         val posUs = player.currentPosition.coerceAtLeast(0) * 1000
@@ -375,7 +388,7 @@ class EpisodePlayer(
     }
 
     /** Position courante sur l'axe de la vidéo (ms). */
-    val positionMs: Long get() = map.toVideoMs(player.currentPosition.coerceAtLeast(0))
+    val positionMs: Long get() = pendingMs ?: map.toVideoMs(player.currentPosition.coerceAtLeast(0))
 
     val durationMs: Long get() = if (::chapters.isInitialized) chapters.durationMs else 0
 
@@ -478,7 +491,8 @@ class EpisodePlayer(
         if (lv != null && mr != null) {
             lv.flags = probe.flags
             mr.view = lv
-            lv.onFrameRendered = {
+            lv.onFrameRendered = { shownUs ->
+                if (pendingMs == null) jump?.markShown(shownUs)
                 if (!firstFrameLogged || jump != null) main.post { onVideoFrameRendered() }
             }
             probe.onStreamOffset = { lv.streamOffsetUs = it }
@@ -507,7 +521,7 @@ class EpisodePlayer(
                 val now = SystemClock.elapsedRealtime()
                 if (state == Player.STATE_READY && !firstFrameLogged)
                     LightLog.i("Lecture prête $label en ${now - startedAt} ms")
-                if (state == Player.STATE_READY) { jump?.markReady(now); maybeEndJump() }
+                if (state == Player.STATE_READY && pendingMs == null) { jump?.markReady(now); maybeEndJump() }
                 if (state == Player.STATE_ENDED) { logTotal(); listener.onEnded() }
             }
 
@@ -572,6 +586,15 @@ class EpisodePlayer(
         // changement de piste : pas d'attente (la vidéo est déjà là), sauf si le départ était déjà retenu
         val t0 = depart?.t0 ?: startedAt
         if (kind != JumpKind.TRACK || gate.starting) hold(t0) else gate.restart()
+        pendingStart = { ms -> startAt(t, ms, reuseRunner) }
+        locate(videoMs) { startAt(t, videoMs, reuseRunner) }
+    }
+
+    /** Démarrage qui attend son emplacement : un saut demandé entre-temps le lance à la nouvelle position. */
+    private var pendingStart: ((Long) -> Unit)? = null
+
+    private fun startAt(t: EpisodeTrack?, videoMs: Long, reuseRunner: Boolean) {
+        pendingStart = null
         loaded.reset()
         val videoByte = if (videoMs > 0) timeline.seekPoint(videoMs * 90).first * SECTOR else 0L
         val existing = runner
@@ -588,7 +611,7 @@ class EpisodePlayer(
     }
 
     private fun onVideoFrameRendered() {
-        if (released) return
+        if (released || pendingMs != null) return
         val now = SystemClock.elapsedRealtime()
         jump?.let { it.frame = true; it.markFrame(now) }
         depart?.let { if (it.imageMs < 0) it.imageMs = now - it.t0 }
@@ -606,11 +629,55 @@ class EpisodePlayer(
         }
     }
 
+    /** FEAT-050 — position demandée pendant que son emplacement est cherché dans la vidéo (lecteur encore à l'ancienne). */
+    @Volatile private var pendingMs: Long? = null
+    private var locateId = 0
+    private val locator = java.util.concurrent.Executors.newCachedThreadPool()
+    private val navFetcher: RangeFetcher by lazy {
+        localIsoFile?.let { f -> FileRangeFetcher(f).also { localCloseables += it } } ?: DriveRangeFetcher(isoUrl, token, LOCATE_MAX_MS.toInt())
+    }
+
+    /**
+     * FEAT-050 S1 / S4 — cherche l'emplacement de [videoMs], puis appelle [then] : tout de suite si les repères connus
+     * suffisent, sinon après 3 petites lectures au plus ([LOCATE_MAX_MS] au total). Un nouveau saut remplace le précédent.
+     */
+    private fun locate(videoMs: Long, then: () -> Unit) {
+        val id = ++locateId
+        val tl = timeline
+        val t = videoMs * 90
+        val j = jump
+        val done = { reads: Int ->
+            if (!released && id == locateId) {
+                locateId++
+                pendingMs = null
+                j?.method = tl.seekMethod(t)
+                j?.reads = reads
+                then()
+            }
+        }
+        if (videoMs <= 0 || !tl.needsReads(t)) { done(0); return }
+        pendingMs = videoMs
+        val fetcher = navFetcher
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        locator.execute {
+            tl.refine(t) { sector ->
+                if (id != locateId) return@refine null
+                count.incrementAndGet()
+                val out = java.io.ByteArrayOutputStream(SECTOR)
+                runCatching { fetcher.fetch(sector * SECTOR, SECTOR.toLong()) { b, o, n -> out.write(b, o, n) } }
+                    .onFailure { LightLog.w("Saut : lecture du repère impossible (${it.javaClass.simpleName})") }
+                    .map { out.toByteArray() }.getOrNull()
+            }
+            main.post { done(count.get()) }
+        }
+        main.postDelayed({ done(count.get()) }, LOCATE_MAX_MS)
+    }
+
     private fun maybeEndJump() {
         val j = jump ?: return
-        if (!j.frame || player.playbackState != Player.STATE_READY || (player.playWhenReady && !player.isPlaying)) return
+        if (pendingMs != null || !j.frame || player.playbackState != Player.STATE_READY || (player.playWhenReady && !player.isPlaying)) return
         jump = null
-        LightLog.i(JumpLog.line(j.kind, j.fromMs, j.toMs, SystemClock.elapsedRealtime() - j.t0, j.detail()) + " piste=${track?.id}")
+        LightLog.i(JumpLog.line(j.kind, j.fromMs, j.toMs, SystemClock.elapsedRealtime() - j.t0, j.detail()) + " piste=${track?.id}" + j.arrival(map))
     }
 
     /** S3 — saut à [videoMs] (axe vidéo) ; « terminé » quand une image et le son sont joués ensemble. */
@@ -620,11 +687,15 @@ class EpisodePlayer(
         probe.stats.clear(); syncSeconds = 0
         (surface as? LightVideoView)?.markDiscontinuity(dropPending = true)
         hold(SystemClock.elapsedRealtime())
-        loaded.reset()
-        vobSubCollector?.reset()
-        val videoByte = timeline.seekPoint(to * 90).first * SECTOR
-        runner?.onSeek(videoByte)
-        player.seekTo(map.flacMs(to))
+        locate(to) {
+            pendingStart?.let { it(to); return@locate }
+            (surface as? LightVideoView)?.markDiscontinuity(dropPending = true)
+            loaded.reset()
+            vobSubCollector?.reset()
+            val videoByte = timeline.seekPoint(to * 90).first * SECTOR
+            runner?.onSeek(videoByte)
+            player.seekTo(map.flacMs(to))
+        }
     }
 
     /** S2 / A10 — changement de piste à la même position : vidéo gardée en mémoire (0 octet relu), seul le FLAC change. */
@@ -691,6 +762,7 @@ class EpisodePlayer(
         released = true
         main.removeCallbacks(tick)
         main.removeCallbacks(departTick)
+        locator.shutdown()
         player.release()
         runner?.close(); runner = null
         localCloseables.forEach { runCatching { it.close() } }
@@ -705,6 +777,8 @@ class EpisodePlayer(
         const val GATE_MS = 250L
         /** FEAT-048 — même porte pendant l'attente du départ. */
         const val DEPART_TICK_MS = 50L
+        /** FEAT-050 — temps au plus pour chercher l'emplacement d'un saut sans table de temps. */
+        const val LOCATE_MAX_MS = 2_000L
 
         /** FEAT-030c — l'erreur de flux (S5 / S6) d'une erreur de lecture, s'il y en a une. */
         fun fluxError(e: Throwable): FluxException? {

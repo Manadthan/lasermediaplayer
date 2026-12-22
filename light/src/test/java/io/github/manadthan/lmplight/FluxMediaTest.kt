@@ -418,11 +418,16 @@ class FluxMediaTest {
     private inner class Sim(val mbps: Double, val rttMs: Long, seed: Long = 1, val cuts: List<LongRange> = emptyList(),
                             val jitterMs: Int = 20, val rateAt: (Long) -> Double = { mbps },
                             /** Règle d'avant FEAT-048 : départ dès que Media3 est prêt. */
-                            val legacy: Boolean = false) {
+                            val legacy: Boolean = false,
+                            /** FEAT-050 : chronologie du lecteur (repères), celle de référence par défaut. */
+                            val tl: EpisodeTimeline? = null) {
         val fx = fixture
+        val clock = if (tl != null) FluxStream.videoClock(tl) else fx.videoClock()
+        fun videoStart(us: Long): Long = if (tl != null) tl.seekPoint(fx.map.toVideoUs(us) * 9 / 100).first * SECTOR
+            else fx.videoSeek.getSeekPoints(us).first.position
         val rnd = Random(seed)
         val engine = FluxEngine(listOf(
-            FluxStream("vidéo", fx.videoSize, Presence(fx.videoSize, true), fx.videoClock()),
+            FluxStream("vidéo", fx.videoSize, Presence(fx.videoSize, true), clock),
             FluxStream("flac", fx.flacSize, Presence(fx.flacSize, false), fx.flacClock())))
         val gate = BufferGate().apply { restart(hold = !legacy) }
         var now = 0L
@@ -537,7 +542,7 @@ class FluxMediaTest {
         /** Démarre à [startUs] (axe FLAC). */
         fun start(startUs: Long = 0) {
             playUs = startUs
-            reader[0] = fx.videoSeek.getSeekPoints(startUs).first.position
+            reader[0] = videoStart(startUs)
             reader[1] = if (startUs == 0L) 0 else fx.flacMap.frameStart(startUs)
             engine.reader(0, reader[0]); engine.reader(1, reader[1])
         }
@@ -550,7 +555,7 @@ class FluxMediaTest {
             val n0 = engine.bytes
             val to = toUs.coerceIn(0, fx.durationUs - 1)
             playUs = to
-            reader[0] = fx.videoSeek.getSeekPoints(to).first.position
+            reader[0] = videoStart(to)
             reader[1] = fx.flacMap.frameStart(to)
             transfers.clear()
             engine.cancelActive()
@@ -704,6 +709,68 @@ class FluxMediaTest {
         results["FEAT-048 A4 sauts"] = line
         assertEquals(line, 0, new.stalls)
         assertTrue(line, new.image <= old.image * 1.1)
+    }
+
+    /**
+     * FEAT-050 A3 — 20 reprises, table de temps du DVD puis repères lus dans la vidéo : le vrai extracteur sort l'image
+     * demandée (à une image près) sans commencer après elle ; avance annoncée = avance réelle ; 0 gel en 30 s.
+     */
+    @Test fun feat050Resumes() {
+        media()
+        val fx = fixture
+        val tables = fx.disc.seekTables(fx.ref)
+        for (withTable in listOf(true, false)) {
+            var worstImage = 0L; var worstAhead = 0L; var stalls = 0; var reads = 0
+            for (n in 0 until 20) {
+                val us = 20_000_000L + n * 68_300_000L
+                val tl = EpisodeTimeline(fx.tl.cells)
+                tl.attach(if (withTable) tables else tables.map { io.github.manadthan.lmplight.core.CellSeek(it.vobus, emptyList()) })
+                val t = fx.map.toVideoUs(us) * 9 / 100
+                val r = tl.refine(t) { s -> fx.file.read(s * SECTOR, SECTOR) }
+                reads = maxOf(reads, r)
+                // image : vrai extracteur, depuis l'endroit trouvé
+                val times = ArrayList<Long>()
+                val track = object : TrackOutput {
+                    val inner = Track()
+                    override fun format(format: Format) = inner.format(format)
+                    override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int) =
+                        inner.sampleData(input, length, allowEndOfInput, sampleDataPart)
+                    override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) = inner.sampleData(data, length, sampleDataPart)
+                    override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) { times += timeUs }
+                }
+                var seekMap: SeekMap? = null
+                val ex = EpisodeExtractor(tl, fx.map)
+                ex.init(object : ExtractorOutput {
+                    override fun track(id: Int, type: Int): TrackOutput = track
+                    override fun endTracks() {}
+                    override fun seekMap(m: SeekMap) { seekMap = m }
+                })
+                val at = seekMap!!.getSeekPoints(us).first.position
+                ex.seek(at, us)
+                val input = DefaultExtractorInput(VirtualReader(fx.file, tl, at), at, C.LENGTH_UNSET.toLong())
+                val ph = PositionHolder()
+                while ((times.maxOrNull() ?: 0) < us + 500_000 && ex.read(input, ph) != Extractor.RESULT_END_OF_INPUT) { }
+                assertTrue("reprise ${us / 1000} ms : 1re image ${times.min()}", times.min() <= us)
+                worstImage = maxOf(worstImage, times.minOf { kotlin.math.abs(it - us) })
+                // départ simulé sur le réseau de la Tab S3
+                val s = Sim(11.5, 200, n + 1L, jitterMs = 50, rateAt = { if (it < 8_000) 5.0 else 11.5 }, tl = tl)
+                s.start(us); s.needUs = FluxPolicy.SEEK_START_MS * 1000
+                s.runUntil({ s.playUs > us })
+                val real = (fx.video.at(s.engine.contiguousEnd(0, s.reader[0])) - s.playUs) / 1000
+                worstAhead = maxOf(worstAhead, kotlin.math.abs(s.engine.aheadMs(0) - real))
+                val from = s.now
+                s.runUntil({ s.now >= from + 30_000 })
+                stalls += s.gate.stalls + s.media3Stalls
+            }
+            val line = "20 reprises ${if (withTable) "avec table" else "sans table"} : image à ${worstImage / 1000} ms au pire, " +
+                "avance fausse de $worstAhead ms au pire, gels=$stalls, lectures ≤ $reads"
+            println("FEAT-050 $line")
+            results["FEAT-050 A3 ${if (withTable) "table" else "sans table"}"] = line
+            assertTrue(line, worstImage <= 42_000)
+            assertTrue(line, worstAhead <= 1_000)
+            assertEquals(line, 0, stalls)
+            assertTrue(line, reads <= if (withTable) 0 else 3)
+        }
     }
 
     /** FEAT-048 A5 — réseau lent, coupure pendant l'attente, pause pendant l'attente. */

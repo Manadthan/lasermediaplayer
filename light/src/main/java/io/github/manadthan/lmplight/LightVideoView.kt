@@ -148,8 +148,8 @@ class LightVideoView(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    /** Appelé sur le thread GL dès qu'une image décodée vient d'être rendue (1re image / fin de saut). */
-    @Volatile var onFrameRendered: (() -> Unit)? = null
+    /** Appelé sur le thread GL dès qu'une image décodée vient d'être rendue, avec son instant (µs, axe de lecture). */
+    @Volatile var onFrameRendered: ((Long) -> Unit)? = null
 
     override fun setOutputBuffer(outputBuffer: VideoDecoderOutputBuffer) {
         val target = plannedNs
@@ -572,7 +572,7 @@ class LightVideoView(
                 askVsync()
             }
 
-            onFrameRendered?.invoke()
+            onFrameRendered?.invoke(frame.buffer.timeUs - streamOffsetUs)
             val now = SystemClock.elapsedRealtime()
             if (now - lastReportAt >= RenderGovernor.WINDOW_S * 1000L) {
                 lastReportAt = now

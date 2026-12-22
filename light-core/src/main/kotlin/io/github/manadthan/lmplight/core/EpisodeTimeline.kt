@@ -39,6 +39,55 @@ class EpisodeTimeline(val cells: List<TimedCell>) {
     /** Durée en 90 kHz. */
     val duration: Long get() = cells.sumOf { it.duration }
     val totalSectors: Long get() = cells.sumOf { it.cell.sectors }
+    private val marks = cells.map { SeekMarks(it) }
+
+    /** FEAT-050 — ajoute ce que l'IFO sait de chaque cellule ([LightDisc.seekTables], même ordre que [cells]). */
+    fun attach(tables: List<CellSeek>) {
+        if (tables.size == cells.size) marks.forEachIndexed { i, m -> m.attach(tables[i]) }
+    }
+
+    /** FEAT-050 — pack NAV rencontré au secteur virtuel [v] (lecture en cours) : repère exact, sans rien lire de plus. */
+    fun learn(v: Long, sector: ByteArray, at: Int = 0) {
+        val i = cellAt(v)
+        if (marks.isEmpty() || marks[i].knows(v)) return
+        val (s, _) = Nav.ptm(sector, at) ?: return
+        marks[i].put(v, s + cells[i].offset, isExact = true)
+    }
+
+    private fun cellOf(t: Long) = cells.indexOfLast { it.outStart <= t }.coerceAtLeast(0)
+
+    /** FEAT-050 — vrai s'il faut lire dans la vidéo pour bien viser [time90k]. */
+    fun needsReads(time90k: Long): Boolean {
+        if (cells.isEmpty()) return false
+        val t = time90k.coerceIn(0, duration)
+        return marks[cellOf(t)].probe(t) != null
+    }
+
+    /**
+     * FEAT-050 S4 — se rapproche de [time90k] en lisant au plus [maxReads] packs NAV ([read] : un secteur absolu de l'ISO,
+     * null si la lecture échoue). Renvoie le nombre de lectures.
+     */
+    fun refine(time90k: Long, maxReads: Int = SEEK_READS, read: (Long) -> ByteArray?): Int {
+        if (cells.isEmpty()) return 0
+        val t = time90k.coerceIn(0, duration)
+        val i = cellOf(t)
+        var n = 0
+        while (n < maxReads) {
+            val v = marks[i].probe(t) ?: break
+            n++
+            val b = read(isoSector(v)) ?: break
+            val (s, _) = Nav.ptm(b) ?: break
+            if (!marks[i].put(v, s + cells[i].offset, isExact = true)) break
+        }
+        return n
+    }
+
+    /** Instant (90 kHz) de l'octet [byte] du flux virtuel. */
+    fun timeOfByte(byte: Long): Long {
+        if (cells.isEmpty()) return 0
+        val v = (byte / SECTOR).coerceIn(0, (totalSectors - 1).coerceAtLeast(0))
+        return marks[cellAt(v)].timeAt(byte.toDouble() / SECTOR)
+    }
 
     /** Index de la cellule qui contient le secteur virtuel [v]. */
     fun cellAt(v: Long): Int {
@@ -70,20 +119,26 @@ class EpisodeTimeline(val cells: List<TimedCell>) {
     }
 
     /**
-     * Secteur virtuel où reprendre pour atteindre [time90k] (≤, approché à l'intérieur d'une cellule au prorata des
-     * secteurs ; le démuxeur repart au pack NAV suivant) et l'instant correspondant.
+     * Secteur virtuel où reprendre pour atteindre [time90k] et l'instant correspondant : dernier repère connu avant la
+     * position (FEAT-050), sinon prorata des secteurs (le démuxeur repart au pack NAV suivant).
      */
     fun seekPoint(time90k: Long): Pair<Long, Long> {
         if (cells.isEmpty()) return 0L to 0L
         val t = time90k.coerceIn(0, duration)
-        val c = cells.lastOrNull { it.outStart <= t } ?: cells.first()
-        val frac = if (c.duration > 0) (t - c.outStart).toDouble() / c.duration else 0.0
-        val v = c.virtualStart + (frac * c.cell.sectors).toLong().coerceIn(0, c.cell.sectors - 1)
-        val approx = c.outStart + ((v - c.virtualStart).toDouble() / c.cell.sectors * c.duration).toLong()
-        return v to approx
+        return marks[cellOf(t)].seek(t).let { it.first to it.second }
+    }
+
+    /** FEAT-050 S6 — méthode que [seekPoint] emploie pour [time90k]. */
+    fun seekMethod(time90k: Long): SeekMethod {
+        if (cells.isEmpty()) return SeekMethod.PRORATA
+        val t = time90k.coerceIn(0, duration)
+        return marks[cellOf(t)].seek(t).third
     }
 
     companion object {
+        /** FEAT-050 — lectures au plus pour viser un saut. */
+        const val SEEK_READS = 3
+
         /** Lit les packs NAV utiles ([readSector] : un secteur absolu de l'ISO), [parallel] lectures à la fois. */
         fun build(cells: List<Cell>, parallel: Int = 1, readSector: (Long) -> ByteArray): EpisodeTimeline {
             if (cells.isEmpty()) throw DiscException("épisode sans cellule")

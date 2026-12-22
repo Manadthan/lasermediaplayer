@@ -1384,6 +1384,10 @@ class MainActivity : Activity() {
                     discCache.saveDisc(d.toCachedDisc(target.key, etag, target.size))
                 }
             }
+            // FEAT-050 : table de temps et VOBU de l'IFO (déjà en mémoire) pour des sauts précis ; sans elles, prorata
+            val tables = runCatching { d.seekTables(ref) }.getOrDefault(emptyList())
+            tl.attach(tables)
+            LightLog.i("Sauts ${ref.label} : table=${tables.sumOf { it.entries.size }} repères, segments=${tables.sumOf { it.vobus.size }}")
             val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
             LightLog.i("${ref.label} : ${tl.cells.size} cellules, chronologie${if (fromCache) " (cache disque)" else ""} en ${SystemClock.elapsedRealtime() - t0} ms" +
                 if (dvdSpu.isNotEmpty()) ", ${dvdSpu.size} piste(s) VOBSUB (${dvdSpu.joinToString { it.label }})" else "")

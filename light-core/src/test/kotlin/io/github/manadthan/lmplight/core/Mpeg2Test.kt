@@ -213,7 +213,8 @@ class Mpeg2Test {
     @Test fun seekPointInsideCells() {
         val tl = EpisodeTimeline(listOf(TimedCell(Cell(0, 90, 99), 0, 90_000, 0, 0), TimedCell(Cell(200, 290, 299), 0, 90_000, 90_000, 100)))
         assertEquals(0L to 0L, tl.seekPoint(0))
-        assertEquals(150L to 135_000L, tl.seekPoint(135_000))
-        assertEquals(199L, tl.seekPoint(10_000_000).first)
+        // FEAT-050 : début de cellule à moins de 2,4 s de la position = point de départ (plus de prorata si près)
+        assertEquals(100L to 90_000L, tl.seekPoint(135_000))
+        assertEquals("après la fin : dernière cellule", 100L, tl.seekPoint(10_000_000).first)
     }
 }

@@ -18,6 +18,8 @@ data class CellPlayback(
     val firstSector: Long,
     val lastVobuStart: Long,
     val lastSector: Long,
+    /** Durée annoncée par l'IFO (timecode DVD). */
+    val durationMs: Long = 0L,
 ) {
     /** Cellule d'un bloc d'angles autre que l'angle 1 : à sauter (Light lit l'angle 1). */
     val otherAngle: Boolean get() = blockType == BLOCK_TYPE_ANGLE && blockMode != BLOCK_MODE_FIRST
@@ -99,7 +101,48 @@ class VtsIfo(
     val isPal: Boolean = false,
     val audioTracks: List<DvdAudioTrack> = emptyList(),
     val spuTracks: List<DvdSpuTrack> = emptyList(),
+    /** FEAT-050 — `VTS_VOBU_ADMAP` : 1er secteur de chaque VOBU (relatif aux VOB de titres, croissant). */
+    val vobuMap: LongArray = LongArray(0),
+    /** FEAT-050 — `VTS_TMAPTI` : table de temps de chaque PGC (null : absente ou vide). */
+    val timeMaps: List<TimeMap?> = emptyList(),
 ) {
+    /** Table de temps d'une PGC : à l'instant (n + 1) × [stepS] (timecode DVD), on est dans le VOBU [sectors]`[n]`. */
+    class TimeMap(val stepS: Int, val sectors: LongArray)
+
+    /**
+     * FEAT-050 — de quoi sauter dans chaque cellule de [cellsOf] (même ordre). Une table qui recule ou sort de la cellule
+     * est ignorée pour cette cellule. Timecode NTSC « 30 i/s » : le temps réel est 1,001 fois plus long.
+     */
+    fun seekTables(vtsTitle: Int, chapters: IntRange? = null, base: Long = 0): List<CellSeek> = cellRefsOf(vtsTitle, chapters).map { (pgcn, cell) ->
+        val pgc = pgcs[pgcn - 1]
+        val c = pgc.cells[cell - 1]
+        val from = vobuMap.binarySearch(c.firstSector).let { if (it >= 0) it else -it - 1 }
+        val to = vobuMap.binarySearch(c.lastSector).let { if (it >= 0) it + 1 else -it - 1 }
+        val vobus = LongArray((to - from).coerceAtLeast(0)) { base + vobuMap[from + it] }
+        CellSeek(vobus, tableOf(pgc, cell, timeMaps.getOrNull(pgcn - 1)).map { (s, t) -> base + s to t })
+    }
+
+    private fun tableOf(pgc: Pgc, cell: Int, map: TimeMap?): List<Pair<Long, Long>> {
+        if (map == null || map.stepS <= 0) return emptyList()
+        val c = pgc.cells[cell - 1]
+        val start = pgc.cells.take(cell - 1).filter { !it.otherAngle }.sumOf { it.durationMs }
+        val out = ArrayList<Pair<Long, Long>>()
+        for (n in map.sectors.indices) {
+            val at = (n + 1L) * map.stepS * 1000 - start
+            if (at < 0) continue
+            if (at > c.durationMs) break
+            val s = map.sectors[n]
+            if (s !in c.firstSector..c.lastSector) {
+                if (at < EDGE_MS || at > c.durationMs - EDGE_MS) continue       // arrondi au bord de la cellule
+                return emptyList()
+            }
+            if (out.isNotEmpty() && s < out.last().first) return emptyList()
+            if (out.isNotEmpty() && s == out.last().first) continue
+            out += s to (if (isPal) at * 90 else at * 90 * 1001 / 1000)
+        }
+        return out
+    }
+
     val aspect: Float get() = if (is16x9) 16f / 9f else 4f / 3f
 
     /** FEAT-037 — palette CLUT 16 entrées (YCbCr) de la 1re PGC du titre [vtsTitle]. */
@@ -150,6 +193,29 @@ class VtsIfo(
     }
 
     companion object {
+        private const val EDGE_MS = 2_000L
+
+        /** Tables de l'IFO pour les sauts : absentes, tronquées ou absurdes, elles sont vides (jamais d'erreur). */
+        private fun vobuMap(b: ByteArray): LongArray = runCatching {
+            val o = (b.be32(0xE4) * SECTOR).toInt()
+            if (o <= 0 || o + 4 > b.size) return LongArray(0)
+            val n = minOf((b.be32(o) + 1 - 4) / 4, (b.size - o - 4L) / 4).toInt().coerceAtLeast(0)
+            val a = LongArray(n) { b.be32(o + 4 + it * 4) }
+            if ((1 until n).any { a[it] <= a[it - 1] }) LongArray(0) else a
+        }.getOrDefault(LongArray(0))
+
+        private fun timeMaps(b: ByteArray): List<TimeMap?> = runCatching {
+            val o = (b.be32(0xD4) * SECTOR).toInt()
+            if (o <= 0 || o + 8 > b.size) return emptyList()
+            (0 until b.be16(o)).map { i ->
+                runCatching {
+                    val t = o + b.be32(o + 8 + i * 4).toInt()
+                    val n = b.be16(t + 2)
+                    if (b.u8(t) == 0 || n == 0) null else TimeMap(b.u8(t), LongArray(n) { b.be32(t + 4 + it * 4) and 0x7FFFFFFFL })
+                }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+
         private fun bcd(v: Int): Int = ((v ushr 4) and 0xF) * 10 + (v and 0xF)
 
         /** Durée BCD 4 octets d'une PGC DVD (`hh:mm:ss:ff`, bits 7-6 de `ff` = cadence 1=25 i/s PAL, 3=30 i/s NTSC). */
@@ -197,6 +263,7 @@ class VtsIfo(
                         firstSector = b.be32(e + 8),
                         lastVobuStart = b.be32(e + 16),
                         lastSector = b.be32(e + 20),
+                        durationMs = parseBcdDurationMs(b, e + 4),
                     )
                 }
                 // FEAT-037 : table de mapping SPU (pgc + 0x1C, 32 × 4 octets) et palette CLUT (pgc + 0xA4, 16 × 4 octets)
@@ -266,7 +333,7 @@ class VtsIfo(
                     spuTracks += DvdSpuTrack(i, streamId, lang, codeExt)
                 }
             }
-            return VtsIfo(vobs, titles, pgcs, is16x9, isPal, audioTracks, spuTracks)
+            return VtsIfo(vobs, titles, pgcs, is16x9, isPal, audioTracks, spuTracks, vobuMap(b), timeMaps(b))
         }
     }
 }

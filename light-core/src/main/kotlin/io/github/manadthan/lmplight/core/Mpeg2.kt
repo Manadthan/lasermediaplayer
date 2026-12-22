@@ -302,6 +302,7 @@ class VobDemuxer(
         }
         val ci = timeline.cellAt(v)
         val offset = timeline.cells[ci].offset
+        if (Nav.startCode(b, o, 0xBB)) timeline.learn(v, b, off)              // FEAT-050 : repère exact pour les sauts
         while (o + 6 <= end && b[o].toInt() == 0 && b[o + 1].toInt() == 0 && b[o + 2].toInt() == 1) {
             val id = b.u8(o + 3)
             val plen = b.be16(o + 4)

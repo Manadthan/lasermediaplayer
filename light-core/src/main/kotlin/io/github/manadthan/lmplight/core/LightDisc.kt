@@ -133,12 +133,21 @@ class LightDisc private constructor(
         }
     }
 
+    private fun vobBase(titleSet: Int, v: VtsIfo): Long =
+        files["VTS_%02d_1.VOB".format(titleSet)]?.sector ?: (ifoEntry(titleSet)!!.sector + v.vtsttVobs)
+
+    /** FEAT-050 — de quoi sauter dans chaque cellule de [cells] (même ordre), lu dans l'IFO déjà en mémoire. */
+    fun seekTables(ref: EpisodeRef): List<CellSeek> {
+        val t = vmg.titles.getOrNull(ref.title - 1) ?: return emptyList()
+        val v = vts(t.titleSet)
+        return v.seekTables(t.vtsTitle, ref.chapters, vobBase(t.titleSet, v))
+    }
+
     /** Cellules (secteurs absolus) de l'épisode, dans l'ordre de lecture. */
     fun cells(ref: EpisodeRef): List<Cell> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: throw DiscException("titre ${ref.title} absent ($titleCount titres)")
         val v = vts(t.titleSet)
-        val base = files["VTS_%02d_1.VOB".format(t.titleSet)]?.sector
-            ?: (ifoEntry(t.titleSet)!!.sector + v.vtsttVobs)
+        val base = vobBase(t.titleSet, v)
         return v.cellsOf(t.vtsTitle, ref.chapters).map { Cell(base + it.firstSector, base + it.lastVobuStart, base + it.lastSector) }
     }
 
