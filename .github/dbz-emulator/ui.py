@@ -16,19 +16,26 @@ def dump():
         time.sleep(1)
     return None
 
+def box(n):
+    b = re.findall(r"-?\d+", n.get("bounds", ""))
+    return tuple(map(int, b)) if len(b) == 4 else None
+
 def find(pattern):
     root = dump()
     if root is None:
         return None
     rx = re.compile(pattern, re.I)
+    # Sélecteur de dossier d'Android : « USE THIS FOLDER » (button1) recouvre le bas de la liste, que uiautomator
+    # rapporte quand même. Un élément dessous n'est pas touchable : ignoré, l'appelant fait défiler.
+    footers = [(n, box(n)) for n in root.iter("node") if n.get("resource-id") == "android:id/button1" and box(n)]
     for n in root.iter("node"):
         label = (n.get("text") or "") + " | " + (n.get("content-desc") or "")
         if rx.search(n.get("text") or "") or rx.search(n.get("content-desc") or ""):
-            b = re.findall(r"\d+", n.get("bounds", ""))
-            if len(b) == 4:
-                x1, y1, x2, y2 = map(int, b)
-                if x2 > x1 and y2 > y1:
-                    return (x1 + x2) // 2, (y1 + y2) // 2, label
+            b = box(n)
+            if b and b[2] > b[0] and b[3] > b[1]:
+                x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+                if not any(f is not n and x1 <= x <= x2 and y1 <= y <= y2 for f, (x1, y1, x2, y2) in footers):
+                    return x, y, label
     return None
 
 def main():

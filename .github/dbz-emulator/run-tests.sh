@@ -37,6 +37,10 @@ rotate() {  # <0|1> : 0 = portrait, 1 = paysage ; vérifié sur la capture, troi
     if [ "$1" = 1 ]; then wide && return 0; else wide || return 0; fi
   done
   return 1; }
+# Défilement vers le bas aux 70 % de la largeur (Options en paysage : les onglets sont à gauche), selon l'orientation.
+scroll_down() {
+  local s; s="$(adb exec-out screencap -p | python3 -c 'import sys,struct; d=sys.stdin.buffer.read(24); w,h=struct.unpack(">II",d[16:24]); x=w*7//10; print(x,h*7//10,x,h*3//10,300)')"
+  adb shell input swipe $s; sleep 1; }
 landscape() { rotate 1 || echo "  (rotation paysage non obtenue)"; }
 portrait()  { rotate 0 || echo "  (rotation portrait non obtenue)"; }
 play_iso() { adb shell am start -n "$PKG/$ACT" -a android.intent.action.VIEW -t application/x-iso9660-image -d "file://$FILES/DBZ_Vol18.iso" >/dev/null; }
@@ -89,7 +93,7 @@ check bouton-advanced-dossier $folder "bouton affiché tant qu'aucun dossier n'e
 if [ $folder = 0 ]; then
   sleep 3; shot selecteur
   # Le sélecteur s'ouvre selon l'orientation dans Téléchargements ou à la racine du stockage (« Download » plus bas).
-  scroll_tap() { local i; for i in 1 2 3 4 5 6; do ui tap "$1" 2 && return 0; adb shell input swipe 1000 700 1000 250 300; sleep 1; done; return 1; }
+  scroll_tap() { local i; for i in 1 2 3 4 5 6; do ui tap "$1" 3 && return 0; scroll_down; done; return 1; }
   if ! ui has '^DBZ$' 4; then
     scroll_tap '^Download$|^Downloads$|^Téléchargements$' || { ui tap 'Show roots|Afficher les racines' 5; sleep 1; ui tap '^Downloads?$|^Téléchargements$' 5; }
     sleep 2
@@ -138,14 +142,15 @@ opt=1
 if ui tap '^Settings$|^Options$|^Paramètres$' 8; then
   sleep 2
   for _ in 1 2 3 4 5 6; do ui has '^Avancé$|^AVANCÉ$|Filtre de la position vidéo' 2 >/dev/null && { opt=0; break; }
-    adb shell input swipe 500 1600 500 500 300; sleep 1; done
+    scroll_down; done
   ui tap '^Avancé$' 2 >/dev/null
 fi
 check options-advanced $opt "Options › Avancé (onglet ou section)"
 sleep 2; shot options-advanced
 # Exporter les journaux : bouton en bas de l'onglet (défilement), feuille de partage, zip dans Téléchargements
 exp=1
-for _ in 1 2 3 4; do ui tap '^Exporter les journaux$' 3 && { exp=0; break; }; adb shell input swipe 500 1600 500 500 300; sleep 1; done
+for _ in 1 2 3 4 5 6; do ui tap '^Débogage$' 3 && break; scroll_down; done; sleep 1   # FEAT-024 : rangé par catégories
+for _ in 1 2 3 4 5 6; do ui tap '^Exporter les journaux$' 3 && { exp=0; break; }; scroll_down; done
 sleep 4; shot export-partage
 adb shell ls /sdcard/Download/LaserMediaPlayerPlus/ 2>/dev/null | grep -q 'LMPPlus-journaux-.*\.zip' ; z=$?
 [ $exp = 0 ] && [ $z = 0 ]; check export-journaux $? "zip dans Download/LaserMediaPlayerPlus + feuille de partage"
