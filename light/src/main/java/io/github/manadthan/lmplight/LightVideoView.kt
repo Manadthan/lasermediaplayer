@@ -19,6 +19,8 @@ import io.github.manadthan.lmplight.core.DeinterlaceAction
 import io.github.manadthan.lmplight.core.DeinterlaceRule
 import io.github.manadthan.lmplight.core.DisplayCadence
 import io.github.manadthan.lmplight.core.FrameFlagMap
+import io.github.manadthan.lmplight.core.FrameTrace
+import io.github.manadthan.lmplight.core.HitchLog
 import io.github.manadthan.lmplight.core.GpuPass
 import io.github.manadthan.lmplight.core.GpuPassTimings
 import io.github.manadthan.lmplight.core.ImageProfile
@@ -62,7 +64,9 @@ class LightVideoView(
     @Volatile private var aspectMode: AspectMode = aspectMode
     private val main = Handler(Looper.getMainLooper())
     /** Image reçue du décodeur ; [targetNs] : rafraîchissement visé (0 : aucun), [paced] : à demander pour cette heure. */
-    private class Frame(val buffer: VideoDecoderOutputBuffer, val targetNs: Long, val paced: Boolean)
+    private class Frame(val buffer: VideoDecoderOutputBuffer, val targetNs: Long, val paced: Boolean) {
+        val handedNs = System.nanoTime()
+    }
     /** Images pas encore dessinées : une seule sans calage, [MAX_PENDING] au plus avec. */
     private val pending = ArrayDeque<Frame>()
     private val governor = RenderGovernor(
@@ -231,9 +235,15 @@ class LightVideoView(
         // FEAT-045b — heures visées des deux dernières images, et images dont l'heure d'affichage est attendue
         private var target1 = 0L
         private var target2 = 0L
-        private var realTimes = false
-        private inner class Shown(val id: Long, val ptsUs: Long, val targetNs: Long, val epoch: Int)
+        private inner class Shown(val id: Long, val trace: FrameTrace, val epoch: Int)
         private val shown = ArrayDeque<Shown>()
+        // Origine des heures : une source d'Android n'est retenue qu'après avoir fait ses preuves ; d'ici là, estimation
+        private var sources = ArrayDeque<Int>()
+        private var trusted = false
+        private var good = 0; private var pendingLost = 0; private var unknown = 0; private var refused = 0
+        private val hitches = HitchLog()
+        private var hitchEpoch = 0
+        private var gpuMs = 0.0
 
         private val yuvTex = IntArray(3)
         private val texW = IntArray(3)
@@ -388,10 +398,12 @@ class LightVideoView(
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
             viewW = width; viewH = height
             shown.clear()
-            realTimes = Mpeg2Native.status.available && runCatching { Mpeg2Native.nativeDisplayInit() == 1 }.getOrDefault(false)
-            cadence.suffix = "mesure=${if (realTimes) "écran" else "estimée"} calage=${if (pacedDisplay) "oui" else "non"}"
+            val mask = if (Mpeg2Native.status.available) runCatching { Mpeg2Native.nativeDisplayInit() }.getOrDefault(0) else 0
+            sources = ArrayDeque((0..2).filter { mask and (1 shl it) != 0 })
+            trusted = false; clearTrial()
+            setSuffix()
             LightLog.i("Affichage calé=${if (pacedDisplay) "oui" else "non"} heure_écran=${if (scheduler.ready) "connue" else "inconnue"} " +
-                "mesure=${if (realTimes) "écran" else "estimée"}")
+                "heures_annoncées=${sources.joinToString("+") { SOURCE_NAMES[it] }.ifEmpty { "aucune" }}")
             geometryLogged = false
         }
 
@@ -409,7 +421,7 @@ class LightVideoView(
             val strides = buf.yuvStrides ?: return
             if (yuvProg == 0 || viewW <= 0 || viewH <= 0) return
 
-            gpu?.poll()?.forEach { governor.recordGpu(it.tag, it.passMs) }
+            gpu?.poll()?.forEach { governor.recordGpu(it.tag, it.passMs); gpuMs = it.totalMs }
             val epoch = governor.epoch
             val cpu0 = Debug.threadCpuTimeNanos()
             val t0 = System.nanoTime()
@@ -564,7 +576,7 @@ class LightVideoView(
             val now = SystemClock.elapsedRealtime()
             if (now - lastReportAt >= RenderGovernor.WINDOW_S * 1000L) {
                 lastReportAt = now
-                cadence.take()?.let { LightLog.i(it.line) }
+                logCadence()
                 governor.take()?.let { report ->
                     LightLog.i(report.line)
                     report.fallbackMessage?.let { msg ->
@@ -600,25 +612,62 @@ class LightVideoView(
             }
         }
 
-        /** FEAT-045b S5 — heure d'affichage de l'image : donnée par l'écran quelques images plus tard, sinon estimée. */
+        private fun setSuffix() {
+            cadence.suffix = "mesure=${if (trusted) SOURCE_NAMES[sources.first()] else "estimée"} calage=${if (pacedDisplay) "oui" else "non"}"
+        }
+
+        private fun clearTrial() { shown.clear(); good = 0; pendingLost = 0; unknown = 0; refused = 0 }
+
+        private fun logCadence() {
+            cadence.take()?.let { LightLog.i("${it.line} à-coups=${hitches.count} recalages_son=${scheduler.resyncs}") }
+            hitches.window()
+        }
+
+        /**
+         * FEAT-045b S5 — image affichée. L'heure vient d'Android si la tablette la donne vraiment (essai sur [TRIAL] images,
+         * source suivante sinon) ; à défaut elle est estimée : fin du dessin + temps GPU, puis rafraîchissement suivant.
+         */
         private fun measure(f: Frame, drawnNs: Long) {
             target2 = target1
             target1 = if (f.paced) f.targetNs else 0L
-            if (!realTimes) {
-                val vsync = cadence.nextVsync(drawnNs)
-                if (f.targetNs == 0L) cadence.onFrame(drawnNs, f.buffer.timeUs)
-                else cadence.onShown(if (f.paced) maxOf(f.targetNs, vsync) else vsync, f.buffer.timeUs, f.targetNs)
-                return
-            }
+            val done = drawnNs + (gpuMs * 1e6).toLong()
+            val vsync = cadence.nextVsync(done)
+            val estimated = FrameTrace(f.buffer.timeUs, f.targetNs, f.handedNs, done, if (f.paced) maxOf(f.targetNs, vsync) else vsync)
+            if (!trusted) report(estimated, displayEpoch)
+            val source = sources.firstOrNull() ?: return
             val id = Mpeg2Native.nativeNextFrameId()
-            if (id >= 0) shown.addLast(Shown(id, f.buffer.timeUs, f.targetNs, displayEpoch))
+            if (id >= 0) shown.addLast(Shown(id, estimated, displayEpoch)) else refused++
             while (shown.isNotEmpty()) {
                 val s = shown.first()
-                val at = Mpeg2Native.nativePresentTime(s.id)
+                val at = Mpeg2Native.nativePresentTime(s.id, source)
                 if (at == -2L && shown.size <= MAX_SHOWN_WAIT) break
                 shown.removeFirst()
-                if (at > 0 && s.epoch == displayEpoch) cadence.onShown(at, s.ptsUs, s.targetNs.takeIf { it != 0L })
+                when {
+                    at > 0 -> { good++; if (trusted) report(s.trace.copy(shownNs = at), s.epoch) }
+                    at == -2L -> pendingLost++
+                    at == -3L -> refused++
+                    else -> unknown++
+                }
             }
+            val tried = good + pendingLost + unknown + refused
+            if (tried < TRIAL) return
+            val ok = good * 10 >= tried * 9
+            if (ok != trusted || !ok) {
+                LightLog.i("Affichage heures « ${SOURCE_NAMES[source]} » ${if (ok) "retenues" else "abandonnées"} : " +
+                    "reçues=$good en_attente=$pendingLost inconnues=$unknown refusées=$refused")
+                if (!ok) sources.removeFirst()
+                trusted = ok
+                cadence.discontinuity(); hitches.reset()
+                clearTrial(); setSuffix()
+            } else { good = 0; pendingLost = 0; unknown = 0; refused = 0 }
+        }
+
+        private fun report(t: FrameTrace, epoch: Int) {
+            if (epoch != displayEpoch) return
+            if (hitchEpoch != epoch) { hitchEpoch = epoch; hitches.reset() }
+            if (t.targetNs == 0L) { cadence.onShown(t.shownNs, t.ptsUs, null); return }
+            cadence.onShown(t.shownNs, t.ptsUs, t.targetNs)
+            hitches.onFrame(t, scheduler.period, speed.toDouble(), streamOffsetUs)?.let { LightLog.i(it) }
         }
 
         private fun uploadYuv(sw: Int, sh: Int, planes: Array<ByteBuffer>, strides: IntArray) {
@@ -840,6 +889,8 @@ class LightVideoView(
         private const val MAX_WAIT_MS = 40L
         /** Au-delà, une heure d'affichage toujours inconnue est abandonnée. */
         private const val MAX_SHOWN_WAIT = 6
+        private const val TRIAL = 48
+        private val SOURCE_NAMES = arrayOf("écran", "composition", "prise")
         // BT.601 / BT.709 limited-range YUV -> RGB (colonne-majeur, = Media3 VideoDecoderGLSurfaceView)
         private val BT601 = floatArrayOf(
             1.164f,  1.164f, 1.164f,

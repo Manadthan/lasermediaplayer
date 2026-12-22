@@ -9,7 +9,8 @@ import kotlin.math.round
  * L'heure de chaque image est calculée depuis la position du son, qui tremble de quelques millisecondes ; l'écart entre
  * horodatages et horloge système est donc lissé. Quand la durée d'une image est un nombre entier de rafraîchissements
  * (horodatages 2:3 des DVD NTSC), le rang visé garde une hystérésis : une heure à mi-chemin entre deux rafraîchissements
- * ne fait pas alterner l'un et l'autre.
+ * ne fait pas alterner l'un et l'autre. L'écran (59,65 Hz sur la Tab S3) et le DVD (59,94) dérivent d'un rafraîchissement
+ * toutes les ~8 s : il est repris sur une image longue (3 → 2), jamais sur une courte (2 → 1), qui ferait un à-coup.
  *
  * Classe pure (temps en ns de `System.nanoTime`), utilisable de plusieurs fils.
  */
@@ -25,6 +26,9 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
     private var lastTargetNs = 0L
     private var lastDueNs = 0.0
     private var hasLast = false
+    private var lastWhole = 0.0
+    /** Horloge du son réapprise en pleine lecture (saut de position) : chacune peut faire un à-coup. */
+    var resyncs = 0; private set
 
     /** L'heure de l'écran est connue : [plan] peut viser un rafraîchissement. */
     val ready: Boolean @Synchronized get() = known
@@ -50,7 +54,7 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
     }
 
     /** Pause, saut, changement de piste (S3) : l'horloge est réapprise, sans attente. */
-    @Synchronized fun discontinuity() { samples = 0; outliers = 0; hasLast = false }
+    @Synchronized fun discontinuity() { samples = 0; outliers = 0; hasLast = false; lastWhole = 0.0 }
 
     @Synchronized fun setSpeed(factor: Double) {
         if (factor <= 0.0 || factor == speed) return
@@ -69,7 +73,7 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
         val sample = raw - ptsUs * 1000.0 / speed
         when {
             samples == 0 -> { offsetNs = sample; samples = 1 }
-            abs(sample - offsetNs) > OUTLIER_NS -> if (++outliers >= OUTLIERS) { discontinuity(); offsetNs = sample; samples = 1 }
+            abs(sample - offsetNs) > OUTLIER_NS -> if (++outliers >= OUTLIERS) { resyncs++; discontinuity(); offsetNs = sample; samples = 1 }
             else -> { outliers = 0; samples++; offsetNs += (sample - offsetNs) / samples.coerceAtMost(SMOOTHING) }
         }
         val due = ptsUs * 1000.0 / speed + offsetNs
@@ -78,7 +82,13 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
         if (hasLast) {
             val step = (due - lastDueNs) / periodNs
             val follow = round((lastTargetNs - phaseNs) / periodNs) + round(step)
-            if (abs(step - round(step)) < WHOLE_STEP && abs(follow - x) <= HYSTERESIS) k = follow
+            if (abs(step - round(step)) < WHOLE_STEP) {
+                val whole = round(step)
+                // rattrapage permis : raccourcir l'image la plus longue des deux dernières, allonger la plus courte
+                val allowed = if (follow > x) whole >= lastWhole else whole <= lastWhole
+                if (abs(follow - x) <= HYSTERESIS || (!allowed && abs(follow - x) <= HYSTERESIS_MAX)) k = follow
+                lastWhole = whole
+            }
         }
         val target = (phaseNs + k * periodNs).toLong()
         lastTargetNs = target; lastDueNs = due; hasLast = true
@@ -93,6 +103,7 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
         private const val SMOOTHING = 32
         private const val WHOLE_STEP = 0.1
         private const val HYSTERESIS = 0.7
+        private const val HYSTERESIS_MAX = 1.0
 
         /**
          * L'écran affiche une image au 1er rafraîchissement qui suit son heure demandée : elle est demandée 0,8 période avant

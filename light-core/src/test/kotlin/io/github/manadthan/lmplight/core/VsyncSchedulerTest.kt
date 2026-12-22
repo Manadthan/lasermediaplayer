@@ -65,7 +65,7 @@ class VsyncSchedulerTest {
             assertEquals(r.line, 0, r.misplaced)
             assertEquals(10_000, r.placed)
             assertTrue(r.line, "décalage=0." in r.line || "décalage=-0." in r.line)
-            if (speed == 1.0) { println("FEAT-045b calé : ${r.line}"); assertTrue(r.line, r.irregularPct <= 1.0) }
+            if (speed == 1.0) { println("FEAT-045b calé : ${r.line}"); assertEquals("rattrapage jamais visible : ${r.line}", 0, r.irregular) }
         }
     }
 
@@ -102,6 +102,28 @@ class VsyncSchedulerTest {
         assertEquals(50e6, at(51, 60_000), 9e6)
         for (i in 52..60) at(i, 60_000)
         assertEquals(-10e6, at(61, 60_000), 9e6)
+    }
+
+    /** S5 — chaque à-coup est noté avec sa cause ; une lecture régulière n'écrit rien. */
+    @Test fun hitchLines() {
+        val p = 1e9 / 60; val h = HitchLog()
+        fun frame(i: Int, lateShown: Int = 0, lateDraw: Double = 0.0, lateHand: Double = 0.0, shift: Int = 0): String? {
+            val t = (i * 3 + shift) * p + 1e9
+            return h.onFrame(FrameTrace(i * 50_000L, t.toLong(), (t - 65e6 + lateHand * 1e6).toLong(), (t - 50e6 + lateDraw * 1e6).toLong(),
+                (t + lateShown * p).toLong()), p, 1.0)
+        }
+        for (i in 0..99) assertNull(frame(i))
+        assertEquals("Affichage à-coup à 0:05.0 affiché=4 visé=3 attendu=3.0 remise=65 ms avant dessin=10 ms avant cause=dessin tardif",
+            frame(100, lateShown = 1, lateDraw = 40.0))
+        assertTrue(frame(101)!!.endsWith("cause=écran"))
+        assertTrue(frame(102, lateShown = 1, lateHand = 30.0)!!.endsWith("cause=image remise tard par le lecteur"))
+        frame(103)
+        assertTrue(frame(104, shift = 3)!!.endsWith("cause=horloge du son"))
+        h.reset(); assertNull("coupure", frame(200))
+        assertEquals(5, h.count)
+        repeat(20) { frame(201 + it, lateShown = it % 2) }
+        assertNull("nombre de lignes borné", frame(300, lateShown = 5))
+        h.window(); assertEquals(0, h.count)
     }
 
     /** S5 — décalage constant accepté, ligne du journal complète. */
