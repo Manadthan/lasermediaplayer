@@ -1,7 +1,5 @@
 package io.github.manadthan.lmplight.core
 
-import io.github.manadthan.lmpplus.stream.CloudIso
-
 /**
  * FEAT-039 S4 / S6 / A1 — dernier épisode en cours de lecture sur l'appareil, pour la carte « Reprendre la lecture »
  * en 1 tap tout en haut de la bibliothèque.
@@ -69,24 +67,35 @@ data class LastPlayed(
     }
 }
 
+/**
+ * FEAT-047 S3 — en plus du dernier épisode lu ([get]), un historique local d'une lecture par disque
+ * (`last_played|<isoKey>`) et la date de dernière lecture (`played_at|<isoKey>`, gardée quand l'épisode est fini : ordre
+ * des séries). Rien de cela n'est synchronisé (format de FEAT-033 inchangé).
+ */
 class LastPlayedStore(private val store: KeyValueStore) {
     fun get(): LastPlayed? = LastPlayed.decode(store.get(KEY))
+
+    /** Dernière lecture du disque [isoKey] ; à défaut l'unique lecture gardée avant FEAT-047. */
+    fun get(isoKey: String): LastPlayed? = LastPlayed.decode(store.get(DISC + isoKey)) ?: get()?.takeIf { it.isoKey == isoKey }
+
+    fun playedAt(isoKey: String): Long = store.get(PLAYED_AT + isoKey)?.toLongOrNull() ?: get(isoKey)?.updatedAtMs ?: 0L
 
     fun save(item: LastPlayed) {
         if (item.positionMs < ResumeStore.MIN_MS) return
         store.put(KEY, item.encode())
+        store.put(DISC + item.isoKey, item.encode())
+        store.put(PLAYED_AT + item.isoKey, item.updatedAtMs.toString())
     }
 
-    fun clear() = store.remove(KEY)
-
-    /** S6 — retrouve l'ISO correspondant parmi les volumes disponibles (en ligne ou hors-ligne), ou null si absent. */
-    fun match(available: List<CloudIso>): Pair<LastPlayed, CloudIso>? {
-        val lp = get() ?: return null
-        val iso = available.firstOrNull { it.key == lp.isoKey } ?: return null
-        return lp to iso
+    /** Épisode fini ou reprise effacée : plus rien à reprendre sur [isoKey]. */
+    fun clear(isoKey: String) {
+        if (get()?.isoKey == isoKey) store.remove(KEY)
+        store.remove(DISC + isoKey)
     }
 
     companion object {
         const val KEY = "last_played_v1"
+        private const val DISC = "last_played|"
+        private const val PLAYED_AT = "played_at|"
     }
 }

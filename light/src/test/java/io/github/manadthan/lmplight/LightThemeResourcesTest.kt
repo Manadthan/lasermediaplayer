@@ -50,6 +50,8 @@ class LightThemeResourcesTest {
             "ic_hud_settings.xml",
             "ic_hud_refresh.xml",
             "ic_hud_offline.xml",
+            "ic_home_search.xml",
+            "ic_home_check.xml",
         )
         for (name in expected) {
             val f = File(drawableDir, name)

@@ -111,7 +111,6 @@ enum class LibraryFilter(val label: String) {
     OFFLINE("Hors-ligne"),
     IN_PROGRESS("En cours"),
     UNWATCHED("Non vus"),
-    GENERIC("DVD"),
 }
 
 /**
@@ -129,6 +128,8 @@ data class VolumeProgress(
 
     companion object {
         val UNKNOWN = VolumeProgress(0, 0, false)
+        /** Un DVD-Video a au plus 99 titres. */
+        val DVD_TITLES = 1..99
 
         fun compute(item: LibraryItem, store: KeyValueStore): VolumeProgress {
             val eps = item.episodes
@@ -137,8 +138,8 @@ data class VolumeProgress(
             val watchedStore = WatchedStore(store, discId)
             val resumeStore = ResumeStore(store, discId)
             if (total == 0) {
-                // DVD générique : vérifie si au moins un titre (1..20) a une reprise
-                val anyResume = (1..20).any { resumeStore.get(it) != null }
+                // DVD générique : vérifie si au moins un titre a une reprise
+                val anyResume = DVD_TITLES.any { resumeStore.get(it) != null }
                 return VolumeProgress(0, 0, anyResume)
             }
             var w = 0
@@ -163,7 +164,8 @@ object LibrarySearch {
     fun normalize(s: String): String =
         DIACRITICS.replace(Normalizer.normalize(s.trim(), Normalizer.Form.NFD), "").lowercase(Locale.ROOT)
 
-    fun matchesQuery(item: LibraryItem, rawQuery: String): Boolean {
+    /** [extra] : autres mots de la case (FEAT-047 : série et nom du disque). */
+    fun matchesQuery(item: LibraryItem, rawQuery: String, extra: String = ""): Boolean {
         val q = normalize(rawQuery)
         if (q.isEmpty()) return true
         val haystack = normalize(
@@ -173,6 +175,7 @@ object LibrarySearch {
                 append(item.title).append(' ')
                 append(item.iso.name)
                 if (item.generic) append(" dvd")
+                append(' ').append(extra)
             }
         )
         val tokens = q.split(SPACES).filter { it.isNotEmpty() }
@@ -196,7 +199,6 @@ object LibrarySearch {
         LibraryFilter.OFFLINE -> pinned
         LibraryFilter.IN_PROGRESS -> progress.isInProgress
         LibraryFilter.UNWATCHED -> progress.isUnwatched
-        LibraryFilter.GENERIC -> item.generic
     }
 
     fun filter(

@@ -1,0 +1,628 @@
+package io.github.manadthan.lmplight
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PorterDuff
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Parcelable
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import io.github.manadthan.lmplight.core.DiscState
+import io.github.manadthan.lmplight.core.EpisodeBadges
+import io.github.manadthan.lmplight.core.Jumps
+import io.github.manadthan.lmplight.core.LastPlayed
+import io.github.manadthan.lmplight.core.LibraryFilter
+import io.github.manadthan.lmplight.core.LibraryItem
+import io.github.manadthan.lmplight.core.LightPalette
+import io.github.manadthan.lmplight.core.Series
+import io.github.manadthan.lmplight.core.SeriesDisc
+import io.github.manadthan.lmplight.core.SeriesShelf
+import io.github.manadthan.lmplight.core.VolumeProgress
+import java.io.File
+import java.util.concurrent.Executor
+
+/** FEAT-047 — ce que l'accueil retrouve en revenant d'un autre écran (épisodes, lecture, réglages). */
+class HomeState {
+    /** Série affichée seule (clé) ; null : « Toutes ». */
+    var series: String? = null
+    var searching = false
+    var query = ""
+    var filter = LibraryFilter.ALL
+    /** Défilement de « Toutes », de la vue en cours (série ou recherche), des rangées et des puces. */
+    var allScroll: Parcelable? = null
+    var viewScroll: Parcelable? = null
+    val rowScroll = HashMap<String, Parcelable>()
+    var chipScroll = 0
+    /** Ordre des rangées à l'enregistrement du défilement : s'il a changé (lecture entre-temps), retour en haut. */
+    var order: List<String> = emptyList()
+}
+
+/** FEAT-047 — contenu de l'accueil, calculé une fois par affichage de la bibliothèque. */
+class HomeData(
+    val items: List<LibraryItem>,
+    val series: List<Series>,
+    val resume: List<LastPlayed>,
+    val pinned: Set<String>,
+    /** Téléchargement en cours ou partiel : pourcentage affiché sur la jaquette. */
+    val downloading: Map<String, Int>,
+    val partial: Map<String, Int>,
+    val progress: Map<String, VolumeProgress>,
+    val last: Map<String, LastPlayed>,
+) {
+    fun progressOf(item: LibraryItem) = progress[item.iso.key] ?: VolumeProgress.UNKNOWN
+    fun find(isoKey: String): Pair<Series, SeriesDisc>? =
+        series.firstNotNullOfOrNull { s -> s.discs.firstOrNull { it.isoKey == isoKey }?.let { s to it } }
+}
+
+/**
+ * FEAT-047 S5 — jaquettes hors du fil principal : celle du disque, sinon celle d'un disque de sa série (décodée une seule
+ * fois, sous la clé du disque qui la fournit). [fileOf] peut lire le réseau (cache disque de `CloudMediaCache`).
+ */
+class CoverLoader(private val exec: Executor, private val main: Handler, private val fileOf: (SeriesDisc) -> File?) {
+    private val sourceOf = HashMap<String, String>()
+    private val none = HashSet<String>()
+    private val waiting = HashMap<String, ArrayList<(Bitmap?) -> Unit>>()
+
+    fun cached(disc: SeriesDisc): Bitmap? = CoverBitmaps.get(sourceOf[disc.isoKey] ?: disc.isoKey)
+
+    fun load(series: Series, disc: SeriesDisc, width: Int, done: (Bitmap?) -> Unit) {
+        val key = disc.isoKey
+        if (key in none) return done(null)
+        waiting[key]?.let { it += done; return }
+        waiting[key] = arrayListOf(done)
+        exec.execute {
+            var from: String? = null
+            var bmp: Bitmap? = null
+            for (c in SeriesShelf.coverCandidates(series, disc)) {
+                bmp = CoverBitmaps.get(c.isoKey) ?: runCatching { fileOf(c)?.let { CoverBitmaps.load(c.isoKey, it, width) } }.getOrNull()
+                if (bmp != null) { from = c.isoKey; break }
+            }
+            main.post {
+                if (from == null) none += key else sourceOf[key] = from
+                waiting.remove(key)?.forEach { it(bmp) }
+            }
+        }
+    }
+}
+
+/**
+ * FEAT-047 — accueil de LMP Light : puces des séries, « Reprendre », une rangée de jaquettes par série ; une série seule en
+ * grille ; recherche. Une seule liste recyclée ([GridLayoutManager]) dont les rangées sont elles-mêmes recyclées : seules les
+ * jaquettes visibles et leurs voisines sont chargées.
+ */
+@SuppressLint("ViewConstructor")
+class LightHome(private val act: Activity, private val state: HomeState, private val covers: CoverLoader, private val cb: Callbacks) :
+    LinearLayout(act) {
+
+    interface Callbacks {
+        fun openDisc(disc: SeriesDisc)
+        fun resume(last: LastPlayed, disc: SeriesDisc)
+        fun editSeries(series: Series)
+        fun moveDisc(series: Series, disc: SeriesDisc)
+        fun settings()
+        fun toggleOffline()
+    }
+
+    private sealed class Row {
+        class Resume(val cards: List<LastPlayed>) : Row()
+        class Shelf(val series: Series) : Row()
+        class Title(val series: Series) : Row()
+        class Cell(val series: Series, val disc: SeriesDisc) : Row()
+        class Message(val text: String, val action: String?, val onClick: () -> Unit) : Row()
+    }
+
+    var data: HomeData? = null
+        private set
+    /** Bandeaux posés par l'activité (mise à jour, état de la liste). */
+    val notices = LinearLayout(act).apply { orientation = VERTICAL }
+    private val top = LinearLayout(act).apply { orientation = VERTICAL }
+    private val list = RecyclerView(act)
+    private val pool = RecyclerView.RecycledViewPool().apply { setMaxRecycledViews(DISC, 24) }
+    private var rows: List<Row> = emptyList()
+    private var chips: HorizontalScrollView? = null
+    private var offlineLabel = ""
+    private var offlineOn = false
+    private val boundRows = HashSet<RowHolder>()
+
+    init {
+        orientation = VERTICAL
+        setBackgroundColor(LightPalette.BG_DEEP)
+        isFocusableInTouchMode = true
+        addView(top, LayoutParams(MATCH, WRAP))
+        addView(notices, LayoutParams(MATCH, WRAP).apply { marginStart = dp(MARGIN); marginEnd = dp(MARGIN) })
+        list.setPadding(0, dp(4), 0, dp(24))
+        list.clipToPadding = false
+        list.itemAnimator = null
+        list.adapter = Adapter()
+        addView(list, LayoutParams(MATCH, 0, 1f))
+    }
+
+    private fun dp(v: Int) = LightStyle.dp(act, v)
+    private val landscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    private val coverW get() = if (landscape) 168 else 156
+    private fun columns() = ((resources.configuration.screenWidthDp - 2 * MARGIN + GAP) / (coverW + GAP)).coerceAtLeast(2)
+
+    /** Bouton « Hors-ligne (n) » de l'en-tête. */
+    fun setOffline(label: String, on: Boolean) { offlineLabel = label; offlineOn = on }
+
+    fun show(d: HomeData?) { data = d; render() }
+
+    /** Retour Android ; faux : l'accueil est déjà sur « Toutes ». */
+    fun back(): Boolean {
+        when {
+            state.searching -> closeSearch()
+            state.series != null && (data?.series?.size ?: 0) > 1 -> select(null)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun select(key: String?) { save(); state.series = key; state.viewScroll = null; render() }
+
+    private fun openSearch() { save(); state.searching = true; state.viewScroll = null; render() }
+
+    private fun closeSearch() {
+        hideKeyboard()
+        state.searching = false; state.query = ""; state.filter = LibraryFilter.ALL; state.viewScroll = null
+        render()
+    }
+
+    private fun hideKeyboard() {
+        (act.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
+        requestFocus()
+    }
+
+    private val onAll get() = !state.searching && state.series == null && (data?.series?.size ?: 0) > 1
+
+    /** Garde les positions de défilement ; appelé avant de quitter l'accueil ou de changer de vue. */
+    fun save() {
+        if (rows.isEmpty()) return
+        val pos = list.layoutManager?.onSaveInstanceState()
+        if (onAll) { state.allScroll = pos; state.order = order() } else state.viewScroll = pos
+        boundRows.forEach { it.save() }
+        chips?.let { state.chipScroll = it.scrollX }
+    }
+
+    private fun order() = data?.let { d -> d.resume.map { it.isoKey } + d.series.map { it.key } }.orEmpty()
+
+    fun render() {
+        val d = data
+        if (d != null && state.series != null && d.series.none { it.key == state.series }) state.series = null
+        top.removeAllViews()
+        chips = null
+        if (state.searching && d != null) searchHeader(d) else homeHeader(d)
+        val cols = columns()
+        val side = dp(MARGIN - GAP / 2)
+        val lm = GridLayoutManager(act, cols)
+        lm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Cell) 1 else cols
+        }
+        val grid = !onAll
+        list.setPadding(if (grid) side else 0, dp(4), if (grid) side else 0, dp(24))
+        list.layoutManager = lm
+        fill()
+        if (onAll) {
+            if (state.order != order()) { state.allScroll = null; state.rowScroll.clear() }
+            state.allScroll?.let(lm::onRestoreInstanceState)
+        } else state.viewScroll?.let(lm::onRestoreInstanceState)
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    private fun fill() {
+        val d = data
+        rows = when {
+            d == null -> emptyList()
+            state.searching -> {
+                val found = SeriesShelf.search(d.series, state.query, state.filter, { it.iso.key in d.pinned }, d::progressOf)
+                if (found.isEmpty()) listOf(Row.Message("Aucun disque ne correspond à la recherche ou au filtre.", "Tout afficher") {
+                    state.query = ""; state.filter = LibraryFilter.ALL; render()
+                }) else found.map { (s, x) -> Row.Cell(s, x) }
+            }
+            d.series.isEmpty() -> listOf(
+                if (offlineOn) Row.Message("Aucun disque téléchargé hors-ligne.", null) {}
+                else Row.Message("Aucun ISO dans ce dossier ni ses sous-dossiers.", "Réglages") { cb.settings() },
+            )
+            else -> {
+                // S8 : une seule série → directement en grille
+                val one = d.series.singleOrNull() ?: d.series.firstOrNull { it.key == state.series }
+                val resume = if (d.resume.isEmpty() || (one != null && d.series.size > 1)) emptyList() else listOf(Row.Resume(d.resume))
+                if (one == null) resume + d.series.map { Row.Shelf(it) }
+                else resume + Row.Title(one) + one.discs.map { Row.Cell(one, it) }
+            }
+        }
+        list.adapter!!.notifyDataSetChanged()
+    }
+
+    // --- en-têtes ----------------------------------------------------------------------------------------------
+
+    private fun label(s: String, size: Float, bold: Boolean = false, secondary: Boolean = false) = TextView(act).apply {
+        text = s; textSize = size
+        setTextColor(if (secondary) LightPalette.TEXT_SECONDARY else LightPalette.TEXT_PRIMARY)
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
+
+    private fun chip(s: String, selected: Boolean, onClick: () -> Unit) = Button(act).apply {
+        isAllCaps = false; text = s; textSize = 16f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        minHeight = dp(48); minimumHeight = dp(48); minWidth = dp(48); minimumWidth = dp(48)
+        setPadding(dp(20), 0, dp(20), 0)
+        stateListAnimator = null
+        style(this, selected)
+        setOnClickListener { onClick() }
+    }
+
+    private fun style(b: Button, selected: Boolean) {
+        b.isSelected = selected
+        b.setTextColor(if (selected) LightPalette.BG_DEEP else LightPalette.TEXT_PRIMARY)
+        b.background = LightStyle.ripple(act, if (selected) LightPalette.TEXT_PRIMARY else LightPalette.SURFACE, 24,
+            strokeColor = if (selected) null else LightPalette.BORDER, darkRipple = selected)
+    }
+
+    private fun icon(res: Int, description: String, onClick: () -> Unit) = LightStyle.hudIconButton(act, res, description, 48, onClick = onClick)
+
+    private fun bar(vararg views: View) = LinearLayout(act).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(MARGIN), dp(12), dp(MARGIN - 4), dp(8))
+        views.forEach { addView(it) }
+    }
+
+    private fun chipRow(views: List<View>) = LightStyle.scrollRow(act, views, gapDp = 10).apply {
+        clipToPadding = false
+        setPadding(dp(MARGIN), dp(2), dp(MARGIN), dp(8))
+    }
+
+    private fun homeHeader(d: HomeData?) {
+        val title = label("LMP Light", 24f, bold = true)
+        title.layoutParams = LayoutParams(0, WRAP, 1f)
+        top.addView(bar(title, chip(offlineLabel, offlineOn) { cb.toggleOffline() },
+            Space(dp(8)),
+            icon(R.drawable.ic_home_search, "Rechercher") { if (data != null) openSearch() },
+            icon(R.drawable.ic_hud_settings, "Réglages") { cb.settings() }))
+        if (d == null || d.series.size < 2) return
+        val views = listOf(chip("Toutes", state.series == null) { if (state.series != null) select(null) }) +
+            d.series.map { s -> chip(s.name, state.series == s.key) { if (state.series != s.key) select(s.key) } }
+        chips = chipRow(views).also { row ->
+            top.addView(row, LayoutParams(MATCH, WRAP))
+            row.post { row.scrollTo(state.chipScroll, 0) }
+        }
+    }
+
+    private inner class Space(w: Int) : View(act) { init { layoutParams = LayoutParams(w, 1) } }
+
+    private fun searchHeader(d: HomeData) {
+        val edit = LightStyle.styleEditText(act, EditText(act)).apply {
+            setText(state.query)
+            hint = "Une série, un film, un numéro d'épisode…"
+            isSingleLine = true
+            minimumHeight = dp(48)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setOnEditorActionListener { _, _, _ -> hideKeyboard(); true }
+            layoutParams = LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8); marginEnd = dp(8) }
+        }
+        val clear = LightStyle.button(act, "Effacer") { edit.setText("") }.apply {
+            minimumHeight = dp(48)
+            visibility = if (state.query.isEmpty()) View.GONE else View.VISIBLE
+        }
+        edit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                state.query = s?.toString().orEmpty()
+                clear.visibility = if (state.query.isEmpty()) View.GONE else View.VISIBLE
+                fill()
+                list.scrollToPosition(0)
+            }
+        })
+        top.addView(bar(icon(R.drawable.ic_hud_back, "Retour") { closeSearch() }, edit, clear))
+        val counts = LibraryFilter.values().associateWith { f -> SeriesShelf.search(d.series, "", f, { it.iso.key in d.pinned }, d::progressOf).size }
+        val views = LinkedHashMap<LibraryFilter, Button>()
+        for (f in LibraryFilter.values()) views[f] = chip("${f.label} (${counts[f]})", state.filter == f) {
+            state.filter = f
+            views.forEach { (g, b) -> style(b, g == f) }
+            fill()
+            list.scrollToPosition(0)
+        }
+        top.addView(chipRow(views.values.toList()), LayoutParams(MATCH, WRAP))
+        if (state.query.isEmpty() && state.viewScroll == null) edit.post {
+            edit.requestFocus()
+            (act.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(edit, 0)
+        }
+    }
+
+    // --- liste -------------------------------------------------------------------------------------------------
+
+    private inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount() = rows.size
+        override fun getItemViewType(position: Int) = when (rows[position]) {
+            is Row.Resume, is Row.Shelf -> ROW
+            is Row.Title -> TITLE
+            is Row.Cell -> DISC
+            is Row.Message -> MESSAGE
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder = when (viewType) {
+            ROW -> RowHolder()
+            DISC -> DiscHolder(inGrid = true)
+            else -> object : RecyclerView.ViewHolder(LinearLayout(act).apply { layoutParams = RecyclerView.LayoutParams(MATCH, WRAP) }) {}
+        }
+
+        override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
+            when (val r = rows[position]) {
+                is Row.Resume -> (h as RowHolder).let {
+                    // série seule : la liste a déjà les marges de la grille, la rangée va jusqu'aux bords
+                    val out = -list.paddingStart
+                    (it.itemView.layoutParams as MarginLayoutParams).apply { marginStart = out; marginEnd = out; leftMargin = out; rightMargin = out }
+                    it.bindResume(r.cards)
+                }
+                is Row.Shelf -> (h as RowHolder).bindShelf(r.series)
+                is Row.Cell -> (h as DiscHolder).bind(r.series, r.disc, if (state.searching) r.series.name else null, 5)
+                is Row.Title -> (h.itemView as LinearLayout).apply {
+                    removeAllViews()
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(GAP / 2), dp(8), dp(GAP / 2), dp(14))
+                    addView(LinearLayout(act).apply {
+                        orientation = VERTICAL
+                        addView(label(r.series.name, 26f, bold = true))
+                        addView(label(r.series.countLabel, 15f, secondary = true))
+                    }, LayoutParams(0, WRAP, 1f))
+                    if (!r.series.isOther) addView(LightStyle.button(act, "Renommer ou ranger") { cb.editSeries(r.series) }.apply { minimumHeight = dp(48) })
+                }
+                is Row.Message -> (h.itemView as LinearLayout).apply {
+                    removeAllViews()
+                    orientation = VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(16), dp(40), dp(16), dp(20))
+                    addView(label(r.text, 17f, secondary = true).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(14)) })
+                    r.action?.let { a -> addView(LightStyle.button(act, a, accent = true) { r.onClick() }.apply { minimumHeight = dp(48) }, LayoutParams(WRAP, WRAP)) }
+                }
+            }
+        }
+
+        override fun onViewRecycled(h: RecyclerView.ViewHolder) {
+            (h as? RowHolder)?.let { it.save(); boundRows -= it }
+            (h as? DiscHolder)?.unbind()
+        }
+    }
+
+    /** Une rangée : titre, nombre de disques, jaquettes (ou cartes « Reprendre ») qui défilent horizontalement. */
+    private inner class RowHolder : RecyclerView.ViewHolder(LinearLayout(act)) {
+        private val title = label("", 22f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        private val count = Button(act).apply {
+            isAllCaps = false; textSize = 15f
+            setTextColor(LightPalette.TEXT_SECONDARY)
+            background = LightStyle.ripple(act, Color.TRANSPARENT, 24)
+            minHeight = dp(48); minimumHeight = dp(48)
+            stateListAnimator = null
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        private val lm = LinearLayoutManager(act, LinearLayoutManager.HORIZONTAL, false).apply { initialPrefetchItemCount = 5 }
+        private val row = RecyclerView(act)
+        private var key: String? = null
+
+        init {
+            (itemView as LinearLayout).apply {
+                orientation = VERTICAL
+                layoutParams = RecyclerView.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(14) }
+                addView(LinearLayout(act).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48)
+                    setPadding(dp(MARGIN), 0, dp(MARGIN - 12), 0)
+                    addView(title, LayoutParams(0, WRAP, 1f))
+                    addView(count, LayoutParams(WRAP, WRAP))
+                }, LayoutParams(MATCH, WRAP))
+                row.layoutManager = lm
+                row.itemAnimator = null
+                row.clipToPadding = false
+                row.setPadding(dp(MARGIN - GAP / 2), 0, dp(MARGIN - GAP / 2), 0)
+                addView(row, LayoutParams(MATCH, WRAP))
+            }
+        }
+
+        fun save() { key?.let { k -> lm.onSaveInstanceState()?.let { state.rowScroll[k] = it } } }
+
+        private fun attach(k: String, a: RecyclerView.Adapter<*>) {
+            key = k
+            boundRows += this
+            row.adapter = a
+            val pos = state.rowScroll[k]
+            if (pos != null) lm.onRestoreInstanceState(pos) else lm.scrollToPositionWithOffset(0, 0)
+        }
+
+        fun bindResume(cards: List<LastPlayed>) {
+            title.text = "Reprendre"
+            count.visibility = View.GONE
+            row.setRecycledViewPool(null)
+            attach(RESUME_KEY, object : RecyclerView.Adapter<ResumeHolder>() {
+                override fun getItemCount() = cards.size
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = ResumeHolder()
+                override fun onBindViewHolder(h: ResumeHolder, position: Int) = h.bind(cards[position])
+            })
+        }
+
+        fun bindShelf(s: Series) {
+            title.text = s.name
+            count.visibility = View.VISIBLE
+            count.text = "${s.countLabel} ›"
+            count.contentDescription = "${s.name}, ${s.countLabel}, tout afficher"
+            count.setOnClickListener { select(s.key) }
+            row.setRecycledViewPool(pool)
+            val lines = if (s.discs.any { it.films.isNotEmpty() }) 4 else 1
+            attach(s.key, object : RecyclerView.Adapter<DiscHolder>() {
+                override fun getItemCount() = s.discs.size
+                override fun getItemViewType(position: Int) = DISC
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = DiscHolder(inGrid = false)
+                override fun onBindViewHolder(h: DiscHolder, position: Int) = h.bind(s, s.discs[position], null, lines)
+                override fun onViewRecycled(h: DiscHolder) = h.unbind()
+            })
+        }
+    }
+
+    private fun showCover(image: ImageView, series: Series, disc: SeriesDisc, onMissing: (Boolean) -> Unit) {
+        image.tag = disc.isoKey
+        image.animate().cancel()
+        image.alpha = 1f
+        val now = covers.cached(disc)
+        image.setImageBitmap(now)
+        onMissing(now == null)
+        if (now != null) return
+        covers.load(series, disc, dp(168)) { b ->
+            if (b == null || image.tag != disc.isoKey) return@load
+            image.setImageBitmap(b)
+            onMissing(false)
+            image.alpha = 0f
+            image.animate().alpha(1f).setDuration(150).start()
+        }
+    }
+
+    /** Une jaquette, son état et son nom. */
+    private inner class DiscHolder(inGrid: Boolean) : RecyclerView.ViewHolder(LinearLayout(act)) {
+        private val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        private val placeholder = label("", 20f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(12), dp(12), dp(12)); maxLines = 5 }
+        private val offline = mark(R.drawable.ic_hud_offline, LightPalette.TEXT_PRIMARY)
+        private val seen = mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
+        private val transfer = FrameLayout(act)
+        private val bar = ThinProgressBar(act)
+        private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        private val detail = label("", 14f, secondary = true).apply { ellipsize = TextUtils.TruncateAt.END }
+
+        init {
+            val w = coverW
+            (itemView as LinearLayout).apply {
+                orientation = VERTICAL
+                background = LightStyle.ripple(act, Color.TRANSPARENT, 12)
+                setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(10))
+                layoutParams = RecyclerView.LayoutParams(if (inGrid) MATCH else dp(w + GAP), WRAP)
+                val cover = FrameLayout(act).apply {
+                    background = LightStyle.coverPlaceholderBg(act)
+                    LightStyle.clipRounded(this, 12)
+                    addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+                    addView(placeholder, FrameLayout.LayoutParams(MATCH, MATCH))
+                    fun corner(g: Int) = FrameLayout.LayoutParams(dp(32), dp(32), g).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) }
+                    addView(offline, corner(Gravity.TOP or Gravity.START))
+                    addView(seen, corner(Gravity.TOP or Gravity.END))
+                    addView(transfer, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+                    addView(bar, FrameLayout.LayoutParams(MATCH, dp(6), Gravity.BOTTOM).apply { setMargins(dp(8), 0, dp(8), dp(8)) })
+                }
+                addView(cover, LayoutParams(dp(w), dp(w * 3 / 2)))
+                addView(name, LayoutParams(dp(w), WRAP).apply { topMargin = dp(8) })
+                addView(detail, LayoutParams(dp(w), WRAP).apply { topMargin = dp(2) })
+            }
+        }
+
+        private fun mark(res: Int, tint: Int) = ImageView(act).apply {
+            setImageResource(res)
+            setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = LightStyle.circleRipple(act, LightPalette.HUD_SCRIM)
+        }
+
+        fun bind(series: Series, disc: SeriesDisc, seriesName: String?, detailLines: Int) {
+            val d = data ?: return
+            val key = disc.isoKey
+            val st = DiscState.of(d.progressOf(disc.item), d.last[key])
+            val pinned = key in d.pinned
+            showCover(image, series, disc) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+            placeholder.text = disc.label
+            offline.visibility = if (pinned) View.VISIBLE else View.GONE
+            seen.visibility = if (st.seen) View.VISIBLE else View.GONE
+            bar.visibility = if (st.fraction != null) View.VISIBLE else View.GONE
+            bar.progress = st.fraction ?: 0f
+            transfer.removeAllViews()
+            if (!pinned) EpisodeBadges.forVolume(false, d.downloading[key], d.partial[key])?.let { transfer.addView(LightStyle.badge(act, it)) }
+            name.text = disc.label
+            detail.maxLines = detailLines
+            // coffret : un film par ligne
+            val lines = disc.films.ifEmpty { listOf(disc.detail) }
+            detail.text = (listOfNotNull(seriesName) + lines).joinToString("\n")
+            itemView.contentDescription = listOfNotNull(
+                seriesName ?: series.name, disc.label, disc.detail,
+                if (st.seen) "vu" else null, if (st.fraction != null) "commencé" else null, if (pinned) "hors-ligne" else null,
+            ).joinToString(", ")
+            itemView.setOnClickListener { cb.openDisc(disc) }
+            itemView.setOnLongClickListener { cb.moveDisc(series, disc); true }
+        }
+
+        fun unbind() { image.tag = null; image.setImageBitmap(null) }
+    }
+
+    /** S3 — carte « Reprendre » : jaquette, disque et épisode, position ; un toucher relance la lecture. */
+    private inner class ResumeHolder : RecyclerView.ViewHolder(FrameLayout(act)) {
+        private val image = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = LightStyle.coverPlaceholderBg(act)
+            LightStyle.clipRounded(this, 8)
+        }
+        private val series = label("", 14f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        private val time = label("", 14f, secondary = true)
+        private val bar = ThinProgressBar(act)
+        private val card = LinearLayout(act).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = LightStyle.ripple(act, LightPalette.SURFACE, 12, strokeColor = LightPalette.BORDER)
+            setPadding(dp(10), dp(10), dp(14), dp(10))
+            addView(image, LayoutParams(dp(70), dp(105)))
+            addView(LinearLayout(act).apply {
+                orientation = VERTICAL
+                addView(series)
+                addView(name, LayoutParams(MATCH, WRAP).apply { topMargin = dp(2) })
+                addView(time, LayoutParams(MATCH, WRAP).apply { topMargin = dp(4) })
+                addView(bar, LayoutParams(MATCH, dp(6)).apply { topMargin = dp(8) })
+            }, LayoutParams(0, WRAP, 1f).apply { marginStart = dp(14) })
+        }
+
+        init {
+            (itemView as FrameLayout).apply {
+                layoutParams = RecyclerView.LayoutParams(dp(304 + GAP), WRAP)
+                setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(6))
+                addView(card, FrameLayout.LayoutParams(MATCH, dp(126)))
+            }
+        }
+
+        fun bind(last: LastPlayed) {
+            val (s, disc) = data?.find(last.isoKey) ?: return
+            showCover(image, s, disc) {}
+            series.text = s.name
+            name.text = "${disc.label} · ${last.title}"
+            val known = last.durationMs > 0L
+            time.text = if (known) "${Jumps.clock(last.positionMs)} / ${Jumps.clock(last.durationMs)}" else "à ${Jumps.clock(last.positionMs)}"
+            bar.visibility = if (known) View.VISIBLE else View.GONE
+            bar.progress = last.progressFraction
+            card.contentDescription = "Reprendre ${s.name}, ${name.text}, ${time.text}"
+            card.setOnClickListener { cb.resume(last, disc) }
+        }
+    }
+
+    private companion object {
+        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+        const val MARGIN = 32
+        const val GAP = 20
+        const val ROW = 1
+        const val TITLE = 2
+        const val DISC = 3
+        const val MESSAGE = 4
+        const val RESUME_KEY = "|reprendre"
+    }
+}
