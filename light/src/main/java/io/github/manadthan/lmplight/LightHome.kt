@@ -122,6 +122,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         fun moveDisc(series: Series, disc: SeriesDisc)
         fun settings()
         fun toggleOffline()
+        fun refresh()
     }
 
     private sealed class Row {
@@ -295,10 +296,13 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private fun homeHeader(d: HomeData?) {
         val title = label("LMP Light", 24f, bold = true)
         title.layoutParams = LayoutParams(0, WRAP, 1f)
-        top.addView(bar(title, chip(offlineLabel, offlineOn) { cb.toggleOffline() },
+        // Hors-ligne, aucune requête Drive (S9) : pas de bouton « Actualiser »
+        val refresh = if (offlineOn) null else icon(R.drawable.ic_hud_refresh, "Actualiser la liste des ISO") { cb.refresh() }
+        top.addView(bar(*listOfNotNull(title, chip(offlineLabel, offlineOn) { cb.toggleOffline() },
             Space(dp(8)),
+            refresh,
             icon(R.drawable.ic_home_search, "Rechercher") { if (data != null) openSearch() },
-            icon(R.drawable.ic_hud_settings, "Réglages") { cb.settings() }))
+            icon(R.drawable.ic_hud_settings, "Réglages") { cb.settings() }).toTypedArray()))
         if (d == null || d.series.size < 2) return
         val views = listOf(chip("Toutes", state.series == null) { if (state.series != null) select(null) }) +
             d.series.map { s -> chip(s.name, state.series == s.key) { if (state.series != s.key) select(s.key) } }
