@@ -1,7 +1,5 @@
 package io.github.manadthan.lmplight.core
 
-import io.github.manadthan.lmpplus.stream.CloudIso
-import io.github.manadthan.lmpplus.stream.CloudObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -17,7 +15,7 @@ class LastPlayedTest {
     }
 
     @Test
-    fun feat039A1SaveLoadAndMatchAvailableIso() {
+    fun feat039A1SaveLoadByIso() {
         val store = LastPlayedStore(MapStore())
         val item = LastPlayed(
             isoKey = "iso-18",
@@ -37,13 +35,9 @@ class LastPlayedTest {
         assertEquals(0.5f, loaded!!.progressFraction, 0.001f)
         assertEquals("Vol. 18 · Épisode 103 · 10:00 / 20:00", loaded.subtitle)
 
-        val iso18 = CloudIso(CloudObject("iso-18", 7_000_000_000L, null), "DRAGONBALL_Z_18.iso", null, null)
-        val iso21 = CloudIso(CloudObject("iso-21", 7_000_000_000L, null), "DRAGONBALL_Z_21.iso", null, null)
-
-        // ISO présent → match trouvé
-        assertEquals(item to iso18, store.match(listOf(iso21, iso18)))
-        // S6 : ISO absent → masqué proprement (null)
-        assertNull(store.match(listOf(iso21)))
+        // S6 : recherche par ISO ; un autre disque n'a rien à reprendre
+        assertEquals(item, store.get("iso-18"))
+        assertNull(store.get("iso-21"))
     }
 
     @Test

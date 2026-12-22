@@ -225,5 +225,6 @@ tasks.configureEach {
 dependencies {
     implementation(project(":light-core"))
     implementation("androidx.media3:media3-exoplayer:1.11.1")   // = media3 de Plus (version réellement résolue)
+    implementation("androidx.recyclerview:recyclerview:1.4.0")  // FEAT-047 : rangées et grille de l'accueil
     testImplementation("junit:junit:4.13.2")
 }

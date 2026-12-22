@@ -87,21 +87,21 @@ class LibraryFilterTest {
         assertTrue(p1.isComplete)
         assertFalse(p1.isInProgress)
         assertFalse(p1.isUnwatched)
-        assertEquals(UiBadge("✓ 6/6", BadgeKind.WATCHED), EpisodeBadges.forVolumeProgress(p1))
+        assertEquals(DiscState(true, null), DiscState.of(p1, null))
 
         assertFalse(p18.isComplete)
         assertTrue(p18.isInProgress)
         assertTrue(p18.hasResume)
         assertEquals(2, p18.watchedCount)
-        assertEquals(UiBadge("2/6", BadgeKind.RESUME), EpisodeBadges.forVolumeProgress(p18))
+        assertEquals(DiscState(false, 2f / 6f), DiscState.of(p18, null))
 
         // Vol. 42 jamais ouvert (known == null) → non vu, pas de badge
         assertTrue(p42.isUnwatched)
-        assertNull(EpisodeBadges.forVolumeProgress(p42))
+        assertEquals(DiscState(false, null), DiscState.of(p42, null))
 
         // DVD générique sans reprise → non vu, pas de badge
         assertTrue(pdvd.isUnwatched)
-        assertNull(EpisodeBadges.forVolumeProgress(pdvd))
+        assertEquals(DiscState(false, null), DiscState.of(pdvd, null))
 
         val pinned = setOf("k18")
         val progressOf = { it: LibraryItem -> VolumeProgress.compute(it, store) }
@@ -110,7 +110,6 @@ class LibraryFilterTest {
         assertEquals(1, counts[LibraryFilter.OFFLINE])
         assertEquals(1, counts[LibraryFilter.IN_PROGRESS])
         assertEquals(2, counts[LibraryFilter.UNWATCHED]) // Vol. 42 + DVD
-        assertEquals(1, counts[LibraryFilter.GENERIC])
 
         // Combinaison filtre + recherche
         val res = LibrarySearch.filter(items, "105", LibraryFilter.IN_PROGRESS, { it.iso.key in pinned }, progressOf)

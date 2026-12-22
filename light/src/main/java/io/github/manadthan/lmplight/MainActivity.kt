@@ -11,11 +11,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
-import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -30,7 +27,6 @@ import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.GridView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -39,14 +35,12 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.video.VideoDecoderGLSurfaceView
 import io.github.manadthan.lmplight.core.EpisodeBadges
 import io.github.manadthan.lmplight.core.GestureAction
 import io.github.manadthan.lmplight.core.LastPlayed
 import io.github.manadthan.lmplight.core.LastPlayedStore
 import io.github.manadthan.lmplight.core.LightPalette
 import io.github.manadthan.lmplight.core.PlayerGestureEngine
-import io.github.manadthan.lmplight.core.UiBadge
 import io.github.manadthan.lmplight.core.AfterEpisode
 import io.github.manadthan.lmplight.core.AspectMode
 import io.github.manadthan.lmplight.core.CachedListing
@@ -75,9 +69,6 @@ import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
 import io.github.manadthan.lmplight.core.KeyValueStore
 import io.github.manadthan.lmplight.core.KnownDisc
-import io.github.manadthan.lmplight.core.LibraryFilter
-import io.github.manadthan.lmplight.core.LibraryItem
-import io.github.manadthan.lmplight.core.LibrarySearch
 import io.github.manadthan.lmplight.core.LightCatalog
 import io.github.manadthan.lmplight.core.LightDisc
 import io.github.manadthan.lmplight.core.LightLibrary
@@ -92,6 +83,14 @@ import io.github.manadthan.lmplight.core.PlaybackSpeed
 import io.github.manadthan.lmplight.core.ResumePoint
 import io.github.manadthan.lmplight.core.ResumeStore
 import io.github.manadthan.lmplight.core.SECTOR
+import io.github.manadthan.lmplight.core.Series
+import io.github.manadthan.lmplight.core.SeriesDisc
+import io.github.manadthan.lmplight.core.SeriesShelf
+import io.github.manadthan.lmplight.core.SeriesStore
+import io.github.manadthan.lmplight.core.DiscNaming
+import io.github.manadthan.lmplight.core.ResumeShelf
+import io.github.manadthan.lmplight.core.only
+import io.github.manadthan.lmplight.core.preview
 import io.github.manadthan.lmplight.core.SequenceInfo
 import io.github.manadthan.lmplight.core.SkipSegmentRule
 import io.github.manadthan.lmplight.core.SleepTimerOption
@@ -136,7 +135,7 @@ import java.util.concurrent.Executors
  */
 @UnstableApi
 class MainActivity : Activity() {
-    private enum class Screen { FOLDERS, LIBRARY, ISO_INFO, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS }
+    private enum class Screen { FOLDERS, LIBRARY, SERIES_EDIT, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS }
     /** Dossier choisi par l'écran des dossiers : celui des ISO ou celui des FLAC (réglages). */
     private enum class FolderTarget { ISO, FLAC }
 
@@ -171,15 +170,15 @@ class MainActivity : Activity() {
     private var playing: Playing? = null
     private var subtitles: SubtitleOverlay? = null
     private var countdown: Runnable? = null
-    private var libraryGrid: GridView? = null
     private lateinit var updater: LightUpdater
     private var updateBanner: Button? = null
     private var lastProgressSyncAt = 0L
     /** FEAT-034 : mode hors-ligne (épinglage, pause auto en lecture, filtre bibliothèque). */
     private var offlineOnly = false
-    /** FEAT-042 : recherche textuelle et filtre actif de la bibliothèque (conservés pendant la session). */
-    private var libraryQuery = ""
-    private var libraryFilter = LibraryFilter.ALL
+    /** FEAT-047 : accueil affiché (null sur les autres écrans) et ce qu'il retrouve au retour. */
+    private var home: LightHome? = null
+    private val homeState = HomeState()
+    private var homeOrientation = Configuration.ORIENTATION_UNDEFINED
     /** FEAT-043 : confort lecteur (minuteur de sommeil, vitesse de session, verrouillage et barre active). */
     private val sleepTimer = SleepTimerState()
     private var sessionSpeed = PlaybackSpeed.NORMAL
@@ -254,7 +253,8 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        libraryGrid?.numColumns = columns()            // Q2 : 3 colonnes en paysage, 2 en portrait
+        // FEAT-047 : jaquettes et colonnes de la nouvelle orientation (vues recréées : leur taille en dépend)
+        if (home != null && newConfig.orientation != homeOrientation) showLibrary()
     }
 
     /** FEAT-043 S1 / S6 — commandes média matérielles (casque Bluetooth, télécommande, clavier), ignorées si verrouillé. */
@@ -291,11 +291,11 @@ class MainActivity : Activity() {
             }
             Screen.EPISODES -> showLibrary()
             Screen.EPISODE_MENU -> showEpisodes()
-            Screen.ISO_INFO -> showLibrary()
+            Screen.SERIES_EDIT -> showLibrary()
             Screen.SETTINGS -> showLibrary()
             Screen.DECODERS -> if (auth.connected && prefs.getString("folder_id", null) != null) showSettings()
                 else showFolders(folderTarget, foldersFromSettings)
-            Screen.LIBRARY -> { @Suppress("DEPRECATION") super.onBackPressed() }
+            Screen.LIBRARY -> if (home?.back() != true) { @Suppress("DEPRECATION") super.onBackPressed() }
             Screen.FOLDERS -> when {
                 browse.size > 1 -> { browse.removeAt(browse.size - 1); showFolders(folderTarget, foldersFromSettings, keepPath = true) }
                 foldersFromSettings -> showSettings()
@@ -317,13 +317,17 @@ class MainActivity : Activity() {
     private fun button(s: String, accent: Boolean = false, iconRes: Int? = null, onClick: () -> Unit) =
         LightStyle.button(this, s, accent = accent, iconRes = iconRes, onClick = onClick)
 
-    private fun page(title: String, vararg header: View): LinearLayout {
+    private fun applyWindow(statusBar: Int) {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = 0
-        window.statusBarColor = LightPalette.BG
+        window.statusBarColor = statusBar
         window.navigationBarColor = LightPalette.BG_DEEP
-        libraryGrid = null
+    }
+
+    private fun page(title: String, vararg header: View): LinearLayout {
+        applyWindow(LightPalette.BG)
+        home?.save(); home = null
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(LightPalette.BG)
@@ -514,42 +518,51 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun columns() = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 3 else 2
+    // --- accueil (FEAT-047) -------------------------------------------------------------------------------------
 
     private fun showLibrary(reload: Boolean = false) {
+        home?.save()
         screen = Screen.LIBRARY
         val pinnedList = offline.listPinned()
         if (!auth.connected && pinnedList.isEmpty()) return showFolders(FolderTarget.ISO, fromSettings = false)
         runCatching { source?.close() }; source = null; disc = null; media = null; resumes = null; watched = null
-        val offlineBtn = LightStyle.chip(this, "Hors-ligne (${pinnedList.size})", selected = offlineOnly) {
-            offlineOnly = !offlineOnly; showLibrary()
-        }
-        val col = page("LMP Light — " + if (offlineOnly || !auth.connected) "Hors-ligne" else isoPath.last().name,
-            offlineBtn,
-            button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() },
-            button("Actualiser", iconRes = R.drawable.ic_hud_refresh) { showLibrary(reload = true) })
         gen++
         val g = gen
+        val listing = listingOf(isoFolderId())
+        val cache = mediaCache(isoFolderId())
+        val local = offlineOnly || !auth.connected
+        val pinnedByKey = pinnedList.associateBy { it.isoKey }
+        val covers = CoverLoader(side, main) { d ->
+            val here = pinnedByKey[d.isoKey]?.mediaDir?.listFiles()
+                ?.firstOrNull { it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp") }
+            // S9 : hors-ligne, aucune requête Drive
+            here ?: if (local) null else LightLibrary.cover(d.item, cache, listing.peek()?.images)
+        }
+        val h = LightHome(this, homeState, covers, homeCallbacks)
+        h.setOffline("Hors-ligne (${pinnedList.size})", local)
+        applyWindow(LightPalette.BG_DEEP)
+        setContentView(h)
+        home = h
+        homeOrientation = resources.configuration.orientation
         // FEAT-032 : bannière de mise à jour en 2 clics (masquée si à jour)
         val banner = button("") { updater.flow.click() }.apply {
             background = LightStyle.ripple(this@MainActivity, LightPalette.UPDATE_BANNER, radiusDp = 10)
             setTextColor(LightPalette.TEXT_PRIMARY)
             visibility = View.GONE
         }
-        col.addView(banner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        h.notices.addView(banner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(8)
         })
         updateBanner = banner
         refreshUpdateBanner()
-        if (offlineOnly || !auth.connected) {
-            offlineLibraryGrid(col, pinnedList)
+        if (local) {
+            h.show(homeData(listing.peek()?.isos.orEmpty(), pinnedList, onlyPinned = true))
             return
         }
-        val listing = listingOf(isoFolderId())
         if (reload) listing.expire()
         val t0 = SystemClock.elapsedRealtime()
         val status = text("", 15f, secondary = true)
-        col.addView(status)
+        h.notices.addView(status)
         // correction 2 : la dernière liste connue tout de suite (mémoire, sinon disque), sans attendre Drive
         val known = listing.peek()
         var shown: List<String>? = null
@@ -557,9 +570,12 @@ class MainActivity : Activity() {
             val ageLabel = if (listing.readAtMs <= 0L) "expirée" else "${(System.currentTimeMillis() - listing.readAtMs) / 1000} s"
             LightLog.i("Bibliothèque : liste ${if (listing.fromDisk) "du cache disque" else "en mémoire"} " +
                 "($ageLabel), ${known.isos.size} ISO")
-            libraryGrid(col, known)
-            shown = known.isos.map { it.key }
-        }
+            val data = homeData(known.isos, pinnedList, onlyPinned = false)
+            h.show(data)
+            shown = known.isos.map { it.key + it.name }
+            LightLog.i("Accueil : ${data.series.size} séries, ${data.items.size} disques, ${data.resume.size} à reprendre, " +
+                "en ${SystemClock.elapsedRealtime() - t0} ms")
+        } else h.show(null)
         val flac = settings.flacFolder?.id
         if (settings.progressSyncEnabled) syncProgress(manual = false)
         if (!listing.stale()) { status.visibility = View.GONE; warmFlacListing(flac); return }
@@ -568,235 +584,148 @@ class MainActivity : Activity() {
             r.onSuccess { l ->
                 LightLog.i("ISO listés : ${l.isos.size} en ${SystemClock.elapsedRealtime() - t0} ms")
                 if (screen != Screen.LIBRARY) return@onSuccess
-                if (l.isos.map { it.key } != shown) showLibrary()
+                if (l.isos.map { it.key + it.name } != shown) showLibrary()
                 else if (g == gen) status.visibility = View.GONE
                 warmFlacListing(flac)
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")
                 if (g != gen || screen != Screen.LIBRARY) return@onFailure
                 if (known == null && pinnedList.isNotEmpty()) {
-                    status.text = "Hors-ligne : ${pinnedList.size} volume(s) disponible(s) sans réseau"
-                    offlineLibraryGrid(col, pinnedList)
-                } else if (known == null) { col.removeView(status); error(col, folderMessage(e, "des ISO")) { showLibrary(reload = true) } }
+                    status.text = "Hors-ligne : ${pinnedList.size} disque(s) disponible(s) sans réseau"
+                    h.show(homeData(emptyList(), pinnedList, onlyPinned = true))
+                } else if (known == null) { h.notices.removeView(status); error(h.notices, folderMessage(e, "des ISO")) { showLibrary(reload = true) } }
                 else status.text = "Liste non actualisée : " + folderMessage(e, "des ISO")
             }
         }
     }
 
-    /** FEAT-039 S4 / S6 — carte « Reprendre la lecture » en 1 tap en haut de la bibliothèque (masquée si l'ISO n'est plus disponible). */
-    private fun addResumeCard(col: LinearLayout, available: List<CloudIso>) {
-        val (lp, matchedIso) = lastPlayed.match(available) ?: return
-        val card = LightStyle.card(this, clickable = true).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        val thumbBmp = CoverBitmaps.get(lp.isoKey)
-        if (thumbBmp != null) {
-            val iv = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageBitmap(thumbBmp)
-                LightStyle.clipRounded(this, 6)
-            }
-            card.addView(iv, LinearLayout.LayoutParams(dp(44), dp(64)).apply { marginEnd = dp(12) })
-        }
-        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(text("Reprendre la lecture", 13.5f, bold = true).apply {
-            setTextColor(LightPalette.ACCENT)
-            setPadding(0, 0, 0, dp(2))
-        })
-        info.addView(text(lp.subtitle, 16f, bold = true).apply {
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, 0, 0, dp(6))
-        })
-        val bar = ThinProgressBar(this).apply { progress = lp.progressFraction }
-        info.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)))
-        card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val playBtn = LightStyle.hudIconButton(this, R.drawable.ic_hud_play, "Reprendre", sizeDp = 44, accent = true) {
-            iso = matchedIso
-            pendingQuickResume = lp
-            showEpisodes()
-        }
-        card.addView(playBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(12) })
-        card.setOnClickListener {
-            iso = matchedIso
-            pendingQuickResume = lp
-            showEpisodes()
-        }
-        col.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(12)
-        })
-    }
-
-    /** FEAT-042 S1/S2 — barre de recherche instantanée + rangée de puces de filtres (0 réseau). */
-    private fun addLibraryControls(
-        col: LinearLayout,
-        allItems: List<LibraryItem>,
-        isPinned: (LibraryItem) -> Boolean,
-        progressOf: (LibraryItem) -> VolumeProgress,
-        showFilterChips: Boolean,
-        onChanged: () -> Unit,
-    ): Pair<LinearLayout, () -> Unit> {
-        col.isFocusableInTouchMode = true
-        col.requestFocus()
-        val searchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = LightStyle.roundedBg(this@MainActivity, LightPalette.SURFACE, 10, strokeColor = LightPalette.BORDER, strokeDp = 1)
-            setPadding(dp(12), dp(2), dp(6), dp(2))
-        }
-        val edit = EditText(this).apply {
-            setText(libraryQuery)
-            hint = "Rechercher un volume, un épisode (ex. 105), un DVD…"
-            setTextColor(LightPalette.TEXT_PRIMARY)
-            setHintTextColor(LightPalette.TEXT_SECONDARY)
-            textSize = 15f
-            isSingleLine = true
-            background = null
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setPadding(0, dp(8), dp(8), dp(8))
-        }
-        val clearBtn = Button(this).apply {
-            text = "×"
-            textSize = 18f
-            setTextColor(LightPalette.TEXT_SECONDARY)
-            background = LightStyle.ripple(this@MainActivity, Color.TRANSPARENT, radiusDp = 8)
-            minWidth = dp(40); minimumWidth = dp(40)
-            minHeight = dp(40); minimumHeight = dp(40)
-            setPadding(0, 0, 0, 0)
-            visibility = if (libraryQuery.isNotEmpty()) View.VISIBLE else View.GONE
-            setOnClickListener { edit.setText("") }
-        }
-        edit.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                val q = s?.toString().orEmpty()
-                if (q != libraryQuery) {
-                    libraryQuery = q
-                    clearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
-                    onChanged()
-                }
-            }
-        })
-        searchRow.addView(edit, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        searchRow.addView(clearBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
-        col.addView(searchRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = dp(8)
-        })
-
-        val chipButtons = LinkedHashMap<LibraryFilter, Button>()
-        fun refreshChipStyles() {
-            for ((f, btn) in chipButtons) {
-                val sel = libraryFilter == f
-                btn.background = LightStyle.ripple(
-                    this,
-                    fill = if (sel) LightPalette.ACCENT else LightPalette.SURFACE_ELEVATED,
-                    radiusDp = 20,
-                    strokeColor = if (sel) LightPalette.ACCENT else LightPalette.BORDER,
-                    darkRipple = sel,
-                )
-                btn.setTextColor(if (sel) LightPalette.ACCENT_ON else LightPalette.TEXT_PRIMARY)
-            }
-        }
-        if (showFilterChips) {
-            val counts = LibrarySearch.counts(allItems, isPinned, progressOf)
-            val chips = LibraryFilter.values().map { f ->
-                val n = counts[f] ?: 0
-                LightStyle.chip(this, "${f.label} ($n)", selected = libraryFilter == f) {
-                    libraryFilter = f
-                    refreshChipStyles()
-                    onChanged()
-                }.also { chipButtons[f] = it }
-            }
-            col.addView(LightStyle.scrollRow(this, chips, gapDp = 8),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                })
-        }
-        val emptyBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(28), dp(16), dp(20))
-            visibility = View.GONE
-        }
-        emptyBox.addView(text("Aucun volume ne correspond à la recherche ou au filtre.", 16.5f, secondary = true).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(12))
-        })
-        val resetFn = {
-            libraryQuery = ""
-            libraryFilter = LibraryFilter.ALL
-            if (edit.text.isNotEmpty()) edit.setText("")
-            clearBtn.visibility = View.GONE
-            refreshChipStyles()
-            onChanged()
-        }
-        emptyBox.addView(button("Réinitialiser les filtres", accent = true) { resetFn() })
-        return emptyBox to resetFn
-    }
-
-    /** FEAT-034 S4 + FEAT-042 S6 — grille des volumes épinglés hors-ligne (zéro requête Drive). */
-    private fun offlineLibraryGrid(col: LinearLayout, pinned: List<PinnedVolume>) {
-        if (pinned.isEmpty()) {
-            col.addView(text("Aucun volume téléchargé hors-ligne.", 17f, secondary = true))
-            return
-        }
-        val isos = pinned.map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
-        addResumeCard(col, isos)
-        val allItems = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
-        val pinnedByKey = pinned.associateBy { it.isoKey }
+    /**
+     * Séries et états, sans réseau ni ouverture d'ISO. S9 : hors-ligne, le rangement se fait sur toute la liste connue puis
+     * se réduit aux disques téléchargés — mêmes séries, mêmes noms.
+     */
+    private fun homeData(listed: List<CloudIso>, pinned: List<PinnedVolume>, onlyPinned: Boolean): HomeData {
         val store = PrefsStore(prefs)
-        val progressByKey = allItems.associate { it.iso.key to VolumeProgress.compute(it, store) }
-        val visibleItems = ArrayList<LibraryItem>()
-        val grid = GridView(this).apply {
-            numColumns = columns()
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(16); verticalSpacing = dp(18)
-            selector = ColorDrawable(Color.TRANSPARENT)
-            setPadding(0, dp(8), 0, dp(12)); clipToPadding = false
+        val listedKeys = listed.map { it.key }.toSet()
+        val isos = if (!onlyPinned) listed else listed + pinned.filter { it.isoKey !in listedKeys }
+            .map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
+        val items = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
+        val pinnedKeys = pinned.map { it.isoKey }.toSet()
+        val series = SeriesShelf.arrange(items, store).let { all -> if (onlyPinned) all.only { it.isoKey in pinnedKeys } else all }
+        val shown = series.flatMap { s -> s.discs.map { it.item } }
+        val history = LastPlayedStore(store)
+        return HomeData(
+            items = items,
+            series = series,
+            resume = ResumeShelf.build(shown, store),
+            pinned = pinnedKeys,
+            downloading = offlineDownloadingKey?.let { mapOf(it to offlinePercent) }.orEmpty(),
+            partial = offline.listPartials().associate { it.isoKey to it.percent },
+            progress = shown.associate { it.iso.key to VolumeProgress.compute(it, store) },
+            last = shown.mapNotNull { history.get(it.iso.key) }.associateBy { it.isoKey },
+        )
+    }
+
+    private val homeCallbacks = object : LightHome.Callbacks {
+        override fun openDisc(disc: SeriesDisc) { iso = disc.item.iso; showEpisodes() }
+        override fun resume(last: LastPlayed, disc: SeriesDisc) { iso = disc.item.iso; pendingQuickResume = last; showEpisodes() }
+        override fun editSeries(series: Series) = showSeriesEditor(series)
+        override fun moveDisc(series: Series, disc: SeriesDisc) = showDiscMover(series, disc)
+        override fun settings() = showSettings()
+        override fun toggleOffline() {
+            if (!auth.connected) return                    // sans compte Google, il n'y a que le hors-ligne
+            offlineOnly = !offlineOnly
+            showLibrary()
         }
-        libraryGrid = grid
-        val adapter = object : BaseAdapter() {
-            override fun getCount() = visibleItems.size
-            override fun getItem(position: Int) = visibleItems[position]
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val item = visibleItems[position]
-                val cell = convertView as? LinearLayout ?: newCell()
-                val localCover = pinnedByKey[item.iso.key]?.mediaDir?.listFiles()
-                    ?.firstOrNull { it.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp") }
-                val bmp = CoverBitmaps.get(item.iso.key) ?: localCover?.let {
-                    CoverBitmaps.load(item.iso.key, it, (parent.width / columns()).coerceAtLeast(dp(120)))
-                }
-                val progBadge = EpisodeBadges.forVolumeProgress(progressByKey[item.iso.key] ?: VolumeProgress.UNKNOWN)
-                bindCell(cell, item, bmp, EpisodeBadges.forVolume(pinned = true, downloadingPercent = null, partialPercent = null), progBadge, animateFade = false)
-                return cell
+    }
+
+    private fun scrollBody(col: LinearLayout): LinearLayout {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(24)) }
+        col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        return body
+    }
+
+    private fun nameField(value: String, hintText: String) = LightStyle.styleEditText(this, EditText(this)).apply {
+        setText(value); hint = hintText; isSingleLine = true
+        minimumHeight = dp(48)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+    }
+
+    private fun LinearLayout.addSpaced(v: View, top: Int = 10) =
+        addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) })
+
+    /** FEAT-047 S4 — nom de la série et façon de nommer ses disques, avec un aperçu. */
+    private fun showSeriesEditor(series: Series) {
+        val items = home?.data?.items ?: return
+        val store = PrefsStore(prefs)
+        val col = page("Renommer ou ranger")
+        screen = Screen.SERIES_EDIT
+        gen++
+        col.isFocusableInTouchMode = true
+        val body = scrollBody(col)
+        body.addView(text("Nom de la série", 18f, bold = true))
+        val field = nameField(series.name, "Nom de la série")
+        body.addSpaced(field, 4)
+        body.addSpaced(text("Nom des disques", 18f, bold = true), 18)
+        var naming = series.naming
+        val options = LinkedHashMap<DiscNaming, Button>()
+        fun paint() = options.forEach { (n, b) ->
+            b.isSelected = n == naming
+            b.background = LightStyle.ripple(this, LightPalette.SURFACE, radiusDp = 12,
+                strokeColor = if (n == naming) LightPalette.ACCENT else LightPalette.BORDER)
+            b.setTextColor(if (n == naming) LightPalette.ACCENT else LightPalette.TEXT_PRIMARY)
+        }
+        for (n in DiscNaming.values()) {
+            val labels = SeriesShelf.preview(items, store, series, n)
+            val example = labels.take(3).joinToString(" · ") + if (labels.size > 3) "…" else ""
+            val b = button("${n.label}\n$example") { naming = n; paint() }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL; minimumHeight = dp(64)
             }
+            options[n] = b
+            body.addSpaced(b, 8)
         }
-        grid.adapter = adapter
-        lateinit var emptyBox: LinearLayout
-        fun applyFilter() {
-            visibleItems.clear()
-            visibleItems += LibrarySearch.filter(
-                allItems, libraryQuery, LibraryFilter.ALL,
-                isPinned = { true },
-                progressOf = { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN },
-            )
-            adapter.notifyDataSetChanged()
-            val empty = visibleItems.isEmpty()
-            grid.visibility = if (empty) View.GONE else View.VISIBLE
-            emptyBox.visibility = if (empty) View.VISIBLE else View.GONE
+        paint()
+        body.addSpaced(text("Pour déplacer un seul disque : appui long sur sa jaquette.", 15f, secondary = true), 12)
+        body.addSpaced(button("Enregistrer", accent = true) {
+            homeState.series = SeriesStore(store).rename(series, field.text.toString(), naming)
+            LightLog.i("Série renommée (${series.discs.size} disques, noms : $naming)")
+            showLibrary()
+        }.apply { minimumHeight = dp(48) }, 8)
+        body.addSpaced(button("Revenir au rangement automatique") {
+            SeriesStore(store).reset(series)
+            homeState.series = null
+            LightLog.i("Série : rangement automatique rétabli")
+            showLibrary()
+        }.apply { minimumHeight = dp(48) })
+        body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) })
+    }
+
+    /** FEAT-047 S4 — déplace un disque vers une autre série, ou une nouvelle. */
+    private fun showDiscMover(series: Series, disc: SeriesDisc) {
+        val others = home?.data?.series.orEmpty().filter { it.key != series.key && !it.isOther }
+        val choices = SeriesStore(PrefsStore(prefs))
+        val col = page("Ranger « ${disc.label} »")
+        screen = Screen.SERIES_EDIT
+        gen++
+        col.isFocusableInTouchMode = true
+        fun move(name: String?) {
+            choices.move(disc.isoKey, name)
+            LightLog.i("Disque ${if (name == null) "remis au rangement automatique" else "déplacé"}")
+            showLibrary()
         }
-        emptyBox = addLibraryControls(col, allItems, { true }, { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN }, showFilterChips = false, onChanged = ::applyFilter).first
-        grid.setOnItemClickListener { _, _, pos, _ ->
-            iso = visibleItems[pos].iso
-            showEpisodes()
-        }
-        col.addView(emptyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        applyFilter()
+        val body = scrollBody(col)
+        body.addView(text("Série actuelle : ${series.name}", 16f, secondary = true))
+        if (others.isNotEmpty()) body.addSpaced(text("Déplacer vers", 18f, bold = true))
+        for (s in others) body.addSpaced(button(s.name) { move(s.name) }.apply { minimumHeight = dp(48) }, 8)
+        body.addSpaced(text("Nouvelle série", 18f, bold = true), 18)
+        val field = nameField("", "Nom de la nouvelle série")
+        body.addSpaced(field, 4)
+        body.addSpaced(button("Créer et déplacer", accent = true) {
+            if (field.text.isBlank()) field.requestFocus() else move(field.text.toString())
+        }.apply { minimumHeight = dp(48) })
+        if (!series.isOther) body.addSpaced(button("Mettre dans « ${SeriesShelf.OTHER_NAME} »") { move(SeriesShelf.OTHER_NAME) }.apply { minimumHeight = dp(48) }, 18)
+        if (choices.seriesOf(disc.isoKey) != null) body.addSpaced(button("Rangement automatique") { move(null) }.apply { minimumHeight = dp(48) })
+        body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) })
     }
 
     /** Correction 3 : dossier des FLAC distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
@@ -811,187 +740,6 @@ class MainActivity : Activity() {
         if (e is DriveException && e.kind == DriveException.Kind.NOT_FOUND)
             "Dossier $which introuvable sur Google Drive (supprimé ou renommé ?) : le choisir à nouveau dans les réglages."
         else DriveBrowser.message(e)
-
-    private fun libraryGrid(col: LinearLayout, listing: FolderListing) {
-        val list = listing.isos
-        val images = listing.images
-        val t0 = SystemClock.elapsedRealtime()
-        if (list.isEmpty()) {
-            col.addView(text("Aucun ISO dans ce dossier ni ses sous-dossiers.", 17f, secondary = true))
-            col.addView(button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() })
-            return
-        }
-        addResumeCard(col, list)
-        val allItems = LightLibrary.build(list) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
-        val pinnedKeys = offline.listPinned().associateBy { it.isoKey }
-        val partialByKey = offline.listPartials().associateBy { it.isoKey }
-        val store = PrefsStore(prefs)
-        val progressByKey = allItems.associate { it.iso.key to VolumeProgress.compute(it, store) }
-        val visibleItems = ArrayList<LibraryItem>()
-        val grid = GridView(this).apply {
-            numColumns = columns()
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            horizontalSpacing = dp(16); verticalSpacing = dp(18)
-            selector = ColorDrawable(Color.TRANSPARENT)
-            setPadding(0, dp(8), 0, dp(12)); clipToPadding = false
-        }
-        libraryGrid = grid
-        val cache = mediaCache(isoFolderId())
-        val pending = HashSet<String>()
-        val missing = HashSet<String>()
-        val freshlyLoaded = HashSet<String>()
-        val adapter = object : BaseAdapter() {
-            override fun getCount() = visibleItems.size
-            override fun getItem(position: Int) = visibleItems[position]
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val item = visibleItems[position]
-                val cell = convertView as? LinearLayout ?: newCell()
-                val overlayBadge = EpisodeBadges.forVolume(
-                    pinned = item.iso.key in pinnedKeys,
-                    downloadingPercent = if (offlineDownloadingKey == item.iso.key) offlinePercent else null,
-                    partialPercent = partialByKey[item.iso.key]?.percent,
-                )
-                val progBadge = EpisodeBadges.forVolumeProgress(progressByKey[item.iso.key] ?: VolumeProgress.UNKNOWN)
-                val bmp = CoverBitmaps.get(item.iso.key)
-                val animate = freshlyLoaded.remove(item.iso.key)
-                bindCell(cell, item, bmp, overlayBadge, progBadge, animateFade = animate)
-                val width = (parent.width / columns()).coerceAtLeast(dp(120))
-                if (bmp == null && item.iso.key !in pending && item.iso.key !in missing) {
-                    pending += item.iso.key
-                    val g = gen
-                    side.execute {
-                        val b = runCatching { LightLibrary.cover(item, cache, images)?.let { CoverBitmaps.load(item.iso.key, it, width) } }.getOrNull()
-                        main.post {
-                            pending -= item.iso.key
-                            if (b == null) missing += item.iso.key
-                            else {
-                                freshlyLoaded += item.iso.key
-                                if (g == gen && screen == Screen.LIBRARY) notifyDataSetChanged()
-                            }
-                        }
-                    }
-                }
-                return cell
-            }
-        }
-        grid.adapter = adapter
-        lateinit var emptyBox: LinearLayout
-        fun applyFilter() {
-            visibleItems.clear()
-            visibleItems += LibrarySearch.filter(
-                allItems, libraryQuery, libraryFilter,
-                isPinned = { it.iso.key in pinnedKeys },
-                progressOf = { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN },
-            )
-            adapter.notifyDataSetChanged()
-            val empty = visibleItems.isEmpty()
-            grid.visibility = if (empty) View.GONE else View.VISIBLE
-            emptyBox.visibility = if (empty) View.VISIBLE else View.GONE
-        }
-        emptyBox = addLibraryControls(
-            col, allItems,
-            isPinned = { it.iso.key in pinnedKeys },
-            progressOf = { progressByKey[it.iso.key] ?: VolumeProgress.UNKNOWN },
-            showFilterChips = true,
-            onChanged = ::applyFilter,
-        ).first
-        grid.setOnItemClickListener { _, _, pos, _ ->
-            val item = visibleItems[pos]
-            iso = item.iso
-            showEpisodes()
-        }
-        col.addView(emptyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        col.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        applyFilter()
-        LightLog.i("Bibliothèque : ${allItems.count { it.recognized }} volumes reconnus, ${allItems.count { it.generic }} DVD génériques, " +
-            "grille en ${SystemClock.elapsedRealtime() - t0} ms")
-    }
-
-    private fun newCell(): LinearLayout {
-        val cell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val frame = CoverFrame(this).apply {
-            background = LightStyle.coverPlaceholderBg(this@MainActivity)
-            elevation = dp(4).toFloat()
-            LightStyle.clipRounded(this, 10)
-        }
-        frame.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP },
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        frame.addView(TextView(this).apply {
-            textSize = 28f; gravity = Gravity.CENTER
-            setTextColor(LightPalette.ACCENT)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val badgeSlot = FrameLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        frame.addView(badgeSlot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
-        // FEAT-042 S3 : badge d'avancement en bas à gauche (zéro chevauchement avec le badge hors-ligne en haut à droite)
-        val progressSlot = FrameLayout(this).apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        frame.addView(progressSlot, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
-        cell.addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        cell.addView(text("", 16.5f, bold = true).apply {
-            gravity = Gravity.CENTER; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(4), dp(8), dp(4), dp(2))
-        })
-        cell.addView(text("", 13.5f, secondary = true).apply {
-            gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(4), 0, dp(4), dp(4))
-        })
-        return cell
-    }
-
-    private fun bindCell(
-        cell: LinearLayout,
-        item: LibraryItem,
-        bmp: android.graphics.Bitmap?,
-        overlayBadge: UiBadge?,
-        progressBadge: UiBadge? = null,
-        animateFade: Boolean,
-    ) {
-        val frame = cell.getChildAt(0) as FrameLayout
-        val image = frame.getChildAt(0) as ImageView
-        val placeholder = frame.getChildAt(1) as TextView
-        val badgeSlot = frame.getChildAt(2) as FrameLayout
-        val progressSlot = frame.getChildAt(3) as FrameLayout
-        (cell.getChildAt(1) as TextView).text = item.caption
-        (cell.getChildAt(2) as TextView).text = item.subCaption
-        cell.alpha = 1f
-        image.animate().cancel()
-        image.setImageBitmap(bmp)
-        if (bmp != null && animateFade) {
-            image.alpha = 0f
-            image.animate().alpha(1f).setDuration(150).start()
-        } else {
-            image.alpha = 1f
-        }
-        placeholder.text = item.volume?.let { "Vol.\n$it" } ?: "DVD"
-        placeholder.visibility = if (bmp == null) View.VISIBLE else View.GONE
-        badgeSlot.removeAllViews()
-        if (overlayBadge != null) {
-            badgeSlot.addView(LightStyle.badge(this, overlayBadge))
-            badgeSlot.visibility = View.VISIBLE
-        } else {
-            badgeSlot.visibility = View.GONE
-        }
-        progressSlot.removeAllViews()
-        if (progressBadge != null) {
-            progressSlot.addView(LightStyle.badge(this, progressBadge))
-            progressSlot.visibility = View.VISIBLE
-        } else {
-            progressSlot.visibility = View.GONE
-        }
-    }
-
-    /** FEAT-030 S8 — ISO non reconnu : la raison, et l'ouvrir quand même (l'étiquette du disque est alors lue). */
-    private fun showIsoInfo(item: LibraryItem) {
-        screen = Screen.ISO_INFO
-        val col = page(item.title)
-        col.addView(text(item.reason ?: "Non reconnu.", 19f))
-        col.addView(button("Ouvrir quand même") { showEpisodes() })
-        col.addView(button("Retour") { showLibrary() })
-    }
 
     // --- épisodes ----------------------------------------------------------------------------------------------
 
@@ -1135,7 +883,7 @@ class MainActivity : Activity() {
         col.addView(text("Vol. ${d.volume} — ép. $first à ${d.episodes.last().episode}", 15.5f, secondary = true))
         if (mediaError != null) error(col, folderMessage(mediaError, "des FLAC") + " Lecture possible avec le son du DVD en secours.") { showEpisodes() }
         rows = EpisodeRows.build(d.episodes, { e -> tracksOf(d, m, e) }, m?.subtitles.orEmpty(), resumes, watched)
-        val lp = lastPlayed.get()
+        val lp = lastPlayed.get(target.key)
         val lv = ListView(this).apply {
             divider = ColorDrawable(Color.TRANSPARENT)
             dividerHeight = dp(10)
@@ -1207,7 +955,7 @@ class MainActivity : Activity() {
             if (p != null) {
                 c.addView(button("Effacer la reprise") {
                     resumes?.clear(ep)
-                    if (lastPlayed.get()?.let { it.discId == d.discId && it.episode == ep } == true) lastPlayed.clear()
+                    if (lastPlayed.get(target.key)?.episode == ep) lastPlayed.clear(target.key)
                     if (settings.progressSyncEnabled) syncProgress(manual = false)
                     showEpisodes()
                 })
@@ -2454,8 +2202,7 @@ class MainActivity : Activity() {
                     updatedAtMs = System.currentTimeMillis(),
                 ))
             } else if (pos >= ch.previewStartMs) {
-                val lp = lastPlayed.get()
-                if (lp != null && lp.isoKey == curIso.key && lp.episode == now.ref.episode) lastPlayed.clear()
+                if (lastPlayed.get(curIso.key)?.episode == now.ref.episode) lastPlayed.clear(curIso.key)
             }
         }
     }
@@ -2595,6 +2342,7 @@ class MainActivity : Activity() {
         })
         section("Dossiers Google Drive")
         body.addView(text("ISO : " + isoPath.joinToString(" › ") { it.name }, 17f))
+        body.addView(button("Actualiser la liste des ISO", iconRes = R.drawable.ic_hud_refresh) { showLibrary(reload = true) })
         body.addView(button("Changer le dossier des ISO") { showFolders(FolderTarget.ISO, fromSettings = true) })
         body.addView(text("FLAC et sous-titres : " + (settings.flacFolder?.name ?: "même dossier que les ISO"), 17f))
         body.addView(button("Changer le dossier des FLAC") { showFolders(FolderTarget.FLAC, fromSettings = true) })
