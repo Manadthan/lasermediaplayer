@@ -93,6 +93,10 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   des ISO, 15 Mo au plus. `light-core/BackCover.kt` (recherche dans la liste déjà lue, `ZoomGeometry`), `light/BackCoverViews.kt`
   (vignette sur la page du DVD, plein écran) ; téléchargé avec le disque hors-ligne, jamais pris pour la jaquette avant.
   Image du disque (FEAT-053) : mêmes règles avec `-disk` (ou `-disc`), sous le dos en paysage, à côté en portrait.
+- Dragon Ball GT (FEAT-052) : `light-core/GtBox.kt` reconnaît les disques 1 à 12 (`DBGT_01`, « Dragon Ball GT 02 ») par l'étiquette ou
+  le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
+  associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT
+  garde le n° de titre DVD comme clé** (`EpisodeRef.episode`), le n° d'épisode montré est `EpisodeRef.number`.
 
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec

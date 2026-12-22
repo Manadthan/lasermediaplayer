@@ -14,38 +14,57 @@ import java.util.Locale
  * FEAT-030d — ce que l'appareil sait d'un ISO déjà ouvert : volume reconnu (ou null), étiquette, `discId` (jaquette par
  * étiquette / `discId`, FEAT-014). Gardé dans les préférences, clé = identifiant Drive de l'ISO.
  */
-data class KnownDisc(val volume: Int?, val label: String, val discId: String?) {
-    fun encode(): String = "${volume ?: ""}\u0001$label\u0001${discId ?: ""}"
+data class KnownDisc(val volume: Int?, val label: String, val discId: String?, val plain: Boolean = false) {
+    /** [plain] (FEAT-052 S7) : disque nommé GT mais ouvert comme un DVD quelconque ; écrit seulement dans ce cas. */
+    fun encode(): String = "${volume ?: ""}\u0001$label\u0001${discId ?: ""}" + if (plain) "\u0001plain" else ""
 
     companion object {
         fun decode(s: String?): KnownDisc? {
             val p = s?.split('\u0001') ?: return null
-            if (p.size != 3) return null
-            return KnownDisc(p[0].toIntOrNull(), p[1], p[2].ifEmpty { null })
+            if (p.size !in 3..4) return null
+            return KnownDisc(p[0].toIntOrNull(), p[1], p[2].ifEmpty { null }, plain = p.getOrNull(3) == "plain")
         }
     }
 }
 
 /** FEAT-030d / FEAT-035 — une case de la bibliothèque : volume DBZ reconnu ou DVD générique ouvrable. */
-data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, val reason: String?, val known: KnownDisc?) {
-    val recognized: Boolean get() = volume != null
+data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, val reason: String?, val known: KnownDisc?, val gt: Int? = null) {
+    /** Disque à épisodes numérotés : volume DBZ, ou disque 1 à 11 de Dragon Ball GT ([gt], FEAT-052). */
+    val recognized: Boolean get() = volume != null || !episodes.isEmpty()
     /** FEAT-035 — ISO hors catalogue DBZ, ouvrable comme DVD générique (titres + audio du DVD). */
-    val generic: Boolean get() = volume == null
+    val generic: Boolean get() = !recognized
 
     /** Épisodes du volume (Pony Canyon), vide si DVD générique. */
     val episodes: IntRange get() = volume?.let { v ->
         val first = PonyCanyonLayout.firstEpisode(v)
         first until first + PonyCanyonLayout.episodesInVolume(v)
-    } ?: IntRange.EMPTY
+    } ?: gt?.let(GtBox::episodes) ?: IntRange.EMPTY
+
+    /** Clés de progression du disque ([ResumeStore], [WatchedStore]) : épisodes DBZ, titres DVD sinon. */
+    val progressKeys: IntRange get() = when {
+        volume != null -> episodes
+        recognized -> GtBox.titles(gt!!)
+        else -> VolumeProgress.DVD_TITLES
+    }
+
+    /** L'épisode ou le titre de clé [key]. */
+    fun refOf(key: Int): EpisodeRef =
+        if (recognized && volume == null) GtBox.refs(gt!!).firstOrNull { it.episode == key } ?: EpisodeRef(key, key, generic = true)
+        else EpisodeRef(key, key, generic = generic)
 
     /** « Vol. 18 » / nom de l'ISO. */
-    val caption: String get() = volume?.let { "Vol. $it" } ?: title
+    val caption: String get() = volume?.let { "Vol. $it" }
+        ?: gt?.let { "Disque $it" + if (it == GtBox.BONUS_DISC) " — bonus" else "" } ?: title
 
     /** « ép. 103-108 » ; DVD générique : « DVD ». */
-    val subCaption: String get() = if (recognized) "ép. ${episodes.first}-${episodes.last}" else "DVD"
+    val subCaption: String get() = when {
+        recognized -> "ép. ${episodes.first}-${episodes.last}"
+        gt != null -> "téléfilm et bonus"
+        else -> "DVD"
+    }
 
     /** « Vol. 18 — ép. 103 à 108 » (journal, accessibilité). */
-    val label: String get() = if (recognized) "Vol. $volume — ép. ${episodes.first} à ${episodes.last}" else title
+    val label: String get() = if (recognized) "${if (gt != null) "${GtBox.NAME}, disque $gt" else "Vol. $volume"} — ép. ${episodes.first} à ${episodes.last}" else title
 }
 
 /**
@@ -60,7 +79,7 @@ object LightLibrary {
     /** Volume d'après le nom de l'ISO (`DBZ_Vol_18.iso`, `Dragon Ball Z 18.iso`), ou null. */
     fun volumeOfName(name: String): Int? {
         val base = CloudLibrary.titleOf(name)
-        if (!DBZ.containsMatchIn(base)) return null
+        if (!DBZ.containsMatchIn(base) || GtBox.mentions(base)) return null
         return PonyCanyonLayout.parseVolumeNumber(base)
     }
 
@@ -68,7 +87,11 @@ object LightLibrary {
         val items = isos.map { iso ->
             val title = CloudLibrary.titleOf(iso.name)
             val k = runCatching { known(iso) }.getOrNull()
+            // FEAT-052 S9 : l'étiquette gardée suffit, même si le disque a été ouvert avant que GT soit reconnu
+            val gt = if (k?.plain == true) null
+                else GtBox.discOf(k?.label) ?: GtBox.discOf(title).takeIf { k?.volume == null }
             when {
+                gt != null -> LibraryItem(iso, title, null, null, k, gt)
                 k != null && k.volume != null -> LibraryItem(iso, title, k.volume, null, k)
                 k != null -> LibraryItem(iso, title, null,
                     "Étiquette du disque « ${k.label.ifEmpty { "vide" }} » absente des catalogues : pas un volume Dragon Ball Z Pony Canyon reconnu.", k)
@@ -80,7 +103,7 @@ object LightLibrary {
             }
         }
         val (ok, ko) = items.partition { it.recognized }
-        return ok.sortedWith(compareBy<LibraryItem>({ it.volume }).thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }) +
+        return ok.sortedWith(compareBy<LibraryItem>({ it.gt ?: 0 }, { it.volume }).thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }) +
             ko.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     }
 
@@ -139,12 +162,12 @@ data class VolumeProgress(
             val resumeStore = ResumeStore(store, discId)
             if (total == 0) {
                 // DVD générique : vérifie si au moins un titre a une reprise
-                val anyResume = DVD_TITLES.any { resumeStore.get(it) != null }
+                val anyResume = item.progressKeys.any { resumeStore.get(it) != null }
                 return VolumeProgress(0, 0, anyResume)
             }
             var w = 0
             var r = false
-            for (ep in eps) {
+            for (ep in item.progressKeys) {
                 if (watchedStore.isWatched(ep)) w++
                 if (!r && resumeStore.get(ep) != null) r = true
             }
@@ -175,6 +198,7 @@ object LibrarySearch {
                 append(item.title).append(' ')
                 append(item.iso.name)
                 if (item.generic) append(" dvd")
+                if (item.gt != null) append(' ').append(GtBox.NAME)
                 append(' ').append(extra)
             }
         )

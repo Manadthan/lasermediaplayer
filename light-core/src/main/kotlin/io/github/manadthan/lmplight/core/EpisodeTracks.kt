@@ -29,7 +29,8 @@ data class EpisodeTrack(val track: ExternalAudioTrack, val file: FlacFile, val f
  * Q2) dont le type manque — même fusion que Plus ([TrackRules.mergeTracks]). Ordre : `default_track_preference`.
  */
 object EpisodeTracks {
-    fun forEpisode(episode: Int, mapping: EpisodeMapping?, files: List<FlacFile>, preference: List<String>): List<EpisodeTrack> {
+    /** [gt] (FEAT-052) : épisode de Dragon Ball GT, qui n'a que les fichiers `DBGT_…` ; DBZ ne les prend jamais. */
+    fun forEpisode(episode: Int, mapping: EpisodeMapping?, files: List<FlacFile>, preference: List<String>, gt: Boolean = false): List<EpisodeTrack> {
         val byName = files.groupBy { it.name.lowercase() }
         fun fileOf(audioFile: String): FlacFile? {
             val wanted = audioFile.trim('/').lowercase()
@@ -37,7 +38,9 @@ object EpisodeTracks {
                 ?: byName[wanted.substringAfterLast('/')]?.firstOrNull()
         }
         val catalog = mapping?.externalAudioTracks.orEmpty().filter { fileOf(it.audioFile) != null }
-        val discovered = files.filter { TrackRules.matchesEpisode(it.name, episode) }.mapNotNull { f ->
+        val discovered = files.filter {
+            if (gt) GtBox.fileIsEpisode(it.name, episode) else TrackRules.matchesEpisode(it.name, episode) && !GtBox.ownsFile(it.name)
+        }.mapNotNull { f ->
             when (TrackRules.classifyTrack(f.path)) {
                 "fr_vf" -> ExternalAudioTrack("fr_vf", "Français (VF FLAC)", "fr", f.path)
                 "jp_broadcast_tv" -> ExternalAudioTrack("jp_broadcast_tv", "Japonais Broadcast TV (FLAC)", "ja", f.path)
