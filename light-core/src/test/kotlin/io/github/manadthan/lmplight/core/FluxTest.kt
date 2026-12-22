@@ -64,6 +64,35 @@ class FluxTest {
         assertTrue(g.update(100, true, 3_200))                  // la fin arrive : reprise
     }
 
+    /** FEAT-048 S1 / S3 — départ retenu jusqu'à 6 s d'avance, sans compter de mise en mémoire ; immédiat si tout est là. */
+    @Test fun feat048GateHoldsDeparture() {
+        val g = BufferGate()
+        g.restart(hold = true)
+        assertTrue(g.starting && !g.open)
+        assertFalse(g.update(3_000, false, 0))
+        assertEquals(50, g.percent(3_000)); assertEquals(99, g.percent(6_000))
+        assertFalse("lecteur pas prêt", g.update(20_000, false, 100, ready = false))
+        assertTrue(g.update(6_000, false, 200))
+        assertTrue(g.open); assertEquals(0, g.stalls); assertEquals(0L, g.stalledMs)
+        assertFalse("ensuite : règle de lecture", g.update(1_900, false, 300))
+        assertEquals(1, g.stalls)
+        g.restart(hold = true)
+        assertTrue("fin de l'épisode en mémoire", g.update(500, true, 400))
+        g.restart()
+        assertTrue("changement de piste : pas d'attente", g.open)
+        assertEquals(99, g.percent(Long.MAX_VALUE))
+    }
+
+    /** FEAT-048 S7 — besoin noté au journal : débit de la vidéo et du FLAC, sans les flux déjà complets. */
+    @Test fun feat048NeedMbps() {
+        val size = 100L * FluxPolicy.BLOCK                                  // 1 Mo/s = 8 Mbit/s
+        fun engine() = FluxEngine(listOf(FluxStream("vidéo", size, RamStorage(), { it / 1_000 })))
+        val e = engine(); e.reader(0, 0)
+        assertEquals(8.0, e.needMbps(), 0.1)
+        e.reader(0, size)
+        assertEquals(0.0, e.needMbps(), 0.0)
+    }
+
     @Test fun s7Meter() {
         val m = ThroughputMeter()
         m.start(0)

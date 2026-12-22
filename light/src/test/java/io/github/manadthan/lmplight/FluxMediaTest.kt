@@ -415,13 +415,16 @@ class FluxMediaTest {
      * Simulation de la lecture de l'ép. 103 : réseau [mbps] / [rttMs] (gigue ±20 ms, graine [seed]), [cuts] (ms
      * simulées : réseau absent). Pas de 10 ms. Les blocs reçus sont comptés (pas copiés).
      */
-    private inner class Sim(val mbps: Double, val rttMs: Long, seed: Long = 1, val cuts: List<LongRange> = emptyList()) {
+    private inner class Sim(val mbps: Double, val rttMs: Long, seed: Long = 1, val cuts: List<LongRange> = emptyList(),
+                            val jitterMs: Int = 20, val rateAt: (Long) -> Double = { mbps },
+                            /** Règle d'avant FEAT-048 : départ dès que Media3 est prêt. */
+                            val legacy: Boolean = false) {
         val fx = fixture
         val rnd = Random(seed)
         val engine = FluxEngine(listOf(
             FluxStream("vidéo", fx.videoSize, Presence(fx.videoSize, true), fx.videoClock()),
             FluxStream("flac", fx.flacSize, Presence(fx.flacSize, false), fx.flacClock())))
-        val gate = BufferGate()
+        val gate = BufferGate().apply { restart(hold = !legacy) }
         var now = 0L
         val dt = 10L
         private inner class Transfer(val r: FluxRequest, var startAt: Long) {
@@ -452,7 +455,7 @@ class FluxMediaTest {
         var primeAt: Long? = null
 
         private fun down() = cuts.any { now in it }
-        private fun rtt() = rttMs + rnd.nextInt(41) - 20
+        private fun rtt() = rttMs + rnd.nextInt(2 * jitterMs + 1) - jitterMs
 
         fun bufferedUs(): Long = minOf(fx.video.at(reader[0]), fx.flacMap.at(reader[1]))
         fun atEnd() = reader[0] >= fx.videoSize && reader[1] >= fx.flacSize
@@ -461,7 +464,7 @@ class FluxMediaTest {
         fun step() {
             now += dt
             // réseau
-            val rate = mbps * 1e6 / 8 * dt / 1000                                 // octets par pas
+            val rate = rateAt(now) * 1e6 / 8 * dt / 1000                                 // octets par pas
             val receiving = transfers.filter { now >= it.startAt }
             if (down()) {
                 for (t in receiving) {                                            // connexion coupée / refusée
@@ -517,10 +520,11 @@ class FluxMediaTest {
             engine.buffered(0, (fx.video.at(reader[0]) - playUs) / 1000); engine.buffered(1, (fx.flacMap.at(reader[1]) - playUs) / 1000)
             val ahead = aheadMs()
             val was = gate.buffering
-            val go = !userPlay || seekStart != null || firstFrameAt == null || gate.update(ahead, engine.complete(0) && engine.complete(1), now)
+            val go = if (gate.starting) userPlay && gate.update(ahead, engine.complete(0) && engine.complete(1), now, ready)
+                else !userPlay || seekStart != null || firstFrameAt == null || gate.update(ahead, engine.complete(0) && engine.complete(1), now)
             if (was && !gate.buffering) resumes += Triple(playUs, engine.aheadMs(0), engine.aheadMs(1))
             // S5 : pendant une mise en mémoire, 30 s sans réseau → « Réseau perdu »
-            if (error == null && (gate.buffering || !ready) && lostSince != null && now - lostSince!! >= FluxPolicy.NET_LOST_MS) {
+            if (error == null && (!gate.open || !ready) && lostSince != null && now - lostSince!! >= FluxPolicy.NET_LOST_MS) {
                 error = FluxException(FluxException.Kind.NETWORK_LOST, "simulé"); ready = false
             }
             playing = ready && go && userPlay && error == null && playUs < fx.durationUs
@@ -552,7 +556,7 @@ class FluxMediaTest {
             engine.cancelActive()
             engine.reader(0, reader[0]); engine.reader(1, reader[1])
             ready = false; needUs = FluxPolicy.SEEK_START_MS * 1000
-            gate.restart()
+            gate.restart(hold = !legacy)
             engine.restart()
             seekStart = now
             runUntil({ seekStart == null })
@@ -620,6 +624,100 @@ class FluxMediaTest {
         assertTrue("A5 pic mémoire ${s.peakMemory}", s.peakMemory <= FluxPolicy.MEMORY_BYTES)
         results["A5 mémoire"] = String.format(Locale.ROOT, "pic=%.1f Mo (blocs %.1f Mo + tampon Media3 ≤ %d Mo) borne=%d Mo ; cache disque FLAC : FluxTest.a5FlacDiskCacheLru (300 Mo, LRU)",
             s.peakMemory / 1048576.0, s.engine.peakMemory / 1048576.0, FluxPolicy.PLAYER_BUFFER_BYTES shr 20, FluxPolicy.MEMORY_BYTES shr 20)
+    }
+
+    /**
+     * FEAT-048 — réseau « Tab S3 », calé sur les journaux du 2026-12-22 (1re image 4,1 s, gel dans 25 démarrages sur 32,
+     * 7,9 s de gel médian) : 5 Mbit/s pendant 8 s puis 11,5 Mbit/s, temps de réponse 200 ± 50 ms.
+     */
+    private fun tabS3(seed: Long, legacy: Boolean = false) =
+        Sim(11.5, 200, seed, jitterMs = 50, rateAt = { if (it < 8_000) 5.0 else 11.5 }, legacy = legacy)
+
+    private class Start(val image: Long, val depart: Long, val stalls: Int, val stallMs: Long)
+
+    /** Démarrages de l'ép. 103 à 5 positions × 4 graines sur le réseau de la Tab S3 ; gels comptés [windowMs] après le départ. */
+    private fun starts(legacy: Boolean, windowMs: Long) = listOf(0L, 300L, 600L, 900L, 1200L).flatMap { pos ->
+        (1L..4L).map { seed ->
+            val s = tabS3(seed, legacy)
+            s.start(pos * 1_000_000)
+            if (pos > 0) s.needUs = FluxPolicy.SEEK_START_MS * 1000            // reprise : prête dès 0,8 s, comme un saut
+            val t0 = s.playUs
+            s.runUntil({ s.playUs > t0 })
+            val depart = s.now
+            s.runUntil({ s.now >= depart + windowMs || s.gate.buffering || s.media3Waiting })
+            var ms = 0L; val n = s.gate.stalls + s.media3Stalls
+            if (n > 0) { val at = s.now; s.runUntil({ !s.gate.buffering && !s.media3Waiting }); ms = s.now - at }
+            Start(s.firstFrameAt!!, depart, n, ms)
+        }
+    }
+
+    /** FEAT-048 A1 / A2 — le gel des journaux Tab S3 est reproduit avec l'ancienne règle, et disparaît avec la nouvelle. */
+    @Test fun feat048StartWithoutFreeze() {
+        media()
+        val old = starts(legacy = true, windowMs = 5_000)
+        val frozen = old.filter { it.stalls > 0 }.map { it.stallMs }.sorted()
+        fun med(l: List<Long>) = l.sorted().let { (it[(it.size - 1) / 2] + it[it.size / 2]) / 2 }
+        val before = med(old.map { it.depart + it.stallMs })
+        val new = starts(legacy = false, windowMs = 30_000)
+        val after = med(new.map { it.depart })
+        val stalls = new.count { it.stalls > 0 }
+        val line = "ancienne règle : gels=${frozen.size}/20 durée_médiane=${if (frozen.isEmpty()) 0 else med(frozen)} ms départ_réel=$before ms ; " +
+            "nouvelle : gels=$stalls/20 en 30 s 1re_image=${med(new.map { it.image })} ms départ=$after ms max=${new.maxOf { it.depart }} ms " +
+            "(${after * 100 / before} %)"
+        println("FEAT-048 $line")
+        results["FEAT-048 A1/A2 démarrages Tab S3"] = line
+        assertTrue("A1 $line", frozen.size >= 12 && med(frozen) in 4_000L..14_000L)
+        assertEquals("A2 $line", 0, stalls)
+        assertTrue("A2 $line", after * 100 <= before * 80)
+    }
+
+    /**
+     * FEAT-048 A4 — 10 sauts longs (tout est à télécharger) à 11,5 Mbit/s : 0 gel dans les 30 s, image d'arrivée aussi rapide
+     * qu'avec l'ancienne règle ; −10 s : aucune attente ajoutée. (Sauts mixtes, image ≤ 1,5 s : [a11SeeksAtTabS3Rate].)
+     */
+    @Test fun feat048Seeks() {
+        media()
+        class R(val image: Long, val depart: Long, val stalls: Int)
+        fun run(legacy: Boolean): R {
+            val s = Sim(11.5, 80, legacy = legacy)
+            s.start(); s.runUntil({ s.playUs >= 60_000_000 })
+            val image = ArrayList<Long>(); val depart = ArrayList<Long>(); var frozen = 0
+            for (min in listOf(5, 10, 3, 15, 8, 20, 12, 2, 18, 6)) {
+                val t0 = s.now; val n0 = s.gate.stalls + s.media3Stalls
+                image += s.seek(min * 60_000_000L).first
+                val at = s.playUs
+                s.runUntil({ s.playUs > at }); depart += s.now - t0
+                s.runUntil({ false }, 30_000)
+                if (s.gate.stalls + s.media3Stalls > n0) frozen++
+                val t1 = s.now
+                val ready = s.seek(s.playUs - 10_000_000).first; val back = s.playUs
+                s.runUntil({ s.playUs > back })
+                assertTrue("retour de 10 s : prêt en $ready ms, départ en ${s.now - t1} ms", s.now - t1 <= ready + 50)
+                s.runUntil({ false }, 5_000)
+            }
+            return R(image.sorted()[5], depart.sorted()[5], frozen)
+        }
+        val old = run(legacy = true); val new = run(legacy = false)
+        val line = "sauts longs 11,5 Mbit/s : ancienne règle image=${old.image} ms départ=${old.depart} ms gels=${old.stalls}/10 ; " +
+            "nouvelle image=${new.image} ms départ=${new.depart} ms gels=${new.stalls}/10"
+        println("FEAT-048 $line")
+        results["FEAT-048 A4 sauts"] = line
+        assertEquals(line, 0, new.stalls)
+        assertTrue(line, new.image <= old.image * 1.1)
+    }
+
+    /** FEAT-048 A5 — réseau lent, coupure pendant l'attente, pause pendant l'attente. */
+    @Test fun feat048SlowCutPause() {
+        media()
+        val slow = Sim(6.0, 80); slow.start(); slow.runUntil({ slow.playUs > 0 })
+        assertTrue("départ à ${slow.aheadMs()} ms d'avance", slow.aheadMs() in 5_900..7_500)
+        val cut = Sim(5.0, 80, cuts = listOf(3_000L until 63_000L)); cut.start(); cut.runUntil({ cut.error != null }, 60_000)
+        assertEquals(FluxException.Kind.NETWORK_LOST, cut.error?.kind)
+        assertEquals("rien n'a été joué", 0L, cut.playUs)
+        val pause = Sim(11.5, 80); pause.start(); pause.userPlay = false; pause.runUntil({ false }, 30_000)
+        assertEquals("pause pendant l'attente", 0L, pause.playUs)
+        pause.userPlay = true; pause.runUntil({ pause.playUs > 0 }, 100)
+        assertTrue("reprise immédiate", pause.playUs > 0)
     }
 
     /** A3 — 6 Mbit/s (< besoin) : mises en mémoire annoncées, reprise à ≥ 10 s d'avance vidéo **et** FLAC. */
@@ -788,7 +886,7 @@ class FluxMediaTest {
             assertTrue("lecture continuée sur l'avance pendant la coupure (${(errAt - cut.first) / 1000} s)", errAt - cut.first >= 30_000)
             s.runUntil({ s.now > cut.last })                               // réseau revenu
             assertEquals("position gardée", pos, s.playUs)
-            s.error = null; s.lostSince = null; s.gate.restart(); s.needUs = FluxPolicy.START_AHEAD_MS * 1000   // « Réessayer »
+            s.error = null; s.lostSince = null; s.gate.restart(hold = true); s.needUs = FluxPolicy.START_AHEAD_MS * 1000   // « Réessayer »
             val t0 = s.now
             s.runUntil({ s.playUs > pos + 30_000_000 }, 300_000)
             assertTrue("reprise après « Réessayer »", s.playUs > pos + 30_000_000)

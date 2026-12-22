@@ -224,7 +224,8 @@ class EpisodePlayer(
 
     val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         // FEAT-030c : Media3 garde 10-15 s (≤ 16 Mo, dans la borne Q3) ; la source à blocs anticipe au-delà ;
-        // démarrage dès 2 s (Q2), saut/piste dès 800 ms (FEAT-030b A10/A11), reprise après mise en mémoire à 10 s (Q1)
+        // prêt dès 2 s (Q2), saut/piste dès 800 ms (FEAT-030b A10/A11), reprise après mise en mémoire à 10 s (Q1) ;
+        // FEAT-048 : au démarrage et après un saut, l'image et le son ne partent qu'à 6 s d'avance ([BufferGate])
         .setLoadControl(LightLoadControl { jump != null })
         // piège media3 ≥ 1.11 (Plus, APK 209-222) : ordonnancement dynamique désactivé
         .experimentalSetDynamicSchedulingEnabled(false)
@@ -247,9 +248,44 @@ class EpisodePlayer(
         }
     }
 
+    /** FEAT-048 — attente du départ (démarrage, saut) : origine du temps, 1re image affichée. */
+    private class Depart(val t0: Long) { var imageMs = -1L }
+    private var depart: Depart? = null
+    /** Erreur montrée : la porte est au repos jusqu'à « Réessayer » ou un nouveau démarrage (message affiché une fois). */
+    private var failed = false
+
+    /** Pendant l'attente du départ, la porte est lue plus souvent : pas de retard quand les données sont déjà là. */
+    private val departTick = object : Runnable {
+        override fun run() {
+            if (released || failed || !gate.starting) return
+            gateTick()
+            if (gate.starting) main.postDelayed(this, DEPART_TICK_MS)
+        }
+    }
+
+    /** Retient le départ jusqu'à l'avance requise ; [t0] : origine du temps noté au journal. */
+    private fun hold(t0: Long) {
+        failed = false
+        gate.restart(hold = true)
+        depart = Depart(t0)
+        player.playWhenReady = false
+        main.removeCallbacks(departTick)
+        main.postDelayed(departTick, DEPART_TICK_MS)
+    }
+
+    private fun logDepart(r: FluxRunner, ahead: Long) {
+        val d = depart ?: return
+        depart = null
+        LightLog.i(String.format(Locale.ROOT, "Réseau départ en %d ms image=%s avance=%s requise=%.1f s débit=%s besoin=%.1f Mbit/s",
+            SystemClock.elapsedRealtime() - d.t0, if (d.imageMs >= 0) "${d.imageMs} ms" else "?", aheadText(ahead),
+            FluxPolicy.DEPART_MS / 1000.0, mbps(r), r.locked { it.needMbps() }))
+    }
+
     /** FEAT-030c — positions au flux, avance, porte de mise en mémoire (toutes les 250 ms). */
     private fun gateTick() {
         val r = runner ?: return
+        if (failed) return
+        if (!userPlay) depart = null                 // pause pendant l'attente : temps de départ sans signification
         // tampon de Media3 de chaque flux : dernier échantillon chargé − position (axe du FLAC)
         val posUs = player.currentPosition.coerceAtLeast(0) * 1000
         if (track != null) r.buffered(loaded.bufferedMs(0, posUs), loaded.bufferedMs(1, posUs))
@@ -260,7 +296,10 @@ class EpisodePlayer(
         }
         val now = SystemClock.elapsedRealtime()
         val wasBuffering = gate.buffering
-        val go = !userPlay || !firstFrameLogged || jump != null || gate.update(ahead, complete, now)
+        val wasStarting = gate.starting
+        val go = if (wasStarting) userPlay && gate.update(ahead, complete, now, ready = player.playbackState == Player.STATE_READY)
+            else !userPlay || !firstFrameLogged || jump != null || gate.update(ahead, complete, now)
+        if (wasStarting && !gate.starting) logDepart(r, ahead)
         if (wasBuffering && !gate.buffering)
             LightLog.i(String.format(Locale.ROOT, "Réseau reprise après mise en mémoire de %d ms avance=%.1f s position=%d s",
                 gate.stalledMs - stalledBefore, ahead / 1000.0, positionMs / 1000))
@@ -269,10 +308,12 @@ class EpisodePlayer(
             LightLog.w(String.format(Locale.ROOT, "Réseau mise en mémoire avance=%.1f s débit=%s position=%d s", ahead / 1000.0, mbps(r), positionMs / 1000))
         }
         // S5 / S6 : pendant une mise en mémoire, une erreur définitive (ou 30 s sans réseau) est montrée tout de suite
-        if (gate.buffering || player.playbackState == Player.STATE_BUFFERING) r.failure()?.let { failNow(it); return }
+        if (!gate.open || player.playbackState == Player.STATE_BUFFERING) r.failure()?.let { failNow(it); return }
         player.playWhenReady = userPlay && go
         // S3 : « Mise en mémoire… n % » (porte, ou Media3 lui-même à court de données)
         val show = if (!userPlay || !firstFrameLogged) null
+            // départ retenu : message une fois l'image d'arrivée affichée (FEAT-048 S1)
+            else if (gate.starting && jump?.frame != false) gate.percent(ahead)
             else if (gate.buffering) gate.percent(ahead)
             else if (player.playbackState == Player.STATE_BUFFERING && jump == null) gate.percent(if (ahead == Long.MAX_VALUE) 0 else ahead)
             else null
@@ -283,6 +324,7 @@ class EpisodePlayer(
     /** FEAT-030c S5 / S6 — erreur du flux montrée sans attendre Media3 : lecteur arrêté, « Réessayer » reprend à la position. */
     private fun failNow(e: FluxException) {
         LightLog.e("Lecture erreur $label : ${e.kind} ${e.message} position=${positionMs / 1000} s")
+        failed = true
         player.stop()
         sample(); window.reset()
         jump = null
@@ -473,6 +515,7 @@ class EpisodePlayer(
                 val flux = fluxError(error)
                 LightLog.e("Lecture erreur $label : ${error.errorCodeName} — " + if (flux != null) "${flux.kind} ${flux.message}" else msg)
                 sample(); window.reset()
+                failed = true
                 jump = null
                 if (buffering != null) { buffering = null; listener.onBuffering(null) }
                 listener.onError(msg, flac, flux?.kind == FluxException.Kind.AUTH)
@@ -482,7 +525,6 @@ class EpisodePlayer(
             timeline.duration / 90_000.0, timeline.cells.size, timeline.totalSectors))
         LightLog.i("Lecture ${choice.log}" + if (mpeg2 != null) " threads=$THREADS compensation_rendu=${io.github.manadthan.lmplight.mpeg2.Mpeg2VideoRenderer.RELEASE_COMPENSATION_US / 1000} ms" else "")
         start(track, startMs, if (startMs > 0) JumpKind.RESUME else null, reuseRunner = false)
-        player.playWhenReady = true
         main.postDelayed(tick, 1_000)
     }
 
@@ -512,6 +554,7 @@ class EpisodePlayer(
      */
     private fun start(t: EpisodeTrack?, videoMs: Long, kind: JumpKind?, reuseRunner: Boolean) {
         val from = if (track != null || dvdAudioTracks.isNotEmpty()) positionMs else 0L
+        failed = false
         track = t
         map = FlacTimeMap(t?.track)
         probe.skips.clear(); probe.stats.clear(); probe.flags.clear(); syncSeconds = 0
@@ -523,7 +566,9 @@ class EpisodePlayer(
             LightLog.i("Audio DVD (${dvdAudioTracks.size} piste(s) : ${dvdAudioTracks.joinToString { it.label }})")
         }
         jump = kind?.let { Jump(it, from, videoMs, SystemClock.elapsedRealtime()) }
-        gate.restart()
+        // changement de piste : pas d'attente (la vidéo est déjà là), sauf si le départ était déjà retenu
+        val t0 = depart?.t0 ?: startedAt
+        if (kind != JumpKind.TRACK || gate.starting) hold(t0) else gate.restart()
         loaded.reset()
         val videoByte = if (videoMs > 0) timeline.seekPoint(videoMs * 90).first * SECTOR else 0L
         val existing = runner
@@ -543,6 +588,7 @@ class EpisodePlayer(
         if (released) return
         val now = SystemClock.elapsedRealtime()
         jump?.let { it.frame = true; it.markFrame(now) }
+        depart?.let { if (it.imageMs < 0) it.imageMs = now - it.t0 }
         maybeEndJump()
         runner?.onFirstFrame()                   // FEAT-030c : fin de l'anticipation de démarrage / de saut
         if (firstFrameLogged) return
@@ -569,7 +615,7 @@ class EpisodePlayer(
         val to = videoMs.coerceIn(0, durationMs)
         jump = Jump(kind, positionMs, to, SystemClock.elapsedRealtime())
         probe.stats.clear(); syncSeconds = 0
-        gate.restart()
+        hold(SystemClock.elapsedRealtime())
         loaded.reset()
         vobSubCollector?.reset()
         val videoByte = timeline.seekPoint(to * 90).first * SECTOR
@@ -585,13 +631,13 @@ class EpisodePlayer(
         start(t, pos, JumpKind.TRACK, reuseRunner = true)
     }
 
-    fun togglePause() { userPlay = !userPlay; player.playWhenReady = userPlay && !gate.buffering }
+    fun togglePause() { userPlay = !userPlay; player.playWhenReady = userPlay && gate.open }
 
     /** FEAT-043 S1/S3 — pause explicite (minuteur de sommeil, touche PAUSE). */
     fun pause() { userPlay = false; player.playWhenReady = false }
 
     /** FEAT-043 S1 — reprise explicite (touche PLAY). */
-    fun play() { userPlay = true; player.playWhenReady = !gate.buffering }
+    fun play() { userPlay = true; player.playWhenReady = gate.open }
 
     /** FEAT-043 S4 — vitesse de lecture sur l'horloge FLAC maître Media3 (`0,75×`..`1,5×`). */
     fun setPlaybackSpeed(factor: Float) { player.setPlaybackSpeed(factor.coerceIn(0.5f, 2.0f)) }
@@ -602,9 +648,9 @@ class EpisodePlayer(
     /** S4 / FEAT-030c S5 : Réessayer reprend à la position courante (source « seekable ») ; le réseau a de nouveau 30 s. */
     fun retry() {
         runner?.retry()
-        gate.restart()
         userPlay = true
-        player.prepare(); player.playWhenReady = true
+        hold(SystemClock.elapsedRealtime())
+        player.prepare()
     }
 
     /** S8 : rejouer avec une autre piste après une erreur du FLAC. */
@@ -612,7 +658,7 @@ class EpisodePlayer(
         val pos = positionMs
         userPlay = true
         start(t, pos, JumpKind.TRACK, reuseRunner = runner != null)
-        player.playWhenReady = true
+        player.playWhenReady = gate.open
     }
 
     private var totalLogged = false
@@ -635,6 +681,7 @@ class EpisodePlayer(
         logTotal()
         released = true
         main.removeCallbacks(tick)
+        main.removeCallbacks(departTick)
         player.release()
         runner?.close(); runner = null
         localCloseables.forEach { runCatching { it.close() } }
@@ -647,6 +694,8 @@ class EpisodePlayer(
         const val SYNC_WINDOW_S = 25
         /** FEAT-030c — période de la porte de mise en mémoire. */
         const val GATE_MS = 250L
+        /** FEAT-048 — même porte pendant l'attente du départ. */
+        const val DEPART_TICK_MS = 50L
 
         /** FEAT-030c — l'erreur de flux (S5 / S6) d'une erreur de lecture, s'il y en a une. */
         fun fluxError(e: Throwable): FluxException? {

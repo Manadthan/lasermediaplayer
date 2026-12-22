@@ -162,6 +162,25 @@ class FluxEngine(streams: List<FluxStream>, private val storeBytes: Long = FluxP
         return st.rel(end)
     }
 
+    /**
+     * FEAT-048 S7 — débit nécessaire à la lecture des [FluxPolicy.NEED_WINDOW_MS] à venir (Mbit/s, vitesse 1×) ; un flux
+     * dont tout le reste est là (FLAC en cache) ne compte pas.
+     */
+    fun needMbps(): Double = streams.indices.sumOf { s ->
+        val st = streams[s]
+        val from = st.reader ?: 0L
+        val t0 = st.timeMs(from)
+        if (from >= st.size || complete(s)) 0.0 else {
+            var lo = from; var hi = st.size                       // 1er octet à t0 + 30 s (timeMs croît avec l'octet)
+            while (hi - lo > SECTOR) {
+                val mid = (lo + hi) / 2
+                if (st.timeMs(mid) - t0 < FluxPolicy.NEED_WINDOW_MS) lo = mid else hi = mid
+            }
+            val ms = st.timeMs(hi.coerceAtMost(st.size - 1)) - t0
+            if (ms <= 0) 0.0 else (hi - from) * 8.0 / ms / 1000.0
+        }
+    }
+
     /** Tout le reste du flux [s] est en mémoire. */
     fun complete(s: Int): Boolean = streams[s].reader?.let { contiguousEnd(s, it) >= streams[s].size } ?: false
 

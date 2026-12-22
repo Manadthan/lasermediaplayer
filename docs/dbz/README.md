@@ -133,7 +133,7 @@ Light lit la **VF ou la JP TV** en FLAC, calée sur l'image, **sans FlacSync** (
 ### Flux optimisé (FEAT-030c)
 Les octets passent **directement de Drive à Media3** (pas de serveur HTTP local), par blocs de 128 Kio, sur les **plages
 exactes** de l'épisode (secteurs des cellules) et du FLAC de la piste ; aucune requête pour un bloc en mémoire ou en route.
-- `light-core` : `FluxPolicy` (défauts Q1-Q6 : démarrage à 2 s, mise en mémoire sous 2 s / reprise à 10 s, avance visée
+- `light-core` : `FluxPolicy` (défauts Q1-Q6 : lecteur prêt à 2 s, départ de l'image et du son à 6 s (FEAT-048), mise en mémoire sous 2 s / reprise à 10 s, avance visée
   50 s, borne mémoire 96 Mo = 80 Mo de blocs + 16 Mo de tampon Media3, cache disque FLAC 300 Mo LRU, nouveaux essais
   1 s / 2 s / 4 s, réseau perdu après 30 s) ; `FluxEngine` (décisions sans fil ni horloge : bloc urgent d'abord, puis le
   flux le moins en avance, puis le reste du FLAC ; éviction derrière au-delà de 15 s, puis devant au-delà de la cible) ;
