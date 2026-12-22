@@ -229,6 +229,8 @@ class EpisodePlayer(
         // piège media3 ≥ 1.11 (Plus, APK 209-222) : ordonnancement dynamique désactivé
         .experimentalSetDynamicSchedulingEnabled(false)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+        // FEAT-043 S1 : pause automatique au débranchement casque filaire ou Bluetooth
+        .setHandleAudioBecomingNoisy(true)
         .build()
 
     private var ticks = 0
@@ -449,6 +451,14 @@ class EpisodePlayer(
                 maybeEndJump()
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) {
+                    userPlay = false
+                    LightLog.i("Pause automatique (casque/focus audio, reason=$reason)")
+                }
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 val now = SystemClock.elapsedRealtime()
                 if (state == Player.STATE_READY && !firstFrameLogged)
@@ -576,6 +586,15 @@ class EpisodePlayer(
     }
 
     fun togglePause() { userPlay = !userPlay; player.playWhenReady = userPlay && !gate.buffering }
+
+    /** FEAT-043 S1/S3 — pause explicite (minuteur de sommeil, touche PAUSE). */
+    fun pause() { userPlay = false; player.playWhenReady = false }
+
+    /** FEAT-043 S1 — reprise explicite (touche PLAY). */
+    fun play() { userPlay = true; player.playWhenReady = !gate.buffering }
+
+    /** FEAT-043 S4 — vitesse de lecture sur l'horloge FLAC maître Media3 (`0,75×`..`1,5×`). */
+    fun setPlaybackSpeed(factor: Float) { player.setPlaybackSpeed(factor.coerceIn(0.5f, 2.0f)) }
 
     /** Lecture voulue par l'utilisateur (la porte de mise en mémoire peut la retenir). */
     val isPlaying: Boolean get() = userPlay

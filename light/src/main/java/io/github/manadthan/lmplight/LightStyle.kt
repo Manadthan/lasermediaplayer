@@ -167,7 +167,7 @@ object LightStyle {
 
     fun hudPillButton(
         ctx: Context,
-        iconRes: Int,
+        iconRes: Int?,
         label: String,
         onClick: () -> Unit,
     ): Button = Button(ctx).apply {
@@ -181,12 +181,14 @@ object LightStyle {
         minimumHeight = dp(ctx, 44)
         setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
         stateListAnimator = null
-        val d = ctx.getDrawable(iconRes)?.mutate()
-        d?.setColorFilter(LightPalette.TEXT_PRIMARY, PorterDuff.Mode.SRC_IN)
-        val sz = dp(ctx, 18)
-        d?.setBounds(0, 0, sz, sz)
-        setCompoundDrawables(d, null, null, null)
-        compoundDrawablePadding = dp(ctx, 6)
+        if (iconRes != null) {
+            val d = ctx.getDrawable(iconRes)?.mutate()
+            d?.setColorFilter(LightPalette.TEXT_PRIMARY, PorterDuff.Mode.SRC_IN)
+            val sz = dp(ctx, 18)
+            d?.setBounds(0, 0, sz, sz)
+            setCompoundDrawables(d, null, null, null)
+            compoundDrawablePadding = dp(ctx, 6)
+        }
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = dp(ctx, 4)
             marginEnd = dp(ctx, 4)
