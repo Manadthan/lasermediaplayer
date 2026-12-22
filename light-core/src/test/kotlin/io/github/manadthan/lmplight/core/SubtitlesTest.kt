@@ -150,7 +150,7 @@ Lisible 3 (ligne vide manquante avant)
     @Test fun realVolume18() {
         val dir = System.getProperty("light.subtitles")?.let(::File)
         assumeTrue("light.subtitles absent", dir != null && dir.isDirectory)
-        val srts = dir!!.walkTopDown().filter { it.isFile && it.name.endsWith(".srt", true) }.toList()
+        val srts = dir!!.walkTopDown().filter { it.isFile && it.name.startsWith("DBZ_") && it.name.endsWith(".srt", true) }.toList()
         assumeTrue("aucun .srt", srts.isNotEmpty())
         for (s in srts) {
             val p = SrtParser.parse(s.readBytes())

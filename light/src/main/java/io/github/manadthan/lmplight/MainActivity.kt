@@ -1170,6 +1170,12 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            // FEAT-049 : sous-titres des titres d'un DVD hors volumes DBZ
+            for (t in if (d.volume == null) d.allTitles() else emptyList()) for (sf in subtitlesOf(t.ref, target, m).values) {
+                if (seen.add(sf.key)) {
+                    aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
+                }
+            }
             for (cf in m.files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }) {
                 if (seen.add(cf.key)) {
                     aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
@@ -1235,7 +1241,9 @@ class MainActivity : Activity() {
             val status = rp?.label ?: if (watched?.isWatched(t.title) == true) "Vu" else null
             val langs = t.audioTracks.filter { it.codec.supported }.joinToString(" · ") { it.label }.ifEmpty { "aucune piste audio supportée" }
             val ratio = if (t.aspect > 1.5f) "16:9" else "4:3"
-            "Titre ${t.title} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs"
+            val st = iso?.let { subtitlesOf(t.ref, it, media).keys }.orEmpty()
+            "Titre ${t.title} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs" +
+                if (st.isEmpty()) "" else " · ST " + st.joinToString(" ") { EpisodeSubtitles.label(it) }
         }
         val lv = list(col, labels) { i -> openEpisode(shown[i].ref, resumes?.get(shown[i].title)) }
         lv.setOnItemLongClickListener { _, _, i, _ ->
@@ -1248,6 +1256,12 @@ class MainActivity : Activity() {
             screen = Screen.EPISODE_MENU
             true
         }
+    }
+
+    /** FEAT-030d / FEAT-049 — sous-titres externes : par numéro d'épisode (volume DBZ), par ISO et titre (autre DVD). */
+    private fun subtitlesOf(ref: EpisodeRef, target: CloudIso, m: FolderMedia?): Map<String, CloudFile> {
+        val files = m?.subtitles.orEmpty()
+        return if (ref.generic) EpisodeSubtitles.forTitle(target.name, ref.title, files) else EpisodeSubtitles.forEpisode(ref.episode, files)
     }
 
     private fun tracksOf(d: LightDisc, m: FolderMedia?, e: EpisodeRef): List<EpisodeTrack> {
@@ -1330,14 +1344,15 @@ class MainActivity : Activity() {
             return
         }
         val chosen: EpisodeTrack? = if (tracks.isEmpty()) null else if (next != null) NextEpisode.track(tracks, next, settings) else settings.startTrack(tracks, resume)
-        val subs = if (ref.generic) emptyMap() else EpisodeSubtitles.forEpisode(ref.episode, m?.subtitles.orEmpty())
+        val subs = subtitlesOf(ref, target, m)
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
         if (chosen != null) {
             LightLog.i("Pistes ép. ${ref.episode} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
                 " → ${chosen.id} ; sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}" +
                 if (next != null) " (enchaîné)" else "")
         } else {
-            LightLog.i("Audio DVD ${ref.label} : ${dvdAudio.joinToString { it.label }} ; ratio=${if (aspect > 1.5f) "16:9" else "4:3"}")
+            LightLog.i("Audio DVD ${ref.label} : ${dvdAudio.joinToString { it.label }} ; ratio=${if (aspect > 1.5f) "16:9" else "4:3"} ; " +
+                "sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}")
         }
         val decoders = Diagnostics.decoders()
         // FEAT-030a2 S2 / S4 : MediaCodec s'il existe, sinon le décodeur intégré, sinon le message (pas d'écran noir)
@@ -1418,12 +1433,12 @@ class MainActivity : Activity() {
             }
             main.post {
                 r.onSuccess { parsed ->
-                    if (parsed.ignored > 0) LightLog.w("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} : ${parsed.ignored} réplique(s) illisible(s) ignorée(s)")
-                    LightLog.i("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} : ${parsed.cues.size} répliques (${parsed.charset})")
+                    if (parsed.ignored > 0) LightLog.w("Sous-titres ${p.ref.label} ${EpisodeSubtitles.label(lang)} : ${parsed.ignored} réplique(s) illisible(s) ignorée(s)")
+                    LightLog.i("Sous-titres ${p.ref.label} ${EpisodeSubtitles.label(lang)} : ${parsed.cues.size} répliques (${parsed.charset})")
                     p.loaded[lang] = SubtitleTrack(lang, parsed.cues)
                     if (playing === p && p.subtitleLang == lang && subtitles?.track?.lang != lang) subtitles?.show(p.loaded[lang])
                 }.onFailure { e ->
-                    LightLog.e("Sous-titres ép. ${p.ref.episode} ${EpisodeSubtitles.label(lang)} illisibles : ${DriveBrowser.message(e)}")
+                    LightLog.e("Sous-titres ${p.ref.label} ${EpisodeSubtitles.label(lang)} illisibles : ${DriveBrowser.message(e)}")
                     p.failedSubs += lang
                 }
             }

@@ -140,12 +140,36 @@ object EpisodeSubtitles {
      * `SubtitleNames.matchesEpisode` (pas `DBZ_1103_FR.srt` pour le 103), langue d'après le chemin ; pour une langue
      * trouvée deux fois, le `.srt` puis le chemin le plus court.
      */
-    fun forEpisode(episode: Int, files: List<CloudFile>): Map<String, CloudFile> {
-        val found = files.filter { f ->
-            val name = f.path.substringAfterLast('/')
-            SubtitleNames.isSubtitle(name) && name.substringAfterLast('.').lowercase() in READABLE &&
-                SubtitleNames.matchesEpisode(name, episode)
-        }.mapNotNull { f -> SubtitleNames.languageOf(f.path)?.takeIf { it in LANGS }?.let { it to f } }
+    fun forEpisode(episode: Int, files: List<CloudFile>): Map<String, CloudFile> =
+        byLanguage(files.filter { SubtitleNames.matchesEpisode(nameOf(it), episode) && !TITLE_FILE.containsMatchIn(nameOf(it)) }) {
+            SubtitleNames.languageOf(it.path)
+        }
+
+    /**
+     * FEAT-049 — sous-titres du titre [title] d'un DVD hors volumes DBZ : `<ISO>_T<nn>_<LANGUE>.srt`, où `<ISO>` est le nom
+     * de l'ISO [isoName] sans son extension (`FILM_T01_FR.srt` pour `FILM.iso`). Majuscules, espaces, tirets et
+     * soulignés ne comptent pas ; la langue est lue dans le nom du fichier, pas dans celui de ses dossiers.
+     */
+    fun forTitle(isoName: String, title: Int, files: List<CloudFile>): Map<String, CloudFile> {
+        val disc = isoName.substringAfterLast('/').replace(ISO_EXTENSION, "").replace(SEPARATORS, " ").trim()
+        if (disc.isEmpty()) return emptyMap()
+        val wanted = Regex("^${Regex.escape(disc)} T0*$title(?![0-9])", RegexOption.IGNORE_CASE)
+        return byLanguage(files.filter { wanted.containsMatchIn(nameOf(it).replace(SEPARATORS, " ").trim()) }) { f ->
+            // le nom de l'ISO peut contenir un mot de langue (« …_JP ») : seule la suite du numéro de titre compte
+            SubtitleNames.languageOf(nameOf(f).replace(SEPARATORS, " ").trim().replace(wanted, ""))
+        }
+    }
+
+    private val ISO_EXTENSION = Regex("""\.iso$""", RegexOption.IGNORE_CASE)
+    private val SEPARATORS = Regex("""[\s_-]+""")
+    /** Fichier d'un titre de DVD (`…_T01_FR.srt`) : jamais celui d'un épisode, même si le nom du disque a un numéro. */
+    private val TITLE_FILE = Regex("""[\s_-]T\d{1,2}[\s_-][A-Za-z]{2,}\.[^.]+$""", RegexOption.IGNORE_CASE)
+
+    private fun nameOf(f: CloudFile): String = f.path.substringAfterLast('/')
+
+    private fun byLanguage(files: List<CloudFile>, languageOf: (CloudFile) -> String?): Map<String, CloudFile> {
+        val found = files.filter { nameOf(it).substringAfterLast('.', "").lowercase() in READABLE }
+            .mapNotNull { f -> languageOf(f)?.takeIf { it in LANGS }?.let { it to f } }
         val out = LinkedHashMap<String, CloudFile>()
         for (lang in LANGS) {
             found.filter { it.first == lang }.map { it.second }
