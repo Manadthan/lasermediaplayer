@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import io.github.manadthan.lmpplus.copy.openDriveDisc
 import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.DiscCopyFlow
+import io.github.manadthan.lmpplus.storage.SessionLog
 import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.DecryptingSource
@@ -17,6 +18,7 @@ import io.github.manadthan.lmpplus.stream.DriveDisc
 import io.github.manadthan.lmpplus.stream.DriveReadException
 import io.github.manadthan.lmpplus.stream.DvdIndex
 import io.github.manadthan.lmpplus.stream.DvdIndexer
+import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.TitleKeys
 import io.github.pierrebog.lasermediaplayer.LaserApp
@@ -31,7 +33,7 @@ import java.util.concurrent.Executors
  * auprès du lecteur) et sur la source cloud (S3 avec clé d'écriture ou Google Drive). Pendant la copie, le lecteur
  * est réservé comme pour une lecture (tiroir verrouillé, pas de reclassement).
  *
- * Journaux : étapes et causes seulement ; jamais la source, une clé, une URL signée, un jeton ni le nom du disque.
+ * Journaux (logcat et dbz.log, donc « Exporter les journaux », FEAT-059) : étapes et causes seulement ; jamais la source, une clé, une URL signée, un jeton ni le nom du disque.
  */
 internal object DiscCopyHost {
     private val main = Handler(Looper.getMainLooper())
@@ -48,8 +50,8 @@ internal object DiscCopyHost {
             f.listener = { s ->
                 screen.value = s
                 when (s) {
-                    is DiscCopyFlow.Screen.Failed -> Log.w(TAG, "FEAT-007b: copy failed, ${s.problem.kind}")
-                    is DiscCopyFlow.Screen.Done -> Log.i(TAG, "FEAT-007b: copy done, resumed=${s.resumed}, unreadable=${s.unreadableSectors}")
+                    is DiscCopyFlow.Screen.Failed -> log(Log.WARN, "copie en échec : ${s.problem.kind}" + (s.problem.code?.let { " ($it)" } ?: ""))
+                    is DiscCopyFlow.Screen.Done -> log(Log.INFO, "copie finie : reprise=${s.resumed} illisibles=${s.unreadableSectors}")
                     else -> {}
                 }
             }
@@ -85,7 +87,7 @@ internal object DiscCopyHost {
             var disc: DriveDisc? = null
             try {
                 disc = openDriveDisc(token) ?: throw IOException("lecteur inaccessible")
-                Log.i(TAG, "FEAT-007b: disc opened ($destination), ${disc.size / 2048} sectors")
+                log(Log.INFO, "disque ouvert, destination=$destination, ${disc.size / 2048} secteurs")
                 val index = DvdIndexer.index(DecryptingSource(disc, NO_KEYS))
                 return Job(drive, disc, index, target)
             } catch (e: Throwable) {
@@ -105,6 +107,8 @@ internal object DiscCopyHost {
             progress: CloudCopy.Progress,
             cancelled: () -> Boolean,
             paused: () -> Boolean,
+            trouble: ReadTrouble,
+            onLimit: (ReadTrouble) -> Boolean,
         ): CloudCopy.Result
         fun discard(discId: String)
     }
@@ -118,7 +122,9 @@ internal object DiscCopyHost {
             progress: CloudCopy.Progress,
             cancelled: () -> Boolean,
             paused: () -> Boolean,
-        ) = copy.run(disc, NO_KEYS, index, plan, progress, cancelled, paused)
+            trouble: ReadTrouble,
+            onLimit: (ReadTrouble) -> Boolean,
+        ) = copy.run(disc, NO_KEYS, index, plan, progress, cancelled, paused, trouble, onLimit)
         override fun discard(discId: String) = copy.discard(discId)
     }
 
@@ -131,7 +137,9 @@ internal object DiscCopyHost {
             progress: CloudCopy.Progress,
             cancelled: () -> Boolean,
             paused: () -> Boolean,
-        ) = copy.run(disc, NO_KEYS, index, plan, progress, cancelled, paused)
+            trouble: ReadTrouble,
+            onLimit: (ReadTrouble) -> Boolean,
+        ) = copy.run(disc, NO_KEYS, index, plan, progress, cancelled, paused, trouble, onLimit)
         override fun discard(discId: String) = copy.discard(discId)
     }
 
@@ -143,19 +151,33 @@ internal object DiscCopyHost {
     ) : DiscCopyFlow.Job {
         private var closed = false
 
-        override fun plan(): CloudCopy.Plan = target.plan(index).also { Log.i(TAG, "FEAT-007b: plan ${it.javaClass.simpleName}") }
+        override fun plan(): CloudCopy.Plan = target.plan(index).also { log(Log.INFO, "copie : plan ${it.javaClass.simpleName}") }
 
         override fun run(
             plan: CloudCopy.Plan,
             progress: CloudCopy.Progress,
             cancelled: () -> Boolean,
             paused: () -> Boolean,
+            onLimit: (ReadTrouble) -> Boolean,
         ): CloudCopy.Result {
             val t0 = System.nanoTime()
-            // les secteurs arrivent déchiffrés par libdvdcss : aucune clé de titre à fournir ici
-            return target.run(disc, index, plan, progress, cancelled, paused).also {
-                val s = (System.nanoTime() - t0) / 1e9
-                Log.i(TAG, "FEAT-007b: ${it.parts} parts in %.0f s, %.1f MB/s".format(s, it.report.sectors * 2048 / 1e6 / s))
+            val trouble = ReadTrouble()
+            var done = 0L
+            var total = 0L
+            var end = "finie"
+            try {
+                // les secteurs arrivent déchiffrés par libdvdcss : aucune clé de titre à fournir ici
+                return target.run(disc, index, plan, { d, t, bad -> done = d; total = t; progress.update(d, t, bad) },
+                                  cancelled, paused, trouble) {
+                    log(Log.WARN, "copie : plus de 1 % illisible à ${DiscCopyFlow.percentOf(done, total)} %, question posée · ${it.describe()}")
+                    onLimit(it).also { yes -> log(Log.INFO, "copie : ${if (yes) "continuer" else "arrêter"}") }
+                }
+            } catch (e: Throwable) {
+                end = "arrêtée, ${CloudLibrary.describe(e)}"
+                throw e
+            } finally {
+                log(Log.INFO, "copie $end à ${DiscCopyFlow.percentOf(done, total)} % en ${(System.nanoTime() - t0) / 1_000_000_000} s" +
+                    if (trouble.count > 0) " · ${trouble.describe()}" else "")
             }
         }
 
@@ -168,6 +190,8 @@ internal object DiscCopyHost {
             (app as LaserApp).drives.endPlayback(drive, eject = false)
         }
     }
+
+    private fun log(priority: Int, msg: String) = SessionLog.tagged(app, TAG, priority, msg)
 
     private val NO_KEYS = TitleKeys(emptyMap())
     private const val TAG = "LmpPlus/Copy"

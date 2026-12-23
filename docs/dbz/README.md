@@ -413,6 +413,13 @@ son index `.idx` dans la source : la bibliothèque l'ouvre ensuite sans indexer 
 - Banc : `plus-stream cloud upload <image brute> --keys <clés> --state <dossier> [--stop-after-mb N]` (source dans
   `LMP_S3_*`). Aucun fichier amont touché ; la CI installe NDK et CMake.
 
+- **Disque abîmé (FEAT-059, 2026-12-23)** : au-delà de 1 % illisible, la copie s'arrête et demande « Continuer malgré
+  tout » ou « Arrêter la copie ». Continuer lève la limite et n'essaie plus chaque secteur qu'une fois. Annuler et Mettre
+  en pause agissent aussi au milieu d'une zone illisible. La copie pendant la lecture (FEAT-015) ne pose pas la question :
+  elle échoue comme avant. `ReadTrouble` donne la ligne de journal ; étapes, échecs et codes du lecteur vont dans `dbz.log`
+  (`[Copy]`, `[BgCopy]`) : `-2` = erreur de lecture (support **ou** USB, liblaser ne les distingue pas ici), `-1` =
+  libdvdcss, `court` = lecture trop courte ; la durée aide à trancher (échecs lents : support ; immédiats : lecteur).
+
 ## Google Drive dans la bibliothèque cloud (FEAT-006b, 2026-12-06)
 - **Source** : onglet « Google Drive » de l'écran Source, à côté de « S3 / Backblaze B2 ». Connexion par le compte Google
   de l'appareil (Play services, `AuthorizationClient`, portée `drive.readonly`) ; dossier = lien, identifiant ou chemin

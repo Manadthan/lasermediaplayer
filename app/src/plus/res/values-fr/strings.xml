@@ -61,6 +61,9 @@
     <string name="copy_measuring">Mesure du débit…</string>
     <string name="copy_unreadable">%1$d secteurs illisibles remplacés par des zéros</string>
     <string name="copy_ask_cancel">Annuler la copie ? Ce qui a déjà été envoyé sera supprimé.</string>
+    <string name="copy_ask_continue">Plus de 1 %% du disque est illisible (copie à %1$d %%). Disque sale ou rayé, ou lecteur mal alimenté.\n\nContinuer malgré tout ? Les zones illisibles seront vides : l\'image ou le son peuvent sauter à ces endroits, et la copie peut être très longue. Arrêter supprime ce qui a déjà été envoyé.</string>
+    <string name="copy_continue_anyway">Continuer malgré tout</string>
+    <string name="copy_stop">Arrêter la copie</string>
     <string name="copy_cancelling">Arrêt de la copie…</string>
     <string name="copy_pause">Mettre en pause</string>
     <string name="copy_pausing">Mise en pause…</string>

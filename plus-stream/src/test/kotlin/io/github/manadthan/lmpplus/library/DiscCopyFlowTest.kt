@@ -12,6 +12,7 @@ import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.DriveReadException
 import io.github.manadthan.lmpplus.stream.DvdIndex
 import io.github.manadthan.lmpplus.stream.MissingTitleKeyException
+import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.S3Config
 import io.github.manadthan.lmpplus.stream.S3Exception
@@ -22,6 +23,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import java.net.SocketTimeoutException
 
 /** FEAT-007b — logique des écrans de copie d'un disque (S1, S3, S4, S5, Retour), hors Compose. */
@@ -257,6 +261,55 @@ class DiscCopyFlowTest {
         assertEquals(CloudLibrary.Problem.Kind.WRITE_CREDENTIALS, s.problem?.kind)
         assertEquals(Field.WRITE_KEY_ID, s.focusField)
         assertTrue(saved.isEmpty())
+    }
+
+    /** FEAT-059 : copie sur un vrai fil (elle attend la réponse), « fil principal » = ce test. */
+    private inner class LimitRig {
+        val main = LinkedBlockingQueue<() -> Unit>()
+        @Volatile var answer: Boolean? = null
+        @Volatile var closed = false
+        private val job = object : DiscCopyFlow.Job {
+            override fun plan() = CloudCopy.Plan.Fresh("dvd/DISC.iso")
+            override fun discard() {}
+            override fun close() { closed = true }
+            override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean, paused: () -> Boolean,
+                             onLimit: (ReadTrouble) -> Boolean): CloudCopy.Result {
+                val yes = onLimit(ReadTrouble()).also { answer = it }
+                if (!yes) throw TooManyUnreadableException(listOf(SectorRange(5, 20)), 1000)
+                if (cancelled()) throw CopyCancelledException(1)
+                if (paused()) throw CopyPausedException(1)
+                return CloudCopy.Result("dvd/DISC.iso", report(listOf(SectorRange(5, 20))), resumed = false, parts = 1)
+            }
+        }
+        val flow = DiscCopyFlow(object : DiscCopyFlow.Backend {
+            override fun destinations() = listOf(CloudLibrary.SourceKind.S3)
+            override fun prepare(drive: String, destination: CloudLibrary.SourceKind) = job
+        }, background = { w -> thread(isDaemon = true) { w() } }, post = { main += it })
+        fun until(cond: (Screen) -> Boolean) {
+            while (!cond(flow.screen)) (main.poll(10, TimeUnit.SECONDS) ?: error("bloqué sur ${flow.screen}"))()
+        }
+        init { flow.start("d", "Disque"); until { it is Screen.Copying && it.askContinue } }
+    }
+
+    @Test fun `FEAT-059 - plus de 1 pourcent illisible - question avec Continuer au focus, Retour et Pause sans effet`() {
+        val rig = LimitRig()
+        assertEquals(Focus.CONTINUE, (rig.flow.screen as Screen.Copying).focus)
+        rig.flow.back(); rig.flow.pause()
+        val s = rig.flow.screen as Screen.Copying
+        assertTrue(s.askContinue && !s.askCancel && !s.pausing)
+        assertNull("la copie attend", rig.answer)
+        rig.flow.answerContinue(true)
+        rig.until { it is Screen.Done }
+        assertEquals(20L, (rig.flow.screen as Screen.Done).unreadableSectors)
+        assertTrue(rig.closed)
+    }
+
+    @Test fun `FEAT-059 - Arreter la copie - message disque illisible, disque relache`() {
+        val rig = LimitRig()
+        rig.flow.answerContinue(false)
+        rig.until { it is Screen.Failed }
+        assertEquals(Kind.UNREADABLE, (rig.flow.screen as Screen.Failed).problem.kind)
+        assertTrue(rig.closed)
     }
 
     @Test fun `Google Drive seul - copie directe vers Drive sans ecran de choix`() {

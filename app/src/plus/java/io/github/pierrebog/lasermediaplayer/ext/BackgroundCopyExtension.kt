@@ -22,6 +22,8 @@ import io.github.manadthan.lmpplus.copy.openDriveDisc
 import io.github.manadthan.lmpplus.library.BackgroundCopyController
 import io.github.manadthan.lmpplus.library.BackgroundCopyController.State
 import io.github.manadthan.lmpplus.library.CloudLibrary
+import io.github.manadthan.lmpplus.library.DiscCopyFlow
+import io.github.manadthan.lmpplus.storage.SessionLog
 import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.stream.CachedSource
 import io.github.manadthan.lmpplus.stream.CloudCopy
@@ -31,6 +33,7 @@ import io.github.manadthan.lmpplus.stream.DriveCopy
 import io.github.manadthan.lmpplus.stream.DvdIndexer
 import io.github.manadthan.lmpplus.stream.LocalIsoServer
 import io.github.manadthan.lmpplus.stream.PriorityByteSource
+import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.TitleKeys
 import io.github.pierrebog.lasermediaplayer.LaserApp
@@ -91,6 +94,18 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
         val stateDir = File(app.filesDir, "cloud-copy")
         val low = shared.lowPriority()
 
+        // FEAT-059 : les secteurs illisibles dans dbz.log, copie finie ou non
+        fun journaled(progress: CloudCopy.Progress, run: (CloudCopy.Progress, ReadTrouble) -> CloudCopy.Result): CloudCopy.Result {
+            val trouble = ReadTrouble()
+            var percent = 0
+            try {
+                return run({ d, t, bad -> percent = DiscCopyFlow.percentOf(d, t); progress.update(d, t, bad) }, trouble)
+            } finally {
+                if (trouble.count > 0)
+                    SessionLog.tagged(app, TAG, Log.WARN, "copie pendant la lecture, à $percent % · ${trouble.describe()}")
+            }
+        }
+
         val backend = object : BackgroundCopyController.Backend {
             override fun prepare(): BackgroundCopyController.Job {
                 val index = DvdIndexer.index(DecryptingSource(low, NO_KEYS))
@@ -102,7 +117,7 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
                         object : BackgroundCopyController.Job {
                             override fun plan() = copy.plan(index)
                             override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, paused: () -> Boolean) =
-                                copy.run(low, NO_KEYS, index, plan, progress, paused = paused)
+                                journaled(progress) { p, trouble -> copy.run(low, NO_KEYS, index, plan, p, paused = paused, trouble = trouble) }
                         }
                     }
                     CloudLibrary.SourceKind.DRIVE -> {
@@ -113,7 +128,7 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
                         object : BackgroundCopyController.Job {
                             override fun plan() = copy.plan(index)
                             override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, paused: () -> Boolean) =
-                                copy.run(low, NO_KEYS, index, plan, progress, paused = paused)
+                                journaled(progress) { p, trouble -> copy.run(low, NO_KEYS, index, plan, p, paused = paused, trouble = trouble) }
                         }
                     }
                 }
@@ -128,11 +143,12 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
             when (val st = next.state) {
                 is State.Done -> if (!notifiedDone) {
                     notifiedDone = true
-                    Log.i(TAG, "FEAT-015: background copy done, resumed=${st.resumed}, unreadable=${st.unreadableSectors}")
+                    SessionLog.tagged(app, TAG, Log.INFO, "copie pendant la lecture finie : reprise=${st.resumed} illisibles=${st.unreadableSectors}")
                     CloudLibraryHost.get(app).copied(st.key)
                     Toast.makeText(app, app.getString(R.string.bg_copy_done_toast), Toast.LENGTH_LONG).show()
                 }
-                is State.Failed -> Log.w(TAG, "FEAT-015: background copy failed (${st.problem.kind})")
+                is State.Failed -> SessionLog.tagged(app, TAG, Log.WARN,
+                    "copie pendant la lecture en échec : ${st.problem.kind}" + (st.problem.code?.let { " ($it)" } ?: ""))
                 else -> {}
             }
         }
