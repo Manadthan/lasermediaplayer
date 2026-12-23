@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Plaats een disc en sluit de lade.</string>
     <string name="state_not_responding">Disc niet herkend</string>
     <string name="state_not_responding_hint">Het station reageerde niet op tijd.</string>
+    <string name="state_waking">Het station wordt wakker</string>
+    <string name="state_waking_hint">De disc wordt herkend zodra het reageert.</string>
     <string name="state_permission">Toegang tot het station geweigerd</string>
     <string name="state_permission_hint">Geef toegang om de discs in dit station te lezen.</string>
     <string name="allow_access">Toegang geven</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Leeg</string>
     <string name="drive_identifying">Herkennen…</string>
     <string name="drive_not_responding">Reageert niet</string>
+    <string name="drive_waking">Wordt wakker…</string>
     <string name="drive_tray_open">Lade open</string>
 
     <!-- Play buttons -->
@@ -94,10 +97,6 @@
     <string name="player_error">Deze disc kon niet worden afgespeeld.</string>
     <string name="player_error_aacs">Deze Blu-ray kon niet worden ontsleuteld: het sleutelbestand bevat waarschijnlijk geen sleutels voor deze schijf. Je kunt een nieuwere KEYDB.cfg laden in de opties, onder Afspelen.</string>
     <string name="player_wait_loading">Laden…</string>
-    <string name="player_wait_menus">Discmenu\'s worden voorbereid…</string>
-    <string name="player_wait_menus_hint">De eerste keer duurt dit wat langer.</string>
-    <string name="player_wait_keys">Sleutels van de disc worden opgehaald…</string>
-    <string name="player_wait_keys_hint">De regio past niet bij die van het station: de eerste keer kan dit even duren.</string>
     <string name="player_wait_unreadable">Onleesbare sectoren worden overgeslagen…</string>
     <string name="player_wait_unreadable_hint">Sommige kopieerbeveiligingen brengen ze opzettelijk op de disc aan: het station doet er bij elke sector even over voordat het opgeeft.</string>
     <string name="nav_up">Omhoog</string>
@@ -127,7 +126,7 @@
     <string name="repeat">Herhalen</string>
     <string name="previous_chapter">Vorig hoofdstuk</string>
     <string name="next_chapter">Volgend hoofdstuk</string>
-    <string name="disc_menu">Discmenu</string>
+    <string name="disc_menu">Menu</string>
     <string name="fill_screen">Scherm vullen</string>
     <string name="now_playing">Wordt afgespeeld</string>
     <string name="tracks_list">Tracks</string>

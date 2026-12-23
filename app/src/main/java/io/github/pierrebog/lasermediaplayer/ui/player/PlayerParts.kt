@@ -62,6 +62,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -76,15 +78,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.pierrebog.lasermediaplayer.R
+import io.github.pierrebog.lasermediaplayer.ui.home.formatTime
 import io.github.pierrebog.lasermediaplayer.ui.rememberCover
 import io.github.pierrebog.lasermediaplayer.ui.theme.LaserColors
 import io.github.pierrebog.lasermediaplayer.ui.theme.LaserType
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Date
+import kotlin.time.Duration.Companion.milliseconds
 
 /* Pieces shared by the audio and video players - "Lecture audio" and
  * "Lecture vidéo" in the C′ mockups. */
@@ -122,7 +128,7 @@ fun Clock(size: TextUnit, modifier: Modifier = Modifier, shadow: Boolean = false
         while (true) {
             now = System.currentTimeMillis()
             /* To the next minute: every time zone is whole minutes off UTC. */
-            delay(MINUTE_MS - now % MINUTE_MS)
+            delay((MINUTE_MS - now % MINUTE_MS).milliseconds)
         }
     }
     val text = DateFormat.getTimeFormat(context).format(Date(now))
@@ -164,7 +170,7 @@ fun Transport(
                          enabled = previous.enabled)
         CircleButton(if (playing) R.drawable.ic_pause else R.drawable.ic_play,
                      stringResource(if (playing) R.string.player_pause else R.string.player_play),
-                     big, onClick = onTogglePause, primary = true,
+                     big, onClick = onTogglePause, translucent = translucent,
                      modifier = Modifier.focusRequester(playFocus))
         if (next != null)
             CircleButton(R.drawable.ic_skip_next, next.description, small,
@@ -174,9 +180,10 @@ fun Transport(
 }
 
 /**
- * A round button. [primary]: the play/pause button, filled light. The focus
- * (remote) is a light ring, the mockups' "focus télécommande". A disabled
- * button is faded, and can be neither tapped nor focused.
+ * A round button, the play/pause button included - set apart by its size
+ * only. The focus (remote) shows it in negative, as the other buttons:
+ * filled light, the icon dark. A disabled button is faded, and can be
+ * neither tapped nor focused.
  */
 @Composable
 fun CircleButton(
@@ -185,7 +192,6 @@ fun CircleButton(
     size: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    primary: Boolean = false,
     outlined: Boolean = false,
     translucent: Boolean = false,
     enabled: Boolean = true,
@@ -193,7 +199,7 @@ fun CircleButton(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val background = when {
-        primary -> LaserColors.Text
+        focused -> LaserColors.Text
         outlined -> Color.Transparent
         translucent -> LaserColors.Surface.copy(alpha = 0.85f)
         else -> LaserColors.Surface
@@ -204,10 +210,9 @@ fun CircleButton(
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .clip(CircleShape)
             .background(background)
-            .border(if (focused) 3.dp else 1.dp,
+            .border(1.dp,
                     when {
-                        focused -> if (primary) LaserColors.Accent else LaserColors.Text
-                        primary -> LaserColors.Text
+                        focused -> LaserColors.Text
                         else -> LaserColors.Border
                     }, CircleShape)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled,
@@ -216,7 +221,7 @@ fun CircleButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = null,
-             tint = if (primary) LaserColors.Background else LaserColors.Text,
+             tint = if (focused) LaserColors.Background else LaserColors.Text,
              modifier = Modifier.size(size * 0.42f))
     }
 }
@@ -279,7 +284,8 @@ fun PillButton(
  * Progress bar, with a tick at each chapter boundary. Tapping seeks; dragging
  * moves the bar and seeks once, where the finger is lifted - one seek, not
  * one per step, each showing its picture when paused. With the remote, left
- * and right seek by [stepMs] while it has the focus.
+ * and right seek by [stepMs] while it has the focus. Above the bar, the time
+ * under a mouse hovering over it, or where a drag holds it.
  */
 @Composable
 fun SeekBar(
@@ -296,6 +302,9 @@ fun SeekBar(
     var width by remember { mutableIntStateOf(0) }
     /* Where a drag holds the bar, until it ends. */
     var dragFraction by remember { mutableStateOf<Float?>(null) }
+    /* Where a mouse hovers over the bar; null when it is not over it. */
+    var hoverFraction by remember { mutableStateOf<Float?>(null) }
+    var labelWidth by remember { mutableIntStateOf(0) }
     val fraction = dragFraction
         ?: if (lengthMs > 0) (timeMs.toFloat() / lengthMs).coerceIn(0f, 1f) else 0f
     /* Read when a gesture ends, not when it starts: a change of length must
@@ -328,6 +337,23 @@ fun SeekBar(
                     onDragEnd = { dragFraction?.let(seekTo); dragFraction = null },
                     onDragCancel = { dragFraction = null },
                 ) { change, _ -> dragFraction = fractionAt(change.position.x) }
+            }
+            /* A mouse only: a touch screen has no hover, and a finger's
+             * moves are the drag's. Not consumed: the taps and drags above
+             * still see them. */
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: continue
+                        if (change.type != PointerType.Mouse) continue
+                        when (event.type) {
+                            PointerEventType.Exit -> hoverFraction = null
+                            PointerEventType.Enter, PointerEventType.Move ->
+                                hoverFraction = fractionAt(change.position.x)
+                        }
+                    }
+                }
             },
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -346,8 +372,31 @@ fun SeekBar(
         if (focused)
             Box(Modifier.offset(x = barWidth * fraction - 8.dp).size(16.dp).clip(CircleShape)
                 .background(LaserColors.Text))
+        /* The time where the bar is held or hovered, centred over that point
+         * and kept within the bar's ends. Estimated: the bar is linear in
+         * time. */
+        val labelFraction = dragFraction ?: hoverFraction
+        if (labelFraction != null && lengthMs > 0) {
+            val labelDp = with(LocalDensity.current) { labelWidth.toDp() }
+            val x = (barWidth * labelFraction - labelDp / 2)
+                .coerceIn(0.dp, (barWidth - labelDp).coerceAtLeast(0.dp))
+            val shape = RoundedCornerShape(6.dp)
+            Text(formatTime((labelFraction * lengthMs).toLong()), maxLines = 1,
+                 style = LaserType.Body.copy(fontSize = 13.sp, color = LaserColors.Text,
+                                             fontFeatureSettings = "tnum"),
+                 modifier = Modifier
+                     .offset(x = x, y = -LABEL_LIFT)
+                     .onSizeChanged { labelWidth = it.width }
+                     .clip(shape)
+                     .background(LaserColors.Surface.copy(alpha = 0.92f))
+                     .border(1.dp, LaserColors.Border, shape)
+                     .padding(horizontal = 8.dp, vertical = 3.dp))
+        }
     }
 }
+
+/* From the bar's middle to the label's: above the bar, clear of the pointer. */
+private val LABEL_LIFT = 30.dp
 
 /**
  * The "now playing" bars of a playlist row: moving while the track plays,

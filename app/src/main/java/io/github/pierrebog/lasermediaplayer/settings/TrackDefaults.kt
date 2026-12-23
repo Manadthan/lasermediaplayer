@@ -13,7 +13,7 @@ import java.util.MissingResourceException
  */
 private val TRACK_LANGUAGES = listOf(
     "fr", "en", "de", "es", "it", "nl", "pt", "ja",
-    "uk", "ru", "pl", "cs", "hu", "sv", "da", "no", "fi", "tr", "el",
+    "uk", "ru", "pl", "cs", "hu", "ro", "sv", "da", "no", "fi", "tr", "el",
     "zh", "ko", "th", "he", "ar", "hi",
 )
 

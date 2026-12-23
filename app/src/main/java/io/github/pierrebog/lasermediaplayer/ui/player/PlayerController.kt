@@ -2,6 +2,7 @@ package io.github.pierrebog.lasermediaplayer.ui.player
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.TextureView
@@ -21,6 +22,7 @@ import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.disc.LaserMrl
 import io.github.pierrebog.lasermediaplayer.disc.PlayMode
 import io.github.pierrebog.lasermediaplayer.drive.DriveConnections
+import io.github.pierrebog.lasermediaplayer.drive.LaserDrive
 import io.github.pierrebog.lasermediaplayer.drive.UsbDrives
 import io.github.pierrebog.lasermediaplayer.ext.PlaybackSession
 import io.github.pierrebog.lasermediaplayer.ext.PlayerAccess
@@ -44,6 +46,7 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** A chapter of the title playing. [name] is null on a DVD, which has none. */
@@ -54,19 +57,18 @@ data class ChapterMark(val startMs: Long, val durationMs: Long, val name: String
 data class PlaylistItem(val title: String?, val durationMs: Long)
 
 /** What a playback is waiting for before its first picture, as far as can be
- * told. */
+ * told. A disc's first playback slower than the next ones - a Blu-ray's menus
+ * in Java, a DVD the drive's region forbids - the disc screen warns of
+ * before (DiscWarnings): not said again here. */
 enum class Wait {
     /** Nothing known to be slow. */
     LOADING,
-    /** A Blu-ray's menus written in Java, whose classes are converted for the
-     * first time. */
-    MENUS,
-    /** A DVD the drive's region forbids, whose keys are cracked for the first
-     * time. */
-    KEYS,
     /** The drive is finding sectors it cannot read - as some copy
      * protections put on a disc on purpose - each costing it retries. */
     UNREADABLE,
+    /** Resuming after a long pause: the drive, which may have gone to
+     * sleep meanwhile, starts its disc again first - see togglePause(). */
+    WAKING,
 }
 
 data class PlayerUi(
@@ -76,6 +78,12 @@ data class PlayerUi(
     /** A DVD or Blu-ray menu is showing: the arrows go to the disc, and
      * there is no time to show nor seek in. */
     val inMenu: Boolean = false,
+    /** The menu showing is a Blu-ray's pop-up, asked for over the film: the
+     * Back key closes it rather than leave the film. */
+    val popup: Boolean = false,
+    /** The menu showing is a DVD's, opened over its film: the Back key goes
+     * back to the film rather than leave it. */
+    val filmBehind: Boolean = false,
     val ended: Boolean = false,
     val error: Boolean = false,
     /** The error is a protected Blu-ray failing to open: its keys are most
@@ -213,6 +221,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /* A DVD-Audio chapter asked for, not reached yet: the chapter changes
      * before it are not playback going on. */
     private var chapterTarget = -1
+    /* The DVD-Audio time at which its current chapter was entered; -1 after
+     * a jump, until the time comes. */
+    private var chapterEnteredMs = -1L
     /* A DVD-Audio played to its end, started again: the chapter to go to
      * once it plays. */
     private var pendingChapter = -1
@@ -234,6 +245,15 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     /* startPlayback() was called: endPlayback() is owed, and only then - the
      * drive counts its playbacks. */
     private var driveTaken = false
+    /* The drive's descriptor, -1 until it is open. */
+    private var driveFd = -1
+    /* When playback was last paused, on elapsedRealtime(); -1 while it
+     * plays. */
+    private var pausedSince = -1L
+    /* The drive is being woken before a resume (togglePause()), and whether
+     * to play once it is: a second press meanwhile stays paused. */
+    private var waking = false
+    private var playAfterWake = false
     private var resumeApplied = false
     /* A DVD's resume time, waiting for its title to play - see applyResume(). */
     private var pendingResumeMs: Long? = null
@@ -456,6 +476,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (request.image == null) {
             app.drives.startPlayback(deviceName)
             driveTaken = true
+            driveFd = connection?.fileDescriptor ?: -1
         }
         if (hasDiscMenu && kind == DiscKind.BLURAY) main.postDelayed(menuWatch, MENU_WATCH_MS)
         prepareWait()
@@ -658,7 +679,41 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     fun togglePause() {
         if (finished) return
-        if (player.isPlaying) player.pause() else player.play()
+        if (waking) {
+            playAfterWake = !playAfterWake
+            _state.update { it.copy(waiting = Wait.WAKING.takeIf { playAfterWake }) }
+            return
+        }
+        if (player.isPlaying) player.pause() else resume()
+    }
+
+    /*
+     * Plays on - after a pause of WAKE_AFTER_PAUSE_MS or more, once the drive
+     * has started its disc again (LaserDrive.wake()): one that went to sleep
+     * takes seconds to. Played at once, libVLC's clock ran meanwhile, while
+     * its first read waited for the disc: its timestamps came seconds late,
+     * and it buffered again, with a longer delay for the rest of the
+     * playback.
+     */
+    private fun resume() {
+        val since = pausedSince
+        val fd = driveFd
+        if (fd < 0 || since < 0 || SystemClock.elapsedRealtime() - since < WAKE_AFTER_PAUSE_MS) {
+            player.play()
+            return
+        }
+        waking = true
+        playAfterWake = true
+        _state.update { it.copy(waiting = Wait.WAKING) }
+        thread(name = "laser-wake") {
+            val woken = LaserDrive.wake(fd)
+            main.post {
+                waking = false
+                if (_state.value.waiting == Wait.WAKING) _state.update { it.copy(waiting = null) }
+                if (woken) Log.d(LASER_TAG, "drive woken before resuming")
+                if (playAfterWake && !closing && !finished) player.play()
+            }
+        }
     }
 
     /**
@@ -740,11 +795,58 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         return find(root) ?: root
     }
 
-    /** Back to the disc's menu: the title marked as one. */
+    /**
+     * The disc's menu: a DVD's root menu - its menu title, which dvdnav
+     * opens on it; a Blu-ray's pop-up, over the film - a key to the disc,
+     * which closes it too.
+     */
     fun openDiscMenu() {
         if (finished || !hasDiscMenu) return
+        if (!_state.value.inMenu) {
+            menuAsked = true
+            main.removeCallbacks(menuAskExpired)
+            main.postDelayed(menuAskExpired, MENU_ASK_MS)
+        }
+        if (kind == DiscKind.BLURAY) {
+            player.navigate(NAVIGATE_POPUP)
+            return
+        }
         val menu = player.titles?.indexOfFirst { it.isMenu } ?: -1
         if (menu >= 0) player.title = menu
+    }
+
+    /**
+     * In a DVD's menu, back to the film where it was left: dvdnav's menu
+     * title's first chapter is its "Resume", which does nothing without a
+     * film to go back to. Asked once: no longer [PlayerUi.filmBehind], so
+     * that a Back key the disc ignores leaves the next time.
+     */
+    fun resumeFilm() {
+        if (finished || kind != DiscKind.DVD_VIDEO || !_state.value.inMenu) return
+        askedMenuTitle = -1
+        _state.update { it.copy(filmBehind = false) }
+        val menu = player.titles?.indexOfFirst { it.isMenu } ?: -1
+        if (menu >= 0 && player.title == menu) {
+            Log.d(LASER_TAG, "menu: back to the film")
+            player.chapter = DVD_MENU_RESUME
+        }
+    }
+
+    /**
+     * The remote's Menu key: the disc's menu, as its button opens it - but
+     * in a DVD's menu, back to the film where it was left, as a DVD player's
+     * Menu key does: dvdnav's menu title's first chapter is its "Resume",
+     * which does nothing without a film to go back to. Whether the key was
+     * used.
+     */
+    fun menuKey(): Boolean {
+        if (finished || !hasDiscMenu) return false
+        if (kind == DiscKind.DVD_VIDEO && _state.value.inMenu) {
+            resumeFilm()
+            return true
+        }
+        openDiscMenu()
+        return true
     }
 
     /** The picture's shape, from the video track playing: a DVD's menus
@@ -810,6 +912,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun goTo(index: Int) {
         if (playlistByChapter) {
             chapterTarget = index
+            chapterEnteredMs = -1L
             player.chapter = index
             _state.update { it.copy(current = index) }
         } else {
@@ -893,11 +996,15 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * on into the next one by itself, and the order wants another, it goes
      * there - or stops, at the order's end. Not after a chapter LMP asked
      * for and not yet reached, nor after a seek: a chapter entered more
-     * than a moment after its start.
+     * than a moment after its start. Nor when the one before was only
+     * entered a moment earlier: the time settling after a jump, which can
+     * fall back just before the chapter reached, then enter it again.
      */
     private fun followOrder(before: Int, timeMs: Long) {
         val ui = _state.value
         val now = ui.current
+        val entered = chapterEnteredMs
+        if (now != before || entered < 0) chapterEnteredMs = timeMs
         if (chapterTarget >= 0) {
             if (now == chapterTarget) chapterTarget = -1
             return
@@ -916,6 +1023,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         if (before < 0 || now != before + 1 || !ui.playing) return
         val start = ui.chapters.getOrNull(now)?.startMs ?: return
         if (timeMs - start > NATURAL_STEP_MS) return
+        val played = start - entered
+        val length = start - (ui.chapters.getOrNull(before)?.startMs ?: return)
+        if (entered < 0 || played < minOf(NATURAL_STEP_MS, length / 2)) {
+            Log.d(LASER_TAG, "track ${before + 1} left after $played ms: not its end")
+            return
+        }
         val next = order.next(before)
         if (next == null) {
             Log.d(LASER_TAG, "track ${before + 1} was the last of the order")
@@ -923,6 +1036,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             markEnded()
             return
         }
+        Log.d(LASER_TAG, "track ${before + 1} ended after $played ms, next ${next + 1}")
         order.advance(before)
         if (next != now) goTo(next)
     }
@@ -1181,6 +1295,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
     private fun onEvent(event: MediaPlayer.Event) {
         when (event.type) {
             MediaPlayer.Event.Playing -> {
+                pausedSince = -1L
                 switching = false
                 playedOnce = true
                 if (pendingChapter >= 0) {
@@ -1203,6 +1318,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                 }
             }
             MediaPlayer.Event.Paused -> {
+                pausedSince = SystemClock.elapsedRealtime()
                 _state.update { it.copy(playing = false) }
                 sessions { it.onPaused() }
             }
@@ -1374,16 +1490,14 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * What is slow after it - a DVD's keys cracked as its menu leads into the
      * film - is not said.
      *
-     * Whether this playback has a cache to fill, the caches tell
-     * (PlaybackCaches): it fills them on a disc's first playback. Whether the
-     * drive is finding sectors it cannot read, the count of such blocks the
-     * drive's polls take does (DriveRepository.unreadable): rising, it is.
+     * Whether the drive is finding sectors it cannot read, the count of such
+     * blocks the drive's polls take says (DriveRepository.unreadable): rising,
+     * it is. The caches this playback may fill (PlaybackCaches) are noted
+     * too, for the disc screen's warnings: recorded once it has played.
      */
     private val caches = PlaybackCaches(app, app.resume)
     /* The cache this playback may fill, as it was before; null if none. */
     private var cacheBefore: PlaybackCaches.Snapshot? = null
-    /* What the caches say will be slow. */
-    private var expectedWait = Wait.LOADING
     /* The disc's blocks found not to read when playback started - by its
      * classification, or an earlier playback; null until a poll says. */
     private var unreadableAtStart: Int? = null
@@ -1393,7 +1507,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
      * then what the disc needs, not what was begun and given up. */
     private var pictured = false
 
-    /** Before libVLC starts: the cache as it is, and what it says. */
+    /** Before libVLC starts: the cache as it is. */
     private fun prepareWait() {
         if (kind.isAudio) return
         /* Every DVD's keys are recorded, for a drive whose region forbids
@@ -1403,16 +1517,7 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             DiscKind.DVD_VIDEO -> PlaybackCaches.Cache.DVDCSS
             else -> null
         }
-        if (cache != null) {
-            cacheBefore = caches.snapshot(cache)
-            val cold = caches.cold(request.disc, cache)
-            expectedWait = when {
-                !cold -> Wait.LOADING
-                cache == PlaybackCaches.Cache.DEX && request.disc.bdj -> Wait.MENUS
-                cache == PlaybackCaches.Cache.DVDCSS && request.disc.region != null -> Wait.KEYS
-                else -> Wait.LOADING
-            }
-        }
+        if (cache != null) cacheBefore = caches.snapshot(cache)
         unreadableAtStart = app.drives.unreadable.value[deviceName]
         main.postDelayed(waitWatch, WAIT_DELAY_MS)
     }
@@ -1427,8 +1532,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
             val start = unreadableAtStart
             if (start == null) unreadableAtStart = count
             else if (count != null && count > start) unreadableSeen = true
-            val wait = if (unreadableSeen) Wait.UNREADABLE else expectedWait
-            if (_state.value.waiting != wait) _state.update { it.copy(waiting = wait) }
+            val wait = if (unreadableSeen) Wait.UNREADABLE else Wait.LOADING
+            /* The drive waking before a resume says so first. */
+            if (!waking && _state.value.waiting != wait) _state.update { it.copy(waiting = wait) }
             main.postDelayed(this, WAIT_WATCH_MS)
         }
     }
@@ -1716,12 +1822,27 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     /* ---- menus ----------------------------------------------------------- */
 
+    /* The menu asked for over the film - a Blu-ray's pop-up, a DVD's root
+     * menu - not shown yet: for MENU_ASK_MS at most, a disc may ignore the
+     * key. Then the title it shows in, while it shows a menu; -1 otherwise. */
+    private var menuAsked = false
+    private var askedMenuTitle = -1
+    private val menuAskExpired = Runnable { menuAsked = false }
+
     private fun refreshMenuState() {
         val titles = player.titles
         val current = player.title
         val inMenu = titles?.getOrNull(current)?.isMenu == true
         val wasInMenu = _state.value.inMenu
-        _state.update { it.copy(inMenu = inMenu) }
+        if (inMenu && menuAsked) {
+            menuAsked = false
+            main.removeCallbacks(menuAskExpired)
+            askedMenuTitle = current
+        }
+        if (!inMenu || current != askedMenuTitle) askedMenuTitle = -1
+        val asked = askedMenuTitle >= 0
+        _state.update { it.copy(inMenu = inMenu, popup = asked && kind == DiscKind.BLURAY,
+                                filmBehind = asked && kind == DiscKind.DVD_VIDEO) }
         if (menusPlay && choiceTitle != null) {
             if (current == choiceTitle && !inMenu) choiceReached = true
             /* A menu after it: from then on, the menus decide. */
@@ -1873,6 +1994,12 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
 
     private companion object {
         const val MENU_WATCH_MS = 500L
+        /* libvlc_navigate_popup: libvlcjni's Navigate has no constant for it. */
+        const val NAVIGATE_POPUP = 5
+        /* The chapter of dvdnav's menu title that resumes the film. */
+        const val DVD_MENU_RESUME = 0
+        /* A menu asked for over the film shows within this, or not at all. */
+        const val MENU_ASK_MS = 2_000L
         /* A DVD-Audio chapter entered by playback going on, not by a seek:
          * this soon after its start. */
         const val NATURAL_STEP_MS = 1_500L
@@ -1884,6 +2011,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
         const val LENGTH_TOLERANCE_MS = 1_000L
         const val WAIT_DELAY_MS = 1_000L
         const val WAIT_WATCH_MS = 500L
+        /* A pause after which the drive is woken before playing on: liblaser
+         * starts the disc after as long without a read. */
+        const val WAKE_AFTER_PAUSE_MS = 20_000L
         /* Times the medium's nominal speed - see speedOption. */
         const val CD_SPEED = 4
         const val FILM_SPEED = 2

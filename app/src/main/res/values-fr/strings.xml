@@ -16,6 +16,8 @@
     <string name="state_tray_open_hint">Insérez un disque et fermez le tiroir.</string>
     <string name="state_not_responding">Disque non identifié</string>
     <string name="state_not_responding_hint">Le lecteur n\'a pas répondu à temps.</string>
+    <string name="state_waking">Le lecteur sort de veille</string>
+    <string name="state_waking_hint">Le disque sera identifié dès qu\'il répondra.</string>
     <string name="state_permission">L\'accès au lecteur a été refusé</string>
     <string name="state_permission_hint">Autorisez l\'accès pour lire les disques de ce lecteur.</string>
     <string name="allow_access">Autoriser l\'accès</string>
@@ -29,6 +31,7 @@
     <string name="drive_empty">Vide</string>
     <string name="drive_identifying">Identification…</string>
     <string name="drive_not_responding">Ne répond pas</string>
+    <string name="drive_waking">Sortie de veille…</string>
     <string name="drive_tray_open">Tiroir ouvert</string>
 
     <string name="play">Lire</string>
@@ -89,10 +92,6 @@
     <string name="player_error">Ce disque n\'a pas pu être lu.</string>
     <string name="player_error_aacs">Ce Blu-ray n\'a pas pu être déchiffré : le fichier de clés ne contient probablement pas ses clés. Vous pouvez charger un KEYDB.cfg plus récent dans les options, rubrique Lecture.</string>
     <string name="player_wait_loading">Chargement…</string>
-    <string name="player_wait_menus">Préparation des menus du disque…</string>
-    <string name="player_wait_menus_hint">C\'est un peu plus long la première fois.</string>
-    <string name="player_wait_keys">Récupération des clés du disque…</string>
-    <string name="player_wait_keys_hint">Sa région ne correspond pas à celle du lecteur : cela peut prendre un moment la première fois.</string>
     <string name="player_wait_unreadable">Passage des secteurs illisibles…</string>
     <string name="player_wait_unreadable_hint">Certaines protections contre la copie en placent volontairement sur le disque : le lecteur met un moment à renoncer à chacun.</string>
     <string name="nav_up">Haut</string>
@@ -122,7 +121,7 @@
     <string name="repeat">Répéter</string>
     <string name="previous_chapter">Chapitre précédent</string>
     <string name="next_chapter">Chapitre suivant</string>
-    <string name="disc_menu">Menu du disque</string>
+    <string name="disc_menu">Menu</string>
     <string name="fill_screen">Remplir l\'écran</string>
     <string name="now_playing">En cours de lecture</string>
     <string name="tracks_list">Pistes</string>

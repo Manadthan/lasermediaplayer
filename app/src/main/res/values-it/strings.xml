@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Inserisci un disco e chiudi il cassetto.</string>
     <string name="state_not_responding">Disco non identificato</string>
     <string name="state_not_responding_hint">L\'unità non ha risposto in tempo.</string>
+    <string name="state_waking">L\'unità si sta riattivando</string>
+    <string name="state_waking_hint">Il disco verrà identificato appena risponde.</string>
     <string name="state_permission">Accesso all\'unità negato</string>
     <string name="state_permission_hint">Consenti l\'accesso per leggere i dischi in questa unità.</string>
     <string name="allow_access">Consenti l\'accesso</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Vuota</string>
     <string name="drive_identifying">Identificazione…</string>
     <string name="drive_not_responding">Non risponde</string>
+    <string name="drive_waking">Riattivazione…</string>
     <string name="drive_tray_open">Cassetto aperto</string>
 
     <!-- Play buttons -->
@@ -95,10 +98,6 @@
     <string name="player_error">Impossibile riprodurre questo disco.</string>
     <string name="player_error_aacs">Impossibile decifrare questo Blu-ray: probabilmente il file di chiavi non contiene le sue chiavi. Puoi caricare un KEYDB.cfg più recente nelle opzioni, sotto Riproduzione.</string>
     <string name="player_wait_loading">Caricamento…</string>
-    <string name="player_wait_menus">Preparazione dei menu del disco…</string>
-    <string name="player_wait_menus_hint">La prima volta richiede un po\' più di tempo.</string>
-    <string name="player_wait_keys">Recupero delle chiavi del disco…</string>
-    <string name="player_wait_keys_hint">La sua regione non corrisponde a quella dell\'unità: la prima volta può richiedere un po\' di tempo.</string>
     <string name="player_wait_unreadable">Superamento dei settori illeggibili…</string>
     <string name="player_wait_unreadable_hint">Alcune protezioni anticopia li mettono di proposito sul disco: l\'unità impiega un po\' a rinunciare a ciascuno.</string>
     <string name="nav_up">Su</string>
@@ -128,7 +127,7 @@
     <string name="repeat">Ripeti</string>
     <string name="previous_chapter">Capitolo precedente</string>
     <string name="next_chapter">Capitolo successivo</string>
-    <string name="disc_menu">Menu del disco</string>
+    <string name="disc_menu">Menu</string>
     <string name="fill_screen">Riempi lo schermo</string>
     <string name="now_playing">In riproduzione</string>
     <string name="tracks_list">Tracce</string>

@@ -7,7 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersion = "0.2.2"
+val appVersion = "0.2.3"
 
 /* Laser Media Player Plus (flavor plus) : numéro de build et commit, lus dans git (docs/dbz/VERSIONING.md).
  * Clone superficiel (CI sans fetch-depth: 0) : décompte impossible, version marquée « -shallow ». */

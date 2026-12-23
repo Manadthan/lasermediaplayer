@@ -18,6 +18,8 @@
     <string name="state_tray_open_hint">Insira um disco e feche a bandeja.</string>
     <string name="state_not_responding">Disco não identificado</string>
     <string name="state_not_responding_hint">A unidade não respondeu a tempo.</string>
+    <string name="state_waking">A unidade está sendo ativada</string>
+    <string name="state_waking_hint">O disco será identificado assim que ela responder.</string>
     <string name="state_permission">O acesso à unidade foi negado</string>
     <string name="state_permission_hint">Permita o acesso para ler os discos desta unidade.</string>
     <string name="allow_access">Permitir o acesso</string>
@@ -32,6 +34,7 @@
     <string name="drive_empty">Vazia</string>
     <string name="drive_identifying">Identificando…</string>
     <string name="drive_not_responding">Não responde</string>
+    <string name="drive_waking">Ativando…</string>
     <string name="drive_tray_open">Bandeja aberta</string>
 
     <!-- Play buttons -->
@@ -95,10 +98,6 @@
     <string name="player_error">Não foi possível reproduzir este disco.</string>
     <string name="player_error_aacs">Não foi possível descriptografar este Blu-ray: provavelmente o arquivo de chaves não tem as chaves dele. Você pode carregar um KEYDB.cfg mais recente nas opções, em Reprodução.</string>
     <string name="player_wait_loading">Carregando…</string>
-    <string name="player_wait_menus">Preparando os menus do disco…</string>
-    <string name="player_wait_menus_hint">Na primeira vez, isso demora um pouco mais.</string>
-    <string name="player_wait_keys">Obtendo as chaves do disco…</string>
-    <string name="player_wait_keys_hint">A região dele não corresponde à da unidade: na primeira vez, isso pode demorar um pouco.</string>
     <string name="player_wait_unreadable">Pulando setores ilegíveis…</string>
     <string name="player_wait_unreadable_hint">Algumas proteções contra cópia os colocam no disco de propósito: a unidade demora um pouco para desistir de cada um.</string>
     <string name="nav_up">Para cima</string>
@@ -128,7 +127,7 @@
     <string name="repeat">Repetir</string>
     <string name="previous_chapter">Capítulo anterior</string>
     <string name="next_chapter">Próximo capítulo</string>
-    <string name="disc_menu">Menu do disco</string>
+    <string name="disc_menu">Menu</string>
     <string name="fill_screen">Preencher a tela</string>
     <string name="now_playing">Reproduzindo</string>
     <string name="tracks_list">Faixas</string>
