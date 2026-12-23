@@ -21,6 +21,8 @@ import io.github.manadthan.lmplight.core.DisplayCadence
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldHistory
 import io.github.manadthan.lmplight.core.FrameFlagMap
+import io.github.manadthan.lmplight.core.AheadQueue
+import io.github.manadthan.lmplight.core.FrameSteps
 import io.github.manadthan.lmplight.core.FrameTrace
 import io.github.manadthan.lmplight.core.HitchLog
 import io.github.manadthan.lmplight.core.GpuPass
@@ -67,11 +69,17 @@ class LightVideoView(
     @Volatile private var aspectMode: AspectMode = aspectMode
     private val main = Handler(Looper.getMainLooper())
     /** Image reçue du décodeur ; [targetNs] : rafraîchissement visé (0 : aucun), [paced] : à demander pour cette heure. */
-    private class Frame(val buffer: VideoDecoderOutputBuffer, val targetNs: Long, val paced: Boolean) {
+    private class Frame(val buffer: VideoDecoderOutputBuffer, val targetNs: Long, val paced: Boolean) : AheadQueue.Item() {
         val handedNs = System.nanoTime()
+        // FEAT-055 — préparation : reconstruction choisie, image agrandie prête, temps passés
+        var action = DeinterlaceAction.NONE
+        var prepared = false
+        var waitMs = -1.0; var uploadMs = 0.0; var drawMs = 0.0; var cpuMs = 0.0; var readyNs = 0L
     }
-    /** Images pas encore dessinées : une seule sans calage, [MAX_PENDING] au plus avec. */
-    private val pending = ArrayDeque<Frame>()
+    /** Images pas encore à l'écran : une seule sans calage, [MAX_PENDING] au plus avec, une de plus si elles sont préparées d'avance. */
+    private val pending = AheadQueue<Frame>(AheadQueue.SLOTS) { it.buffer.release() }
+    /** FEAT-055 — le travail lourd est fait d'avance : le lecteur remet les images plus tôt. */
+    @Volatile var ahead = false; private set
     private val governor = RenderGovernor(
         initialProfile = initialProfile,
         aspectMode = aspectMode,
@@ -161,15 +169,8 @@ class LightVideoView(
         val target = plannedNs
         plannedNs = 0L
         val frame = Frame(outputBuffer, target, target != 0L && paced)
-        val old = synchronized(pending) {
-            val max = if (frame.paced) MAX_PENDING else 1
-            val dropped = ArrayList<Frame>()
-            while (pending.size >= max) dropped += pending.removeFirst()
-            pending.addLast(frame)
-            dropped
-        }
-        old.forEach { it.buffer.release() }
-        governor.recordReceived(replacedPrevious = old.isNotEmpty() && !skipReplaced)
+        val dropped = pending.add(frame, if (!frame.paced) 1 else if (ahead) AheadQueue.MAX_PENDING else MAX_PENDING)
+        governor.recordReceived(replacedPrevious = dropped > 0 && !skipReplaced)
         skipReplaced = false
         requestRender()
     }
@@ -197,8 +198,7 @@ class LightVideoView(
     }
 
     private fun releasePending() {
-        val old = synchronized(pending) { pending.toList().also { pending.clear() } }
-        old.forEach { it.buffer.release() }
+        pending.clear()
     }
 
     /** FEAT-044 S8 — vitesse de lecture (la fenêtre de régularité en cours est abandonnée si elle change). */
@@ -252,6 +252,16 @@ class LightVideoView(
         private val hitches = HitchLog()
         private var hitchEpoch = 0
         private var gpuMs = 0.0
+
+        // FEAT-055 — réserves : image reconstruite (1×) et image agrandie (2×) de chaque image préparée
+        private inner class Slot { val fbo = IntArray(2); val tex = IntArray(2); var w = 0; var h = 0 }
+        private val slots = Array(AheadQueue.SLOTS) { Slot() }
+        private var aheadOk = true
+        private var gpuScreen: GpuPassTimings? = null
+        private var screenMs = 1.6
+        /** Heure à laquelle le GPU aura fini tout ce qui lui a été confié (estimée). */
+        private var gpuFreeNs = 0L
+        private var swapMs = 0.0
 
         // FEAT-045 S1 / S2 — deux jeux de textures en alternance : l'image à l'écran et celle d'avant
         private val yuvSets = Array(2) { IntArray(3) }
@@ -421,6 +431,10 @@ class LightVideoView(
             // Contexte GL neuf : les anciennes requêtes ont disparu avec le précédent
             val timer = GlTimerQueries.supported(GLES30.glGetString(GLES30.GL_EXTENSIONS))
             gpu = if (timer) GpuPassTimings(GlTimerQueries()) else null
+            gpuScreen = if (timer) GpuPassTimings(GlTimerQueries()) else null
+            pending.forgetSlots()
+            for (s in slots) { s.fbo.fill(0); s.tex.fill(0); s.w = 0; s.h = 0 }
+            aheadOk = true; gpuFreeNs = 0L
             governor.gpuSupported = timer
             if (!timer) LightLog.i("Temps GPU indisponible (${GlTimerQueries.EXTENSION} absente) : repli sur le temps de rendu seul")
             lastReportAt = SystemClock.elapsedRealtime()
@@ -445,12 +459,14 @@ class LightVideoView(
         }
 
         override fun onDrawFrame(gl: GL10?) {
-            val (next, more) = synchronized(pending) { pending.removeFirstOrNull() to pending.isNotEmpty() }
-            if (more) requestRender()
+            pollGpu()
+            ahead = aheadOk && animeOk && governor.profile == ImageProfile.ANIME_90S && !splitActive && !holdOriginal
+            if (pending.peek()?.paced == true) waitForSlot()
+            val next = pending.next()
+            if (pending.size > 0) requestRender()
             if (next != null) {
                 current?.buffer?.release()
                 current = next
-                if (next.paced) waitForSlot()
             }
             val frame = current ?: return
             val buf = frame.buffer
@@ -458,21 +474,21 @@ class LightVideoView(
             val strides = buf.yuvStrides ?: return
             if (yuvProg == 0 || viewW <= 0 || viewH <= 0) return
 
-            gpu?.poll()?.forEach { governor.recordGpu(it.tag, it.passMs); gpuMs = it.totalMs }
+            // Pas préparée à temps (départ, saut, fil retardé) : préparée maintenant, dans une réserve elle aussi
+            if (next != null && ahead && next.slot < 0 && pending.reserveCurrent() && !prepare(next)) pending.freeCurrent()
+            val slot = frame.slot.takeIf { it >= 0 && frame.prepared }?.let { slots[it] }
+            if (slot != null && fbo2x != 0 && !splitActive) releaseFbo2x()
+            if (!ahead && slots[0].w != 0 && pending.slotsInUse == 0) slots.forEach { releaseSlot(it) }
+
             val epoch = governor.epoch
             val cpu0 = Debug.threadCpuTimeNanos()
             val t0 = System.nanoTime()
             val sw = buf.width
             val sh = buf.height
-            val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs)) { fields?.keepBottom(buf.timeUs) == true }
-            if (uploaded !== frame) {                                    // redessinée : textures et comparaison déjà en place
-                uploaded = frame
-                shownSet = 1 - shownSet
-                uploadYuv(sw, sh, planes, strides)
-                planes[0].position(0)
-                val follows = history.onFrame(buf.timeUs, action != DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
-                comparable = follows && combOk && ensureMotion(sw, sh)
-            }
+            val action = if (frame.prepared) frame.action else actionOf(frame)
+            // Une image préparée n'a plus besoin de ses plans, sauf si elle passe directement à l'écran (progressive)
+            val direct = action == DeinterlaceAction.NONE && (holdOriginal || splitActive || governor.profile == ImageProfile.PURIST)
+            if (slot == null || direct) upload(frame, action, sw, sh, planes, strides)
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
             val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
             val rect = LightSmpteCrop.viewportRect(viewW, viewH, displayAspect)
@@ -489,7 +505,7 @@ class LightVideoView(
             val requested = governor.profile
             val needFbo1x = requested != ImageProfile.PURIST || action != DeinterlaceAction.NONE
             val fbo1xOk = if (needFbo1x) ensureFbos(sw, sh) else false
-            val fbo2xOk = if (requested == ImageProfile.ANIME_90S && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
+            val fbo2xOk = if (requested == ImageProfile.ANIME_90S && animeOk && fbo1xOk) slot != null || ensureFbo2x(sw * 2, sh * 2) else false
             if (requested != ImageProfile.ANIME_90S && fbo2x != 0) releaseFbo2x()
             val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk)
             if (active != requested) {
@@ -509,10 +525,11 @@ class LightVideoView(
             val useSplit = splitActive && !holdOriginal && io.github.manadthan.lmplight.core.SplitCompare.isAllowed(effectiveActive)
             // FEAT-044 S1 / S2 — recadrage dans la seule passe écran, le même pour l'image d'origine et le profil actif
             val screenMat = RenderGeometry.screenMatrix(active, crop)
-            gpu?.beginFrame()
+            val timer = if (slot != null) gpuScreen else gpu
+            timer?.beginFrame()
 
             fun beginScreen(pass: GpuPass) {
-                gpu?.begin(pass)
+                timer?.begin(pass)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
                 GLES30.glViewport(0, 0, viewW, viewH)
                 GLES30.glClearColor(0f, 0f, 0f, 1f)
@@ -531,7 +548,7 @@ class LightVideoView(
                         GLES30.glScissor(rect.left, rect.top, leftW, rect.height)
                         // Même rendu que Puriste : direct en progressif, image désentrelacée (FBO 0) sinon
                         if (action == DeinterlaceAction.NONE) drawYuv(screenMat, colorMat, sw, sh, action)
-                        else drawScreen(fboTex[0], screenMat)
+                        else drawScreen(slot?.tex?.get(0) ?: fboTex[0], screenMat)
                     }
                     if (rightW > 0) {
                         GLES30.glScissor(splitPx, rect.top, rightW, rect.height)
@@ -541,11 +558,12 @@ class LightVideoView(
                 } else {
                     drawScreen(outTex, screenMat)
                 }
-                gpu?.end()
+                timer?.end()
             }
 
             // Passe 1 commune (DVD -> FBO 0) : YUV -> RVB + désentrelacement auto ELA
             fun drawYuvToFbo() {
+                if (slot != null) return                                 // déjà faite dans sa réserve
                 val compare = comparable && action != DeinterlaceAction.NONE
                 if (compare) drawMotion(sw, sh)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
@@ -553,8 +571,9 @@ class LightVideoView(
                 drawYuv(RenderGeometry.IDENTITY, colorMat, sw, sh, action, compare)
             }
 
+            val base = slot?.tex?.get(0) ?: fboTex[0]
             when (effectiveActive) {
-                ImageProfile.ANIME_90S -> {
+                ImageProfile.ANIME_90S -> if (slot != null) drawScreenOrSplit(slot.tex[1]) else {
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
@@ -574,13 +593,13 @@ class LightVideoView(
                     drawScreenOrSplit(fbo2xTex)
                 }
                 ImageProfile.LIGHT -> {
-                    gpu?.begin(GpuPass.SOURCE)
+                    timer?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // Passe 2 (DVD -> FBO 1) : light.frag (netteté, couleur, gamut)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawLight(fboTex[0], sw, sh)
-                    gpu?.end()
+                    drawLight(base, sw, sh)
+                    timer?.end()
 
                     // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire + recadrage, ou glScissor avant/après)
                     drawScreenOrSplit(fboTex[1])
@@ -588,32 +607,40 @@ class LightVideoView(
                 ImageProfile.PURIST -> {
                     if (action != DeinterlaceAction.NONE && fbo1xOk && screenProg != 0) {
                         // Puriste entrelacé : désentrelacement ELA à 1:1 dans FBO 0 puis mise à l'échelle bilinéaire propre
-                        gpu?.begin(GpuPass.SOURCE)
-                        drawYuvToFbo()
-                        gpu?.end()
+                        if (slot == null) {
+                            gpu?.begin(GpuPass.SOURCE)
+                            drawYuvToFbo()
+                            gpu?.end()
+                        }
                         beginScreen(GpuPass.SCREEN)
-                        drawScreen(fboTex[0], screenMat)
+                        drawScreen(base, screenMat)
                     } else {
                         // Puriste progressif (1 passe directe -> écran : YUV -> RVB + recadrage, 0 FBO)
                         beginScreen(GpuPass.DIRECT)
                         drawYuv(screenMat, colorMat, sw, sh, action)
                     }
-                    gpu?.end()
+                    timer?.end()
                 }
             }
 
             val t1 = System.nanoTime()
             if (holdOriginal) {
                 // « Maintenir : Original » : rendu Puriste, à ne pas compter au profil actif
-                gpu?.abandonFrame()
+                timer?.abandonFrame()
             } else {
-                gpu?.endFrame(epoch)
-                governor.record((t1 - t0) / 1_000_000.0, action != DeinterlaceAction.NONE,
-                    (Debug.threadCpuTimeNanos() - cpu0) / 1_000_000.0)
+                timer?.endFrame(epoch)
+                val prep = next?.takeIf { slot != null }
+                governor.record((t1 - t0) / 1_000_000.0 + (prep?.let { it.uploadMs + it.drawMs } ?: 0.0), action != DeinterlaceAction.NONE,
+                    (Debug.threadCpuTimeNanos() - cpu0) / 1_000_000.0 + (prep?.cpuMs ?: 0.0))
             }
             present(frame)
             if (next != null) {
-                measure(next, t1)
+                if (next.waitMs < 0) next.waitMs = (t0 - next.handedNs) / 1e6
+                next.drawMs += (t1 - t0) / 1e6
+                next.cpuMs += (Debug.threadCpuTimeNanos() - cpu0) / 1e6
+                measure(next, if (slot != null) gpuDone(t1, screenMs) else t1 + (gpuMs * 1e6).toLong())
+                val end = System.nanoTime()
+                queueEvent { swapMs = (System.nanoTime() - end) / 1e6 }  // exécuté juste après la remise à l'écran
                 askVsync()
             }
 
@@ -642,11 +669,118 @@ class LightVideoView(
 
         /**
          * FEAT-045b — deux images d'avance au plus chez l'écran : au-delà, `eglSwapBuffers` bloquerait et ce temps serait
-         * compté comme du rendu. Attente avant de dessiner, jusqu'à l'heure de l'avant-dernière image.
+         * compté comme du rendu. Attente avant de dessiner, jusqu'à l'heure de l'avant-dernière image. FEAT-055 : ce temps sert
+         * à préparer les images suivantes ; un saut interrompt l'attente.
          */
-        private fun waitForSlot() {
-            val ms = (target2 - System.nanoTime()) / 1_000_000
-            if (ms in 1..MAX_WAIT_MS) SystemClock.sleep(ms)
+        private fun waitForSlot() = pending.waitTurn(target2, ahead, System::nanoTime) { prepare(it) }
+
+        private fun actionOf(f: Frame) =
+            DeinterlaceRule.decide(flags.get(f.buffer.timeUs - streamOffsetUs)) { fields?.keepBottom(f.buffer.timeUs) == true }
+
+        private fun upload(f: Frame, action: DeinterlaceAction, sw: Int, sh: Int, planes: Array<ByteBuffer>, strides: IntArray) {
+            if (uploaded === f) return                                   // redessinée : textures et comparaison déjà en place
+            uploaded = f
+            shownSet = 1 - shownSet
+            uploadYuv(sw, sh, planes, strides)
+            planes[0].position(0)
+            val follows = history.onFrame(f.buffer.timeUs, action != DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
+            comparable = follows && combOk && ensureMotion(sw, sh)
+        }
+
+        /**
+         * FEAT-055 — tout le travail d'`Anime 90s` sauf la passe écran, dans la réserve de [f] : mêmes shaders, mêmes réglages.
+         * Faux : textures refusées, l'image suivra le chemin habituel (S4).
+         */
+        private fun prepare(f: Frame): Boolean {
+            val buf = f.buffer
+            val planes = buf.yuvPlanes ?: return false
+            val strides = buf.yuvStrides ?: return false
+            val sw = buf.width; val sh = buf.height
+            val s = slots.getOrNull(f.slot) ?: return false              // abandonnée entre-temps
+            if (yuvProg == 0 || !ensureFbos(sw, sh) || !ensureSlot(s, sw, sh)) {
+                aheadOk = false; ahead = false
+                LightLog.w("Images préparées d'avance : textures refusées, dessin au dernier moment")
+                return false
+            }
+            val cpu0 = Debug.threadCpuTimeNanos()
+            val t0 = System.nanoTime()
+            f.waitMs = (t0 - f.handedNs) / 1e6
+            f.action = actionOf(f)
+            upload(f, f.action, sw, sh, planes, strides)
+            val t1 = System.nanoTime()
+            val compare = comparable && f.action != DeinterlaceAction.NONE
+            gpu?.beginFrame()
+            gpu?.begin(GpuPass.SOURCE)
+            if (compare) drawMotion(sw, sh)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, s.fbo[0])
+            GLES30.glViewport(0, 0, sw, sh)
+            drawYuv(RenderGeometry.IDENTITY, if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601, sw, sh, f.action, compare)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
+            drawAnime90sSource(s.tex[0], sw, sh)
+            gpu?.end()
+            gpu?.begin(GpuPass.UPSCALE)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, s.fbo[1])
+            GLES30.glViewport(0, 0, sw * 2, sh * 2)
+            drawAnime90sUpscale(fboTex[1], sw, sh)
+            gpu?.end()
+            gpu?.endFrame(governor.epoch)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glFlush()                                             // le GPU commence maintenant, sans attendre la passe écran
+            val t2 = System.nanoTime()
+            f.uploadMs = (t1 - t0) / 1e6
+            f.drawMs = (t2 - t1) / 1e6
+            f.cpuMs = (Debug.threadCpuTimeNanos() - cpu0) / 1e6
+            f.readyNs = gpuDone(t2, (gpuMs - screenMs).coerceAtLeast(0.0))
+            f.prepared = true
+            return true
+        }
+
+        private fun gpuDone(submitNs: Long, ms: Double): Long {
+            gpuFreeNs = maxOf(gpuFreeNs, submitNs) + (ms * 1e6).toLong()
+            return gpuFreeNs
+        }
+
+        /** Temps GPU : la passe écran d'une image préparée est mesurée à part et rattachée au reste. */
+        private fun pollGpu() {
+            gpuScreen?.poll()?.forEach { r -> r.passMs[GpuPass.SCREEN]?.let { screenMs = it } }
+            gpu?.poll()?.forEach { r ->
+                val all = if (GpuPass.SCREEN in r.passMs || GpuPass.DIRECT in r.passMs) r.passMs else r.passMs + (GpuPass.SCREEN to screenMs)
+                governor.recordGpu(r.tag, all); gpuMs = all.values.sum()
+            }
+        }
+
+        private fun ensureSlot(s: Slot, w: Int, h: Int): Boolean {
+            if (s.w == w && s.h == h) return true
+            releaseSlot(s)
+            repeat(8) { GLES30.glGetError() }                            // erreurs d'avant : pas les nôtres
+            GLES30.glGenFramebuffers(2, s.fbo, 0)
+            GLES30.glGenTextures(2, s.tex, 0)
+            s.w = w; s.h = h
+            var ok = true
+            for (i in 0..1) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, s.tex[i])
+                GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w * (i + 1), h * (i + 1), 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, s.fbo[i])
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, s.tex[i], 0)
+                ok = ok && GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
+            }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            ok = ok && GLES30.glGetError() == GLES30.GL_NO_ERROR
+            if (!ok) releaseSlot(s)
+            return ok
+        }
+
+        private fun releaseSlot(s: Slot) {
+            if (s.w == 0) return
+            GLES30.glDeleteFramebuffers(2, s.fbo, 0)
+            GLES30.glDeleteTextures(2, s.tex, 0)
+            s.fbo.fill(0); s.tex.fill(0); s.w = 0; s.h = 0
         }
 
         /** Demande l'affichage au rafraîchissement visé ; une image redessinée (réglage) ne passe pas avant son heure. */
@@ -676,12 +810,12 @@ class LightVideoView(
          * FEAT-045b S5 — image affichée. L'heure vient d'Android si la tablette la donne vraiment (essai sur [TRIAL] images,
          * source suivante sinon) ; à défaut elle est estimée : fin du dessin + temps GPU, puis rafraîchissement suivant.
          */
-        private fun measure(f: Frame, drawnNs: Long) {
+        private fun measure(f: Frame, done: Long) {
             target2 = target1
             target1 = if (f.paced) f.targetNs else 0L
-            val done = drawnNs + (gpuMs * 1e6).toLong()
             val vsync = cadence.nextVsync(done)
-            val estimated = FrameTrace(f.buffer.timeUs, f.targetNs, f.handedNs, done, if (f.paced) maxOf(f.targetNs, vsync) else vsync)
+            val estimated = FrameTrace(f.buffer.timeUs, f.targetNs, f.handedNs, done, if (f.paced) maxOf(f.targetNs, vsync) else vsync,
+                FrameSteps(f.waitMs, f.uploadMs, f.drawMs, f.cpuMs, swapMs, f.readyNs))
             if (!trusted) report(estimated, displayEpoch)
             val source = sources.firstOrNull() ?: return
             val id = Mpeg2Native.nativeNextFrameId()
@@ -993,7 +1127,6 @@ class LightVideoView(
         private const val VSYNC_REFRESH_MS = 1000L
         /** FEAT-045b — images remises en avance et pas encore dessinées (le décodeur en a 8). */
         private const val MAX_PENDING = 3
-        private const val MAX_WAIT_MS = 40L
         /** Au-delà, une heure d'affichage toujours inconnue est abandonnée. */
         private const val MAX_SHOWN_WAIT = 6
         private const val TRIAL = 48

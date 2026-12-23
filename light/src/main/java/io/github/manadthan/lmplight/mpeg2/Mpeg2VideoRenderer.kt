@@ -78,7 +78,7 @@ class Mpeg2VideoRenderer(
         lastPositionUs = positionUs; lastElapsedUs = elapsedRealtimeUs
         // FEAT-045b : calée, l'image est remise plus tôt et l'écran l'affiche à son heure ; sinon, comme avant
         val v = view
-        leadUs = if (v != null && v.paced) VsyncScheduler.renderLeadUs(v.speed.toDouble()) else -RELEASE_COMPENSATION_US
+        leadUs = if (v != null && v.paced) VsyncScheduler.renderLeadUs(v.speed.toDouble(), v.ahead) else -RELEASE_COMPENSATION_US
         super.render(positionUs + leadUs, elapsedRealtimeUs)
     }
 
