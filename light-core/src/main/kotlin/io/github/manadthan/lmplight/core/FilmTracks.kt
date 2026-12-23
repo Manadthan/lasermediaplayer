@@ -26,22 +26,28 @@ object FilmTracks {
 }
 
 /**
- * FEAT-056 S2 / S4 / Q2 — son d'un film : une piste FLAC ou une piste du DVD. Le choix d'une piste du DVD est gardé dans le
- * point de reprise du film (`dvd:<flux>`), pas dans la préférence des épisodes.
+ * FEAT-056 S2 / S4 / Q2, FEAT-058 — son d'un film ou d'un épisode : une piste FLAC ou une piste du DVD. Le choix d'une piste du
+ * DVD est gardé dans le point de reprise (`dvd:<flux>`) ; pour un épisode, il devient aussi la piste préférée ([PREF_DVD]).
  */
 data class FilmAudio(val track: EpisodeTrack?, val dvdIndex: Int) {
     companion object {
         private const val DVD = "dvd:"
+        /** FEAT-058 — piste préférée « son du DVD » : la piste japonaise, sinon la première. */
+        const val PREF_DVD = "dvd"
         fun idOf(dvd: DvdAudioTrack): String = DVD + dvd.streamId
 
         /** Au départ : la piste de la reprise ; sinon la préférence des épisodes (JP → japonais du DVD), sinon la VF. */
-        fun start(tracks: List<EpisodeTrack>, dvd: List<DvdAudioTrack>, resume: ResumePoint?, preference: String?): FilmAudio {
-            val saved = resume?.trackId
+        fun start(tracks: List<EpisodeTrack>, dvd: List<DvdAudioTrack>, resume: ResumePoint?, preference: String?): FilmAudio =
+            start(tracks, dvd, resume?.trackId, preference)
+
+        /** [saved] : piste de la reprise, ou de l'épisode précédent s'il est enchaîné (FEAT-058). */
+        fun start(tracks: List<EpisodeTrack>, dvd: List<DvdAudioTrack>, saved: String?, preference: String?): FilmAudio {
             tracks.firstOrNull { it.id == saved }?.let { return FilmAudio(it, 0) }
             dvd.indexOfFirst { idOf(it) == saved }.takeIf { it >= 0 }?.let { return FilmAudio(null, it) }
             tracks.firstOrNull { it.id == preference }?.let { return FilmAudio(it, 0) }
-            if (preference == "jp_broadcast_tv") dvd.indexOfFirst { it.lang.equals("ja", ignoreCase = true) }
-                .takeIf { it >= 0 }?.let { return FilmAudio(null, it) }
+            val ja = dvd.indexOfFirst { it.lang.equals("ja", ignoreCase = true) }
+            if (preference == PREF_DVD && dvd.isNotEmpty()) return FilmAudio(null, ja.coerceAtLeast(0))
+            if (preference == "jp_broadcast_tv" && ja >= 0) return FilmAudio(null, ja)
             return FilmAudio(tracks.firstOrNull(), 0)
         }
     }

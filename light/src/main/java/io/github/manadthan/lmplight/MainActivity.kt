@@ -1425,7 +1425,7 @@ class MainActivity : Activity() {
         val target = iso ?: return
         val m = media
         val tracks = tracksOf(d, m, ref)
-        val dvdAudio = if (tracks.isEmpty() || ref.generic) d.dvdAudioTracks(ref).filter { it.codec.supported } else emptyList()
+        val dvdAudio = d.dvdAudioTracks(ref).filter { it.codec.supported }
         val aspect = d.aspectOf(ref)
         if (tracks.isEmpty() && dvdAudio.isEmpty()) {
             val rawAudio = d.dvdAudioTracks(ref)
@@ -1440,9 +1440,9 @@ class MainActivity : Activity() {
             screen = Screen.EPISODE_MENU
             return
         }
-        // FEAT-056 : film avec une VF → VF ou piste du DVD (reprise, sinon préférence)
-        val filmAudio = if (ref.generic && tracks.isNotEmpty()) FilmAudio.start(tracks, dvdAudio, resume, settings.trackPref) else null
-        val chosen: EpisodeTrack? = if (filmAudio != null) filmAudio.track else if (tracks.isEmpty()) null else if (next != null) NextEpisode.track(tracks, next, settings) else settings.startTrack(tracks, resume)
+        // FEAT-056, FEAT-058 : FLAC ou piste du DVD (épisode enchaîné : la même ; sinon reprise, sinon préférence)
+        val startAudio = if (tracks.isNotEmpty()) FilmAudio.start(tracks, dvdAudio, if (next != null) next.trackId else resume?.trackId, settings.trackPref) else null
+        val chosen: EpisodeTrack? = startAudio?.track
         val subs = subtitlesOf(ref, target, m)
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
         if (chosen != null) {
@@ -1516,7 +1516,7 @@ class MainActivity : Activity() {
                 }
                 playing = now
                 startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect, spuClut,
-                    filmAudio?.dvdIndex ?: 0)
+                    startAudio?.dvdIndex ?: 0)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
@@ -1636,14 +1636,14 @@ class MainActivity : Activity() {
                     now.tracks.filter { it.id !in now.failed }.forEach { t ->
                         actions += button("Écouter ${t.shortLabel}", accent = true) { overlay.visibility = View.GONE; player?.retryWith(t) }
                     }
-                    now.filmDvdAudio(player).forEachIndexed { i, a -> actions += button("Écouter ${a.label}", accent = true) { overlay.visibility = View.GONE; player?.switchToDvd(i) } }
+                    now.dvdChoices(player).forEachIndexed { i, a -> actions += button("Écouter ${a.label}", accent = true) { overlay.visibility = View.GONE; player?.switchToDvd(i) } }
                 } else if (reconnect) {
                     // FEAT-030c S6 : accès révoqué → reconnexion (la position est gardée par la reprise)
                     actions += button("Se reconnecter", accent = true) { saveResume(); stopPlayer(); showSignIn() }
                 } else {
                     actions += button("Réessayer", accent = true) { overlay.visibility = View.GONE; player?.retry() }
                     // FEAT-056 S8 : VF d'un film injoignable → son du DVD
-                    if (current != null) now?.filmDvdAudio(player)?.forEachIndexed { i, a -> actions += button("Écouter ${a.label}") { overlay.visibility = View.GONE; player?.switchToDvd(i) } }
+                    if (current != null) now?.dvdChoices(player)?.forEachIndexed { i, a -> actions += button("Écouter ${a.label}") { overlay.visibility = View.GONE; player?.switchToDvd(i) } }
                 }
                 actions += button("Retour") { onBackPressed() }
                 overlay.addView(LightStyle.scrollRow(this@MainActivity, actions, gapDp = 12, centered = true),
@@ -1777,7 +1777,7 @@ class MainActivity : Activity() {
         }
         val d = disc
         val decision = if (now == null || d == null) AfterEpisode.ToList
-            else NextEpisode.after(now.ref, d.episodes, settings.autoplay, player?.track?.id, now.subtitleLang)
+            else NextEpisode.after(now.ref, d.episodes, settings.autoplay, player?.let { it.track?.id ?: now.dvdChoices(it).getOrNull(it.dvdAudioIndex)?.let(FilmAudio::idOf) }, now.subtitleLang)
         LightLog.i("Fin de l'épisode ${now?.ref?.number} → " + when (decision) {
             is AfterEpisode.Next -> "épisode ${decision.ref.number} dans ${NextEpisode.COUNTDOWN_S} s"
             AfterEpisode.ToList -> "liste des épisodes"
@@ -2184,17 +2184,20 @@ class MainActivity : Activity() {
             val now = playing ?: return
             if (choicesScroll.visibility == View.VISIBLE && choicesKind == "piste") { choicesScroll.visibility = View.GONE; return }
             choices.removeAllViews(); choicesKind = "piste"
-            if (now.isFilm) {
-                // FEAT-056 S2 : VF et pistes du DVD ; choix gardé pour ce film (reprise), la préférence des épisodes ne change pas
+            if (now.tracks.isNotEmpty()) {
+                // FEAT-056 S2, FEAT-058 : FLAC et pistes du DVD ; film : choix gardé pour lui seul (reprise) ; épisode : aussi préférence (Q5)
+                val kind = if (now.isFilm) " (film)" else ""
                 for (t in now.tracks.filter { it.id !in now.failed }) addChoiceChip(t.shortLabel, t.id == pl.track?.id) {
                     choicesScroll.visibility = View.GONE
-                    LightLog.i("Piste choisie : ${t.id} (film)")
+                    if (!now.isFilm) settings.trackPref = t.id
+                    LightLog.i("Piste choisie : ${t.id}$kind")
                     pl.switchTrack(t); subtitles?.refresh(); show()
                 }
                 pl.dvdAudioTracks.forEachIndexed { idx, t ->
                     addChoiceChip("${t.label} (DVD)", pl.track == null && idx == pl.dvdAudioIndex) {
                         choicesScroll.visibility = View.GONE
-                        LightLog.i("Piste choisie : ${FilmAudio.idOf(t)} (film)")
+                        if (!now.isFilm) settings.trackPref = FilmAudio.PREF_DVD
+                        LightLog.i("Piste choisie : ${FilmAudio.idOf(t)}$kind")
                         pl.switchToDvd(idx); subtitles?.refresh(); show()
                     }
                 }
@@ -2203,17 +2206,6 @@ class MainActivity : Activity() {
                     addChoiceChip(t.label, idx == pl.dvdAudioIndex) {
                         choicesScroll.visibility = View.GONE
                         pl.selectDvdAudio(idx)
-                        show()
-                    }
-                }
-            } else {
-                for (t in now.tracks.filter { it.id !in now.failed }) {
-                    addChoiceChip(t.shortLabel, t.id == pl.track?.id) {
-                        choicesScroll.visibility = View.GONE
-                        settings.trackPref = t.id                                  // S2 / Q5 : préférence globale
-                        LightLog.i("Piste choisie : ${t.id}")
-                        pl.switchTrack(t)
-                        subtitles?.refresh()
                         show()
                     }
                 }
@@ -2321,7 +2313,7 @@ class MainActivity : Activity() {
         val p = player ?: return
         val ch = now.chapters ?: return
         val pos = p.positionMs
-        val trackId = p.track?.id ?: now.filmDvdAudio(p).getOrNull(p.dvdAudioIndex)?.let(FilmAudio::idOf)      // FEAT-056 S4
+        val trackId = p.track?.id ?: now.dvdChoices(p).getOrNull(p.dvdAudioIndex)?.let(FilmAudio::idOf)      // FEAT-056 S4
         resumes?.save(now.ref.episode, pos, ch, trackId)
         watched?.update(now.ref.episode, pos, ch)
         val curIso = iso
@@ -2409,8 +2401,9 @@ class MainActivity : Activity() {
         }
         section("Piste préférée")
         val tp = settings.trackPref
-        choices("VF" to (tp == "fr_vf"), "JP TV" to (tp == "jp_broadcast_tv")) { i ->
-            settings.trackPref = if (i == 0) "fr_vf" else "jp_broadcast_tv"; LightLog.i("Réglage piste préférée : ${settings.trackPref}")
+        val prefs = listOf("fr_vf", "jp_broadcast_tv", FilmAudio.PREF_DVD)
+        choices("VF" to (tp == prefs[0]), "JP TV" to (tp == prefs[1]), "Son du DVD" to (tp == prefs[2])) { i ->
+            settings.trackPref = prefs[i]; LightLog.i("Réglage piste préférée : ${settings.trackPref}")
         }
         section("Sous-titres par défaut")
         val langs = listOf<String?>(null) + EpisodeSubtitles.LANGS
@@ -2598,8 +2591,8 @@ class Playing(
 
     /** FEAT-056 : film avec une VF FLAC. */
     val isFilm: Boolean get() = tracks.any { it.film }
-    /** Pistes du DVD proposées à côté de la VF d'un film ; vide sinon. */
-    fun filmDvdAudio(p: EpisodePlayer?): List<io.github.manadthan.lmplight.core.DvdAudioTrack> = if (isFilm) p?.dvdAudioTracks.orEmpty() else emptyList()
+    /** Pistes du DVD proposées à côté des FLAC d'un film ou d'un épisode (FEAT-058) ; vide sans FLAC. */
+    fun dvdChoices(p: EpisodePlayer?): List<io.github.manadthan.lmplight.core.DvdAudioTrack> = if (tracks.isNotEmpty()) p?.dvdAudioTracks.orEmpty() else emptyList()
 }
 
 /** Préférences Android vues comme [KeyValueStore] (points de reprise). */

@@ -173,6 +173,22 @@ class GtBoxTest {
         assertEquals(AfterEpisode.ToList, NextEpisode.after(refs[5], refs, true, null, null))
     }
 
+    /** FEAT-058 — un épisode qui a une VF garde le japonais du DVD : au choix, à la reprise, à l'épisode suivant, en préférence. */
+    @Test fun dvdAudioBesideFlac() {
+        val files = listOf(FlacFile("k", "FLAC/GT/DBGT_013_FR_dragon_box_synced_ADN.flac", 1))
+        val vf = EpisodeTracks.forEpisode(13, null, files, emptyList(), gt = true)
+        assertEquals(listOf("fr_vf"), vf.map { it.id })
+        val dvd = listOf(DvdAudioTrack(0, 0x80, DvdAudioCodec.AC3, 2, "ja"))
+        val ja = FilmAudio(null, 0)
+        val id = FilmAudio.idOf(dvd[0])
+        assertEquals("premier lancement", FilmAudio(vf[0], 0), FilmAudio.start(vf, dvd, null as String?, null))
+        assertEquals("reprise ou épisode enchaîné", ja, FilmAudio.start(vf, dvd, id, "fr_vf"))
+        assertEquals("préférence son du DVD", ja, FilmAudio.start(vf, dvd, null as String?, FilmAudio.PREF_DVD))
+        assertEquals("préférence JP sans FLAC JP", ja, FilmAudio.start(vf, dvd, null as String?, "jp_broadcast_tv"))
+        assertEquals("reprise en VF", FilmAudio(vf[0], 0), FilmAudio.start(vf, dvd, "fr_vf", FilmAudio.PREF_DVD))
+        assertEquals("disque sans son lisible", FilmAudio(vf[0], 0), FilmAudio.start(vf, emptyList(), id, FilmAudio.PREF_DVD))
+    }
+
     // --- A5 : disposition inattendue
 
     @Test fun a5Layout() {
