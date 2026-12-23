@@ -7,6 +7,8 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
@@ -96,6 +98,16 @@ class LightRenderersFactory(
     private val threads: Int,
 ) : DefaultRenderersFactory(context) {
     @Volatile var mpeg2Renderer: Mpeg2VideoRenderer? = null; private set
+    /** FEAT-056 : bords des silences d'un film. */
+    val silenceEdges = SilenceEdgesProcessor()
+
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink? =
+        if (!silenceEdges.film) super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
+        else DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+            .setAudioProcessors(arrayOf(silenceEdges))
+            .build()
 
     override fun buildVideoRenderers(
         context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,

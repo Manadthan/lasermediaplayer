@@ -152,6 +152,8 @@ class EpisodePlayer(
     private val label: String,
     private val choice: VideoDecoderChoice,
     private val listener: Listener,
+    /** FEAT-056 : film avec une VF FLAC (silences, son du DVD proposé à côté). */
+    private val film: Boolean = false,
 ) {
     interface Listener {
         /**
@@ -181,6 +183,8 @@ class EpisodePlayer(
     var dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(); private set
     var dvdAudioIndex: Int = 0; private set
     private var map = FlacTimeMap(null)
+    /** FEAT-056 : piste du DVD à sélectionner dès que les pistes de la nouvelle chaîne sont connues. */
+    private var pendingDvd = false
     @Volatile private var videoSequence: SequenceInfo? = null
 
     /** Saut en cours : type, positions (axe vidéo), début et étapes (réseau vidéo, GOP, FLAC, prêt, 1re image). */
@@ -235,7 +239,7 @@ class EpisodePlayer(
     private val loaded = Loaded()
     private val flacCache by lazy { FlacDiskCache(java.io.File(context.cacheDir, "flac")) }
 
-    private val renderersFactory = LightRenderersFactory(context, probe, mpeg2, THREADS)
+    private val renderersFactory = LightRenderersFactory(context, probe, mpeg2, THREADS).also { it.silenceEdges.film = film }
 
     val player: ExoPlayer = ExoPlayer.Builder(context, renderersFactory)
         // FEAT-030c : Media3 garde 10-15 s (≤ 16 Mo, dans la borne Q3) ; la source à blocs anticipe au-delà ;
@@ -444,7 +448,7 @@ class EpisodePlayer(
     var vobSubCollector: io.github.manadthan.lmplight.core.VobSubCollector? = null; private set
 
     private fun source(t: EpisodeTrack?, r: FluxRunner): MediaSource {
-        val m = FlacTimeMap(t?.track)
+        val m = t?.timeMap() ?: FlacTimeMap(null)
         val dvdAudio = if (t == null) dvdAudioTracks else emptyList()
         val video = ProgressiveMediaSource.Factory(
                 DataSource.Factory { FluxDataSource(r, 0, onRead = { jump?.markVideoNet(SystemClock.elapsedRealtime()) }) },
@@ -461,7 +465,7 @@ class EpisodePlayer(
         if (t == null) return video
         val flac = ProgressiveMediaSource.Factory(
                 DataSource.Factory { FlacDataSource(r, t.file.name) },
-                ExtractorsFactory { arrayOf(LoadedExtractor(FlacExtractor(), loaded, 1) { jump?.markFlac(SystemClock.elapsedRealtime()) }) })
+                ExtractorsFactory { arrayOf(LoadedExtractor(if (m.silences.isEmpty()) FlacExtractor() else SilenceExtractor(FlacExtractor(), m), loaded, 1) { jump?.markFlac(SystemClock.elapsedRealtime()) }) })
             .createMediaSource(MediaItem.fromUri("lmplight://flac/${t.id}"))
         // S6 : le son s'arrête avec la dernière image (FLAC plus long) ; plus court : silence jusqu'à la fin de la vidéo
         val clipped = ClippingMediaSource.Builder(flac)
@@ -475,14 +479,15 @@ class EpisodePlayer(
              startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null,
              dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
              localIsoFile: File? = null, localMediaDir: File? = null,
-             spuClut: IntArray = IntArray(16), hasDvdSpu: Boolean = false) {
+             spuClut: IntArray = IntArray(16), hasDvdSpu: Boolean = false, dvdAudioIndex: Int = 0) {
         this.timeline = timeline
         this.chapters = chapters
         this.isoUrl = mediaUrl
         this.token = token
         this.videoSequence = initialSequence
         this.dvdAudioTracks = dvdAudioTracks.filter { it.codec.supported }
-        this.dvdAudioIndex = 0
+        this.dvdAudioIndex = dvdAudioIndex
+        pendingDvd = track == null && dvdAudioIndex > 0
         this.localIsoFile = localIsoFile
         this.localMediaDir = localMediaDir
         this.vobSubCollector = if (hasDvdSpu) io.github.manadthan.lmplight.core.VobSubCollector(spuClut) else null
@@ -507,6 +512,10 @@ class EpisodePlayer(
             player.setVideoSurfaceView(surface)
         }
         player.addListener(object : Player.Listener {
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (pendingDvd && this@EpisodePlayer.track == null && selectDvdAudio(this@EpisodePlayer.dvdAudioIndex)) pendingDvd = false
+            }
+
             override fun onRenderedFirstFrame() = onVideoFrameRendered()
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -551,8 +560,8 @@ class EpisodePlayer(
     }
 
     /** FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). */
-    fun selectDvdAudio(index: Int) {
-        val wanted = dvdAudioTracks.getOrNull(index) ?: return
+    fun selectDvdAudio(index: Int): Boolean {
+        val wanted = dvdAudioTracks.getOrNull(index) ?: return false
         dvdAudioIndex = index
         val targetId = "dvd-${wanted.streamId}"
         for (group in player.currentTracks.groups) {
@@ -564,10 +573,23 @@ class EpisodePlayer(
                         .addOverride(androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, i))
                         .build()
                     LightLog.i("Piste audio DVD choisie : ${wanted.label}")
-                    return
+                    return true
                 }
             }
         }
+        return false
+    }
+
+    /** FEAT-056 S2 / S8 — son du DVD [index], à la même position ; depuis la VF, la chaîne est refaite sans le FLAC. */
+    fun switchToDvd(index: Int) {
+        if (dvdAudioTracks.getOrNull(index) == null) return
+        if (track == null && !failed) { selectDvdAudio(index); return }
+        val pos = positionMs
+        logSync()
+        dvdAudioIndex = index
+        pendingDvd = true
+        if (failed) userPlay = true                      // en pause : la pause est gardée
+        start(null, pos, JumpKind.TRACK, reuseRunner = false)
     }
 
     /**
@@ -578,12 +600,14 @@ class EpisodePlayer(
         val from = if (track != null || dvdAudioTracks.isNotEmpty()) positionMs else 0L
         failed = false
         track = t
-        map = FlacTimeMap(t?.track)
+        map = t?.timeMap() ?: FlacTimeMap(null)
+        renderersFactory.silenceEdges.active = map.silences.isNotEmpty()
         probe.skips.clear(); probe.stats.clear(); probe.flags.clear(); syncSeconds = 0
         if (t != null) {
             LightLog.i("Piste ${t.id} « ${t.track.label} » " +
                 (if (t.fromCatalog) "catalogue" else "nom de fichier, décalage 0 (hors catalogue)") +
-                " décalage=${t.track.offsetMs} ms paliers=${map.steps.size} rate=${t.track.rateFactor}")
+                " décalage=${t.track.offsetMs} ms paliers=${map.steps.size} rate=${t.track.rateFactor}" +
+                if (map.silences.isEmpty()) "" else " silences=" + map.silences.joinToString(",") { "${it.lengthUs / 1000}ms@${map.toVideoMs(it.clockUs / 1000) / 1000}s" })
         } else {
             LightLog.i("Audio DVD (${dvdAudioTracks.size} piste(s) : ${dvdAudioTracks.joinToString { it.label }})")
         }
@@ -591,7 +615,8 @@ class EpisodePlayer(
         (surface as? LightVideoView)?.markDiscontinuity(dropPending = true)
         // changement de piste : pas d'attente (la vidéo est déjà là), sauf si le départ était déjà retenu
         val t0 = depart?.t0 ?: startedAt
-        if (kind != JumpKind.TRACK || gate.starting) hold(t0) else gate.restart()
+        // FEAT-056 : entre la VF et le son du DVD, le flux est refait → attente comme après un saut
+        if (kind != JumpKind.TRACK || !reuseRunner || gate.starting) hold(t0) else gate.restart()
         pendingStart = { ms -> startAt(t, ms, reuseRunner) }
         locate(videoMs) { startAt(t, videoMs, reuseRunner) }
     }
@@ -709,7 +734,7 @@ class EpisodePlayer(
         if (t.id == track?.id) return
         val pos = positionMs
         logSync()
-        start(t, pos, JumpKind.TRACK, reuseRunner = true)
+        start(t, pos, JumpKind.TRACK, reuseRunner = track != null)      // depuis le son du DVD : pas de flux FLAC à remplacer
     }
 
     fun togglePause() { userPlay = !userPlay; player.playWhenReady = userPlay && gate.open }
@@ -743,7 +768,7 @@ class EpisodePlayer(
     fun retryWith(t: EpisodeTrack) {
         val pos = positionMs
         userPlay = true
-        start(t, pos, JumpKind.TRACK, reuseRunner = runner != null)
+        start(t, pos, JumpKind.TRACK, reuseRunner = runner != null && track != null)
         player.playWhenReady = gate.open
     }
 

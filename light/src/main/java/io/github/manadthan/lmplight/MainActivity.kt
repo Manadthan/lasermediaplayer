@@ -64,6 +64,9 @@ import io.github.manadthan.lmplight.core.EpisodeSubtitles
 import io.github.manadthan.lmplight.core.EpisodeTimeline
 import io.github.manadthan.lmplight.core.EpisodeTrack
 import io.github.manadthan.lmplight.core.EpisodeTracks
+import io.github.manadthan.lmplight.core.FilmAudio
+import io.github.manadthan.lmplight.core.FilmTracks
+import io.github.manadthan.lmplight.core.OfflineFiles
 import io.github.manadthan.lmplight.core.FileRangeFetcher
 import io.github.manadthan.lmplight.core.FlacFile
 import io.github.manadthan.lmplight.core.ImageProfile
@@ -1232,32 +1235,13 @@ class MainActivity : Activity() {
         val title = d.shelfName ?: target.name.substringAfterLast('/')
         val m = media
         val aux = ArrayList<Pair<String, Pair<Long, DriveRangeFetcher>>>()
-        if (m != null) {
-            val seen = HashSet<String>()
-            for (ep in d.episodes) {
-                for (t in tracksOf(d, m, ep)) {
-                    if (seen.add(t.file.key)) {
-                        aux += t.file.name.substringAfterLast('/') to (t.file.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${t.file.key}?alt=media", auth))
-                    }
-                }
-                for ((_, sf) in subtitlesOf(ep, target, m)) {
-                    if (seen.add(sf.key)) {
-                        aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
-                    }
-                }
-            }
-            // FEAT-049 : sous-titres des titres d'un DVD hors volumes DBZ
-            for (t in if (d.episodes.isEmpty()) d.allTitles() else emptyList()) for (sf in subtitlesOf(t.ref, target, m).values) {
-                if (seen.add(sf.key)) {
-                    aux += sf.path.substringAfterLast('/') to (sf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${sf.key}?alt=media", auth))
-                }
-            }
-            for (cf in m.files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }) {
-                if (seen.add(cf.key)) {
-                    aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
-                }
-            }
-        }
+        // FEAT-034 / FEAT-049 / FEAT-056 : FLAC et sous-titres de chaque épisode ou titre, catalogues
+        if (m != null) for (f in OfflineFiles.list(
+            refs = d.episodes.ifEmpty { d.allTitles().map { it.ref } },
+            tracksOf = { tracksOf(d, m, it) },
+            subtitlesOf = { subtitlesOf(it, target, m).values },
+            catalogs = m.files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 },
+        )) aux += f.name to (f.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${f.key}?alt=media", auth))
         // FEAT-051 S6 / FEAT-053 : dos de la boîte, image du disque
         for (cf in BoxImage.entries.mapNotNull { boxImageFile(d, target, it) }.filter { it.size <= BackCover.MAX_BYTES }) {
             aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
@@ -1320,7 +1304,8 @@ class MainActivity : Activity() {
         val labels = shown.map { t ->
             val rp = resumes?.get(t.title)
             val status = rp?.label ?: if (watched?.isWatched(t.title) == true) "Vu" else null
-            val langs = t.audioTracks.filter { it.codec.supported }.joinToString(" · ") { it.label }.ifEmpty { "aucune piste audio supportée" }
+            val vf = tracksOf(d, media, t.ref).joinToString("") { it.shortLabel + " · " }
+            val langs = vf + t.audioTracks.filter { it.codec.supported }.joinToString(" · ") { it.label }.ifEmpty { "aucune piste audio supportée" }
             val ratio = if (t.aspect > 1.5f) "16:9" else "4:3"
             val st = iso?.let { subtitlesOf(t.ref, it, media).keys }.orEmpty()
             "${t.ref.label} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs" +
@@ -1343,8 +1328,15 @@ class MainActivity : Activity() {
     private fun subtitlesOf(ref: EpisodeRef, target: CloudIso, m: FolderMedia?): Map<String, CloudFile> =
         EpisodeSubtitles.forRef(ref, target.name, m?.subtitles.orEmpty())
 
+    /** FLAC manquants déjà signalés au journal. */
+    private val missingFlacs = HashSet<String>()
+
     private fun tracksOf(d: LightDisc, m: FolderMedia?, e: EpisodeRef): List<EpisodeTrack> {
         m ?: return emptyList()
+        // FEAT-056 : titre d'un DVD de films → catalogue du disque, par n° de titre
+        if (e.generic) return FilmTracks.forTitle(m.catalog, d.discId, d.label, e.title, m.flacs) { name ->
+            if (missingFlacs.add(name)) LightLog.w("FLAC du catalogue absent du dossier (${e.label}) : $name")
+        }
         val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, e.number)
         return EpisodeTracks.forEpisode(e.number, mapping, m.flacs, m.catalog.defaultTrackPreference, gt = e.gt != null)
     }
@@ -1406,8 +1398,8 @@ class MainActivity : Activity() {
         val src = source ?: return
         val target = iso ?: return
         val m = media
-        val tracks = if (ref.generic) emptyList() else tracksOf(d, m, ref)
-        val dvdAudio = if (tracks.isEmpty()) d.dvdAudioTracks(ref).filter { it.codec.supported } else emptyList()
+        val tracks = tracksOf(d, m, ref)
+        val dvdAudio = if (tracks.isEmpty() || ref.generic) d.dvdAudioTracks(ref).filter { it.codec.supported } else emptyList()
         val aspect = d.aspectOf(ref)
         if (tracks.isEmpty() && dvdAudio.isEmpty()) {
             val rawAudio = d.dvdAudioTracks(ref)
@@ -1422,11 +1414,13 @@ class MainActivity : Activity() {
             screen = Screen.EPISODE_MENU
             return
         }
-        val chosen: EpisodeTrack? = if (tracks.isEmpty()) null else if (next != null) NextEpisode.track(tracks, next, settings) else settings.startTrack(tracks, resume)
+        // FEAT-056 : film avec une VF → VF ou piste du DVD (reprise, sinon préférence)
+        val filmAudio = if (ref.generic && tracks.isNotEmpty()) FilmAudio.start(tracks, dvdAudio, resume, settings.trackPref) else null
+        val chosen: EpisodeTrack? = if (filmAudio != null) filmAudio.track else if (tracks.isEmpty()) null else if (next != null) NextEpisode.track(tracks, next, settings) else settings.startTrack(tracks, resume)
         val subs = subtitlesOf(ref, target, m)
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
         if (chosen != null) {
-            LightLog.i("Pistes ép. ${ref.number} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
+            LightLog.i("Pistes ${if (ref.generic) ref.label else "ép. ${ref.number}"} : " + tracks.joinToString { "${it.id} (${if (it.fromCatalog) "catalogue" else "nom"})" } +
                 " → ${chosen.id} ; sous-titres : ${subs.keys.joinToString(" ") { EpisodeSubtitles.label(it) }.ifEmpty { "aucun" }} → ${EpisodeSubtitles.label(subLang)}" +
                 if (next != null) " (enchaîné)" else "")
         } else {
@@ -1495,7 +1489,8 @@ class MainActivity : Activity() {
                     now.activeVobSub = dvdSpu.firstOrNull { it.lang.equals(settings.subtitleLang, ignoreCase = true) }
                 }
                 playing = now
-                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect, spuClut)
+                startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect, spuClut,
+                    filmAudio?.dvdIndex ?: 0)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
@@ -1535,7 +1530,7 @@ class MainActivity : Activity() {
                             target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null,
                             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
                             aspect: Float = 4f / 3f,
-                            spuClut: IntArray = IntArray(16)) {
+                            spuClut: IntArray = IntArray(16), dvdAudioIndex: Int = 0) {
         offlinePaused = true                           // FEAT-034 S3 : zéro impact sur la lecture
         val pinned = offline.findPinned(target.key)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1615,10 +1610,15 @@ class MainActivity : Activity() {
                     now.tracks.filter { it.id !in now.failed }.forEach { t ->
                         actions += button("Écouter ${t.shortLabel}", accent = true) { overlay.visibility = View.GONE; player?.retryWith(t) }
                     }
+                    now.filmDvdAudio(player).forEachIndexed { i, a -> actions += button("Écouter ${a.label}", accent = true) { overlay.visibility = View.GONE; player?.switchToDvd(i) } }
                 } else if (reconnect) {
                     // FEAT-030c S6 : accès révoqué → reconnexion (la position est gardée par la reprise)
                     actions += button("Se reconnecter", accent = true) { saveResume(); stopPlayer(); showSignIn() }
-                } else actions += button("Réessayer", accent = true) { overlay.visibility = View.GONE; player?.retry() }
+                } else {
+                    actions += button("Réessayer", accent = true) { overlay.visibility = View.GONE; player?.retry() }
+                    // FEAT-056 S8 : VF d'un film injoignable → son du DVD
+                    if (current != null) now?.filmDvdAudio(player)?.forEachIndexed { i, a -> actions += button("Écouter ${a.label}") { overlay.visibility = View.GONE; player?.switchToDvd(i) } }
+                }
                 actions += button("Retour") { onBackPressed() }
                 overlay.addView(LightStyle.scrollRow(this@MainActivity, actions, gapDp = 12, centered = true),
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
@@ -1630,7 +1630,7 @@ class MainActivity : Activity() {
                 if (percent == null) buffering.visibility = View.GONE
                 else { buffering.text = "Mise en mémoire… $percent %"; buffering.visibility = View.VISIBLE }
             }
-        })
+        }, film = playing?.isFilm == true)
         player = p
         // FEAT-030d S3 : sous-titres sur l'image 4:3, position = horloge FLAC convertie sur l'axe vidéo
         val subs = SubtitleOverlay(frame, { p.positionMs }, { p.player.isPlaying })
@@ -1729,7 +1729,7 @@ class MainActivity : Activity() {
         }
         val hasDvdSpu = playing?.dvdSpuTracks?.isNotEmpty() == true
         p.play(tl, chapters, "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth, track, startMs, openMs, initialSequence,
-            dvdAudioTracks = dvdAudioTracks, localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir,
+            dvdAudioTracks = dvdAudioTracks, dvdAudioIndex = dvdAudioIndex, localIsoFile = pinned?.isoFile, localMediaDir = pinned?.mediaDir,
             spuClut = spuClut, hasDvdSpu = hasDvdSpu)
         if (sessionSpeed != PlaybackSpeed.NORMAL) p.setPlaybackSpeed(sessionSpeed.factor)
         bar.show()
@@ -2158,7 +2158,21 @@ class MainActivity : Activity() {
             val now = playing ?: return
             if (choicesScroll.visibility == View.VISIBLE && choicesKind == "piste") { choicesScroll.visibility = View.GONE; return }
             choices.removeAllViews(); choicesKind = "piste"
-            if (pl.track == null && pl.dvdAudioTracks.isNotEmpty()) {
+            if (now.isFilm) {
+                // FEAT-056 S2 : VF et pistes du DVD ; choix gardé pour ce film (reprise), la préférence des épisodes ne change pas
+                for (t in now.tracks.filter { it.id !in now.failed }) addChoiceChip(t.shortLabel, t.id == pl.track?.id) {
+                    choicesScroll.visibility = View.GONE
+                    LightLog.i("Piste choisie : ${t.id} (film)")
+                    pl.switchTrack(t); subtitles?.refresh(); show()
+                }
+                pl.dvdAudioTracks.forEachIndexed { idx, t ->
+                    addChoiceChip("${t.label} (DVD)", pl.track == null && idx == pl.dvdAudioIndex) {
+                        choicesScroll.visibility = View.GONE
+                        LightLog.i("Piste choisie : ${FilmAudio.idOf(t)} (film)")
+                        pl.switchToDvd(idx); subtitles?.refresh(); show()
+                    }
+                }
+            } else if (pl.track == null && pl.dvdAudioTracks.isNotEmpty()) {
                 pl.dvdAudioTracks.forEachIndexed { idx, t ->
                     addChoiceChip(t.label, idx == pl.dvdAudioIndex) {
                         choicesScroll.visibility = View.GONE
@@ -2281,7 +2295,8 @@ class MainActivity : Activity() {
         val p = player ?: return
         val ch = now.chapters ?: return
         val pos = p.positionMs
-        resumes?.save(now.ref.episode, pos, ch, p.track?.id)
+        val trackId = p.track?.id ?: now.filmDvdAudio(p).getOrNull(p.dvdAudioIndex)?.let(FilmAudio::idOf)      // FEAT-056 S4
+        resumes?.save(now.ref.episode, pos, ch, trackId)
         watched?.update(now.ref.episode, pos, ch)
         val curIso = iso
         val curDisc = disc
@@ -2296,7 +2311,7 @@ class MainActivity : Activity() {
                     title = now.ref.label,
                     positionMs = pos,
                     durationMs = ch.durationMs,
-                    trackId = p.track?.id,
+                    trackId = trackId,
                     updatedAtMs = System.currentTimeMillis(),
                 ))
             } else if (pos >= ch.previewStartMs) {
@@ -2549,6 +2564,11 @@ class Playing(
     var activeVobSub: io.github.manadthan.lmplight.core.DvdSpuTrack? = null
     val loaded = HashMap<String, SubtitleTrack>()
     val failedSubs = HashSet<String>()
+
+    /** FEAT-056 : film avec une VF FLAC. */
+    val isFilm: Boolean get() = tracks.any { it.film }
+    /** Pistes du DVD proposées à côté de la VF d'un film ; vide sinon. */
+    fun filmDvdAudio(p: EpisodePlayer?): List<io.github.manadthan.lmplight.core.DvdAudioTrack> = if (isFilm) p?.dvdAudioTracks.orEmpty() else emptyList()
 }
 
 /** Préférences Android vues comme [KeyValueStore] (points de reprise). */

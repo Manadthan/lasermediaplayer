@@ -12,7 +12,11 @@ data class FlacFile(val key: String, val path: String, val size: Long) {
 }
 
 /** FEAT-030b — une piste proposée pour l'épisode : réglages (catalogue ou nom de fichier) et fichier trouvé. */
-data class EpisodeTrack(val track: ExternalAudioTrack, val file: FlacFile, val fromCatalog: Boolean) {
+data class EpisodeTrack(val track: ExternalAudioTrack, val file: FlacFile, val fromCatalog: Boolean,
+    /** FEAT-056 : VF d'un film, avec silences au lieu de sauts d'image ([FlacTimeMap]). */
+    val film: Boolean = false) {
+    fun timeMap() = FlacTimeMap(track, silences = film)
+
     val id: String get() = track.id
 
     /** Nom court affiché (« VF », « JP TV »), sinon le libellé du catalogue. */
@@ -32,14 +36,10 @@ object EpisodeTracks {
     /** [gt] (FEAT-052) : épisode de Dragon Ball GT, qui n'a que les fichiers `DBGT_…` ; DBZ ne les prend jamais. */
     fun forEpisode(episode: Int, mapping: EpisodeMapping?, files: List<FlacFile>, preference: List<String>, gt: Boolean = false): List<EpisodeTrack> {
         val byName = files.groupBy { it.name.lowercase() }
-        fun fileOf(audioFile: String): FlacFile? {
-            val wanted = audioFile.trim('/').lowercase()
-            return files.firstOrNull { it.path.lowercase() == wanted || it.path.lowercase().endsWith("/$wanted") }
-                ?: byName[wanted.substringAfterLast('/')]?.firstOrNull()
-        }
+        fun fileOf(audioFile: String) = fileOf(audioFile, files, byName)
         val catalog = mapping?.externalAudioTracks.orEmpty().filter { fileOf(it.audioFile) != null }
         val discovered = files.filter {
-            if (gt) GtBox.fileIsEpisode(it.name, episode) else TrackRules.matchesEpisode(it.name, episode) && !GtBox.ownsFile(it.name)
+            if (gt) GtBox.fileIsEpisode(it.name, episode) else TrackRules.matchesEpisode(it.name, episode) && !GtBox.ownsFile(it.name) && !FilmTracks.ownsFile(it.name)
         }.mapNotNull { f ->
             when (TrackRules.classifyTrack(f.path)) {
                 "fr_vf" -> ExternalAudioTrack("fr_vf", "Français (VF FLAC)", "fr", f.path)
@@ -51,6 +51,13 @@ object EpisodeTracks {
         val catalogIds = catalog.map { it.id }.toSet()
         return merged.map { t -> EpisodeTrack(t, fileOf(t.audioFile)!!, t.id in catalogIds) }
             .sortedBy { t -> preference.indexOf(t.id).let { if (it < 0) Int.MAX_VALUE else it } }
+    }
+
+    /** Fichier du dossier nommé [audioFile] par un catalogue : même chemin, sinon même nom. */
+    internal fun fileOf(audioFile: String, files: List<FlacFile>, byName: Map<String, List<FlacFile>> = files.groupBy { it.name.lowercase() }): FlacFile? {
+        val wanted = audioFile.trim('/').lowercase()
+        return files.firstOrNull { it.path.lowercase() == wanted || it.path.lowercase().endsWith("/$wanted") }
+            ?: byName[wanted.substringAfterLast('/')]?.firstOrNull()
     }
 
     /** Piste jouée : le dernier choix du PE s'il est proposé (Q5, préférence globale), sinon la 1re de la liste. */

@@ -10,8 +10,13 @@ import kotlin.math.roundToLong
  * et l'instant du FLAC de la piste (axe de l'horloge de lecture) : `round(t × rate_factor) + effectiveOffsetMs(t)`,
  * borné à 0 — la formule de `SyncPolicy.computeTargetFlacMs` de Plus, catalogue appliqué (`offset_ms`,
  * `segment_offsets`, `rate_factor`), sans dépendre du moteur FlacSync (FEAT-030 §5). [track] null : identité.
+ *
+ * FEAT-056 — [silences] (films seulement) : l'image qui n'a pas de VF n'est plus sautée, la VF se tait. L'horloge de
+ * lecture devient le temps du FLAC **plus les silences placés avant** : un au début si l'image commence plus de
+ * [SILENCE_MIN_MS] avant le FLAC (S3), un à chaque palier qui recule de plus de [SILENCE_MIN_MS] (S3 bis). Sans
+ * silence, tout est identique à FEAT-030b. « Axe FLAC » ci-dessous = cette horloge.
  */
-class FlacTimeMap(val track: ExternalAudioTrack?) {
+class FlacTimeMap(val track: ExternalAudioTrack?, silences: Boolean = false) {
     val rate: Double = track?.rateFactor ?: 1.0
 
     /** Paliers triés : (début sur l'axe vidéo en ms, décalage en ms) ; le 1er commence à 0 (`offset_ms`). */
@@ -24,17 +29,57 @@ class FlacTimeMap(val track: ExternalAudioTrack?) {
         out
     }
 
+    /** Un silence : instant du FLAC où il est placé, début sur l'horloge de lecture, durée (µs). */
+    data class Silence(val flacUs: Long, val clockUs: Long, val lengthUs: Long) { val endUs: Long get() = clockUs + lengthUs }
+
+    val silences: List<Silence>
+    /** Silence cumulé (ms) à partir de chaque palier de [segments]. */
+    private val added: LongArray
+
+    init {
+        val list = ArrayList<Silence>()
+        added = LongArray(segments.size)
+        var sum = 0L
+        if (silences && track != null) segments.forEachIndexed { i, (from, off) ->
+            val gap = if (i == 0) -off else segments[i - 1].second - off
+            if (gap > SILENCE_MIN_MS) {
+                val flac = if (i == 0) 0L else (from * 1000 * rate).roundToLong() + segments[i - 1].second * 1000
+                list += Silence(flac, flac + sum * 1000, gap * 1000)
+                sum += gap
+            }
+            added[i] = sum
+        }
+        this.silences = list
+    }
+
+    /** Décalage à ajouter à la position vidéo : catalogue, plus les silences déjà passés. */
+    private fun shiftMs(videoMs: Long): Long {
+        val i = segments.indexOfLast { it.first <= videoMs }.coerceAtLeast(0)
+        return segments[i].second + added[i]
+    }
+
+    /** FEAT-056 — instant du fichier FLAC (µs) à l'instant [clockUs] de l'horloge ; dans un silence : là où il reprend. */
+    fun fileUs(clockUs: Long): Long {
+        var sum = 0L
+        for (s in silences) {
+            if (clockUs < s.clockUs) break
+            if (clockUs < s.endUs) return s.flacUs
+            sum += s.lengthUs
+        }
+        return clockUs - sum
+    }
+
     /** Instant FLAC (ms) de l'image à [videoMs] — = `SyncPolicy.computeTargetFlacMs` (titre commençant à 0). */
     fun flacMs(videoMs: Long): Long {
         val t = videoMs.coerceAtLeast(0)
-        val off = track?.effectiveOffsetMs(t) ?: 0L
+        val off = shiftMs(t)
         return ((t * rate).roundToLong() + off).coerceAtLeast(0)
     }
 
     /** Même chose en µs (horodatage des images présentées au lecteur), décalage du palier de la ms [videoUs] / 1000. */
     fun toFlacUs(videoUs: Long): Long {
         val t = videoUs.coerceAtLeast(0)
-        val off = track?.effectiveOffsetMs(t / 1000) ?: 0L
+        val off = shiftMs(t / 1000)
         return ((t * rate).roundToLong() + off * 1000).coerceAtLeast(0)
     }
 
@@ -44,7 +89,8 @@ class FlacTimeMap(val track: ExternalAudioTrack?) {
      */
     fun toVideoUs(flacUs: Long): Long {
         for (i in segments.indices.reversed()) {
-            val (from, off) = segments[i]
+            val from = segments[i].first
+            val off = segments[i].second + added[i]
             val startFlac = (from * 1000 * rate).roundToLong() + off * 1000
             if (flacUs >= startFlac || i == 0) {
                 val t = ((flacUs - off * 1000) / rate).roundToLong()
@@ -62,6 +108,11 @@ class FlacTimeMap(val track: ExternalAudioTrack?) {
 
     /** Décalage (ms) du palier courant à [videoMs] (journal `Synchro bilan`). */
     fun offsetAt(videoMs: Long): Long = track?.effectiveOffsetMs(videoMs.coerceAtLeast(0)) ?: 0L
+
+    companion object {
+        /** Écart (ms) au-delà duquel un film a un silence au lieu d'un saut d'image (réponse du PE à Q3). */
+        const val SILENCE_MIN_MS = 300L
+    }
 }
 
 /**
