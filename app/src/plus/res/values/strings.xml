@@ -65,6 +65,9 @@
     <string name="copy_measuring">Measuring the speed…</string>
     <string name="copy_unreadable">%1$d unreadable sectors replaced with zeros</string>
     <string name="copy_ask_cancel">Cancel the copy? What has been sent will be deleted.</string>
+    <string name="copy_ask_continue">More than 1%% of the disc is unreadable (copy at %1$d%%). The disc is dirty or scratched, or the drive lacks power.\n\nContinue anyway? Unreadable areas will be blank: picture or sound may skip there, and the copy may take very long. Stopping deletes what has been sent.</string>
+    <string name="copy_continue_anyway">Continue anyway</string>
+    <string name="copy_stop">Stop the copy</string>
     <string name="copy_cancelling">Stopping the copy…</string>
     <string name="copy_pause">Pause</string>
     <string name="copy_pausing">Pausing…</string>

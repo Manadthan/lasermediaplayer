@@ -213,9 +213,19 @@ private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
         })
         if (s.unreadable > 0) Muted(stringResource(R.string.copy_unreadable, s.unreadable.toInt()))
         if (!s.cancelling && !s.pausing) {
-            Button(R.string.copy_pause, primary = false, focus = !s.askCancel, icon = R.drawable.ic_pause) { flow.pause() }
+            Button(R.string.copy_pause, primary = false, focus = !s.askCancel && !s.askContinue, icon = R.drawable.ic_pause) { flow.pause() }
             Button(R.string.cancel, primary = false) { flow.askCancel() }
         }
+    }
+    if (s.askContinue) {
+        // FEAT-059 : la copie attend ; Retour ne répond pas (« Arrêter » jette tout ce qui est déjà envoyé)
+        val go = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { go.requestFocus() } }
+        AlertDialog(onDismissRequest = {},
+                    text = { Text(stringResource(R.string.copy_ask_continue, s.percent)) },
+                    confirmButton = { TextButton(onClick = { flow.answerContinue(true) }, modifier = Modifier.focusRequester(go)) {
+                        Text(stringResource(R.string.copy_continue_anyway)) } },
+                    dismissButton = { TextButton(onClick = { flow.answerContinue(false) }) { Text(stringResource(R.string.copy_stop)) } })
     }
     if (s.askCancel) {
         val no = remember { FocusRequester() }

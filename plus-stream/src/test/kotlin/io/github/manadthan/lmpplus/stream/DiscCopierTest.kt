@@ -161,6 +161,43 @@ class DiscCopierTest {
         }
     }
 
+    @Test fun `FEAT-059 - continuer malgre tout - une seule question, tout le disque copie, zones a zero, un seul essai ensuite`() {
+        val img = images()
+        val bad = (860L until 900L).toSet()
+        val never = Int.MAX_VALUE                                             // jamais lus, mais essais comptés
+        val src = Mem(img.raw, bad = bad - 860L - 899L, flaky = mapOf(860L to never, 899L to never))
+        val reference = ByteArrayOutputStream().also { DiscCopier(chunkSectors = 64).copy(Mem(img.raw), keys(), it) }.toByteArray()
+        val out = ByteArrayOutputStream()
+        val trouble = ReadTrouble()
+        val asked = mutableListOf<Int>()
+        val seen = mutableListOf<Long>()
+        val report = DiscCopier(chunkSectors = 64).copy(src, keys(), out, progress = { _, _, b -> seen += b },
+                                                       trouble = trouble, onLimit = { asked += it.count; true })
+        assertEquals(listOf(13), asked)                                       // 1 % de 1200 = 12 ; demandé au 13e
+        assertEquals(listOf(SectorRange(860, 40)), report.unreadable)
+        for (s in bad) reference.fill(0, (s * SECTOR).toInt(), ((s + 1) * SECTOR).toInt())
+        assertArrayEquals(reference, out.toByteArray())
+        assertTrue("compteur suivi secteur par secteur", seen.containsAll((14L..40L).toList()))
+        assertEquals("lecture du bloc + 3 essais avant la question", 4, src.attempts[860L])
+        assertEquals("1 essai après", 1, src.attempts[899L])
+        assertTrue(trouble.describe(), trouble.describe().startsWith("illisibles=40 zones=1 codes={"))
+        assertTrue(trouble.describe().endsWith("secteurs=860+40"))
+    }
+
+    @Test fun `FEAT-059 - refus = arret comme avant, annulation et pause prises au milieu d'une zone illisible`() {
+        val img = images()
+        val bad = (860L until 900L).toSet()
+        fun run(t: ReadTrouble, cancelled: () -> Boolean = { false }, paused: () -> Boolean = { false }, go: Boolean) =
+            DiscCopier(chunkSectors = 64).copy(Mem(img.raw, bad = bad), keys(), ByteArrayOutputStream(), cancelled = cancelled,
+                                               paused = paused, trouble = t, onLimit = { go })
+        val refused = ReadTrouble()
+        try { run(refused, go = false); fail("copie non arrêtée") } catch (e: TooManyUnreadableException) { assertEquals(13, refused.count) }
+        val c = ReadTrouble()
+        try { run(c, cancelled = { c.count >= 5 }, go = true); fail("non annulé") } catch (e: CopyCancelledException) { assertEquals(5, c.count) }
+        val p = ReadTrouble()
+        try { run(p, paused = { p.count >= 20 }, go = true); fail("non mis en pause") } catch (e: CopyPausedException) { assertEquals(20, p.count) }
+    }
+
     @Test fun `S4 - cle de titre absente ou nulle - erreur, rien de declare dechiffre`() {
         val img = images()
         for (k in listOf(keys(title = null), keys(title = ByteArray(5)))) {

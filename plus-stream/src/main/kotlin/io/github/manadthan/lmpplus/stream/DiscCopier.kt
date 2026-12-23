@@ -12,7 +12,8 @@ import java.security.MessageDigest
  * Mémoire bornée : un tampon de [chunkSectors] secteurs (1 Mio par défaut). Secteurs illisibles (disque rayé, S3) :
  * une lecture de bloc en échec est refaite secteur par secteur, chaque secteur essayé [tries] fois puis remplacé par des
  * zéros et noté dans le rapport ; au-delà de [maxUnreadableRatio] du disque, [TooManyUnreadableException]. Une clé de
- * titre manquante lève [MissingTitleKeyException] (S4).
+ * titre manquante lève [MissingTitleKeyException] (S4). FEAT-059 : au passage de la limite, `onLimit` peut accepter de
+ * continuer ; la limite est alors levée et chaque secteur n'est plus essayé qu'une fois (le lecteur a déjà ses reprises).
  */
 class DiscCopier(
     private val chunkSectors: Int = 512,
@@ -39,7 +40,8 @@ class DiscCopier(
     /**
      * Indexe puis copie [raw] déchiffré avec [keys] dans [out]. [out] n'est pas fermé. [cancelled] est consulté entre
      * deux blocs ([CopyCancelledException]). [startSector] (reprise, FEAT-007b) : la copie écrit à partir de ce secteur
-     * (l'index est calculé comme pour une copie entière).
+     * (l'index est calculé comme pour une copie entière). [trouble] reçoit les secteurs illisibles ; [onLimit] est demandé
+     * une fois, sur le fil de la copie (il peut attendre une réponse), quand la limite est dépassée : vrai = continuer.
      */
     fun copy(
         raw: ByteSource,
@@ -49,19 +51,26 @@ class DiscCopier(
         cancelled: () -> Boolean = { false },
         startSector: Long = 0,
         paused: () -> Boolean = { false },
+        trouble: ReadTrouble = ReadTrouble(),
+        onLimit: (ReadTrouble) -> Boolean = { false },
     ): Report {
         val src = DecryptingSource(raw, keys)
         val total = raw.size / SECTOR
         val maxBad = (total * maxUnreadableRatio).toLong()
-        val tolerant = Tolerant(src, maxBad, total)
+        require(startSector in 0..total) { "secteur de reprise hors du disque : $startSector" }
+        var s = startSector
+        val tolerant = Tolerant(src, maxBad, total, trouble, onLimit) {
+            // une zone abîmée peut prendre des minutes : annulation, pause et compteur suivis secteur par secteur
+            if (cancelled()) throw CopyCancelledException(s)
+            if (paused()) throw CopyPausedException(s)
+            progress.update(s, total, trouble.count.toLong())
+        }
         // l'index lit à travers la même vue tolérante : un IFO illisible → son BUP (DvdIndexer)
         val index = DvdIndexer.index(tolerant)
         val vmg = index.files.firstOrNull { it.name == "VIDEO_TS.IFO" }
         val regionMask = vmg?.let { tolerant.read(it.sector * SECTOR, SECTOR).u8(0x23) } ?: 0xFF
         val before = src.decryptedSectors
         val sha = MessageDigest.getInstance("SHA-256")
-        require(startSector in 0..total) { "secteur de reprise hors du disque : $startSector" }
-        var s = startSector
         while (s < total) {
             if (cancelled()) throw CopyCancelledException(s)
             if (paused()) throw CopyPausedException(s)
@@ -70,33 +79,40 @@ class DiscCopier(
             out.write(block)
             sha.update(block)
             s += n
-            progress.update(s, total, tolerant.bad.size.toLong())
+            progress.update(s, total, trouble.count.toLong())
         }
         return Report(
             index = index,
             regionMask = regionMask,
             sectors = total,
             decryptedSectors = src.decryptedSectors - before,
-            unreadable = ranges(tolerant.bad.toList()),
+            unreadable = trouble.ranges,
             sha256 = if (startSector == 0L) sha.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) } else null,
         )
     }
 
     /**
      * Lecture tolérante : un bloc en échec est relu secteur par secteur, chaque secteur essayé [tries] fois puis rendu
-     * en zéros et noté dans [bad] (un secteur noté n'est plus relu). Au-delà de [maxBad], [TooManyUnreadableException].
+     * en zéros et noté dans [trouble] (un secteur noté n'est plus relu). Au-delà de [maxBad], [TooManyUnreadableException],
+     * sauf si [onLimit] accepte de continuer. [afterBad] : appelé après chaque secteur abandonné.
      */
-    private inner class Tolerant(private val src: DecryptingSource, private val maxBad: Long, private val total: Long) : ByteSource {
-        val bad = java.util.TreeSet<Long>()
+    private inner class Tolerant(
+        private val src: DecryptingSource,
+        private val maxBad: Long,
+        private val total: Long,
+        private val trouble: ReadTrouble,
+        private val onLimit: (ReadTrouble) -> Boolean,
+        private val afterBad: () -> Unit,
+    ) : ByteSource {
+        private var unlimited = false
         override val size get() = src.size
 
         override fun read(position: Long, length: Int): ByteArray {
             val start = position / SECTOR
             val n = ((minOf(size, position + length) - position + SECTOR - 1) / SECTOR).toInt()
             val block = try {
-                if (bad.subSet(start, start + n).isEmpty()) src.read(position, n * SECTOR).takeIf { it.size == n * SECTOR } else null
+                if (trouble.noneIn(start, n)) src.read(position, n * SECTOR).takeIf { it.size == n * SECTOR } else null
             } catch (e: IOException) { null } ?: sectorBySector(start, n)
-            if (bad.size > maxBad) throw TooManyUnreadableException(ranges(bad.toList()), total)
             return block
         }
 
@@ -104,13 +120,21 @@ class DiscCopier(
             val block = ByteArray(n * SECTOR)
             for (i in 0 until n) {
                 val s = start + i
-                if (s in bad) continue
+                if (s in trouble) continue
                 var data: ByteArray? = null
-                for (t in 1..tries) {
-                    data = try { src.read(s * SECTOR, SECTOR).takeIf { it.size == SECTOR } } catch (e: IOException) { null }
+                var cause: IOException? = null
+                val t0 = System.nanoTime()
+                for (t in 1..(if (unlimited) 1 else tries)) {
+                    data = try { src.read(s * SECTOR, SECTOR).takeIf { it.size == SECTOR } } catch (e: IOException) { cause = e; null }
                     if (data != null) break
                 }
-                if (data != null) data.copyInto(block, i * SECTOR) else bad += s     // sinon : zéros
+                if (data != null) { data.copyInto(block, i * SECTOR); continue }
+                trouble.add(s, cause, System.nanoTime() - t0)                        // zéros
+                if (!unlimited && trouble.count > maxBad) {
+                    if (!onLimit(trouble)) throw TooManyUnreadableException(trouble.ranges, total)
+                    unlimited = true
+                }
+                afterBad()
             }
             return block
         }

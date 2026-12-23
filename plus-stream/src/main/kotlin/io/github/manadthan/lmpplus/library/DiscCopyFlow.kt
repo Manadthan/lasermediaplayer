@@ -8,6 +8,7 @@ import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.DriveReadException
 import io.github.manadthan.lmpplus.stream.MissingTitleKeyException
 import io.github.manadthan.lmpplus.stream.NotDvdVideoException
+import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.S3Exception
 import io.github.manadthan.lmpplus.stream.TooManyUnreadableException
@@ -16,6 +17,8 @@ import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * FEAT-007b — la logique des écrans « Copier ce disque dans la bibliothèque », hors Compose (testée sur JVM) : quel
@@ -56,6 +59,14 @@ class DiscCopyFlow(
             cancelled: () -> Boolean,
             paused: () -> Boolean,
         ): CloudCopy.Result = run(plan, progress, cancelled)
+        /** FEAT-059 — [onLimit] : plus de 1 % illisible, continuer ? Appelé sur le fil de la copie, qui attend la réponse. */
+        fun run(
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+            onLimit: (ReadTrouble) -> Boolean,
+        ): CloudCopy.Result = run(plan, progress, cancelled, paused)
         /** Abandonne l'envoi interrompu de ce disque (« Recommencer » depuis l'écran de reprise). */
         fun discard()
     }
@@ -90,7 +101,7 @@ class DiscCopyFlow(
         val resumable get() = kind == Kind.NETWORK || kind == Kind.DISC_GONE || kind == Kind.DRIVE_QUOTA || kind == Kind.GOOGLE_AUTH
     }
 
-    enum class Focus { PAUSE, CANCEL, NO, RESUME, DO_NOTHING, OK, DEST_S3, DEST_DRIVE, RECONNECT }
+    enum class Focus { PAUSE, CANCEL, NO, CONTINUE, RESUME, DO_NOTHING, OK, DEST_S3, DEST_DRIVE, RECONNECT }
 
     sealed interface Screen {
         data object Closed : Screen
@@ -114,7 +125,8 @@ class DiscCopyFlow(
         /**
          * S1 — copie en cours. [bytesPerSecond] et [remainingMs] : null tant que la mesure n'est pas significative
          * ([MEASURE_AFTER_MS]). [askCancel] : « Annuler la copie ? » affiché, « Non » a le focus. [cancelling] : arrêt en
-         * cours (abandon de l'envoi). [pausing] : mise en pause en cours (les parties déjà envoyées sont conservées).
+         * cours (abandon de l'envoi). [askContinue] (FEAT-059) : plus de 1 % illisible, « Continuer malgré tout » (focus) ou
+         * « Arrêter la copie » ; la copie attend la réponse, Retour ne répond pas. [pausing] : mise en pause en cours (les parties déjà envoyées sont conservées).
          */
         data class Copying(
             val title: String,
@@ -126,9 +138,10 @@ class DiscCopyFlow(
             val askCancel: Boolean = false,
             val cancelling: Boolean = false,
             val pausing: Boolean = false,
+            val askContinue: Boolean = false,
         ) : Screen {
             val percent get() = percentOf(doneBytes, totalBytes)
-            val focus get() = if (askCancel) Focus.NO else Focus.PAUSE
+            val focus get() = if (askContinue) Focus.CONTINUE else if (askCancel) Focus.NO else Focus.PAUSE
         }
         /** S1 — copie terminée sous [key] ; [unreadableSectors] remplacés par des zéros. OK (focus) → la bibliothèque. */
         data class Done(val title: String, val key: String, val unreadableSectors: Long, val resumed: Boolean) : Screen {
@@ -151,6 +164,7 @@ class DiscCopyFlow(
     private var pendingTitle: String? = null
     @Volatile private var cancelRequested = false
     @Volatile private var pauseRequested = false
+    @Volatile private var continueAnswer: Answer? = null
 
     /** « Copier ce disque dans la bibliothèque » sur le disque [title] du lecteur [drive]. */
     fun start(
@@ -262,7 +276,7 @@ class DiscCopyFlow(
     /** « Mettre en pause » pendant la copie : s'arrête au bloc suivant en conservant les parties déjà envoyées. */
     fun pause() {
         val s = screen as? Screen.Copying ?: return
-        if (!s.cancelling && !s.pausing && !s.askCancel) {
+        if (!s.cancelling && !s.pausing && !s.askCancel && !s.askContinue) {
             pauseRequested = true
             screen = s.copy(pausing = true)
         }
@@ -271,7 +285,7 @@ class DiscCopyFlow(
     /** « Annuler » pendant la copie : demande confirmation (« Non » a le focus). */
     fun askCancel() {
         val s = screen as? Screen.Copying ?: return
-        if (!s.cancelling && !s.pausing) screen = s.copy(askCancel = true)
+        if (!s.cancelling && !s.pausing && !s.askContinue) screen = s.copy(askCancel = true)
     }
 
     /** Réponse à « Annuler la copie ? ». Oui : la copie s'arrête au bloc suivant, l'envoi est abandonné. */
@@ -280,6 +294,43 @@ class DiscCopyFlow(
         if (!s.askCancel) return
         if (yes) { cancelRequested = true; screen = s.copy(askCancel = false, cancelling = true) }
         else screen = s.copy(askCancel = false)
+    }
+
+    /**
+     * FEAT-059 — réponse à « Continuer malgré tout ? » : oui = le reste du disque est copié, zones illisibles à zéro ;
+     * non = la copie s'arrête, l'envoi est abandonné ([Kind.UNREADABLE]).
+     */
+    fun answerContinue(yes: Boolean) {
+        val s = screen as? Screen.Copying ?: return
+        if (!s.askContinue) return
+        screen = s.copy(askContinue = false)
+        continueAnswer?.give(yes)
+        continueAnswer = null
+    }
+
+    /** Sur le fil de la copie : pose la question et attend. Annulation, pause ou fermeture entre-temps : la copie le verra. */
+    private fun askContinue(gen: Int, trouble: ReadTrouble): Boolean {
+        val bad = trouble.count.toLong()
+        val answer = Answer()
+        post {
+            val c = screen as? Screen.Copying
+            if (gen == generation && c != null && !c.cancelling && !c.pausing) {
+                continueAnswer = answer
+                screen = c.copy(unreadable = bad, askCancel = false, askContinue = true)
+            }
+        }
+        return answer.await { cancelRequested || pauseRequested || gen != generation }
+    }
+
+    private class Answer {
+        private val latch = CountDownLatch(1)
+        @Volatile private var yes = false
+        fun give(value: Boolean) { yes = value; latch.countDown() }
+        /** La réponse ; vrai dès que [moot] (la copie s'arrête d'elle-même au contrôle suivant). */
+        fun await(moot: () -> Boolean): Boolean {
+            while (!latch.await(ANSWER_POLL_MS, TimeUnit.MILLISECONDS)) if (moot()) return true
+            return yes
+        }
     }
 
     /** OK sur l'écran de fin ou d'erreur ; renvoie la clé copiée (la bibliothèque la met au focus), sinon null. */
@@ -292,7 +343,7 @@ class DiscCopyFlow(
     /** Retour (manette ou système). */
     fun back() {
         when (val s = screen) {
-            is Screen.Copying -> if (s.askCancel) answerCancel(false) else askCancel()
+            is Screen.Copying -> if (s.askCancel) answerCancel(false) else askCancel()     // sans effet si askContinue
             Screen.Closed -> {}
             else -> screen = close()                 // préparation, reprise, déjà copié (= ne rien faire), fin, erreur
         }
@@ -323,7 +374,7 @@ class DiscCopyFlow(
                                             remainingMs = speed?.let { (all - done) * 1000 / it })
                         }
                     }
-                }, cancelled = { cancelRequested || gen != generation }, paused = { pauseRequested })
+                }, cancelled = { cancelRequested || gen != generation }, paused = { pauseRequested }, onLimit = { askContinue(gen, it) })
             }
             post {
                 if (gen != generation) return@post
@@ -370,6 +421,7 @@ class DiscCopyFlow(
         /** Le débit et le temps restant ne s'affichent qu'après 3 s de copie. */
         const val MEASURE_AFTER_MS = 3_000L
         const val UPDATE_EVERY_MS = 250L
+        private const val ANSWER_POLL_MS = 200L
 
         fun percentOf(done: Long, total: Long): Int = if (total <= 0) 0 else (done * 100 / total).toInt().coerceIn(0, 100)
 
