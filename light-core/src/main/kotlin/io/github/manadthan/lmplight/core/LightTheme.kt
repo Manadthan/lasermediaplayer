@@ -71,13 +71,10 @@ object EpisodeBadges {
             row.resume != null -> out += UiBadge(row.resume.label, BadgeKind.RESUME)
             row.watched -> out += UiBadge("Vu", BadgeKind.WATCHED)
         }
-        if (row.tracks.isEmpty()) {
-            out += UiBadge("Audio DVD", BadgeKind.AUDIO)
-        } else {
-            row.tracks.forEach { t ->
-                out += UiBadge(EpisodeRow.short(t.id) ?: t.shortLabel, BadgeKind.AUDIO)
-            }
+        row.tracks.forEach { t ->
+            out += UiBadge(EpisodeRow.short(t.id) ?: t.shortLabel, BadgeKind.AUDIO)
         }
+        out += UiBadge("Audio DVD", BadgeKind.AUDIO)      // FEAT-058 : toujours proposé, même à côté des FLAC
         if (row.subtitles.isNotEmpty()) {
             val langs = row.subtitles.keys.joinToString(" ") { EpisodeSubtitles.label(it) }
             out += UiBadge("ST $langs", BadgeKind.SUBTITLE)

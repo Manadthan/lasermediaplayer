@@ -72,6 +72,7 @@ class LightThemeTest {
                 UiBadge("Reprise 12:34", BadgeKind.RESUME),
                 UiBadge("VF", BadgeKind.AUDIO),
                 UiBadge("JP", BadgeKind.AUDIO),
+                UiBadge("Audio DVD", BadgeKind.AUDIO),
                 UiBadge("ST FR EN", BadgeKind.SUBTITLE),
             ),
             badges,
@@ -98,6 +99,7 @@ class LightThemeTest {
             listOf(
                 UiBadge("Vu", BadgeKind.WATCHED),
                 UiBadge("VF", BadgeKind.AUDIO),
+                UiBadge("Audio DVD", BadgeKind.AUDIO),
             ),
             badges,
         )
