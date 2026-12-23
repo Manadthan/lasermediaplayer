@@ -135,8 +135,12 @@ object EpisodeSubtitles {
     /** Formats lus (Q3) : SRT, WebVTT (texte seul) ; ASS / SSA ne sont pas proposés. */
     val READABLE = setOf("srt", "vtt")
 
+    /** Fichiers de sous-titres lisibles de la liste [files] d'un dossier. */
+    fun readable(files: List<CloudFile>): List<CloudFile> =
+        files.filter { it.path.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in READABLE }
+
     /**
-     * Sous-titres de l'épisode [episode] parmi [files] (dossier des FLAC et ses sous-dossiers, ex. `SUBTITLE/`) :
+     * Sous-titres de l'épisode [episode] parmi [files] (dossier des sous-titres, par défaut celui des FLAC, et ses sous-dossiers) :
      * `SubtitleNames.matchesEpisode` (pas `DBZ_1103_FR.srt` pour le 103), langue d'après le chemin ; pour une langue
      * trouvée deux fois, le `.srt` puis le chemin le plus court.
      */

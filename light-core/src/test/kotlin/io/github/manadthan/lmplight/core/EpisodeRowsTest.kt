@@ -114,6 +114,23 @@ class LightSettingsTest {
         assertNull(s.startSubtitle(allSubs))
     }
 
+    /** FEAT-057 A1 — sous-titres : leur dossier, sinon celui des FLAC, sinon celui des ISO ; gardé au redémarrage. */
+    @Test fun subtitleFolder() {
+        val kv = MemStore()
+        fun ids() = LightSettings(kv).let { it.flacFolderId("iso") to it.subtitleFolderId("iso") }
+        assertNull(LightSettings(kv).subtitleFolder)
+        assertEquals("iso" to "iso", ids())
+        LightSettings(kv).flacFolder = DriveFolder("flac", "FLAC")
+        assertEquals("réglage d'avant FEAT-057 inchangé", "flac" to "flac", ids())
+        LightSettings(kv).subtitleFolder = DriveFolder("sub", "SUBTITLE")
+        assertEquals("flac" to "sub", ids())
+        assertEquals(DriveFolder("sub", "SUBTITLE"), LightSettings(kv).subtitleFolder)
+        LightSettings(kv).flacFolder = null
+        assertEquals("iso" to "sub", ids())
+        LightSettings(kv).subtitleFolder = null
+        assertEquals("iso" to "iso", ids())
+    }
+
     @Test fun persistenceAndEffect() {
         val kv = MemStore()
         LightSettings(kv).apply {

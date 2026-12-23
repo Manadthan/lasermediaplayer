@@ -11,7 +11,8 @@ enum class SubtitleSize(val label: String, val ofFrameHeight: Float) {
 /**
  * FEAT-030d S6 / A5 — réglages de LMP Light (préférences de l'appareil). Clés de FEAT-030a / 030b gardées
  * (`track_pref`, `folder_id`, `folder_path`). Défauts : piste = celle du catalogue (`default_track_preference`),
- * sous-titres Aucun (Q6), taille moyenne, enchaînement automatique (Q5), dossier des FLAC = dossier des ISO.
+ * sous-titres Aucun (Q6), taille moyenne, enchaînement automatique (Q5), dossier des FLAC = dossier des ISO, dossier des
+ * sous-titres = dossier des FLAC (FEAT-057).
  */
 class LightSettings(private val store: KeyValueStore) {
     /** Piste préférée (`fr_vf`, `jp_broadcast_tv`) ; null : ordre du catalogue. Le dernier choix devient la préférence. */
@@ -77,16 +78,30 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(DIAG_PACED) != "0"
         set(v) { store.put(DIAG_PACED, if (v) "1" else "0") }
 
-    /** Dossier des FLAC (et des sous-titres) ; null : celui des ISO. */
+    /** Dossier des FLAC et des catalogues (et des sous-titres sans [subtitleFolder]) ; null : celui des ISO. */
     var flacFolder: DriveFolder?
-        get() {
-            val id = store.get(FLAC_ID)?.ifEmpty { null } ?: return null
-            return DriveFolder(id, store.get(FLAC_NAME) ?: id)
-        }
-        set(v) {
-            if (v == null) { store.remove(FLAC_ID); store.remove(FLAC_NAME) }
-            else { store.put(FLAC_ID, v.id); store.put(FLAC_NAME, v.name) }
-        }
+        get() = folder(FLAC_ID, FLAC_NAME)
+        set(v) = putFolder(FLAC_ID, FLAC_NAME, v)
+
+    /** FEAT-057 — dossier des sous-titres, le seul où ils sont cherchés ; null : celui des FLAC. */
+    var subtitleFolder: DriveFolder?
+        get() = folder(SUBTITLE_ID, SUBTITLE_NAME)
+        set(v) = putFolder(SUBTITLE_ID, SUBTITLE_NAME, v)
+
+    /** Dossier où chercher les FLAC, [isoFolderId] étant celui des ISO. */
+    fun flacFolderId(isoFolderId: String): String = flacFolder?.id ?: isoFolderId
+    /** FEAT-057 — dossier où chercher les sous-titres : le leur, sinon celui des FLAC, sinon celui des ISO. */
+    fun subtitleFolderId(isoFolderId: String): String = subtitleFolder?.id ?: flacFolderId(isoFolderId)
+
+    private fun folder(idKey: String, nameKey: String): DriveFolder? {
+        val id = store.get(idKey)?.ifEmpty { null } ?: return null
+        return DriveFolder(id, store.get(nameKey) ?: id)
+    }
+
+    private fun putFolder(idKey: String, nameKey: String, v: DriveFolder?) {
+        if (v == null) { store.remove(idKey); store.remove(nameKey) }
+        else { store.put(idKey, v.id); store.put(nameKey, v.name) }
+    }
 
     /** Piste jouée au début d'un épisode : celle du point de reprise, sinon la préférence, sinon la 1re (FEAT-030b). */
     fun startTrack(tracks: List<EpisodeTrack>, resume: ResumePoint?): EpisodeTrack? =
@@ -111,6 +126,8 @@ class LightSettings(private val store: KeyValueStore) {
         const val DIAG_LOW_BUDGET = "diag_low_budget"
         const val FLAC_ID = "flac_folder_id"
         const val FLAC_NAME = "flac_folder_name"
+        const val SUBTITLE_ID = "subtitle_folder_id"
+        const val SUBTITLE_NAME = "subtitle_folder_name"
         private const val NONE = "none"
     }
 }

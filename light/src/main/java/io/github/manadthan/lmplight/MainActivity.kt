@@ -142,8 +142,10 @@ import java.util.concurrent.Executors
 @UnstableApi
 class MainActivity : Activity() {
     private enum class Screen { FOLDERS, LIBRARY, SERIES_EDIT, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS }
-    /** Dossier choisi par l'écran des dossiers : celui des ISO ou celui des FLAC (réglages). */
-    private enum class FolderTarget { ISO, FLAC }
+    /** Dossier choisi par l'écran des dossiers : celui des ISO, ou des FLAC ou des sous-titres (réglages). */
+    private enum class FolderTarget(val title: String) {
+        ISO("Dossier des ISO"), FLAC("Dossier des FLAC"), SUBTITLES("Dossier des sous-titres")
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-work").apply { isDaemon = true } }
@@ -409,7 +411,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // --- dossiers Drive : ISO (accueil de la 1re fois) ou FLAC (réglages) -------------------------------------
+    // --- dossiers Drive : ISO (accueil de la 1re fois), FLAC ou sous-titres (réglages) -------------------------------------
 
     private fun showFolders(target: FolderTarget, fromSettings: Boolean, keepPath: Boolean = false) {
         screen = Screen.FOLDERS
@@ -419,12 +421,14 @@ class MainActivity : Activity() {
         if (!keepPath) {
             browse.clear()
             if (target == FolderTarget.ISO) browse += isoPath
-            else { browse += DriveFolder("root", "Mon Drive"); settings.flacFolder?.let { if (it.id != "root") browse += it } }
+            else {
+                browse += DriveFolder("root", "Mon Drive")
+                (if (target == FolderTarget.FLAC) settings.flacFolder else settings.subtitleFolder)?.let { if (it.id != "root") browse += it }
+            }
         }
         if (!auth.connected) return showSignIn()
         val folder = browse.last()
-        val title = if (target == FolderTarget.ISO) "Dossier des ISO" else "Dossier des FLAC et sous-titres"
-        val col = page(title,
+        val col = page(target.title,
             button("Décodeurs") { showDecoders() },
             button("Exporter les journaux") { exportLogs() })
         col.addView(text("Dossier : " + browse.joinToString(" › ") { it.name }, 18f))
@@ -437,14 +441,19 @@ class MainActivity : Activity() {
                 LibraryMemory.clear()
                 LightLog.i("Dossier des ISO choisi (profondeur ${isoPath.size - 1})")
             } else {
-                settings.flacFolder = folder
-                LightLog.i("Dossier des FLAC choisi (profondeur ${browse.size - 1})")
+                if (target == FolderTarget.FLAC) settings.flacFolder = folder else settings.subtitleFolder = folder
+                LightLog.i("${target.title} choisi (profondeur ${browse.size - 1})")
             }
             if (fromSettings) showSettings() else showLibrary()
         })
         if (target == FolderTarget.FLAC) row.addView(button("Même dossier que les ISO") {
             settings.flacFolder = null
             LightLog.i("Dossier des FLAC : celui des ISO")
+            showSettings()
+        })
+        if (target == FolderTarget.SUBTITLES) row.addView(button("Même dossier que les FLAC") {
+            settings.subtitleFolder = null
+            LightLog.i("Dossier des sous-titres : celui des FLAC")
             showSettings()
         })
         col.addView(row)
@@ -495,7 +504,8 @@ class MainActivity : Activity() {
     /** FEAT-030d correction 1 : connexion 4 s + 1 nouvel essai (lecture : 15 s comme avant). */
     private fun drive() = DriveClient(DriveConfig(isoFolderId()), auth,
         connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS, connectAttempts = DriveBrowser.CONNECT_ATTEMPTS)
-    private fun flacFolderId() = settings.flacFolder?.id ?: isoFolderId()
+    private fun flacFolderId() = settings.flacFolderId(isoFolderId())
+    private fun subtitleFolderId() = settings.subtitleFolderId(isoFolderId())
 
     /** Cache des fichiers auxiliaires (liste relue après 60 s, jaquettes, sous-titres, catalogues) d'un dossier. */
     private fun mediaCache(folderId: String): CloudMediaCache = LibraryMemory.caches.getOrPut(folderId) {
@@ -588,9 +598,8 @@ class MainActivity : Activity() {
             LightLog.i("Accueil : ${data.series.size} séries, ${data.items.size} disques, ${data.resume.size} à reprendre, " +
                 "en ${SystemClock.elapsedRealtime() - t0} ms")
         } else h.show(null)
-        val flac = settings.flacFolder?.id
         if (settings.progressSyncEnabled) syncProgress(manual = false)
-        if (!listing.stale()) { status.visibility = View.GONE; warmFlacListing(flac); return }
+        if (!listing.stale()) { status.visibility = View.GONE; warmMediaListings(); return }
         status.text = if (known == null) "Liste des ISO…" else "Actualisation de la liste…"
         refreshListing(listing, { n -> if (g == gen) status.text = (if (known == null) "Liste des ISO… " else "Actualisation… ") + "$n dossiers parcourus" }) { r ->
             r.onSuccess { l ->
@@ -598,7 +607,7 @@ class MainActivity : Activity() {
                 if (screen != Screen.LIBRARY) return@onSuccess
                 if (l.isos.map { it.key + it.name } != shown) showLibrary()
                 else if (g == gen) status.visibility = View.GONE
-                warmFlacListing(flac)
+                warmMediaListings()
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")
                 if (g != gen || screen != Screen.LIBRARY) return@onFailure
@@ -744,11 +753,13 @@ class MainActivity : Activity() {
         body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) })
     }
 
-    /** Correction 3 : dossier des FLAC distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
-    private fun warmFlacListing(flacId: String?) {
-        if (flacId == null || flacId == isoFolderId()) return
-        val l = listingOf(flacId)
-        if (l.stale()) refreshListing(l, {}) { r -> r.onFailure { LightLog.w("Dossier des FLAC : ${DriveBrowser.message(it)}") } }
+    /** Correction 3 : dossier des FLAC ou des sous-titres distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
+    private fun warmMediaListings() {
+        for (id in setOf(flacFolderId(), subtitleFolderId()) - isoFolderId()) {
+            val l = listingOf(id)
+            val which = if (id == flacFolderId()) "des FLAC" else "des sous-titres"
+            if (l.stale()) refreshListing(l, {}) { r -> r.onFailure { LightLog.w("Dossier $which : ${DriveBrowser.message(it)}") } }
+        }
     }
 
     /** S8 — dossier supprimé ou renommé : message clair (et le lien vers les réglages, [error]). */
@@ -953,6 +964,8 @@ class MainActivity : Activity() {
         }
         col.addView(LightStyle.scrollRow(this, actions, gapDp = 8),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        // FEAT-057 S4 : dossier des sous-titres illisible → la lecture reste possible, sans eux
+        media?.subtitlesError?.let { error(col, folderMessage(it, "des sous-titres") + " Lecture possible sans sous-titres.") { showEpisodes() } }
         if (d.episodes.isEmpty()) {
             genericTitleList(col, d, showAllGeneric)
             return
@@ -1348,31 +1361,43 @@ class MainActivity : Activity() {
      * épisodes est refaite si elle a changé (SRT déposé pendant que l'appli tourne) ; rien ne bloque l'ouverture.
      */
     private fun refreshMediaIfStale(target: CloudIso) {
-        val listing = flacListing()
+        refreshIfStale(target, flacListing(), "des FLAC") { it.files }
+        if (subtitleFolderId() != flacFolderId()) refreshIfStale(target, listingOf(subtitleFolderId()), "des sous-titres") { it.subtitleFiles }
+    }
+
+    private fun refreshIfStale(target: CloudIso, listing: CachedListing, which: String, shown: (FolderMedia) -> List<CloudFile>) {
         if (!listing.stale()) return
         refreshListing(listing, {}) { r ->
-            r.onFailure { LightLog.w("Dossier des FLAC non relu : ${DriveBrowser.message(it)}") }
+            r.onFailure { LightLog.w("Dossier $which non relu : ${DriveBrowser.message(it)}") }
             r.onSuccess { l ->
-                if (disc == null || screen != Screen.EPISODES || iso !== target || media?.files === l.media) return@onSuccess
+                if (disc == null || screen != Screen.EPISODES || iso !== target) return@onSuccess
+                val known = media?.let(shown)
+                if (known === l.media) return@onSuccess
                 // liste changée : la liste des épisodes est refaite (médias relus hors du fil principal par showEpisodes)
-                if (media?.files?.map { it.key to it.etag } != l.media.map { it.key to it.etag }) {
-                    LightLog.i("Dossier des FLAC relu : liste des épisodes refaite"); showEpisodes()
+                if (known?.map { it.key to it.etag } != l.media.map { it.key to it.etag }) {
+                    LightLog.i("Dossier $which relu : liste des épisodes refaite"); showEpisodes()
                 }
             }
         }
     }
 
     /**
-     * FEAT-030b Q2 / FEAT-030d — catalogues (`*.catalog.json` + embarqué), FLAC et sous-titres du dossier des FLAC et de
-     * ses sous-dossiers, d'après [listing] (déjà lu) ; catalogues gardés sur disque (`CloudMediaCache`, ETag).
+     * FEAT-030b Q2 / FEAT-030d — catalogues (`*.catalog.json` + embarqué) et FLAC du dossier des FLAC et de ses
+     * sous-dossiers, d'après [listing] (déjà lu) ; sous-titres de leur dossier (FEAT-057, par défaut le même) ; catalogues gardés sur disque (`CloudMediaCache`, ETag).
      */
     private fun loadMedia(d: LightDisc, listing: FolderListing): FolderMedia {
         val t0 = SystemClock.elapsedRealtime()
         val files = listing.media
-        LibraryMemory.media?.takeIf { it.files === files && it.folderId == flacFolderId() }?.let { return it }
+        // FEAT-057 : dossier des sous-titres illisible → FLAC et catalogues servis quand même
+        val subListing = if (subtitleFolderId() == flacFolderId()) Result.success(listing)
+            else listingOf(subtitleFolderId()).let { l -> runCatching { l.peek() ?: l.get() } }
+        val subFiles = subListing.getOrNull()?.media.orEmpty()
+        subListing.onFailure { LightLog.e("Dossier des sous-titres : ${DriveBrowser.message(it)}") }
+        LibraryMemory.media?.takeIf { subListing.isSuccess && it.files === files && it.subtitleFiles === subFiles && it.folderId == flacFolderId() }
+            ?.let { return it }
         val cache = mediaCache(flacFolderId())
         val flacs = files.filter { it.path.endsWith(".flac", ignoreCase = true) }.map { FlacFile(it.key, it.path, it.size) }
-        val subs = files.filter { EpisodeSubtitles.READABLE.contains(it.path.substringAfterLast('.').lowercase(Locale.ROOT)) }
+        val subs = EpisodeSubtitles.readable(subFiles)
         val catalogs = files.filter { CatalogMerger.isCatalogFileName(it.path.substringAfterLast('/')) && it.size < 4_000_000 }
             .mapNotNull { f -> runCatching { f.path to cache.fetch(f, 4_000_000).readText(Charsets.UTF_8) }
                 .onFailure { LightLog.w("Catalogue ${f.path.substringAfterLast('/')} illisible : ${DriveBrowser.message(it)}") }.getOrNull() }
@@ -1383,7 +1408,8 @@ class MainActivity : Activity() {
         LightLog.i("FLAC du dossier : ${flacs.size} ; sous-titres : ${subs.size} ; catalogues : ${merged.loadedSources.size} (${catalogs.size} du dossier) ; " +
             "disque ${if (discEntry != null) "au catalogue (${discEntry.episodes.size} épisodes)" else "absent des catalogues"} ; " +
             "liste ${(System.currentTimeMillis() - flacListing().readAtMs) / 1000} s ; ${SystemClock.elapsedRealtime() - t0} ms")
-        return FolderMedia(merged.catalog, flacs, subs, files, flacFolderId()).also { LibraryMemory.media = it }
+        return FolderMedia(merged.catalog, flacs, subs, files, flacFolderId(), subFiles, subListing.exceptionOrNull())
+            .also { if (it.subtitlesError == null) LibraryMemory.media = it }
     }
 
     // --- lecture ---------------------------------------------------------------------------------------------
@@ -1502,7 +1528,7 @@ class MainActivity : Activity() {
     /** FEAT-030d S3 / FEAT-034 — sous-titres lus depuis `media/` local si épinglé, sinon cache disque Drive. */
     private fun preloadSubtitles(p: Playing) {
         val localDir = iso?.let { offline.findPinned(it.key)?.mediaDir }
-        val cache = if (localDir == null) mediaCache(flacFolderId()) else null
+        val cache = if (localDir == null) mediaCache(subtitleFolderId()) else null
         for ((lang, f) in p.subtitleFiles) side.execute {
             val r = runCatching {
                 val localFile = localDir?.let { File(it, f.path.substringAfterLast('/')) }?.takeIf { it.isFile }
@@ -2456,8 +2482,10 @@ class MainActivity : Activity() {
         section("Dossiers Google Drive")
         body.addView(text("ISO : " + isoPath.joinToString(" › ") { it.name }, 17f))
         body.addView(button("Changer le dossier des ISO") { showFolders(FolderTarget.ISO, fromSettings = true) })
-        body.addView(text("FLAC et sous-titres : " + (settings.flacFolder?.name ?: "même dossier que les ISO"), 17f))
+        body.addView(text("FLAC : " + (settings.flacFolder?.name ?: "même dossier que les ISO"), 17f))
         body.addView(button("Changer le dossier des FLAC") { showFolders(FolderTarget.FLAC, fromSettings = true) })
+        body.addView(text("Sous-titres : " + (settings.subtitleFolder?.name ?: "même dossier que les FLAC"), 17f))
+        body.addView(button("Changer le dossier des sous-titres") { showFolders(FolderTarget.SUBTITLES, fromSettings = true) })
         section("Compte Google")
         body.addView(button("Déconnecter Google") {
             auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
@@ -2546,9 +2574,12 @@ object LibraryMemory {
     fun clear() { media = null; caches.values.forEach { it.invalidateList() }; listings.values.forEach { it.expire() } }
 }
 
-/** FEAT-030b / 030d — catalogues fusionnés, FLAC et sous-titres du dossier des FLAC ; [files] : la liste lue. */
+/**
+ * FEAT-030b / 030d — catalogues fusionnés et FLAC du dossier des FLAC ([files] : la liste lue), sous-titres du leur
+ * (FEAT-057 ; [subtitleFiles] : sa liste, [subtitlesError] : pourquoi elle n'a pas pu être lue).
+ */
 class FolderMedia(val catalog: DvdCatalog, val flacs: List<FlacFile>, val subtitles: List<CloudFile>, val files: List<CloudFile>,
-                  val folderId: String)
+                  val folderId: String, val subtitleFiles: List<CloudFile> = files, val subtitlesError: Throwable? = null)
 
 /** FEAT-030b / 030d / 037 — l'épisode en cours : reprise, pistes, sous-titres SRT et VOBSUB DVD. */
 class Playing(

@@ -146,6 +146,23 @@ Lisible 3 (ligne vide manquante avant)
         assertTrue(EpisodeSubtitles.forEpisode(105, files).isEmpty())
     }
 
+    /** FEAT-057 A2 — dossier des sous-titres rangé par coffret, sans rapport avec celui des FLAC : seuls ses SRT comptent. */
+    @Test fun separateFolder() {
+        fun f(path: String) = CloudFile("k-$path", path, 10, null)
+        val flacFolder = listOf(f("Dragon Ball Z Individual Discs/DBZ_103_FR.flac"), f("Dragon Ball Z Individual Discs/DBZ_103_JA.srt"))
+        val subFolder = listOf(f("Dragon Ball Z Individual Discs/DBZ_103_FR.srt"), f("Dragon Ball Z Individual Discs/DBZ_103_EN.VTT"),
+            f("Dragon Ball Z Individual Discs/notes.txt"), f("Dragon Ball Z Individual Discs/DBZ_103_JA.ass"),
+            f("Dragon Box The Movies/DSSD10376_T01_FR.srt"), f("Dragon Box The Movies/DSSD10376_T02_FR.srt"))
+        val subs = EpisodeSubtitles.readable(subFolder)
+        assertEquals(4, subs.size)
+        assertEquals(listOf("fr", "en"), EpisodeSubtitles.forEpisode(103, subs).keys.toList())
+        assertEquals("Dragon Box The Movies/DSSD10376_T01_FR.srt",
+            EpisodeSubtitles.forTitle("Dragon Box The Movies/DSSD10376.iso", 1, subs)["fr"]!!.path)
+        assertEquals("réglage absent : SRT du dossier des FLAC, comme avant", setOf("ja"),
+            EpisodeSubtitles.forEpisode(103, EpisodeSubtitles.readable(flacFolder)).keys)
+        assertTrue(EpisodeSubtitles.readable(emptyList()).isEmpty())
+    }
+
     /** Vol. 18 générés par `./lab.sh subtitles` (`DBZ_10x_<LANG>.srt`), lus tels quels, si présents. */
     @Test fun realVolume18() {
         val dir = System.getProperty("light.subtitles")?.let(::File)

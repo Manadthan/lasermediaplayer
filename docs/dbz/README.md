@@ -108,6 +108,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Image sans VF (début du film, palier qui recule de plus de 300 ms) : `FlacTimeMap(silences = true)` ajoute un silence à l'horloge et
   `SilenceExtractor` insère des trames FLAC de silence (`FlacSilence`) ; `SilenceEdges` adoucit les bords (5 ms). Épisodes inchangés.
   Tests avec les vrais fichiers : `LMP_FILM_CATALOGS`, `LMP_FILM_DISCS`, `LMP_FILM_FLAC`.
+- **Dossier des sous-titres (FEAT-057, Light)** : réglage `LightSettings.subtitleFolder` ; défini, les SRT/VTT ne sont cherchés que là
+  (et dans ses sous-dossiers) ; absent, dans le dossier des FLAC comme avant. Catalogues : toujours dans le dossier des FLAC.
+  Dossier illisible : message sur la page du disque, lecture et FLAC inchangés.
 - Dragon Ball GT (FEAT-052) : `light-core/GtBox.kt` reconnaît les disques 1 à 12 (`DBGT_01`, « Dragon Ball GT 02 ») par l'étiquette ou
   le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
   associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT
