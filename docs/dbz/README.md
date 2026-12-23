@@ -102,12 +102,6 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;
   si IPv6 est muet, les connexions passent par un relais local limité aux serveurs Google (tunnel, chiffrement de bout en bout).
   Branché par `HttpRoute` (`plus-stream`), sans effet dans Plus. `LogWriter` écrit `light.log` sur un fil à part.
-- **Images préparées d'avance (FEAT-055, Light)** : en `Anime 90s`, `AheadQueue` (`light-core`) fait faire le travail lourd (envoi,
-  désentrelacement, filtres, agrandissement 2×) dès l'arrivée de l'image, dans l'une de 3 réserves de textures ; seule la passe écran
-  attend son heure. Le lecteur remet alors l'image 155 ms avant (75 sinon), le décodeur a 17 images de sortie. Textures refusées :
-  ligne « Images préparées d'avance : textures refusées », dessin au dernier moment comme avant. `Puriste`, `Léger`, « Maintenir :
-  Original » et l'avant / après gardent l'ancien chemin. Chaque ligne `Affichage à-coup` détaille `attente= envoi= dessin_gl= cpu=
-  remise_écran= prête=`.
 - Dragon Ball GT (FEAT-052) : `light-core/GtBox.kt` reconnaît les disques 1 à 12 (`DBGT_01`, « Dragon Ball GT 02 ») par l'étiquette ou
   le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
   associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT

@@ -5,17 +5,7 @@ import kotlin.math.abs
 import kotlin.math.round
 
 /** FEAT-045b S5 — une image suivie jusqu'à l'écran (ns de `System.nanoTime` ; 0 : inconnu). */
-data class FrameTrace(val ptsUs: Long, val targetNs: Long, val handedNs: Long, val drawnNs: Long, val shownNs: Long,
-                      val steps: FrameSteps? = null)
-
-/**
- * FEAT-055 S5 — où est passé le temps d'une image (ms) : attente avant tout travail, envoi des plans au GPU, dessin (préparation
- * comprise), dont processeur, et remise de l'image précédente à l'écran. [readyNs] : fin de la préparation d'avance (0 : aucune).
- */
-data class FrameSteps(val waitMs: Double, val uploadMs: Double, val drawMs: Double, val cpuMs: Double, val swapMs: Double, val readyNs: Long) {
-    fun text(targetNs: Long): String = String.format(Locale.ROOT, " attente=%.0f envoi=%.0f dessin_gl=%.0f cpu=%.0f remise_écran=%.0f prête=%s",
-        waitMs, uploadMs, drawMs, cpuMs, swapMs, if (readyNs == 0L) "non" else String.format(Locale.ROOT, "%.0f ms avant", (targetNs - readyNs) / 1e6))
-}
+data class FrameTrace(val ptsUs: Long, val targetNs: Long, val handedNs: Long, val drawnNs: Long, val shownNs: Long)
 
 /**
  * FEAT-045b S5 — à-coups isolés : une ligne par image restée affichée plus ou moins longtemps que prévu, avec sa cause
@@ -49,8 +39,8 @@ class HitchLog {
             else -> "écran"
         }
         val s = (f.ptsUs - streamOffsetUs) / 1e6
-        return String.format(Locale.ROOT, "Affichage à-coup à %d:%04.1f affiché=%d visé=%d attendu=%.1f remise=%.0f ms avant dessin=%.0f ms avant%s cause=%s",
-            (s / 60).toInt(), s % 60, shown, planned, due, handed, drawn, f.steps?.text(f.targetNs).orEmpty(), cause)
+        return String.format(Locale.ROOT, "Affichage à-coup à %d:%04.1f affiché=%d visé=%d attendu=%.1f remise=%.0f ms avant dessin=%.0f ms avant cause=%s",
+            (s / 60).toInt(), s % 60, shown, planned, due, handed, drawn, cause)
     }
 
     companion object {
