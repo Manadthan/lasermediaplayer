@@ -113,12 +113,10 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
 
         /** Le lecteur remet l'image au plus 75 ms (réelles) avant son heure : rendu, GPU et composition compris. */
         const val HANDOFF_US = 75_000L
-        /** FEAT-055 : 80 ms de plus (deux images) quand le travail lourd est fait d'avance ([AheadQueue]). */
-        const val HANDOFF_AHEAD_US = 155_000L
         /** Media3 (`DecoderVideoRenderer`) remet une image dès qu'elle est à moins de 30 ms (de vidéo) de sa position. */
         const val MEDIA3_WINDOW_US = 30_000L
 
-        /** Avance (µs de vidéo) à ajouter à la position vue par le rendu pour tenir l'avance voulue à la vitesse [speed]. */
-        fun renderLeadUs(speed: Double, ahead: Boolean = false): Long = ((if (ahead) HANDOFF_AHEAD_US else HANDOFF_US) * speed).toLong() - MEDIA3_WINDOW_US
+        /** Avance (µs de vidéo) à ajouter à la position vue par le rendu pour tenir [HANDOFF_US] à la vitesse [speed]. */
+        fun renderLeadUs(speed: Double): Long = (HANDOFF_US * speed).toLong() - MEDIA3_WINDOW_US
     }
 }

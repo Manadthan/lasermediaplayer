@@ -102,12 +102,6 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;
   si IPv6 est muet, les connexions passent par un relais local limité aux serveurs Google (tunnel, chiffrement de bout en bout).
   Branché par `HttpRoute` (`plus-stream`), sans effet dans Plus. `LogWriter` écrit `light.log` sur un fil à part.
-- **Images préparées d'avance (FEAT-055, Light)** : en `Anime 90s`, `AheadQueue` (`light-core`) fait faire le travail lourd (envoi,
-  désentrelacement, filtres, agrandissement 2×) dès l'arrivée de l'image, dans l'une de 3 réserves de textures ; seule la passe écran
-  attend son heure. Le lecteur remet alors l'image 155 ms avant (75 sinon), le décodeur a 17 images de sortie. Textures refusées :
-  ligne « Images préparées d'avance : textures refusées », dessin au dernier moment comme avant. `Puriste`, `Léger`, « Maintenir :
-  Original » et l'avant / après gardent l'ancien chemin. Chaque ligne `Affichage à-coup` détaille `attente= envoi= dessin_gl= cpu=
-  remise_écran= prête=`.
 - **VF FLAC des films (FEAT-056, Light)** : `FilmTracks` (`light-core`) cherche la piste par disque et n° de titre dans un catalogue
   `generic` du dossier des FLAC, jamais par nom ; un fichier « Movie nn » n'est proposé à aucun épisode. La VF et les pistes du DVD
   sont proposées ensemble ; le choix du DVD est gardé dans la reprise du film (`dvd:<flux>`), pas dans la préférence des épisodes.
