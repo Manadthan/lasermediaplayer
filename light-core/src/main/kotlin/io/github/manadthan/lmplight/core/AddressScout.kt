@@ -82,11 +82,12 @@ class AddressScout(
         val answers = LinkedBlockingQueue<Pair<InetAddress, Boolean>>()
         val tried = v6.take(PER_FAMILY) + v4.take(PER_FAMILY)
         for (a in tried) thread(isDaemon = true, name = "LmpLight-sonde") {
-            val ok = try { connect(a, port, PROBE_MS).close(); true } catch (e: Exception) { false }
+            val ok = try { connect(a, port, if (a is Inet6Address) PROBE_MS else PROBE4_MS).close(); true } catch (e: Exception) { false }
             answers += a to ok
         }
         var deadline = PROBE_MS.toLong()
         var good4: InetAddress? = null
+        var took4 = 0L
         var failed = 0; var failed6 = 0; var left = tried.size
         while (left > 0 && failed6 < v6.take(PER_FAMILY).size) {
             val (a, ok) = answers.poll((deadline - ms()).coerceAtLeast(0), TimeUnit.MILLISECONDS) ?: break
@@ -96,20 +97,21 @@ class AddressScout(
                 report(host, v6.size, v4.size, "IPv6", failed, ms())
                 return Choice(network(), emptyList())
             }
-            if (good4 == null) { good4 = a; deadline = minOf(deadline, ms() * 3 + GRACE_MS) }
+            if (good4 == null) { good4 = a; took4 = ms(); deadline = minOf(deadline, ms() * 3 + GRACE_MS) }
         }
-        // IPv6 refusé tout de suite : laisser à IPv4 le temps de répondre
+        // IPv6 refusé ou muet : laisser à IPv4 le temps de répondre (Wi-Fi qui se réveille au démarrage)
+        deadline = PROBE4_MS.toLong()
         while (good4 == null && left > 0) {
             val (a, ok) = answers.poll((deadline - ms()).coerceAtLeast(0), TimeUnit.MILLISECONDS) ?: break
             left--
-            if (ok && a is Inet4Address) good4 = a else failed++
+            if (ok && a is Inet4Address) { good4 = a; took4 = ms() } else failed++
         }
         val first = good4
         if (first == null) {
             report(host, v6.size, v4.size, "aucun", tried.size, ms())
             return null                                      // rien n'est retenu : nouvelle sonde à la prochaine connexion
         }
-        report(host, v6.size, v4.size, "IPv4 (relais)", tried.count { it is Inet6Address }, ms())
+        report(host, v6.size, v4.size, "IPv4 (relais, réponse en $took4 ms)", tried.count { it is Inet6Address }, ms())
         return Choice(network(), listOf(first) + (v4 - first))
     }
 
@@ -191,7 +193,9 @@ class AddressScout(
     }
 
     companion object {
+        /** Délai laissé à IPv6 ; IPv4 a plus de temps, car sans lui la connexion directe attendrait chaque adresse. */
         const val PROBE_MS = 1_000
+        const val PROBE4_MS = 2_500
         /** Attente d'IPv6 une fois IPv4 arrivé (plus 2 fois le temps d'IPv4 : Wi-Fi lent). */
         const val GRACE_MS = 200
         private const val PER_FAMILY = 2

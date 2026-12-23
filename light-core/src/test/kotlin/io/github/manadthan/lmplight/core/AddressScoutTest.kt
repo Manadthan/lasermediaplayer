@@ -88,7 +88,7 @@ class AddressScoutTest {
         assertTrue("$ms ms", ms < 3_000)
         assertTrue("IPv6 : deux adresses sondées au plus", tried.count { it is Inet6Address } <= 2)
         assertEquals("$log", 1, log.size)
-        assertTrue(log[0], log[0].matches(Regex("Réseau adresses localhost IPv6=8 IPv4=8 retenu=IPv4 \\(relais\\) sans_réponse=2 en \\d+ ms")))
+        assertTrue(log[0], log[0].matches(Regex("Réseau adresses localhost IPv6=8 IPv4=8 retenu=IPv4 \\(relais, réponse en \\d+ ms\\) sans_réponse=2 en \\d+ ms")))
     }
 
     @Test fun parallelReadsShareOneProbe() {
@@ -126,6 +126,20 @@ class AddressScoutTest {
         val s = AddressScout(log = { log += it }, allowed = { _, _ -> true }, resolve = { v6 + v4 }, network = { net },
             connect = { a, _, _ -> if (a is Inet6Address) throw ConnectException("pas de route"); Thread.sleep(150); Socket() })
         assertEquals(8, s.relayAddresses("localhost", 443).size)
+    }
+
+    /** Wi-Fi qui se réveille : IPv4 répond après le délai d'IPv6, le relais est quand même choisi. */
+    @Test fun slowFirstIpv4IsStillFound() {
+        val s = scout(v6 + v4, latencyMs = 1_500) { it !is Inet6Address }
+        assertEquals(8, s.relayAddresses("localhost", server.address.port).size)
+    }
+
+    @Test fun nothingAnswersIsBoundedAndNotRemembered() {
+        val s = scout(v6 + v4) { false }
+        val t = System.nanoTime()
+        assertTrue(s.relayAddresses("localhost", 443).isEmpty())
+        assertTrue((System.nanoTime() - t) / 1_000_000 < 3_000)
+        s.relayAddresses("localhost", 443); assertEquals(2, log.size)
     }
 
     @Test fun noNetworkFailsAtOnceAndIsNotRemembered() {
