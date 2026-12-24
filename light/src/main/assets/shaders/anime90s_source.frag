@@ -170,7 +170,7 @@ vec3 applyChromaSharpen(highp vec2 uv, vec3 col, highp vec2 px, float strength) 
 }
 
 #ifdef WIDE
-const float LINE = 600.0;          // un voisin écarté de ≈ 10/255 en luminance est un trait, pas du grain
+const float LINE = 450.0;          // un voisin écarté de ≈ 12/255 en luminance est un trait, pas du grain
 const float COLOR = 0.03;          // la couleur compte peu : ce grain est surtout coloré
 const float CORNER = 1.5;
 const float FAR = 3.5;

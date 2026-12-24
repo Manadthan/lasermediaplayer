@@ -23,7 +23,7 @@ class WholeFrames {
     /** Une image vient d'être décodée ; [previous] : comparaison de la précédente (null : aucune). */
     @Synchronized fun onDecoded(timeUs: Long, previous: FieldVotes?) {
         if (previous != null && lastDecodedUs != NONE) {
-            val doubt = previous.combed >= COMBED || previous.moving >= MOVING && previous.movingInside * 2 < previous.moving
+            val doubt = previous.combed >= COMBED || previous.moving >= DOUBT && previous.movingInside * 2 < previous.moving
             if (doubt) { on = false; proofs = 0 }
             else if (previous.moving >= MOVING && previous.movingInside * 10 >= previous.moving * 7 && ++proofs >= PROOF) on = true
             sure[lastDecodedUs] = !doubt
@@ -53,8 +53,10 @@ class WholeFrames {
     companion object {
         /** Images en mouvement et sans doute à la suite avant d'afficher entier (une seconde de mouvement en PAL). */
         const val PROOF = 25
-        /** Blocs mobiles et détaillés, sur 1 376 en PAL, pour qu'une image compte. */
+        /** Blocs mobiles et détaillés, sur 1 376 en PAL, pour qu'une image serve de preuve. */
         const val MOVING = 10
+        /** Autant de blocs mobiles sans ressemblance nette rendent l'image douteuse, même sans peigne visible. */
+        const val DOUBT = 25
         /** Blocs à peigne (dents de plus de 4 niveaux) qui rendent l'image douteuse. */
         const val COMBED = 4
         private const val MAX_ENTRIES = 64
