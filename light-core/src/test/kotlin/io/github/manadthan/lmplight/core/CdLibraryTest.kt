@@ -1,0 +1,129 @@
+package io.github.manadthan.lmplight.core
+
+import io.github.manadthan.lmpplus.cd.CdAlbum
+import io.github.manadthan.lmpplus.stream.DriveException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.UnknownHostException
+
+/** FEAT-061 A1 (CD, pistes, indisponibles), A6 (images), A2 (file de lecture, reprise). */
+class CdLibraryTest {
+    private fun e(path: String, size: Long = 10) = DriveEntry("id-$path", path, size, "v1")
+    private fun json(n: Int = 3) = CdAlbum(id = "disc-a", artist = "Artiste", title = "Album", year = "1999",
+        tracks = (1..n).map { CdAlbum.Track(it, "Titre $it", if (it == 2) "Invité" else "Artiste", 60_000L * it, "%02d - Titre %d.flac".format(it, it)) }).toJson()
+    private fun flacs(dir: String, n: Int = 3) = (1..n).map { e("$dir/%02d - Titre %d.flac".format(it, it)) }
+    private fun one(vararg extra: DriveEntry, text: String? = json(), tracks: List<DriveEntry> = flacs("CD/A - B")) =
+        CdLibrary.disc(CdLibrary.folders(FolderListing(tracks + e("CD/A - B/album.json") + extra)).single(), text)
+
+    @Test fun `A1 - un CD par dossier avec album json, copie inachevee ignoree`() {
+        val l = FolderListing(flacs("CD/Z - Y") + e("CD/Z - Y/album.json") + flacs("CD/A - B") + e("CD/A - B/album.json") +
+            flacs("CD/Inachevé") + e("Autre/album.json") + e("CD/album.json") + e("CD/A - B/scans/album.json") + e("Musique/CD/M - N/album.json"))
+        assertEquals(listOf("A - B", "M - N", "Z - Y"), CdLibrary.folders(l).map { it.name })
+        assertTrue(CdLibrary.folders(FolderListing(listOf(e("DBZ_Vol_01.iso")))).isEmpty())
+    }
+
+    @Test fun `A1 - pistes, artiste de piste seulement s'il differe, duree`() {
+        val d = one()
+        assertEquals(listOf("Album", "Artiste", "1999"), listOf(d.title, d.artist, d.year))
+        assertEquals(listOf(1, 2, 3), d.tracks.map { it.number })
+        assertEquals(listOf(null, "Invité", null), d.tracks.map { it.artist })
+        assertEquals(360_000L, d.durationMs)
+        assertEquals("id-CD/A - B/02 - Titre 2.flac", d.tracks[1].file?.key)
+    }
+
+    @Test fun `A1 S7 - album json illisible ou vide, CD indisponible nomme par son dossier`() {
+        for (bad in listOf(null, "", "{", "[]", "{\"id\":3", """{"id":"x"}""")) {
+            val d = one(text = bad)
+            assertFalse("$bad", d.readable)
+            assertFalse(d.playable)
+            assertEquals("A - B", d.title)
+        }
+    }
+
+    @Test fun `A1 S7 - piste absente ou vide indisponible, les autres restent`() {
+        val d = one(tracks = listOf(e("CD/A - B/01 - Titre 1.flac"), e("CD/A - B/02 - Titre 2.flac", 0)))
+        assertEquals(listOf(true, false, false), d.tracks.map { it.file != null })
+        assertTrue(d.playable)
+    }
+
+    @Test fun `A6 - trois images, casse ignoree, front avant cover, jamais celles d'un autre CD`() {
+        val d = one(e("CD/A - B/cover.jpg"), e("CD/A - B/Front.PNG"), e("CD/A - B/BACK.jpeg"), e("CD/A - B/disk.png"), e("CD/A - B/disc.jpg"),
+            e("CD/C - D/back.jpg"), e("back.jpg"))
+        assertEquals(CdImage.entries.toList(), d.images.keys.toList())
+        assertEquals(listOf("Front.PNG", "cover.jpg"), d.images[CdImage.FRONT]!!.map { it.path.substringAfterLast('/') })
+        assertEquals("CD/A - B/BACK.jpeg", d.images[CdImage.BACK]!!.single().path)
+        assertEquals("CD/A - B/disc.jpg", d.images[CdImage.DISC]!!.first().path)
+        assertEquals(listOf("cover.jpg"), one(e("CD/A - B/cover.jpg")).images[CdImage.FRONT]!!.map { it.path.substringAfterLast('/') })
+        assertTrue(one().images.isEmpty())
+        val big = one(e("CD/A - B/front.jpg", BackCover.MAX_BYTES + 1), e("CD/A - B/cover.jpg"), e("CD/A - B/back.jpg", BackCover.MAX_BYTES + 1), e("CD/A - B/disc.gif"))
+        assertEquals("trop lourde : comme absente", setOf(CdImage.FRONT), big.images.keys)
+        assertEquals(1, big.images[CdImage.FRONT]!!.size)
+    }
+
+    @Test fun `A6 A3 - les images d'un CD ne sont jamais celles d'un DVD`() {
+        val l = FolderListing(listOf(e("DBZ_VOL_18.iso"), e("CD/A - B/DBZ_VOL_18-back.jpg"), e("CD/A - B/DBZ_VOL_18.jpg"), e("CD/A - B/album.json")))
+        assertNull(BackCover.find(l.images, "DBZ_VOL_18.iso", "DBZ_VOL_18", null))
+        assertNull(l.isos.single().cover)
+    }
+
+    @Test fun `A2 S3 - enchainement, precedent, suivant, piste absente sautee`() {
+        val q = CdQueue(one(tracks = flacs("CD/A - B").filterIndexed { i, _ -> i != 1 }))
+        assertEquals(2, q.size)
+        assertEquals(listOf(0, 2, null), listOf(q.trackAt(0), q.trackAt(1), q.trackAt(2)))
+        assertEquals("piste absente touchée : la suivante", 1, q.startAt(1))
+        assertEquals(1, q.next(0))
+        assertNull(q.next(1))
+        assertEquals("plus de 3 s : début de la piste", 1, q.previous(1, 3_001))
+        assertEquals(0, q.previous(1, 3_000))
+        assertEquals(0, q.previous(0, 0))
+        assertNull(CdQueue(one(tracks = emptyList())).startAt(0))
+    }
+
+    @Test fun `A2 S7 - piste perdue en cours de lecture retiree, la suivante prend sa place`() {
+        val q = CdQueue(one())
+        assertEquals(1, q.remove(1))
+        assertEquals(2, q.trackAt(1))
+        assertNull("dernière piste", q.remove(1))
+        assertEquals(0, q.trackAt(0))
+    }
+
+    private class Mem : KeyValueStore {
+        val m = HashMap<String, String>()
+        override fun get(key: String) = m[key]
+        override fun put(key: String, value: String) { m[key] = value }
+        override fun remove(key: String) { m.remove(key) }
+        override fun keys() = m.keys.toSet()
+    }
+
+    @Test fun `A2 S5 - reprise a la piste et a la position quittees`() {
+        val mem = Mem()
+        val s = CdResumeStore(mem)
+        val d = one()
+        assertNull(s.get(d))
+        s.save(d, 0, 2_000)
+        assertNull("à peine commencé", s.get(d))
+        s.save(d, 1, 42_000)
+        assertEquals(CdResume(1, 42_000), s.get(d))
+        s.save(d, 1, 0)
+        assertEquals("début de la 2e piste", CdResume(1, 0), s.get(d))
+        s.save(d, 2, 999_000_000)
+        assertEquals("au-delà de la piste : son début", CdResume(2, 0), s.get(d))
+        assertNull("piste disparue", s.get(one(tracks = flacs("CD/A - B", 2))))
+        mem.m.keys.toList().forEach { mem.m[it] = "n'importe quoi" }
+        assertNull(s.get(d))
+        s.save(d, 1, 42_000); s.clear(d)
+        assertTrue("CD fini : rien à reprendre", mem.m.isEmpty())
+    }
+
+    @Test fun `S6 - au moins 30 s de nouveaux essais, sauf acces refuse ou piste perdue`() {
+        val cut = UnknownHostException()
+        assertTrue((1 until CdRetry.ATTEMPTS).sumOf { CdRetry.delayMs(it, cut)!! } >= 30_000)
+        assertNull(CdRetry.delayMs(1, DriveException(DriveException.Kind.AUTH, 401, null, "x")))
+        assertNull(CdRetry.delayMs(1, DriveException(DriveException.Kind.NOT_FOUND, 404, null, "x")))
+        assertTrue(CdRetry.isLost(DriveException(DriveException.Kind.NOT_FOUND, 404, null, "x")))
+        assertFalse(CdRetry.isLost(cut))
+    }
+}

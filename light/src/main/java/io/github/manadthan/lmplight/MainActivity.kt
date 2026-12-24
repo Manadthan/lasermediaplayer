@@ -3,6 +3,7 @@ package io.github.manadthan.lmplight
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -57,6 +58,10 @@ import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.DriveFolder
 import io.github.manadthan.lmplight.core.DriveRangeFetcher
 import io.github.manadthan.lmplight.core.EpisodeChapters
+import io.github.manadthan.lmplight.core.CdDisc
+import io.github.manadthan.lmplight.core.CdImage
+import io.github.manadthan.lmplight.core.CdLibrary
+import io.github.manadthan.lmplight.core.CdResumeStore
 import io.github.manadthan.lmplight.core.EpisodeRef
 import io.github.manadthan.lmplight.core.EpisodeRow
 import io.github.manadthan.lmplight.core.EpisodeRows
@@ -115,6 +120,7 @@ import io.github.manadthan.lmplight.dvdnav.MenuAc3Audio
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.DvdCatalog
+import io.github.manadthan.lmpplus.cd.CdAlbum
 import io.github.manadthan.lmpplus.progress.DriveProgressRemote
 import io.github.manadthan.lmpplus.progress.ProgressSync
 import io.github.manadthan.lmpplus.stream.ByteSource
@@ -141,7 +147,7 @@ import java.util.concurrent.Executors
  */
 @UnstableApi
 class MainActivity : Activity() {
-    private enum class Screen { FOLDERS, LIBRARY, SERIES_EDIT, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS }
+    private enum class Screen { FOLDERS, LIBRARY, SERIES_EDIT, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS, CD }
     /** Dossier choisi par l'écran des dossiers : celui des ISO, ou des FLAC ou des sous-titres (réglages). */
     private enum class FolderTarget(val title: String) {
         ISO("Dossier des ISO"), FLAC("Dossier des FLAC"), SUBTITLES("Dossier des sous-titres")
@@ -190,6 +196,9 @@ class MainActivity : Activity() {
     /** FEAT-051 : page du DVD affichée (vignette du dos) et dos en plein écran. */
     private var backRow: BackCoverRow? = null
     private var backDialog: BackCoverDialog? = null
+    /** FEAT-061 : page du CD affichée ; reprises des CD. */
+    private var cdView: CdAlbumView? = null
+    private val cdResumes by lazy { CdResumeStore(PrefsStore(prefs)) }
     /** FEAT-043 : confort lecteur (minuteur de sommeil, vitesse de session, verrouillage et barre active). */
     private val sleepTimer = SleepTimerState()
     private var sessionSpeed = PlaybackSpeed.NORMAL
@@ -240,6 +249,19 @@ class MainActivity : Activity() {
         prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") isoPath += DriveFolder(it[0], it[1]) }
         if ((auth.connected && prefs.getString("folder_id", null) != null) || offline.listPinned().isNotEmpty()) showLibrary()
         else showFolders(FolderTarget.ISO, fromSettings = false)
+        openPlayingCd(intent)
+    }
+
+    /** FEAT-061 S4 — la notification ouvre la page du CD écouté. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openPlayingCd(intent)
+    }
+
+    private fun openPlayingCd(intent: Intent?) {
+        if (intent?.getBooleanExtra(CdService.OPEN_CD, false) != true || screen == Screen.PLAYER || screen == Screen.DVD_MENU) return
+        val d = CdMusic.disc ?: return
+        if (cdView?.disc != d) showCd(d)
     }
 
     override fun onDestroy() {
@@ -268,6 +290,7 @@ class MainActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         // FEAT-047 : jaquettes et colonnes de la nouvelle orientation (vues recréées : leur taille en dépend)
         if (home != null && newConfig.orientation != homeOrientation) showLibrary()
+        cdView?.arrange()    // FEAT-061
         backRow?.arrange()   // FEAT-051 : vignette du dos à côté ou au-dessus, liste laissée en place
     }
 
@@ -304,6 +327,7 @@ class MainActivity : Activity() {
                 if (ms != null && ms.playingBonus) ms.jumpRootMenu() else { stopDvdMenu(); showEpisodes() }
             }
             Screen.EPISODES -> showLibrary()
+            Screen.CD -> showLibrary()                     // S4 : la musique continue
             Screen.EPISODE_MENU -> showEpisodes()
             Screen.SERIES_EDIT -> showLibrary()
             Screen.SETTINGS -> showLibrary()
@@ -343,6 +367,7 @@ class MainActivity : Activity() {
         applyWindow(LightPalette.BG)
         home?.save(); home = null
         backRow = null
+        cdView = null
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(LightPalette.BG)
@@ -565,6 +590,7 @@ class MainActivity : Activity() {
         applyWindow(LightPalette.BG_DEEP)
         setContentView(h)
         home = h
+        cdView = null
         homeOrientation = resources.configuration.orientation
         // FEAT-032 : bannière de mise à jour en 2 clics (masquée si à jour)
         val banner = button("") { updater.flow.click() }.apply {
@@ -597,6 +623,7 @@ class MainActivity : Activity() {
             shown = known.isos.map { it.key + it.name }
             LightLog.i("Accueil : ${data.series.size} séries, ${data.items.size} disques, ${data.resume.size} à reprendre, " +
                 "en ${SystemClock.elapsedRealtime() - t0} ms")
+            loadCds(known)
         } else h.show(null)
         if (settings.progressSyncEnabled) syncProgress(manual = false)
         if (!listing.stale()) { status.visibility = View.GONE; warmMediaListings(); return }
@@ -606,7 +633,7 @@ class MainActivity : Activity() {
                 LightLog.i("ISO listés : ${l.isos.size} en ${SystemClock.elapsedRealtime() - t0} ms")
                 if (screen != Screen.LIBRARY) return@onSuccess
                 if (l.isos.map { it.key + it.name } != shown) showLibrary()
-                else if (g == gen) status.visibility = View.GONE
+                else { if (g == gen) status.visibility = View.GONE; loadCds(l) }
                 warmMediaListings()
             }.onFailure { e ->
                 LightLog.e("Liste des ISO : ${DriveBrowser.message(e)}")
@@ -643,6 +670,7 @@ class MainActivity : Activity() {
             partial = offline.listPartials().associate { it.isoKey to it.percent },
             progress = shown.associate { it.iso.key to VolumeProgress.compute(it, store) },
             last = shown.mapNotNull { history.get(it.iso.key) }.associateBy { it.isoKey },
+            cds = if (onlyPinned) emptyList() else LibraryMemory.cds,   // FEAT-061 : CD hors-ligne hors périmètre
         )
     }
 
@@ -661,6 +689,8 @@ class MainActivity : Activity() {
             // déjà en cours : la relecture est unique par dossier, un nouvel accueil n'en verrait pas la fin
             if (listingOf(isoFolderId()) !in LibraryMemory.refreshing) showLibrary(reload = true)
         }
+        override fun openCd(cd: CdDisc) = showCd(cd)
+        override fun cdCover(cd: CdDisc, done: (Bitmap?) -> Unit) = cdImage(cd, CdImage.FRONT, dp(168) * 2, "case", done)
     }
 
     private fun scrollBody(col: LinearLayout): LinearLayout {
@@ -903,7 +933,7 @@ class MainActivity : Activity() {
         val failed = { e: Throwable -> LightLog.w("${kind.title} de ${target.name.substringAfterLast('/')} : non affiché, ${DriveBrowser.message(e)}") }
         val cache = mediaCache(isoFolderId())
         val file = { local ?: remote?.let { BackCover.fetch(it, cache, failed) } }
-        val open = { openBoxImage(kind, file, failed) }
+        val open = { openBoxImage(kind.title, file, failed) }
         CoverBitmaps.get(key)?.let { row.show(kind, it, open); return }
         side.execute {
             val f = file() ?: return@execute
@@ -917,9 +947,9 @@ class MainActivity : Activity() {
     }
 
     /** S2 — l'image en plein écran, au-dessus de la page (qui garde sa position). */
-    private fun openBoxImage(kind: BoxImage, file: () -> File?, failed: (Throwable) -> Unit) {
+    private fun openBoxImage(title: String, file: () -> File?, failed: (Throwable) -> Unit) {
         if (backDialog?.isShowing == true) return
-        val dialog = BackCoverDialog(this, kind.title)
+        val dialog = BackCoverDialog(this, title)
         backDialog = dialog
         dialog.show()
         side.execute {
@@ -927,6 +957,84 @@ class MainActivity : Activity() {
                 runCatching { BackCoverImages.decode(f, BackCoverImages.FULL_SIDE, Bitmap.Config.ARGB_8888) }.onFailure(failed).getOrNull()
             }
             main.post { if (dialog.isShowing) { if (b != null) dialog.show(b) else dialog.dismiss() } }
+        }
+    }
+
+    // --- FEAT-061 : CD audio -------------------------------------------------------------------------------------
+
+    private fun cdTexts(): CloudMediaCache = LibraryMemory.caches.getOrPut("cd|" + isoFolderId()) {
+        CloudMediaCache(DriveClient(DriveConfig(isoFolderId()), auth, connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS,
+            connectAttempts = DriveBrowser.CONNECT_ATTEMPTS), File(cacheDir, "cd/" + isoFolderId().hashCode().toUInt().toString(16)), 16L shl 20)
+    }
+
+    /**
+     * S1 — CD de la liste [l] : ceux dont `album.json` est déjà sur la tablette tout de suite, puis tous (seuls les
+     * `album.json` nouveaux ou modifiés sont lus sur Drive).
+     */
+    private fun loadCds(l: FolderListing) {
+        val turn = ++LibraryMemory.cdLoad
+        val texts = cdTexts()
+        fun publish(cds: List<CdDisc>) = main.post {
+            if (turn != LibraryMemory.cdLoad || isDestroyed) return@post
+            LibraryMemory.cds = cds
+            home?.takeIf { !offlineOnly && auth.connected }?.showCds(cds)
+        }
+        Thread({
+            val folders = CdLibrary.folders(l)
+            fun cached(f: io.github.manadthan.lmplight.core.CdFolder) = texts.cached(f.json)?.let { runCatching { it.readText() }.getOrNull() }
+            val known = folders.associateWith(::cached)
+            publish(known.filterValues { it != null }.map { (f, t) -> CdLibrary.disc(f, t) })
+            val missing = known.filterValues { it == null }.keys
+            if (missing.isEmpty()) return@Thread
+            val pool = Executors.newFixedThreadPool(PARALLEL_LISTING)
+            val read = try {
+                missing.map { f -> f to pool.submit(java.util.concurrent.Callable { texts.fetch(f.json, CdAlbum.MAX_BYTES).readText() }) }
+                    .associate { (f, r) -> f to runCatching { r.get() }.getOrNull() }
+            } finally { pool.shutdown() }
+            LightLog.i("CD audio : ${folders.size} dossiers, ${missing.size} lus sur Drive, ${read.count { it.value == null }} illisibles")
+            publish(folders.map { CdLibrary.disc(it, known[it] ?: read[it]) })
+        }, "LmpLight-cd").apply { isDaemon = true }.start()
+    }
+
+    /** S9 — image [kind] de [d] en [side] px au plus : le premier fichier lisible parmi ses candidats ; hors du fil principal. */
+    private fun cdImage(d: CdDisc, kind: CdImage, side: Int, use: String, done: (Bitmap?) -> Unit) {
+        val files = d.images[kind].orEmpty()
+        fun key(f: CloudFile) = "cd-$use|${f.key}|${f.size}|${f.etag}"
+        files.firstOrNull()?.let { CoverBitmaps.get(key(it)) }?.let { return done(it) }
+        val cache = mediaCache(isoFolderId())
+        this.side.execute {
+            val b = files.firstNotNullOfOrNull { f ->
+                CoverBitmaps.get(key(f)) ?: BackCover.fetch(f, cache, ::cdImageFailed)?.let { file ->
+                    runCatching { BackCoverImages.decode(file, side, if (kind == CdImage.DISC) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565) }
+                        .onFailure(::cdImageFailed).getOrNull()
+                }?.also { CoverBitmaps.put(key(f), it) }
+            }
+            main.post { if (!isFinishing) done(b) }
+        }
+    }
+
+    private fun cdImageFailed(e: Throwable) = LightLog.w("Image d'un CD non affichée, ${DriveBrowser.message(e)}")
+
+    /** S2, S3, S5, S9 — page d'un CD. */
+    private fun showCd(d: CdDisc) {
+        val col = page(d.title)
+        screen = Screen.CD
+        gen++
+        val v = CdAlbumView(this, d, { cdResumes.get(d) },
+            play = { track, ms ->
+                CdMusic.play(this, auth, cdResumes, d, track, ms)
+                cdImage(d, CdImage.FRONT, BackCoverImages.THUMB_SIDE, "page") { b -> if (b != null) CdMusic.setArt(d, b) }
+            },
+            reload = { showLibrary(reload = true) })
+        cdView = v
+        col.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val cache = mediaCache(isoFolderId())
+        for (kind in d.images.keys) cdImage(d, kind, if (kind == CdImage.DISC) BackCoverImages.DISK_THUMB_SIDE else BackCoverImages.THUMB_SIDE, "page") { b ->
+            if (b != null && cdView === v) v.show(kind, b) {
+                openBoxImage(kind.title, { d.images[kind].orEmpty().firstNotNullOfOrNull { f ->
+                    BackCover.fetch(f, cache, ::cdImageFailed)?.takeIf { file -> CoverBitmaps.readable(file) }
+                } }, ::cdImageFailed)
+            }
         }
     }
 
@@ -1068,6 +1176,7 @@ class MainActivity : Activity() {
         val target = iso ?: return showLibrary()
         val d = disc ?: return showEpisodes()
         stopDvdMenu()
+        CdMusic.stop()                                  // FEAT-061 S4
         screen = Screen.DVD_MENU
         gen++
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1622,6 +1731,7 @@ class MainActivity : Activity() {
         }
         root.addView(buffering, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
+        CdMusic.stop()                                  // FEAT-061 S4
         val p = EpisodePlayer(this, surface, "ép. ${ref.number} (${disc?.shelfName ?: "DVD"})", choice, object : EpisodePlayer.Listener {
             override fun onError(message: String, flacFailed: Boolean, reconnect: Boolean) {
                 buffering.visibility = View.GONE
@@ -2481,7 +2591,7 @@ class MainActivity : Activity() {
         body.addView(button("Changer le dossier des sous-titres") { showFolders(FolderTarget.SUBTITLES, fromSettings = true) })
         section("Compte Google")
         body.addView(button("Déconnecter Google") {
-            auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
+            CdMusic.stop(); auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
         })
         section("Diagnostic")
         val idxKb = discCache.totalBytes() shr 10
@@ -2563,8 +2673,11 @@ object LibraryMemory {
     /** FEAT-030d corrections 2 et 3 : contenu des dossiers (mémoire + disque), relectures en cours. */
     val listings = HashMap<String, CachedListing>()
     val refreshing: MutableSet<CachedListing> = java.util.Collections.synchronizedSet(HashSet())
+    /** FEAT-061 : CD du dossier, montrés tout de suite au retour sur l'accueil. */
+    var cds: List<CdDisc> = emptyList()
+    var cdLoad = 0
 
-    fun clear() { media = null; caches.values.forEach { it.invalidateList() }; listings.values.forEach { it.expire() } }
+    fun clear() { media = null; cds = emptyList(); cdLoad++; caches.values.forEach { it.invalidateList() }; listings.values.forEach { it.expire() } }
 }
 
 /**

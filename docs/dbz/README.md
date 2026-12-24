@@ -102,6 +102,11 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   des ISO, 15 Mo au plus. `light-core/BackCover.kt` (recherche dans la liste déjà lue, `ZoomGeometry`), `light/BackCoverViews.kt`
   (vignette sur la page du DVD, plein écran) ; téléchargé avec le disque hors-ligne, jamais pris pour la jaquette avant.
   Image du disque (FEAT-053) : mêmes règles avec `-disk` (ou `-disc`), sous le dos en paysage, à côté en portrait.
+- **CD audio (FEAT-061, Light)** : `light-core/CdLibrary.kt` trouve les CD copiés par Plus (`CD/<Artiste> - <Album>/album.json`) dans la
+  liste déjà lue, leurs images (`front` sinon `cover.jpg`, `back`, `disc` ou `disk`), la file de lecture, la reprise et les nouveaux
+  essais ; `album.json` gardés dans `cache/cd/`. `light/CdMusic.kt` : un lecteur Media3 par processus, toutes les pistes dans une seule
+  liste, 2 min d'avance ; `CdService.kt` : service de premier plan, notification et session média d'Android (sans `media3-session`) ;
+  `CdViews.kt` : page de l'album. Un épisode ou un menu DVD arrête la musique. Tests : `CdLibraryTest`, `CdFlacTest`.
 - Coffret des films (FEAT-047) : `light-core/MovieBox.kt` nomme aussi les titres DVD sur la page du disque, dans le lecteur et dans
   « Reprendre ». Les films sont les premiers titres, seuls à dépasser 35 min ; sinon les titres gardent « Titre n ».
 - **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;

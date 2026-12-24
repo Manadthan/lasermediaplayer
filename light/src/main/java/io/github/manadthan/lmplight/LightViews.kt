@@ -132,6 +132,10 @@ object CoverBitmaps {
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
 
+    /** Vrai si [file] est une image qu'Android sait lire (en-tête seulement). */
+    fun readable(file: File): Boolean =
+        BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(file.path, it) }.outWidth > 0
+
     /** Décode [file] à au moins [width] px de large (puissance de 2 la plus proche au-dessus). */
     fun load(key: String, file: File, width: Int): Bitmap? {
         cache.get(key)?.let { return it }
