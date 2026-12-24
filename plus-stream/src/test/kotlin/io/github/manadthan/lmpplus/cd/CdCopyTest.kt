@@ -11,6 +11,7 @@ import io.github.manadthan.lmpplus.stream.DriveClient
 import io.github.manadthan.lmpplus.stream.DriveConfig
 import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.FakeDrive
+import io.github.manadthan.lmpplus.stream.NetworkRetry
 import io.github.manadthan.lmpplus.stream.TooManyUnreadableException
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -75,8 +76,8 @@ class CdCopyTest {
     }
 
     private fun client() = DriveClient(DriveConfig("Films"), token, drive.api, timeoutMs = 5_000)
-    private fun copy(names: CdNames = this.names, cover: File? = null, toc: CdToc = this.toc) =
-        CdCopy(client(), File(dir, "state"), File(dir, "work"), toc, names, cover, DriveClient.UPLOAD_UNIT) { logs += it }
+    private fun copy(names: CdNames = this.names, cover: File? = null, toc: CdToc = this.toc, retry: NetworkRetry = NetworkRetry.none()) =
+        CdCopy(client(), File(dir, "state"), File(dir, "work"), toc, names, cover, DriveClient.UPLOAD_UNIT, retry = retry) { logs += it }
 
     private fun children(parent: String) = drive.nodes.values.filter { it.parent == parent }
     private fun cdRoot() = children(library).single { it.name == "CD" }
@@ -213,6 +214,35 @@ class CdCopyTest {
         val plan = copy().plan() as CloudCopy.Plan.Resume
         assertEquals(0L, plan.doneBytes)
         assertEquals(3, copy().run(Cd(), plan).album.tracks.size)
+    }
+
+    @Test fun `FEAT-063 - coupures pendant l'envoi puis panne, CD copie sans intervention ni doublon`() {
+        var now = 0L
+        drive.cutChunk = { it == 2 }
+        drive.cutKeeps = 1000
+        val retry = NetworkRetry(sleep = { now += it; if (now > 90_000) drive.down = false }, clock = { now })
+        var once = false
+        val c = copy(retry = retry)
+        val r = c.run(Cd(), c.plan(), progress = { d, _, _ ->
+            if (!once && d >= 400L * CdCopy.CD_SECTOR) { once = true; drive.down = true }
+        })
+        assertTrue(once && now > 90_000)
+        assertFalse(r.resumed)
+        assertEquals(4, children(albumFolder().id).size)
+        assertArrayEquals(sound, r.album.tracks.map { decode(files().getValue(it.file).bytes!!) }.reduce { a, b -> a + b })
+    }
+
+    @Test fun `FEAT-063 - annulation hors ligne, l'etat reste pour effacer les fichiers`() {
+        var stop = false
+        val c = copy(retry = NetworkRetry(sleep = { stop = true }, clock = { 0L }))
+        try {
+            c.run(Cd(), c.plan(), progress = { d, _, _ -> if (d >= 400L * CdCopy.CD_SECTOR) drive.down = true }, cancelled = { stop }); fail()
+        } catch (_: CopyCancelledException) { }
+        drive.down = false
+        val again = copy()
+        assertTrue(again.plan() is CloudCopy.Plan.Resume)
+        again.discard()
+        assertTrue(children(cdRoot().id).isEmpty())
     }
 
     @Test fun `A3 S3 - reponse finale perdue, pas de doublon`() {

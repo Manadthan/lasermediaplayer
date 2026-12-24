@@ -37,6 +37,10 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
     @Volatile var force: Pair<Int, String>? = null
     /** Coupe la connexion sur le n-ième PUT de bloc (1-indexed) pour simuler une coupure réseau. */
     @Volatile var cutChunk: (Int) -> Boolean = { false }
+    /** Octets du bloc coupé que le serveur garde quand même. */
+    @Volatile var cutKeeps: Int = 0
+    /** Panne : connexion fermée sans réponse, pour toutes les requêtes. */
+    @Volatile var down: Boolean = false
     /** Finalise le dernier bloc côté serveur mais ferme la connexion avant de répondre. */
     @Volatile var cutFinalResponse: Boolean = false
     /** Coupe l'initiation d'envoi si le nom se termine par ce suffixe (ex. `.idx`). */
@@ -69,8 +73,9 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
     fun expireTokens() = valid.clear()
 
     private fun handle(ex: HttpExchange) {
+        if (down) { ex.close(); return }
         urls += ex.requestURI.toString()
-        force?.let { (code, reason) -> return error(ex, code, reason) }
+        force?.let { (code, reason) -> ex.requestBody.use { it.readBytes() }; return error(ex, code, reason) }
         val auth = ex.requestHeaders.getFirst("Authorization") ?: ""
         if (!auth.startsWith("Bearer ") || auth.removePrefix("Bearer ") !in valid) {
             unauthorized.incrementAndGet(); return error(ex, 401, "authError")
@@ -168,7 +173,12 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
         val total = m.groupValues[3].toInt()
         val body = ex.requestBody.use { it.readBytes() }
         val n = chunkPuts.incrementAndGet()
-        if (cutChunk(n)) { ex.close(); return }
+        if (cutChunk(n)) {
+            val k = minOf(cutKeeps, body.size)
+            System.arraycopy(body, 0, s.data, start, k)
+            s.received = maxOf(s.received, start + k)
+            ex.close(); return
+        }
         if (body.size != end - start + 1 || total != s.totalBytes.toInt()) return error(ex, 400, "badLength")
         System.arraycopy(body, 0, s.data, start, body.size)
         if (end + 1 > s.received) s.received = end + 1

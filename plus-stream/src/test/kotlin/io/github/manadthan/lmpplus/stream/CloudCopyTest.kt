@@ -187,4 +187,48 @@ class CloudCopyTest {
         assertTrue(s3.objects.containsKey("Films/iso/TEST_DVD_01.idx"))
         assertEquals(CloudCopy.Plan.AlreadyCopied("Films/iso/TEST_DVD_01.iso"), c.plan(idx))
     }
+
+    // --- FEAT-063 : nouvel essai automatique ---------------------------------------------------------------------------
+
+    private fun patient(onWait: (Long) -> Unit): CloudCopy {
+        var now = 0L
+        return CloudCopy(S3Client(s3.config("Films")), stateDir, partSize = part,
+                         retry = NetworkRetry(sleep = { now += it; onWait(now) }, clock = { now }))
+    }
+
+    @Test fun `FEAT-063 - coupures d'une partie, de l'assemblage et de l'index, copie finie sans intervention`() {
+        val idx = index(bigDvd.source())
+        s3.cutPart = { it == 2 }
+        s3.cutComplete = true
+        s3.cutPutSuffix = ".idx"
+        var waits = 0
+        val c = patient { t -> waits++; if (t > 20_000) s3.cutPart = { false }; if (t > 40_000) s3.cutPutSuffix = null }
+        val r = c.run(bigDvd.source(), noKeys, idx, c.plan(idx))
+        assertEquals(4, r.parts)
+        assertFalse(r.resumed)
+        assertArrayEquals(bigDvd.image, s3.objects.getValue(r.key).read(0, bigDvd.image.size))
+        assertTrue(s3.objects.containsKey("Films/TEST_DVD_01.idx"))
+        assertTrue(waits > 0 && s3.uploads.isEmpty() && stateDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test fun `FEAT-063 - annulation pendant l'attente, envoi abandonne`() {
+        val idx = index(bigDvd.source())
+        s3.cutPart = { it == 2 }
+        var stop = false
+        val c = patient { stop = true }
+        try { c.run(bigDvd.source(), noKeys, idx, c.plan(idx), cancelled = { stop }); fail("non annulé") } catch (_: CopyCancelledException) { }
+        assertTrue(s3.uploads.isEmpty())
+        assertTrue(copy().plan(idx) is CloudCopy.Plan.Fresh)
+    }
+
+    @Test fun `FEAT-063 - ISO complet, annulation pendant l'attente de l'index, disque copie a la relance`() {
+        val idx = index(bigDvd.source())
+        s3.cutPutSuffix = ".idx"
+        var stop = false
+        val c = patient { stop = true }
+        try { c.run(bigDvd.source(), noKeys, idx, c.plan(idx), cancelled = { stop }); fail("non arrêtée") } catch (_: CopyPausedException) { }
+        s3.cutPutSuffix = null
+        assertEquals(CloudCopy.Plan.AlreadyCopied("Films/TEST_DVD_01.iso"), copy().plan(idx))
+        assertTrue(s3.objects.containsKey("Films/TEST_DVD_01.idx"))
+    }
 }

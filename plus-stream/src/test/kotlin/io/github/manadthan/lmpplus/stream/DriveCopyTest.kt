@@ -194,4 +194,116 @@ class DriveCopyTest {
         val bad = DriveCopy(client("Films"), stateDir, chunkSize = chunk, subfolder = "inexistant")
         try { bad.plan(idx); fail() } catch (e: DriveException) { assertEquals(DriveException.Kind.NOT_FOUND, e.kind) }
     }
+
+    // --- FEAT-063 : nouvel essai automatique ---------------------------------------------------------------------------
+
+    /** Horloge et attente simulées ; [onWait] : ce qui se passe pendant l'attente. */
+    private inner class Patience(val onWait: (Long) -> Unit = {}) {
+        var now = 0L
+        val logs = mutableListOf<String>()
+        val states = mutableListOf<Boolean>()
+        val retry = NetworkRetry(sleep = { now += it; onWait(now) }, clock = { now }, log = { logs += it }).also { it.listener = { l -> states += l } }
+        fun copy() = DriveCopy(client(), stateDir, chunkSize = chunk, retry = retry)
+    }
+
+    @Test fun `FEAT-063 - coupure au milieu d'un bloc, seule la fin est renvoyee, image exacte`() {
+        drive.folder("Films")
+        val idx = index(dvd.source())
+        drive.cutChunk = { it == 2 || it == 4 }
+        drive.cutKeeps = DriveCopy.MIN_CHUNK_SIZE                 // la moitié du bloc est arrivée
+        val p = Patience()
+        val c = p.copy()
+        val r = c.run(dvd.source(), noKeys, idx, c.plan(idx))
+        assertFalse(r.resumed)
+        assertArrayEquals(dvd.image, drive.nodes.getValue(r.key).bytes)
+        assertEquals(dvd.image.size.toLong(), drive.nodes.getValue(r.key).bytes!!.size.toLong())
+        assertEquals("une seule session d'envoi pour l'ISO", 1, drive.sessions.values.count { it.name.endsWith(".iso") })
+        assertEquals(listOf(true, false, true, false), p.states)
+        assertTrue(stateDir.listFiles().isNullOrEmpty())
+    }
+
+    @Test fun `FEAT-063 - panne totale puis serveur en 503, la copie finit sans intervention`() {
+        drive.folder("Films")
+        val idx = index(dvd.source())
+        val p = Patience { t ->
+            if (t >= 60_000) { drive.down = false; drive.force = 503 to "backendError" }
+            if (t >= 120_000) drive.force = null
+        }
+        val c = p.copy()
+        val plan = c.plan(idx)
+        var once = false
+        val r = c.run(dvd.source(), noKeys, idx, plan, progress = { d, _, _ -> if (d > chunk && !once) { once = true; drive.down = true } })
+        assertArrayEquals(dvd.image, drive.nodes.getValue(r.key).bytes)
+        assertEquals(listOf(true, false), p.states)
+        assertTrue(p.now in 120_000..151_000)
+        assertEquals(2, p.logs.size)
+        p.logs.forEach { l -> assertFalse(l, l.contains("ya29") || l.contains("http://") || l.contains("TEST_DVD")) }
+    }
+
+    @Test fun `FEAT-063 - reseau absent 15 minutes, erreur comme avant et reprise possible`() {
+        drive.folder("Films")
+        val idx = index(dvd.source())
+        val p = Patience()
+        val c = p.copy()
+        val plan = c.plan(idx)
+        try {
+            c.run(dvd.source(), noKeys, idx, plan, progress = { d, _, _ -> if (d > chunk) drive.down = true }); fail("panne non vue")
+        } catch (e: DriveException) { assertEquals(DriveException.Kind.NETWORK, e.kind) }
+        assertTrue("${p.now}", p.now in 900_000..931_000)
+        drive.down = false
+        val again = copy().plan(idx) as CloudCopy.Plan.Resume
+        assertArrayEquals(dvd.image, drive.nodes.getValue(copy().run(dvd.source(), noKeys, idx, again).key).bytes)
+    }
+
+    @Test fun `FEAT-063 - pause et annulation agissent pendant l'attente`() {
+        drive.folder("Films")
+        val idx = index(dvd.source())
+        fun interrupted(cancel: Boolean): Pair<Exception, Long> {
+            var stop = false
+            val p = Patience { stop = true; drive.cutChunk = { false } }
+            val c = p.copy()
+            val plan = c.plan(idx)
+            val first = drive.chunkPuts.get() + 2
+            drive.cutChunk = { it >= first }
+            try {
+                c.run(dvd.source(), noKeys, idx, plan, cancelled = { cancel && stop }, paused = { !cancel && stop })
+            } catch (e: IOException) { return e to p.now }
+            throw AssertionError("non interrompue")
+        }
+        val (pause, t1) = interrupted(cancel = false)
+        assertTrue("$pause", pause is CopyPausedException)
+        assertEquals("au premier contrôle", 200L, t1)
+        assertTrue(copy().plan(idx) is CloudCopy.Plan.Resume)
+        val (cancel, _) = interrupted(cancel = true)
+        assertTrue("$cancel", cancel is CopyCancelledException)
+        assertTrue(drive.sessions.isEmpty())
+        assertTrue(copy().plan(idx) is CloudCopy.Plan.Fresh)
+    }
+
+    @Test fun `FEAT-063 - quota, espace plein et acces retire ne sont pas reessayes`() {
+        drive.folder("Films")
+        val idx = index(dvd.source())
+        for ((code, reason) in listOf(403 to "storageQuotaExceeded", 403 to "userRateLimitExceeded", 403 to "insufficientPermissions")) {
+            val p = Patience()
+            val c = p.copy()
+            val plan = c.plan(idx)
+            try { c.run(dvd.source(), noKeys, idx, plan, progress = { _, _, _ -> drive.force = code to reason }); fail(reason) }
+            catch (e: DriveException) { assertEquals("${e.kind} ${e.httpCode} ${e.message}", reason, e.reason) }
+            assertEquals(0L, p.now)
+            assertTrue(p.states.isEmpty())
+            drive.force = null
+            c.discard(idx.discId)
+        }
+    }
+
+    @Test fun `FEAT-063 - coupure pendant la pose de l'index, un seul index`() {
+        drive.folder("Films")
+        val idx = index(dvd.source())
+        drive.cutUploadSuffix = ".idx"
+        val p = Patience { t -> if (t > 5_000) drive.cutUploadSuffix = null }
+        val c = p.copy()
+        c.run(dvd.source(), noKeys, idx, c.plan(idx))
+        assertEquals(1, drive.nodes.values.count { it.name == "TEST_DVD_01.idx" })
+        assertTrue(client().listIsos().single().index != null)
+    }
 }

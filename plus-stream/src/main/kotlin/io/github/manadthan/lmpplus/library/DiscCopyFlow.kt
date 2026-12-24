@@ -71,6 +71,8 @@ class DiscCopyFlow(
         ): CloudCopy.Outcome = run(plan, progress, cancelled, paused)
         /** CD audio (FEAT-060) : piste en cours et nombre de pistes ; null pour un DVD. Lu pendant [run]. */
         fun track(): Pair<Int, Int>? = null
+        /** FEAT-063 — [listener] reçoit vrai quand la copie attend le réseau, faux quand l'envoi reprend. Posé avant [run]. */
+        fun onNetworkLost(listener: (Boolean) -> Unit) {}
         /** Abandonne l'envoi interrompu de ce disque (« Recommencer » depuis l'écran de reprise). */
         fun discard()
     }
@@ -145,6 +147,8 @@ class DiscCopyFlow(
             val askContinue: Boolean = false,
             /** CD audio : piste en cours, nombre de pistes. */
             val track: Pair<Int, Int>? = null,
+            /** Coupure : la copie attend et réessaie seule (FEAT-063). */
+            val networkLost: Boolean = false,
         ) : Screen {
             val percent get() = percentOf(doneBytes, totalBytes)
             val focus get() = if (askContinue) Focus.CONTINUE else if (askCancel) Focus.NO else Focus.PAUSE
@@ -374,6 +378,15 @@ class DiscCopyFlow(
         val startBytes = (plan as? CloudCopy.Plan.Resume)?.doneBytes ?: 0L
         screen = Screen.Copying(title, startBytes, total)
         val meter = Meter(clock(), startBytes)
+        var lostAt = 0L                                              // fil principal
+        j.onNetworkLost { lost ->
+            val now = clock()
+            post {
+                if (lost) lostAt = now else meter.skip(now - lostAt)
+                val c = screen as? Screen.Copying
+                if (gen == generation && c != null) screen = c.copy(networkLost = lost)
+            }
+        }
         background {
             val r = runCatching {
                 j.run(plan, progress@{ done, all, bad ->
@@ -418,12 +431,14 @@ class DiscCopyFlow(
     private fun closeQuietly(c: Closeable) = runCatching { c.close() }
 
     /** Débit moyen depuis le début de cette copie ; mises à jour de l'écran limitées à [UPDATE_EVERY_MS]. */
-    private class Meter(private val t0: Long, private val b0: Long) {
+    private class Meter(private var t0: Long, private val b0: Long) {
         private var last = Long.MIN_VALUE
         fun due(now: Long, done: Long, total: Long): Boolean {
             if (done < total && last != Long.MIN_VALUE && now - last < UPDATE_EVERY_MS) return false
             last = now; return true
         }
+        /** L'attente du réseau ne compte pas dans le débit moyen. */
+        fun skip(ms: Long) { t0 += ms }
         fun speed(now: Long, done: Long): Long? {
             val dt = now - t0
             if (dt < MEASURE_AFTER_MS || done <= b0) return null
