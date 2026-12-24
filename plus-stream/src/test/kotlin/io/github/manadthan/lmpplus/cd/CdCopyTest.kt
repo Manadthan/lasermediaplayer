@@ -216,7 +216,7 @@ class CdCopyTest {
         assertEquals(3, copy().run(Cd(), plan).album.tracks.size)
     }
 
-    @Test fun `FEAT-062 - coupures pendant l'envoi puis panne, CD copie sans intervention ni doublon`() {
+    @Test fun `FEAT-063 - coupures pendant l'envoi puis panne, CD copie sans intervention ni doublon`() {
         var now = 0L
         drive.cutChunk = { it == 2 }
         drive.cutKeeps = 1000
@@ -232,7 +232,7 @@ class CdCopyTest {
         assertArrayEquals(sound, r.album.tracks.map { decode(files().getValue(it.file).bytes!!) }.reduce { a, b -> a + b })
     }
 
-    @Test fun `FEAT-062 - annulation hors ligne, l'etat reste pour effacer les fichiers`() {
+    @Test fun `FEAT-063 - annulation hors ligne, l'etat reste pour effacer les fichiers`() {
         var stop = false
         val c = copy(retry = NetworkRetry(sleep = { stop = true }, clock = { 0L }))
         try {

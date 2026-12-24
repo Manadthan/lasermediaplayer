@@ -71,7 +71,7 @@ class DiscCopyFlow(
         ): CloudCopy.Outcome = run(plan, progress, cancelled, paused)
         /** CD audio (FEAT-060) : piste en cours et nombre de pistes ; null pour un DVD. Lu pendant [run]. */
         fun track(): Pair<Int, Int>? = null
-        /** FEAT-062 — [listener] reçoit vrai quand la copie attend le réseau, faux quand l'envoi reprend. Posé avant [run]. */
+        /** FEAT-063 — [listener] reçoit vrai quand la copie attend le réseau, faux quand l'envoi reprend. Posé avant [run]. */
         fun onNetworkLost(listener: (Boolean) -> Unit) {}
         /** Abandonne l'envoi interrompu de ce disque (« Recommencer » depuis l'écran de reprise). */
         fun discard()
@@ -147,7 +147,7 @@ class DiscCopyFlow(
             val askContinue: Boolean = false,
             /** CD audio : piste en cours, nombre de pistes. */
             val track: Pair<Int, Int>? = null,
-            /** Coupure : la copie attend et réessaie seule (FEAT-062). */
+            /** Coupure : la copie attend et réessaie seule (FEAT-063). */
             val networkLost: Boolean = false,
         ) : Screen {
             val percent get() = percentOf(doneBytes, totalBytes)

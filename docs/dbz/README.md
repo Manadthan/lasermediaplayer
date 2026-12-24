@@ -424,7 +424,7 @@ son index `.idx` dans la source : la bibliothèque l'ouvre ensuite sans indexer 
   elle échoue comme avant. `ReadTrouble` donne la ligne de journal ; étapes, échecs et codes du lecteur vont dans `dbz.log`
   (`[Copy]`, `[BgCopy]`) : `-2` = erreur de lecture (support **ou** USB, liblaser ne les distingue pas ici), `-1` =
   libdvdcss, `court` = lecture trop courte ; la durée aide à trancher (échecs lents : support ; immédiats : lecteur).
-- **Coupure réseau (FEAT-062, 2026-12-24)** : une fois la copie lancée (DVD vers S3 ou Google Drive, copie pendant la
+- **Coupure réseau (FEAT-063, 2026-12-24)** : une fois la copie lancée (DVD vers S3 ou Google Drive, copie pendant la
   lecture, CD audio), `NetworkRetry` attend et refait l'envoi après 2, 4, 8… puis 30 s, pendant 15 min au plus ; ensuite,
   « Reprendre la copie » comme avant. Réessayés : réseau, jeton Google non renouvelable hors ligne, HTTP 408/500/502/503/504.
   Jamais : autorisation, quota, espace plein. Google Drive peut n'avoir reçu qu'une partie d'un bloc : `DriveChunkSender`

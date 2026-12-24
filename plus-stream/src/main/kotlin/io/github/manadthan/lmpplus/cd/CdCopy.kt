@@ -43,7 +43,7 @@ class CdCopy(
     private val chunkSize: Int = DEFAULT_CHUNK_SIZE,
     private val tries: Int = 3,
     private val maxUnreadableRatio: Double = 0.01,
-    /** FEAT-062 — attente et nouveaux essais après une coupure, une fois la copie lancée. */
+    /** FEAT-063 — attente et nouveaux essais après une coupure, une fois la copie lancée. */
     private val retry: NetworkRetry = NetworkRetry.none(),
     private val log: (String) -> Unit = {},
 ) {

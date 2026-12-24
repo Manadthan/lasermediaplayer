@@ -188,7 +188,7 @@ class CloudCopyTest {
         assertEquals(CloudCopy.Plan.AlreadyCopied("Films/iso/TEST_DVD_01.iso"), c.plan(idx))
     }
 
-    // --- FEAT-062 : nouvel essai automatique ---------------------------------------------------------------------------
+    // --- FEAT-063 : nouvel essai automatique ---------------------------------------------------------------------------
 
     private fun patient(onWait: (Long) -> Unit): CloudCopy {
         var now = 0L
@@ -196,7 +196,7 @@ class CloudCopyTest {
                          retry = NetworkRetry(sleep = { now += it; onWait(now) }, clock = { now }))
     }
 
-    @Test fun `FEAT-062 - coupures d'une partie, de l'assemblage et de l'index, copie finie sans intervention`() {
+    @Test fun `FEAT-063 - coupures d'une partie, de l'assemblage et de l'index, copie finie sans intervention`() {
         val idx = index(bigDvd.source())
         s3.cutPart = { it == 2 }
         s3.cutComplete = true
@@ -211,7 +211,7 @@ class CloudCopyTest {
         assertTrue(waits > 0 && s3.uploads.isEmpty() && stateDir.listFiles().isNullOrEmpty())
     }
 
-    @Test fun `FEAT-062 - annulation pendant l'attente, envoi abandonne`() {
+    @Test fun `FEAT-063 - annulation pendant l'attente, envoi abandonne`() {
         val idx = index(bigDvd.source())
         s3.cutPart = { it == 2 }
         var stop = false
@@ -221,7 +221,7 @@ class CloudCopyTest {
         assertTrue(copy().plan(idx) is CloudCopy.Plan.Fresh)
     }
 
-    @Test fun `FEAT-062 - ISO complet, annulation pendant l'attente de l'index, disque copie a la relance`() {
+    @Test fun `FEAT-063 - ISO complet, annulation pendant l'attente de l'index, disque copie a la relance`() {
         val idx = index(bigDvd.source())
         s3.cutPutSuffix = ".idx"
         var stop = false

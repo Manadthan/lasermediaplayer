@@ -16,7 +16,7 @@ import java.io.OutputStream
  * la 1re partie manquante. Annulation ou échec définitif : l'envoi est abandonné, rien n'est visible (S5).
  * Aucune clé, URL signée ni nom de bucket dans les messages.
  *
- * FEAT-062 — une fois la copie lancée, une coupure est attendue et l'envoi refait selon [retry].
+ * FEAT-063 — une fois la copie lancée, une coupure est attendue et l'envoi refait selon [retry].
  */
 class CloudCopy(
     private val client: S3Client,

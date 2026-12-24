@@ -120,7 +120,7 @@ internal object GoogleAccount : GoogleToken {
             val code = errorCode(e)
             Log.w(TAG, "FEAT-006b: Google authorization failed (write=$write, $code)")
             SessionLog.i(app, "Google Drive : échec autorisation ($code)")
-            // FEAT-062 : une coupure n'est pas un refus d'accès, la copie doit réessayer
+            // FEAT-063 : une coupure n'est pas un refus d'accès, la copie doit réessayer
             val kind = if (offline(e)) DriveException.Kind.NETWORK else DriveException.Kind.AUTH
             throw DriveException(kind, null, code, "connexion Google impossible")
         }

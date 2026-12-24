@@ -16,7 +16,7 @@ import java.io.OutputStream
  * suivant. Annulation ou échec définitif : la session est abandonnée, aucun fichier partiel n'est visible (S5).
  * Aucun jeton ni URI de session dans les messages.
  *
- * FEAT-062 — une fois la copie lancée, une coupure est attendue et l'envoi refait selon [retry].
+ * FEAT-063 — une fois la copie lancée, une coupure est attendue et l'envoi refait selon [retry].
  */
 class DriveCopy(
     private val client: DriveClient,

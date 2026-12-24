@@ -312,7 +312,7 @@ class DiscCopyFlowTest {
         assertTrue(rig.closed)
     }
 
-    @Test fun `FEAT-062 - reseau perdu affiche puis efface, l'attente ne compte pas dans le debit`() {
+    @Test fun `FEAT-063 - reseau perdu affiche puis efface, l'attente ne compte pas dans le debit`() {
         val seen = mutableListOf<Screen.Copying>()
         var net: (Boolean) -> Unit = {}
         val job = object : DiscCopyFlow.Job {

@@ -3,7 +3,7 @@ package io.github.manadthan.lmpplus.stream
 import java.io.IOException
 
 /**
- * FEAT-062 — patience d'une copie devant une coupure : l'opération est refaite après 2, 4, 8… puis 30 s, jusqu'à [maxWaitMs]
+ * FEAT-063 — patience d'une copie devant une coupure : l'opération est refaite après 2, 4, 8… puis 30 s, jusqu'à [maxWaitMs]
  * sans réussite. Ensuite l'erreur remonte comme avant (état gardé, « Reprendre la copie »). Autorisation, quota, espace
  * plein : aucun nouvel essai ([isTransient]). [log] : ni URL, ni nom, ni jeton.
  */

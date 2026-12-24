@@ -107,7 +107,7 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
             }
         }
 
-        val retry = NetworkRetry(log = { SessionLog.tagged(app, TAG, Log.WARN, "copie pendant la lecture : $it") })   // FEAT-062
+        val retry = NetworkRetry(log = { SessionLog.tagged(app, TAG, Log.WARN, "copie pendant la lecture : $it") })   // FEAT-063
         val backend = object : BackgroundCopyController.Backend {
             override fun prepare(): BackgroundCopyController.Job {
                 val index = DvdIndexer.index(DecryptingSource(low, NO_KEYS))

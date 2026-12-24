@@ -195,7 +195,7 @@ class DriveCopyTest {
         try { bad.plan(idx); fail() } catch (e: DriveException) { assertEquals(DriveException.Kind.NOT_FOUND, e.kind) }
     }
 
-    // --- FEAT-062 : nouvel essai automatique ---------------------------------------------------------------------------
+    // --- FEAT-063 : nouvel essai automatique ---------------------------------------------------------------------------
 
     /** Horloge et attente simulées ; [onWait] : ce qui se passe pendant l'attente. */
     private inner class Patience(val onWait: (Long) -> Unit = {}) {
@@ -206,7 +206,7 @@ class DriveCopyTest {
         fun copy() = DriveCopy(client(), stateDir, chunkSize = chunk, retry = retry)
     }
 
-    @Test fun `FEAT-062 - coupure au milieu d'un bloc, seule la fin est renvoyee, image exacte`() {
+    @Test fun `FEAT-063 - coupure au milieu d'un bloc, seule la fin est renvoyee, image exacte`() {
         drive.folder("Films")
         val idx = index(dvd.source())
         drive.cutChunk = { it == 2 || it == 4 }
@@ -222,7 +222,7 @@ class DriveCopyTest {
         assertTrue(stateDir.listFiles().isNullOrEmpty())
     }
 
-    @Test fun `FEAT-062 - panne totale puis serveur en 503, la copie finit sans intervention`() {
+    @Test fun `FEAT-063 - panne totale puis serveur en 503, la copie finit sans intervention`() {
         drive.folder("Films")
         val idx = index(dvd.source())
         val p = Patience { t ->
@@ -240,7 +240,7 @@ class DriveCopyTest {
         p.logs.forEach { l -> assertFalse(l, l.contains("ya29") || l.contains("http://") || l.contains("TEST_DVD")) }
     }
 
-    @Test fun `FEAT-062 - reseau absent 15 minutes, erreur comme avant et reprise possible`() {
+    @Test fun `FEAT-063 - reseau absent 15 minutes, erreur comme avant et reprise possible`() {
         drive.folder("Films")
         val idx = index(dvd.source())
         val p = Patience()
@@ -255,7 +255,7 @@ class DriveCopyTest {
         assertArrayEquals(dvd.image, drive.nodes.getValue(copy().run(dvd.source(), noKeys, idx, again).key).bytes)
     }
 
-    @Test fun `FEAT-062 - pause et annulation agissent pendant l'attente`() {
+    @Test fun `FEAT-063 - pause et annulation agissent pendant l'attente`() {
         drive.folder("Films")
         val idx = index(dvd.source())
         fun interrupted(cancel: Boolean): Pair<Exception, Long> {
@@ -280,7 +280,7 @@ class DriveCopyTest {
         assertTrue(copy().plan(idx) is CloudCopy.Plan.Fresh)
     }
 
-    @Test fun `FEAT-062 - quota, espace plein et acces retire ne sont pas reessayes`() {
+    @Test fun `FEAT-063 - quota, espace plein et acces retire ne sont pas reessayes`() {
         drive.folder("Films")
         val idx = index(dvd.source())
         for ((code, reason) in listOf(403 to "storageQuotaExceeded", 403 to "userRateLimitExceeded", 403 to "insufficientPermissions")) {
@@ -296,7 +296,7 @@ class DriveCopyTest {
         }
     }
 
-    @Test fun `FEAT-062 - coupure pendant la pose de l'index, un seul index`() {
+    @Test fun `FEAT-063 - coupure pendant la pose de l'index, un seul index`() {
         drive.folder("Films")
         val idx = index(dvd.source())
         drive.cutUploadSuffix = ".idx"
