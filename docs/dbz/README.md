@@ -102,6 +102,11 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   des ISO, 15 Mo au plus. `light-core/BackCover.kt` (recherche dans la liste déjà lue, `ZoomGeometry`), `light/BackCoverViews.kt`
   (vignette sur la page du DVD, plein écran) ; téléchargé avec le disque hors-ligne, jamais pris pour la jaquette avant.
   Image du disque (FEAT-053) : mêmes règles avec `-disk` (ou `-disc`), sous le dos en paysage, à côté en portrait.
+- **CD audio (FEAT-061, Light)** : `light-core/CdLibrary.kt` trouve les CD copiés par Plus (`CD/<Artiste> - <Album>/album.json`) dans la
+  liste déjà lue, leurs images (`front` sinon `cover.jpg`, `back`, `disc` ou `disk`), la file de lecture, la reprise et les nouveaux
+  essais ; `album.json` gardés dans `cache/cd/`. `light/CdMusic.kt` : un lecteur Media3 par processus, toutes les pistes dans une seule
+  liste, 2 min d'avance ; `CdService.kt` : service de premier plan, notification et session média d'Android (sans `media3-session`) ;
+  `CdViews.kt` : page de l'album. Un épisode ou un menu DVD arrête la musique. Tests : `CdLibraryTest`, `CdFlacTest`.
 - Coffret des films (FEAT-047) : `light-core/MovieBox.kt` nomme aussi les titres DVD sur la page du disque, dans le lecteur et dans
   « Reprendre ». Les films sont les premiers titres, seuls à dépasser 35 min ; sinon les titres gardent « Titre n ».
 - **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;
@@ -429,6 +434,12 @@ son index `.idx` dans la source : la bibliothèque l'ouvre ensuite sans indexer 
   elle échoue comme avant. `ReadTrouble` donne la ligne de journal ; étapes, échecs et codes du lecteur vont dans `dbz.log`
   (`[Copy]`, `[BgCopy]`) : `-2` = erreur de lecture (support **ou** USB, liblaser ne les distingue pas ici), `-1` =
   libdvdcss, `court` = lecture trop courte ; la durée aide à trancher (échecs lents : support ; immédiats : lecteur).
+- **Coupure réseau (FEAT-063, 2026-12-24)** : une fois la copie lancée (DVD vers S3 ou Google Drive, copie pendant la
+  lecture, CD audio), `NetworkRetry` attend et refait l'envoi après 2, 4, 8… puis 30 s, pendant 15 min au plus ; ensuite,
+  « Reprendre la copie » comme avant. Réessayés : réseau, jeton Google non renouvelable hors ligne, HTTP 408/500/502/503/504.
+  Jamais : autorisation, quota, espace plein. Google Drive peut n'avoir reçu qu'une partie d'un bloc : `DriveChunkSender`
+  lui demande où il en est et n'envoie que la suite. Annuler et Mettre en pause agissent pendant l'attente ; S3 et CD :
+  annulé hors ligne, l'état est gardé pour pouvoir effacer l'envoi plus tard. Chaque coupure est dans `dbz.log`.
 
 ## Google Drive dans la bibliothèque cloud (FEAT-006b, 2026-12-06)
 - **Source** : onglet « Google Drive » de l'écran Source, à côté de « S3 / Backblaze B2 ». Connexion par le compte Google

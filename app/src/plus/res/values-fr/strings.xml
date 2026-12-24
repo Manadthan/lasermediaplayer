@@ -67,6 +67,7 @@
     <string name="copy_cancelling">Arrêt de la copie…</string>
     <string name="copy_pause">Mettre en pause</string>
     <string name="copy_pausing">Mise en pause…</string>
+    <string name="copy_network_lost">Réseau perdu : nouvel essai automatique…</string>
     <string name="yes">Oui</string>
     <string name="no">Non</string>
     <string name="copy_resume_text">La copie de ce disque s\'est arrêtée à %1$d %%.</string>

@@ -71,6 +71,7 @@
     <string name="copy_cancelling">Stopping the copy…</string>
     <string name="copy_pause">Pause</string>
     <string name="copy_pausing">Pausing…</string>
+    <string name="copy_network_lost">Network lost: retrying automatically…</string>
     <string name="yes">Yes</string>
     <string name="no">No</string>
     <string name="copy_resume_text">Copying this disc stopped at %1$d %%.</string>

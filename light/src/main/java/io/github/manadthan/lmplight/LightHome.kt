@@ -28,6 +28,8 @@ import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import io.github.manadthan.lmplight.core.CdDisc
+import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.DiscState
 import io.github.manadthan.lmplight.core.EpisodeBadges
 import io.github.manadthan.lmplight.core.Jumps
@@ -69,6 +71,8 @@ class HomeData(
     val partial: Map<String, Int>,
     val progress: Map<String, VolumeProgress>,
     val last: Map<String, LastPlayed>,
+    /** FEAT-061 : CD copiés ; rangée « CD audio » s'il y en a. */
+    var cds: List<CdDisc> = emptyList(),
 ) {
     fun progressOf(item: LibraryItem) = progress[item.iso.key] ?: VolumeProgress.UNKNOWN
     fun find(isoKey: String): Pair<Series, SeriesDisc>? =
@@ -123,11 +127,15 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         fun settings()
         fun toggleOffline()
         fun refresh()
+        fun openCd(cd: CdDisc)
+        /** Pochette de [cd], tout de suite si elle est en mémoire ; null : aucune. */
+        fun cdCover(cd: CdDisc, done: (Bitmap?) -> Unit)
     }
 
     private sealed class Row {
         class Resume(val cards: List<LastPlayed>) : Row()
         class Shelf(val series: Series) : Row()
+        class Cds(val cds: List<CdDisc>) : Row()
         class Title(val series: Series) : Row()
         class Cell(val series: Series, val disc: SeriesDisc) : Row()
         class Message(val text: String, val action: String?, val onClick: () -> Unit) : Row()
@@ -168,6 +176,16 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     fun setOffline(label: String, on: Boolean) { offlineLabel = label; offlineOn = on }
 
     fun show(d: HomeData?) { data = d; render() }
+
+    /** FEAT-061 : CD lus après l'affichage de l'accueil ; positions de défilement gardées. */
+    fun showCds(cds: List<CdDisc>) {
+        val d = data ?: return
+        if (d.cds == cds) return
+        d.cds = cds
+        if (state.searching) return                        // la recherche ne porte que sur les DVD : saisie laissée en place
+        save()
+        render()
+    }
 
     /** Retour Android ; faux : l'accueil est déjà sur « Toutes ». */
     fun back(): Boolean {
@@ -243,17 +261,19 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             d.series.isEmpty() -> listOf(
                 if (offlineOn) Row.Message("Aucun disque téléchargé hors-ligne.", null) {}
                 else Row.Message("Aucun ISO dans ce dossier ni ses sous-dossiers.", "Réglages") { cb.settings() },
-            )
+            ) + cdRow(d)
             else -> {
                 // S8 : une seule série → directement en grille
                 val one = d.series.singleOrNull() ?: d.series.firstOrNull { it.key == state.series }
                 val resume = if (d.resume.isEmpty() || (one != null && d.series.size > 1)) emptyList() else listOf(Row.Resume(d.resume))
-                if (one == null) resume + d.series.map { Row.Shelf(it) }
-                else resume + Row.Title(one) + one.discs.map { Row.Cell(one, it) }
+                if (one == null) resume + d.series.map { Row.Shelf(it) } + cdRow(d)
+                else resume + Row.Title(one) + one.discs.map { Row.Cell(one, it) } + if (d.series.size == 1) cdRow(d) else emptyList()
             }
         }
         list.adapter!!.notifyDataSetChanged()
     }
+
+    private fun cdRow(d: HomeData): List<Row> = if (d.cds.isEmpty()) emptyList() else listOf(Row.Cds(d.cds))
 
     // --- en-têtes ----------------------------------------------------------------------------------------------
 
@@ -305,7 +325,12 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             icon(R.drawable.ic_hud_settings, "Réglages") { cb.settings() }).toTypedArray()))
         if (d == null || d.series.size < 2) return
         val views = listOf(chip("Toutes", state.series == null) { if (state.series != null) select(null) }) +
-            d.series.map { s -> chip(s.name, state.series == s.key) { if (state.series != s.key) select(s.key) } }
+            d.series.map { s -> chip(s.name, state.series == s.key) { if (state.series != s.key) select(s.key) } } +
+            // FEAT-061 : la rangée des CD est la dernière ; la puce y mène
+            (if (d.cds.isEmpty()) emptyList() else listOf(chip("CD audio", false) {
+                if (state.series != null) select(null)
+                list.scrollToPosition(rows.lastIndex)
+            }))
         chips = chipRow(views).also { row ->
             top.addView(row, LayoutParams(MATCH, WRAP))
             row.post { row.scrollTo(state.chipScroll, 0) }
@@ -360,7 +385,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         override fun getItemCount() = rows.size
         override fun getItemViewType(position: Int) = when (rows[position]) {
-            is Row.Resume, is Row.Shelf -> ROW
+            is Row.Resume, is Row.Shelf, is Row.Cds -> ROW
             is Row.Title -> TITLE
             is Row.Cell -> DISC
             is Row.Message -> MESSAGE
@@ -374,12 +399,8 @@ class LightHome(private val act: Activity, private val state: HomeState, private
 
         override fun onBindViewHolder(h: RecyclerView.ViewHolder, position: Int) {
             when (val r = rows[position]) {
-                is Row.Resume -> (h as RowHolder).let {
-                    // série seule : la liste a déjà les marges de la grille, la rangée va jusqu'aux bords
-                    val out = -list.paddingStart
-                    (it.itemView.layoutParams as MarginLayoutParams).apply { marginStart = out; marginEnd = out; leftMargin = out; rightMargin = out }
-                    it.bindResume(r.cards)
-                }
+                is Row.Resume -> (h as RowHolder).let { toEdges(it); it.bindResume(r.cards) }
+                is Row.Cds -> (h as RowHolder).let { toEdges(it); it.bindCds(r.cds) }
                 is Row.Shelf -> (h as RowHolder).bindShelf(r.series)
                 is Row.Cell -> (h as DiscHolder).bind(r.series, r.disc, if (state.searching) r.series.name else null, 5)
                 is Row.Title -> (h.itemView as LinearLayout).apply {
@@ -402,6 +423,12 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                     r.action?.let { a -> addView(LightStyle.button(act, a, accent = true) { r.onClick() }.apply { minimumHeight = dp(48) }, LayoutParams(WRAP, WRAP)) }
                 }
             }
+        }
+
+        /** Série seule : la liste a déjà les marges de la grille, la rangée va jusqu'aux bords. */
+        private fun toEdges(h: RowHolder) {
+            val out = -list.paddingStart
+            (h.itemView.layoutParams as MarginLayoutParams).apply { marginStart = out; marginEnd = out; leftMargin = out; rightMargin = out }
         }
 
         override fun onViewRecycled(h: RecyclerView.ViewHolder) {
@@ -462,6 +489,17 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 override fun getItemCount() = cards.size
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = ResumeHolder()
                 override fun onBindViewHolder(h: ResumeHolder, position: Int) = h.bind(cards[position])
+            })
+        }
+
+        fun bindCds(cds: List<CdDisc>) {
+            title.text = "CD audio"
+            count.visibility = View.GONE
+            row.setRecycledViewPool(null)
+            attach(CD_KEY, object : RecyclerView.Adapter<CdHolder>() {
+                override fun getItemCount() = cds.size
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = CdHolder()
+                override fun onBindViewHolder(h: CdHolder, position: Int) = h.bind(cds[position])
             })
         }
 
@@ -571,6 +609,44 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         fun unbind() { image.tag = null; image.setImageBitmap(null) }
     }
 
+    /** FEAT-061 S1 — un CD : pochette carrée, album, artiste. */
+    private inner class CdHolder : RecyclerView.ViewHolder(LinearLayout(act)) {
+        private val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        private val placeholder = label("", 18f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(12), dp(12), dp(12)); maxLines = 4 }
+        private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        private val artist = label("", 14f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+
+        init {
+            val w = coverW
+            (itemView as LinearLayout).apply {
+                orientation = VERTICAL
+                background = LightStyle.ripple(act, Color.TRANSPARENT, 12)
+                setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(10))
+                layoutParams = RecyclerView.LayoutParams(dp(w + GAP), WRAP)
+                addView(FrameLayout(act).apply {
+                    background = LightStyle.coverPlaceholderBg(act)
+                    LightStyle.clipRounded(this, 12)
+                    addView(placeholder, FrameLayout.LayoutParams(MATCH, MATCH))
+                    addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+                }, LayoutParams(dp(w), dp(w)))
+                addView(name, LayoutParams(dp(w), WRAP).apply { topMargin = dp(8) })
+                addView(artist, LayoutParams(dp(w), WRAP).apply { topMargin = dp(2) })
+            }
+        }
+
+        fun bind(cd: CdDisc) {
+            val who = if (cd.playable) cd.artist.orEmpty() else "Indisponible"
+            name.text = cd.title
+            artist.text = who
+            placeholder.text = cd.title
+            image.tag = cd.folder
+            image.setImageBitmap(null)
+            if (cd.images[CdImage.FRONT] != null) cb.cdCover(cd) { b -> if (b != null && image.tag == cd.folder) image.setImageBitmap(b) }
+            itemView.contentDescription = listOf("CD audio", cd.title, who).filter { it.isNotEmpty() }.joinToString(", ")
+            itemView.setOnClickListener { cb.openCd(cd) }
+        }
+    }
+
     /** S3 — carte « Reprendre » : jaquette, disque et épisode, position ; un toucher relance la lecture. */
     private inner class ResumeHolder : RecyclerView.ViewHolder(FrameLayout(act)) {
         private val image = ImageView(act).apply {
@@ -628,5 +704,6 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         const val DISC = 3
         const val MESSAGE = 4
         const val RESUME_KEY = "|reprendre"
+        const val CD_KEY = "|cd"
     }
 }

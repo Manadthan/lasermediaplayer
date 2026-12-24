@@ -4,9 +4,10 @@ import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.CopyCancelledException
 import io.github.manadthan.lmpplus.stream.CopyPausedException
 import io.github.manadthan.lmpplus.stream.DiscGoneException
+import io.github.manadthan.lmpplus.stream.DriveChunkSender
 import io.github.manadthan.lmpplus.stream.DriveClient
-import io.github.manadthan.lmpplus.stream.DriveException
 import io.github.manadthan.lmpplus.stream.DriveReadException
+import io.github.manadthan.lmpplus.stream.NetworkRetry
 import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.TooManyUnreadableException
 import kotlinx.serialization.Serializable
@@ -42,6 +43,8 @@ class CdCopy(
     private val chunkSize: Int = DEFAULT_CHUNK_SIZE,
     private val tries: Int = 3,
     private val maxUnreadableRatio: Double = 0.01,
+    /** FEAT-063 — attente et nouveaux essais après une coupure, une fois la copie lancée. */
+    private val retry: NetworkRetry = NetworkRetry.none(),
     private val log: (String) -> Unit = {},
 ) {
     init { require(chunkSize >= DriveClient.UPLOAD_UNIT && chunkSize % DriveClient.UPLOAD_UNIT == 0) { "taille de bloc invalide" } }
@@ -124,7 +127,8 @@ class CdCopy(
                     "${length / 1024} Kio envoyés en ${ms(System.nanoTime() - t1)} ms" + if (lost > 0) ", $lost illisibles" else "")
             }
             stop()
-            return finish(st)
+            // toutes les pistes sont envoyées : annuler pendant une coupure garde l'état, la relance finira
+            return retry.run({ if (cancelled() || paused()) throw CopyPausedException(doneBytes(st) / CD_SECTOR) }) { finish(st) }
         } catch (e: CopyCancelledException) {
             abort(); throw e
         } catch (e: TooManyUnreadableException) {
@@ -172,8 +176,11 @@ class CdCopy(
     /** Envoie [file] sous [name] ; renvoie son identifiant et s'il a été créé (sinon : remplacé sur place). */
     private fun upload(st: State, name: String, file: File, stop: () -> Unit, progress: (Long) -> Unit): Pair<String, Boolean> {
         val total = file.length()
-        val old = owned(st.folderId, name)
-        val uri = client.startResumableUpload(st.folderId, name, total, "audio/flac", old?.id, owner)
+        val (old, uri) = retry.run(stop) {
+            val old = owned(st.folderId, name)
+            old to client.startResumableUpload(st.folderId, name, total, "audio/flac", old?.id, owner)
+        }
+        val sender = DriveChunkSender(client, uri, total, retry)
         // noté avant l'envoi : si la réponse finale se perd, la reprise ou l'annulation sait que ce nom est à cette copie
         if (old == null) save(st.copy(pending = name))
         try {
@@ -184,7 +191,7 @@ class CdCopy(
                     val data = ByteArray(minOf(chunkSize.toLong(), total - at).toInt())
                     f.seek(at)
                     f.readFully(data)
-                    when (val s = send(uri, at, data, total)) {
+                    when (val s = sender.send(at, data, stop)) {
                         is DriveClient.UploadStatus.Complete -> return s.file.key to (old == null)
                         is DriveClient.UploadStatus.Incomplete -> {
                             if (s.receivedBytes <= at) throw IOException("envoi Google Drive sans progrès")
@@ -200,15 +207,6 @@ class CdCopy(
             if (e is CopyCancelledException || e is CopyPausedException) runCatching { client.abortResumableUpload(uri) }
             throw e
         }
-    }
-
-    private fun send(uri: String, at: Long, data: ByteArray, total: Long): DriveClient.UploadStatus = try {
-        client.uploadChunk(uri, at, data, total)
-    } catch (e: DriveException) {
-        // réponse perdue sur le dernier bloc : le fichier peut être complet côté Google
-        val q = if (e.kind == DriveException.Kind.NETWORK && at + data.size == total)
-            runCatching { client.queryUploadStatus(uri, total) }.getOrNull() else null
-        q as? DriveClient.UploadStatus.Complete ?: throw e
     }
 
     private fun finish(st: State): Result {
@@ -239,14 +237,15 @@ class CdCopy(
 
     private fun abort() {
         val st = state() ?: return
-        runCatching {
+        val failed = runCatching {
             val files = client.filesIn(st.folderId)
             // recopie : les fichiers remplacés sur place restent, le CD était déjà complet
             val again = files.any { it.name == CdAlbum.FILE && it.isOurs() }
             for (f in files) if (f.isOurs() && (f.id in st.extra || f.name == st.pending || st.done.any { it.id == f.id && (it.created || !again) })) runCatching { client.delete(f.id) }
             if (st.created && client.isEmpty(st.folderId)) client.delete(st.folderId)
-        }
-        stateFile.delete()
+        }.exceptionOrNull()
+        // hors ligne : garder l'état, pour pouvoir effacer ces fichiers (« Recommencer ») ou reprendre
+        if (failed == null || !NetworkRetry.isTransient(failed)) stateFile.delete()
     }
 
     // --- dossiers et fichiers ----------------------------------------------------------------------------------------
