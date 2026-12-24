@@ -77,11 +77,14 @@ import java.util.Locale
  */
 @Composable
 internal fun CopyDiscEntry(disc: DiscInfo, textSize: TextUnit) {
-    if (disc.kind != DiscKind.DVD_VIDEO || DriveConnections.fd(disc.deviceName) == null) return
+    if (!disc.copyable || DriveConnections.fd(disc.deviceName) == null) return
     val context = LocalContext.current
     remember { CloudLibraryHost.get(context) }
-    val hasSource by produceState(false, disc.deviceName) {
-        value = withContext(Dispatchers.IO) { runCatching { CloudLibraryHost.hasAnySource() }.getOrDefault(false) }
+    val cd = disc.kind == DiscKind.CD_AUDIO
+    val hasSource by produceState(false, disc.deviceName, cd) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { if (cd) CloudLibraryHost.drive() != null else CloudLibraryHost.hasAnySource() }.getOrDefault(false)
+        }
     }
     if (!hasSource) return
     val flow = remember { DiscCopyHost.get(context) }
@@ -90,13 +93,17 @@ internal fun CopyDiscEntry(disc: DiscInfo, textSize: TextUnit) {
     }
 }
 
-/** Entrée de la bibliothèque (en-tête de la grille) : le 1er lecteur qui contient un DVD-Video. */
+/** Disques que Plus sait copier : DVD-Video, et CD audio vers Google Drive (FEAT-060). */
+private val DiscInfo.copyable get() = kind == DiscKind.DVD_VIDEO || kind == DiscKind.CD_AUDIO
+
+/** Entrée de la bibliothèque (en-tête de la grille) : le 1er lecteur qui contient un disque à copier. */
 @Composable
 internal fun CopyDriveDiscButton(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val drives by (context.applicationContext as LaserApp).drives.drives.collectAsState()
-    val disc = drives.firstNotNullOfOrNull { d -> ((d.status as? DriveStatus.Ready)?.disc)?.takeIf { it.kind == DiscKind.DVD_VIDEO } }
+    val disc = drives.firstNotNullOfOrNull { d -> ((d.status as? DriveStatus.Ready)?.disc)?.takeIf { it.copyable } }
         ?: return
+    if (disc.kind == DiscKind.CD_AUDIO && remember(disc) { CloudLibraryHost.drive() } == null) return   // CD : Google Drive seulement
     val flow = remember { DiscCopyHost.get(context) }
     PlayButton(stringResource(R.string.copy_drive_disc), primary = false, metrics = PhoneMetrics,
                onClick = { flow.start(disc.deviceName, disc.title) }, icon = R.drawable.ic_download, modifier = modifier)
@@ -164,7 +171,7 @@ internal fun DiscCopyScreens() {
                         Button(R.string.copy_recopy, primary = false) { flow.recopy() }
                     }
                     is Screen.Copying -> CopyingScreen(flow, s)
-                    is Screen.Done -> Centered(s.title) {
+                    is Screen.Done -> if (s.audioCd) CdDone(flow, s) else Centered(s.title) {
                         Message(if (s.unreadableSectors > 0) stringResource(R.string.copy_done_unreadable, s.unreadableSectors.toInt())
                                 else stringResource(R.string.copy_done))
                         Button(R.string.copy_see_library, primary = true, focus = true) {
@@ -192,6 +199,15 @@ internal fun DiscCopyScreens() {
     }
 }
 
+/** FEAT-060 — fin de la copie d'un CD : la bibliothèque de Plus ne montre pas les CD, OK ferme l'écran. */
+@Composable
+private fun CdDone(flow: DiscCopyFlow, s: Screen.Done) = Centered(s.title) {
+    Message(if (s.unreadableSectors > 0) stringResource(R.string.copy_cd_done_unreadable, s.unreadableSectors.toInt())
+            else stringResource(R.string.copy_cd_done))
+    if (s.dataSkipped) Muted(stringResource(R.string.copy_cd_data_skipped))
+    Button(android.R.string.ok, primary = true, focus = true) { flow.acknowledge() }
+}
+
 @Composable
 private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
     // pas de mise en veille pendant une copie de plusieurs dizaines de minutes
@@ -199,6 +215,7 @@ private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
     DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     Centered(stringResource(R.string.copy_title)) {
         Muted(s.title)
+        s.track?.takeIf { it.first > 0 }?.let { (n, count) -> Muted(stringResource(R.string.copy_cd_track, n, count)) }
         Text(stringResource(R.string.copy_progress, s.percent), color = LaserColors.Text, fontFamily = DisplayFamily, fontSize = 56.sp)
         LinearProgressIndicator(progress = { s.percent / 100f }, color = LaserColors.Accent, trackColor = LaserColors.Border,
                                 modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp).height(8.dp))

@@ -39,7 +39,19 @@ class CloudCopy(
     /** Avancement : octets copiés (lus du disque, envoyés à une partie près), total, secteurs illisibles. */
     fun interface Progress { fun update(sentBytes: Long, totalBytes: Long, unreadable: Long) }
 
-    data class Result(val key: String, val report: DiscCopier.Report, val resumed: Boolean, val parts: Int)
+    /** Ce que l'écran de fin dit d'une copie, DVD ou CD audio (FEAT-060). */
+    interface Outcome {
+        val key: String
+        val resumed: Boolean
+        val unreadableSectors: Long
+        val audioCd: Boolean get() = false
+        /** CD mixte : les pistes de données n'ont pas été copiées. */
+        val dataSkipped: Boolean get() = false
+    }
+
+    data class Result(override val key: String, val report: DiscCopier.Report, override val resumed: Boolean, val parts: Int) : Outcome {
+        override val unreadableSectors get() = report.unreadable.sumOf { it.count }
+    }
 
     /**
      * Le plan pour le disque d'index [index] (calculé sur le disque, [DvdIndexer] à travers [DecryptingSource]) :

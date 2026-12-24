@@ -53,6 +53,11 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     `Cancellation` (Retour pendant l'ouverture). Côté Plus : `ext/CloudLibraryUi.kt` (bouton « Bibliothèque cloud » de l'en-tête depuis FEAT-012,
     écrans plein écran), `ext/CloudLibraryHost.kt` (S3, Android Keystore AES-GCM,
     une bibliothèque par processus), `ext/CloudImage.kt` (reprise par `discId`, bandeau « Connexion perdue »).
+    FEAT-060 (copie d'un CD audio vers Google Drive) : package `cd/` — `CdToc` (READ TOC → pistes audio, identifiant
+    MusicBrainz), `FlacWriter` (encodeur FLAC sans perte en Kotlin pur), `CdCopy` (`CD/<Artiste> - <Album>/`, une piste à la
+    fois, `album.json` en dernier, reprise par piste) ; chaque fichier envoyé porte la propriété Drive `lmpCd` : un fichier
+    sans elle (illustration posée par l'utilisateur) n'est jamais remplacé ni effacé. `CdFiles.isInCd` : les fichiers des CD
+    ne sont jamais des médias de DVD, dans Plus comme dans Light. Lecture des secteurs : `NativeCd` (`plusdisc.c`).
   - `plus-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :plus-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.

@@ -1,5 +1,6 @@
 package io.github.manadthan.lmpplus.catalog
 
+import io.github.manadthan.lmpplus.cd.CdFiles
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -118,7 +119,7 @@ class CatalogRepository(private val context: Context) {
         fun search(dir: DocumentFile, depth: Int): Uri? {
             dir.findFile(fileName)?.takeIf { it.isFile }?.let { return it.uri }
             if (depth >= 2) return null
-            return dir.listFiles().asSequence().filter { it.isDirectory }.firstNotNullOfOrNull { search(it, depth + 1) }
+            return dir.listFiles().asSequence().filter { it.isDirectory && !isCdRoot(it.name) }.firstNotNullOfOrNull { search(it, depth + 1) }
         }
         return search(root, 0)
     }
@@ -138,7 +139,7 @@ class CatalogRepository(private val context: Context) {
             for (child in dir.listFiles()) {
                 val name = child.name ?: continue
                 if (child.isDirectory) {
-                    if (depth < 2) scanDir(child, "$prefix$name/", depth + 1)
+                    if (depth < 2 && !isCdRoot(name)) scanDir(child, "$prefix$name/", depth + 1)
                     continue
                 }
                 if (!name.endsWith(".flac", ignoreCase = true)) continue
@@ -182,6 +183,9 @@ class CatalogRepository(private val context: Context) {
             local: List<ExternalAudioTrack>,
             cloud: List<ExternalAudioTrack>,
         ): List<ExternalAudioTrack> = TrackRules.mergeTracks(catalog, local, cloud)
+
+        /** FEAT-060 S8 : `CD/` contient un dossier par CD copié ; « 03 - Titre.flac » n'est pas l'épisode 3. */
+        fun isCdRoot(name: String?): Boolean = name == CdFiles.ROOT
 
         /** "DBZ_103_..." ou "DBZ 103 - ..." : voir [TrackRules.matchesEpisode]. */
         fun matchesEpisode(fileName: String, episodeNumber: Int): Boolean = TrackRules.matchesEpisode(fileName, episodeNumber)

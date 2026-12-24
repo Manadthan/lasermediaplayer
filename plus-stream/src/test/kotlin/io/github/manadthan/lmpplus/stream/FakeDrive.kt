@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * plages, jetons Bearer qui expirent ([expireTokens]) ou sont révoqués, réponse forcée ([force]).
  */
 class FakeDrive(private val pageSize: Int = 2) : Closeable {
-    class Node(val id: String, val name: String, val parent: String, val folder: Boolean, var bytes: ByteArray?, val google: Boolean = false)
+    class Node(val id: String, val name: String, val parent: String, val folder: Boolean, var bytes: ByteArray?, val google: Boolean = false,
+               var properties: Map<String, String> = emptyMap())
 
     class UploadSession(
         val id: String,
@@ -21,6 +22,7 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
         val name: String,
         val totalBytes: Long,
         val existingFileId: String?,
+        val properties: Map<String, String> = emptyMap(),
         val data: ByteArray = ByteArray(totalBytes.toInt()),
         var received: Int = 0,
         var completedNode: Node? = null,
@@ -80,8 +82,15 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
         }
         if (path.startsWith("/upload/drive/v3/files")) return startUpload(ex, path, q)
         if (path.startsWith("/upload/session/")) return handleSession(ex, path.removePrefix("/upload/session/"))
+        if (path == "/drive/v3/files" && ex.requestMethod == "POST") return createFolder(ex)
         if (path == "/drive/v3/files") return list(ex, q)
         val id = path.removePrefix("/drive/v3/files/")
+        if (ex.requestMethod == "DELETE") {
+            fun drop(n: String) { nodes.values.filter { it.parent == n }.map { it.id }.forEach(::drop); nodes.remove(n) }
+            if (id !in nodes) return error(ex, 404, "notFound")
+            drop(id); deleted += id
+            ex.sendResponseHeaders(204, -1); ex.close(); return
+        }
         val n = nodes[id] ?: if (id == "root") Node("root", "Mon Drive", "", true, null) else return error(ex, 404, "notFound")
         if (q["alt"] != "media") {
             return json(ex, """{"id":"${n.id}","mimeType":"${if (n.folder) DriveClient.FOLDER else "application/octet-stream"}"}""")
@@ -96,6 +105,22 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
             ex.responseHeaders.add("Content-Range", "bytes $a-$b/${bytes.size}")
             ex.sendResponseHeaders(206, (b - a + 1).toLong()); ex.responseBody.use { it.write(bytes, a, b - a + 1) }
         }
+    }
+
+    /** Fichiers effacés (DELETE). */
+    val deleted = CopyOnWriteArrayList<String>()
+
+    private fun properties(body: String): Map<String, String> =
+        Regex(""""properties":\{([^}]*)}""").find(body)?.groupValues?.get(1)?.let { p ->
+            Regex(""""([^"]+)":"([^"]*)"""").findAll(p).associate { it.groupValues[1] to it.groupValues[2] }
+        }.orEmpty()
+
+    private fun createFolder(ex: HttpExchange) {
+        val body = ex.requestBody.use { it.readBytes() }.toString(Charsets.UTF_8)
+        val o = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+        fun str(e: kotlinx.serialization.json.JsonElement?) = (e as kotlinx.serialization.json.JsonPrimitive).content
+        val parent = str((o["parents"] as kotlinx.serialization.json.JsonArray).single())
+        json(ex, """{"id":"${folder(str(o["name"]), parent)}"}""")
     }
 
     private fun startUpload(ex: HttpExchange, path: String, q: Map<String, String>) {
@@ -113,7 +138,7 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
             Regex(""""parents"\s*:\s*\[\s*"([^"]+)"\s*]""").find(body)?.groupValues?.get(1) ?: "root"
         }
         val sid = "sess_${nextId.incrementAndGet()}"
-        sessions[sid] = UploadSession(sid, folderId, name, total, existingId)
+        sessions[sid] = UploadSession(sid, folderId, name, total, existingId, properties(body))
         ex.responseHeaders.add("Location", "$api/upload/session/$sid")
         ex.sendResponseHeaders(200, -1)
         ex.close()
@@ -149,10 +174,10 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
         if (end + 1 > s.received) s.received = end + 1
         if (s.received >= total) {
             val node = if (s.existingFileId != null) {
-                nodes.getValue(s.existingFileId).apply { bytes = s.data.copyOf() }
+                nodes.getValue(s.existingFileId).apply { bytes = s.data.copyOf(); if (s.properties.isNotEmpty()) properties = s.properties }
             } else {
                 val id = add(s.name, s.folderId, false, s.data.copyOf())
-                nodes.getValue(id)
+                nodes.getValue(id).apply { properties = s.properties }
             }
             s.completedNode = node
             if (cutFinalResponse) { cutFinalResponse = false; ex.close(); return }
@@ -166,17 +191,18 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
     private fun nodeJson(n: Node): String {
         val mime = when { n.folder -> DriveClient.FOLDER; n.google -> "application/vnd.google-apps.document"; else -> "application/octet-stream" }
         val size = n.bytes?.let { ""","size":"${it.size}","md5Checksum":"md5-${it.size}"""" } ?: ""
-        return """{"id":"${n.id}","name":"${n.name}","mimeType":"$mime"$size,"modifiedTime":"2026-12-06T00:00:00.000Z"}"""
+        val props = if (n.properties.isEmpty()) "" else n.properties.entries.joinToString(",", ""","properties":{""", "}") { "\"${it.key}\":\"${it.value}\"" }
+        return """{"id":"${n.id}","name":"${n.name}","mimeType":"$mime"$size,"parents":["${n.parent}"]$props,"modifiedTime":"2026-12-06T00:00:00.000Z"}"""
     }
 
     private fun list(ex: HttpExchange, q: Map<String, String>) {
         val query = q["q"] ?: ""
-        val parent = Regex("""'([^']+)' in parents""").find(query)?.groupValues?.get(1)
+        val parents = Regex("""'([^']+)' in parents""").findAll(query).map { it.groupValues[1] }.toSet()
         val name = Regex("""name = '((?:[^'\\]|\\.)*)'""").find(query)?.groupValues?.get(1)?.replace("\\'", "'")?.replace("\\\\", "\\")
         val onlyFolders = query.contains("mimeType = '${DriveClient.FOLDER}'")
         val excludeFolders = query.contains("mimeType != '${DriveClient.FOLDER}'")
         val all = nodes.values.filter {
-            it.parent == parent && (name == null || it.name == name) && (!onlyFolders || it.folder) && (!excludeFolders || !it.folder)
+            it.parent in parents && (name == null || it.name == name) && (!onlyFolders || it.folder) && (!excludeFolders || !it.folder)
         }
         val start = q["pageToken"]?.toInt() ?: 0
         val page = all.drop(start).take(pageSize)

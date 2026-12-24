@@ -1,5 +1,6 @@
 package io.github.manadthan.lmplight.core
 
+import io.github.manadthan.lmpplus.cd.CdFiles
 import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
@@ -32,7 +33,8 @@ class FolderListing(val entries: List<DriveEntry>) {
     }
 
     val media: List<CloudFile> by lazy {
-        entries.filter { it.size > 0 && it.path.substringAfterLast('.', "").lowercase(Locale.ROOT) in CloudMediaCache.ALL_EXT }
+        // FEAT-060 S8 : un CD copié n'est ni une VF, ni un sous-titre, ni une jaquette, ni un catalogue
+        entries.filter { it.size > 0 && !CdFiles.isInCd(it.path) && it.path.substringAfterLast('.', "").lowercase(Locale.ROOT) in CloudMediaCache.ALL_EXT }
             .map { CloudFile(it.id, it.path, it.size, it.etag) }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.path })
     }

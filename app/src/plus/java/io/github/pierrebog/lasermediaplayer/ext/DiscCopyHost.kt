@@ -5,6 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.mutableStateOf
+import io.github.manadthan.lmpplus.cd.CdCopy
+import io.github.manadthan.lmpplus.cd.CdNames
+import io.github.manadthan.lmpplus.copy.NativeCd
 import io.github.manadthan.lmpplus.copy.openDriveDisc
 import io.github.manadthan.lmpplus.library.CloudLibrary
 import io.github.manadthan.lmpplus.library.DiscCopyFlow
@@ -22,7 +25,10 @@ import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.TitleKeys
 import io.github.pierrebog.lasermediaplayer.LaserApp
+import io.github.pierrebog.lasermediaplayer.disc.DiscInfo
+import io.github.pierrebog.lasermediaplayer.disc.DiscKind
 import io.github.pierrebog.lasermediaplayer.drive.DriveConnections
+import io.github.pierrebog.lasermediaplayer.drive.DriveStatus
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
@@ -65,7 +71,12 @@ internal object DiscCopyHost {
             if (CloudLibraryHost.drive() != null) add(CloudLibrary.SourceKind.DRIVE)
         }
 
+        /** FEAT-060 : un CD audio ne va que sur Google Drive. */
+        override fun destinations(drive: String): List<CloudLibrary.SourceKind> =
+            if (discIn(drive)?.kind == DiscKind.CD_AUDIO) destinations().filter { it == CloudLibrary.SourceKind.DRIVE } else destinations()
+
         override fun prepare(drive: String, destination: CloudLibrary.SourceKind): DiscCopyFlow.Job {
+            if (discIn(drive)?.kind == DiscKind.CD_AUDIO) return prepareCd(drive)
             val stateDir = File(app.filesDir, "cloud-copy")
             val subfolder = UserPrefsStore(app).copySubfolder
             val target: Target = when (destination) {
@@ -95,6 +106,88 @@ internal object DiscCopyHost {
                 drives.endPlayback(drive, eject = false)
                 throw e
             }
+        }
+    }
+
+    private fun discIn(drive: String): DiscInfo? =
+        ((app as LaserApp).drives.drives.value.firstOrNull { it.deviceName == drive }?.status as? DriveStatus.Ready)?.disc
+
+    /** FEAT-060 — CD audio : titres et pochette que LMP a trouvés (MusicBrainz ou CD-Text), table des matières, dossier Drive. */
+    private fun prepareCd(drive: String): DiscCopyFlow.Job {
+        val config = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
+        val client = CloudLibraryHost.driveWriterFor(config)
+        client.folderId()
+        // la recherche des titres lit parfois le disque : la laisser finir avant de réserver le lecteur
+        val limit = System.nanoTime() + LOOKUP_WAIT_NS
+        while (discIn(drive)?.lookupDone == false && System.nanoTime() < limit) Thread.sleep(200)
+        val album = discIn(drive)?.album
+        val names = CdNames(album?.title, album?.artist, album?.year, album?.tracks.orEmpty().map { CdNames.TrackName(it.title, it.artist) })
+        val token = DriveConnections.fd(drive) ?: throw DiscGoneException(DriveReadException(DriveReadException.LASER_ERR_NO_DEVICE))
+        val drives = (app as LaserApp).drives
+        drives.startPlayback(drive)
+        var cd: NativeCd? = null
+        try {
+            cd = NativeCd.open(token) ?: throw IOException("lecteur inaccessible")
+            val toc = cd.toc() ?: throw IOException("table des matières illisible")
+            log(Log.INFO, "CD audio ouvert, ${toc.tracks.size} pistes, ${toc.sectors} secteurs, données=${toc.dataTracks}, titres=${album?.title != null}")
+            val copy = CdCopy(client, File(app.filesDir, "cloud-copy"), File(app.cacheDir, "cd-copy"), toc, names, album?.cover,
+                              log = { log(Log.INFO, "copie CD : $it") })
+            return CdJob(drive, cd, copy)
+        } catch (e: Throwable) {
+            runCatching { cd?.close() }
+            drives.endPlayback(drive, eject = false)
+            throw e
+        }
+    }
+
+    private class CdJob(private val drive: String, private val cd: NativeCd, private val copy: CdCopy) : DiscCopyFlow.Job {
+        private var closed = false
+
+        override fun plan(): CloudCopy.Plan = copy.plan().also { log(Log.INFO, "copie CD : plan ${it.javaClass.simpleName}") }
+        override fun track() = copy.track
+        override fun discard() = copy.discard()
+
+        override fun run(
+            plan: CloudCopy.Plan,
+            progress: CloudCopy.Progress,
+            cancelled: () -> Boolean,
+            paused: () -> Boolean,
+            onLimit: (ReadTrouble) -> Boolean,
+        ): CloudCopy.Outcome = journaled("copie CD", progress, onLimit) { p, trouble, limit ->
+            copy.run(cd, plan, p, cancelled, paused, trouble, limit)
+        }
+
+        @Synchronized override fun close() {
+            if (closed) return
+            closed = true
+            runCatching { cd.close() }
+            (app as LaserApp).drives.endPlayback(drive, eject = false)
+        }
+    }
+
+    /** FEAT-059 — une copie et sa trace : question des 1 %, fin ou cause d'échec, durée, secteurs illisibles. */
+    private fun <T> journaled(
+        what: String,
+        progress: CloudCopy.Progress,
+        onLimit: (ReadTrouble) -> Boolean,
+        run: (CloudCopy.Progress, ReadTrouble, (ReadTrouble) -> Boolean) -> T,
+    ): T {
+        val t0 = System.nanoTime()
+        val trouble = ReadTrouble()
+        var done = 0L
+        var total = 0L
+        var end = "finie"
+        try {
+            return run({ d, t, bad -> done = d; total = t; progress.update(d, t, bad) }, trouble) {
+                log(Log.WARN, "$what : plus de 1 % illisible à ${DiscCopyFlow.percentOf(done, total)} %, question posée · ${it.describe()}")
+                onLimit(it).also { yes -> log(Log.INFO, "$what : ${if (yes) "continuer" else "arrêter"}") }
+            }
+        } catch (e: Throwable) {
+            end = "arrêtée, ${CloudLibrary.describe(e)}"
+            throw e
+        } finally {
+            log(Log.INFO, "$what $end à ${DiscCopyFlow.percentOf(done, total)} % en ${(System.nanoTime() - t0) / 1_000_000_000} s" +
+                if (trouble.count > 0) " · ${trouble.describe()}" else "")
         }
     }
 
@@ -160,24 +253,9 @@ internal object DiscCopyHost {
             paused: () -> Boolean,
             onLimit: (ReadTrouble) -> Boolean,
         ): CloudCopy.Result {
-            val t0 = System.nanoTime()
-            val trouble = ReadTrouble()
-            var done = 0L
-            var total = 0L
-            var end = "finie"
-            try {
-                // les secteurs arrivent déchiffrés par libdvdcss : aucune clé de titre à fournir ici
-                return target.run(disc, index, plan, { d, t, bad -> done = d; total = t; progress.update(d, t, bad) },
-                                  cancelled, paused, trouble) {
-                    log(Log.WARN, "copie : plus de 1 % illisible à ${DiscCopyFlow.percentOf(done, total)} %, question posée · ${it.describe()}")
-                    onLimit(it).also { yes -> log(Log.INFO, "copie : ${if (yes) "continuer" else "arrêter"}") }
-                }
-            } catch (e: Throwable) {
-                end = "arrêtée, ${CloudLibrary.describe(e)}"
-                throw e
-            } finally {
-                log(Log.INFO, "copie $end à ${DiscCopyFlow.percentOf(done, total)} % en ${(System.nanoTime() - t0) / 1_000_000_000} s" +
-                    if (trouble.count > 0) " · ${trouble.describe()}" else "")
+            // les secteurs arrivent déchiffrés par libdvdcss : aucune clé de titre à fournir ici
+            return journaled("copie", progress, onLimit) { p, trouble, limit ->
+                target.run(disc, index, plan, p, cancelled, paused, trouble, limit)
             }
         }
 
@@ -194,5 +272,6 @@ internal object DiscCopyHost {
     private fun log(priority: Int, msg: String) = SessionLog.tagged(app, TAG, priority, msg)
 
     private val NO_KEYS = TitleKeys(emptyMap())
+    private const val LOOKUP_WAIT_NS = 20_000_000_000L
     private const val TAG = "LmpPlus/Copy"
 }

@@ -1,5 +1,6 @@
 package io.github.manadthan.lmpplus.subtitles
 
+import io.github.manadthan.lmpplus.cd.CdFiles
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -24,7 +25,7 @@ class SubtitleRepository(private val context: Context) {
             for (child in dir.listFiles()) {
                 val name = child.name ?: continue
                 if (child.isDirectory) {
-                    if (depth < 2) scan(child, "$prefix$name/", depth + 1)
+                    if (depth < 2 && name != CdFiles.ROOT) scan(child, "$prefix$name/", depth + 1)
                     continue
                 }
                 if (SubtitleNames.isSubtitle(name) && SubtitleNames.matchesEpisode(name, episodeNumber))

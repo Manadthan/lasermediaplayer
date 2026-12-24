@@ -1,5 +1,6 @@
 package io.github.manadthan.lmpplus.stream
 
+import io.github.manadthan.lmpplus.cd.CdFiles
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -119,7 +120,8 @@ class DriveClient(
             children(id).forEach { f ->
                 val name = f.str("name") ?: return@forEach
                 if (f.str("mimeType") == FOLDER) {
-                    if (path.count { it == '/' } < MAX_DEPTH) queue += f.str("id")!! to "$path$name/"
+                    // FEAT-060 S8 : les dossiers des CD copiés ne sont pas des médias de DVD
+                    if (path.count { it == '/' } < MAX_DEPTH && !CdFiles.isInCd("$path$name/")) queue += f.str("id")!! to "$path$name/"
                 } else {
                     val size = f.str("size")?.toLongOrNull() ?: return@forEach
                     if (size <= 0) return@forEach
@@ -212,12 +214,14 @@ class DriveClient(
         totalBytes: Long,
         contentType: String = "application/octet-stream",
         existingFileId: String? = null,
+        properties: Map<String, String> = emptyMap(),
     ): String {
         val fields = enc("id,name,size,md5Checksum,modifiedTime")
         val url = if (existingFileId == null) "$api/upload/drive/v3/files?uploadType=resumable&fields=$fields"
                   else "$api/upload/drive/v3/files/${enc(existingFileId)}?uploadType=resumable&fields=$fields"
-        val meta = if (existingFileId == null) """{"name":${jsonStr(name)},"parents":[${jsonStr(folderId)}]}"""
-                   else """{"name":${jsonStr(name)}}"""
+        val props = if (properties.isEmpty()) "" else ""","properties":""" + jsonMap(properties)
+        val meta = if (existingFileId == null) """{"name":${jsonStr(name)},"parents":[${jsonStr(folderId)}]$props}"""
+                   else """{"name":${jsonStr(name)}$props}"""
         val body = meta.toByteArray(Charsets.UTF_8)
         return withAuthRetry { bearer ->
             val c = open(url, bearer, "POST", readTimeout = timeoutMs)
@@ -288,11 +292,76 @@ class DriveClient(
         data: ByteArray,
         contentType: String,
         existingFileId: String? = null,
+        properties: Map<String, String> = emptyMap(),
     ): CloudObject {
-        val uri = startResumableUpload(folderId, name, data.size.toLong(), contentType, existingFileId)
+        val uri = startResumableUpload(folderId, name, data.size.toLong(), contentType, existingFileId, properties)
         val status = uploadChunk(uri, 0L, data, data.size.toLong())
         return (status as? UploadStatus.Complete)?.file
             ?: throw DriveException(DriveException.Kind.OTHER, null, null, "envoi incomplet")
+    }
+
+    // --- dossiers et propriétés (FEAT-060, copie de CD audio) ------------------------------------------------------
+
+    /** Un fichier ou un dossier, avec son dossier parent et ses propriétés publiques. */
+    data class Item(val id: String, val name: String, val parent: String?, val properties: Map<String, String>)
+
+    fun findFolder(parent: String, name: String): String? =
+        items("'$parent' in parents and name = '${escapeQuery(name)}' and mimeType = '$FOLDER' and trashed = false").firstOrNull()?.id
+
+    /** Sous-dossiers directs de [parent]. */
+    fun folders(parent: String): List<Item> = items("'$parent' in parents and mimeType = '$FOLDER' and trashed = false")
+
+    /** Fichiers (pas les dossiers) directement dans [parent]. */
+    fun filesIn(parent: String): List<Item> = items("'$parent' in parents and mimeType != '$FOLDER' and trashed = false")
+
+    fun isEmpty(folder: String): Boolean = items("'$folder' in parents and trashed = false").isEmpty()
+
+    /** Fichiers nommés [name] dans l'un des dossiers [parents] : une requête pour [PARENTS_PER_QUERY] dossiers. */
+    fun named(name: String, parents: List<String>): List<Item> = parents.chunked(PARENTS_PER_QUERY).flatMap { some ->
+        items("(" + some.joinToString(" or ") { "'$it' in parents" } + ") and name = '${escapeQuery(name)}' and mimeType != '$FOLDER' and trashed = false")
+    }
+
+    /** Crée un dossier et renvoie son identifiant. */
+    fun createFolder(parent: String, name: String): String {
+        val body = """{"name":${jsonStr(name)},"mimeType":"$FOLDER","parents":[${jsonStr(parent)}]}""".toByteArray(Charsets.UTF_8)
+        return withAuthRetry { bearer ->
+            val c = open("$api/drive/v3/files?fields=id", bearer, "POST", readTimeout = timeoutMs)
+            try {
+                c.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                c.doOutput = true
+                c.setFixedLengthStreamingMode(body.size)
+                try { c.outputStream.use { it.write(body) } } catch (e: IOException) { throw network(e) }
+                val code = responseCode(c)
+                if (code !in 200..299) throw failure(code, errorBody(c))
+                val o = try { json(c) } catch (e: IOException) { throw network(e) }
+                o.str("id") ?: throw DriveException(DriveException.Kind.OTHER, code, null, "id absent")
+            } finally { c.disconnect() }
+        }
+    }
+
+    /** Efface définitivement un fichier ou un dossier ; déjà absent : rien. */
+    fun delete(id: String) {
+        withAuthRetry { bearer ->
+            val c = open("$api/drive/v3/files/${enc(id)}", bearer, "DELETE", readTimeout = timeoutMs)
+            try {
+                val code = responseCode(c)
+                if (code !in 200..299 && code != 404) throw failure(code, errorBody(c))
+            } finally { c.disconnect() }
+        }
+    }
+
+    private fun items(q: String): List<Item> {
+        val all = ArrayList<Item>()
+        var page: String? = null
+        do {
+            val (found, next) = files(q, page, "id,name,parents,properties")
+            for (f in found) all += Item(
+                f.str("id") ?: continue, f.str("name") ?: continue,
+                (f["parents"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull,
+                (f["properties"] as? JsonObject)?.mapValues { it.value.jsonPrimitive.contentOrNull.orEmpty() }.orEmpty())
+            page = next
+        } while (page != null)
+        return all
     }
 
     private fun parseUploadResponse(c: HttpURLConnection, fallbackReceived: Long): UploadStatus {
@@ -353,9 +422,9 @@ class DriveClient(
         return all
     }
 
-    private fun files(q: String, pageToken: String?): Pair<List<JsonObject>, String?> {
+    private fun files(q: String, pageToken: String?, fields: String = "id,name,mimeType,size,md5Checksum,modifiedTime"): Pair<List<JsonObject>, String?> {
         val url = "$api/drive/v3/files?q=${enc(q)}&pageSize=$PAGE_SIZE&spaces=drive" +
-            "&fields=${enc("nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)")}" +
+            "&fields=${enc("nextPageToken,files($fields)")}" +
             (pageToken?.let { "&pageToken=${enc(it)}" } ?: "")
         val o = request(url) { json(it) }
         return (o["files"] as? JsonArray ?: JsonArray(emptyList())).map { it.jsonObject } to o.str("nextPageToken")
@@ -408,6 +477,9 @@ class DriveClient(
         const val SCOPE_WRITE = "https://www.googleapis.com/auth/drive"
         private const val UPLOAD_TIMEOUT_MS = 120_000
         private const val PAGE_SIZE = 1000
+        private const val PARENTS_PER_QUERY = 30
+        /** Les blocs d'un envoi reprenable sont des multiples de cette taille (sauf le dernier). */
+        const val UPLOAD_UNIT = 256 * 1024
         /** Garde-fous d'un « Mon Drive » entier : au plus tant de dossiers parcourus, à cette profondeur. */
         const val MAX_FOLDERS = 500
         const val MAX_DEPTH = 8
@@ -424,6 +496,7 @@ class DriveClient(
 
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
         private fun escapeQuery(s: String) = s.replace("\\", "\\\\").replace("'", "\\'")
+        private fun jsonMap(m: Map<String, String>) = m.entries.joinToString(",", "{", "}") { "${jsonStr(it.key)}:${jsonStr(it.value)}" }
         private fun jsonStr(s: String) = kotlinx.serialization.json.JsonPrimitive(s).toString()
 
         private fun JsonObject.str(k: String) = (this[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull

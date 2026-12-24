@@ -1,5 +1,6 @@
 package io.github.manadthan.lmpplus.stream
 
+import io.github.manadthan.lmpplus.cd.CdFiles
 import org.w3c.dom.Element
 import java.io.File
 import java.io.IOException
@@ -162,7 +163,9 @@ class S3Client(
             if (o.size <= 0) return@mapNotNull null
             val ext = o.key.substringAfterLast('.', "").lowercase(Locale.ROOT)
             if (ext !in lower) return@mapNotNull null
-            CloudFile(o.key, o.key.removePrefix(prefix), o.size, o.etag)
+            val path = o.key.removePrefix(prefix)
+            if (CdFiles.isInCd(path)) return@mapNotNull null                 // FEAT-060 S8
+            CloudFile(o.key, path, o.size, o.etag)
         }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.path })
     }
 

@@ -38,6 +38,8 @@ class DiscCopyFlow(
     /** Ce que la logique demande à l'appli ; [prepare] et les méthodes de [Job] sont appelées hors du fil principal. */
     interface Backend {
         /** Destinations prêtes à recevoir une copie (S3 avec clé d'écriture, Google Drive). */
+        fun destinations(drive: String): List<CloudLibrary.SourceKind> = destinations()
+        /** Destinations, quel que soit le disque. */
         fun destinations(): List<CloudLibrary.SourceKind> =
             if (canWrite()) listOf(CloudLibrary.SourceKind.S3) else emptyList()
         /** Une clé d'écriture est enregistrée dans la source S3 (compatibilité tests S3). */
@@ -51,14 +53,14 @@ class DiscCopyFlow(
     /** Un disque ouvert pour la copie (lecteur réservé jusqu'à [close]). */
     interface Job : Closeable {
         fun plan(): CloudCopy.Plan
-        fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Result =
+        fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Outcome =
             throw UnsupportedOperationException()
         fun run(
             plan: CloudCopy.Plan,
             progress: CloudCopy.Progress,
             cancelled: () -> Boolean,
             paused: () -> Boolean,
-        ): CloudCopy.Result = run(plan, progress, cancelled)
+        ): CloudCopy.Outcome = run(plan, progress, cancelled)
         /** FEAT-059 — [onLimit] : plus de 1 % illisible, continuer ? Appelé sur le fil de la copie, qui attend la réponse. */
         fun run(
             plan: CloudCopy.Plan,
@@ -66,7 +68,9 @@ class DiscCopyFlow(
             cancelled: () -> Boolean,
             paused: () -> Boolean,
             onLimit: (ReadTrouble) -> Boolean,
-        ): CloudCopy.Result = run(plan, progress, cancelled, paused)
+        ): CloudCopy.Outcome = run(plan, progress, cancelled, paused)
+        /** CD audio (FEAT-060) : piste en cours et nombre de pistes ; null pour un DVD. Lu pendant [run]. */
+        fun track(): Pair<Int, Int>? = null
         /** Abandonne l'envoi interrompu de ce disque (« Recommencer » depuis l'écran de reprise). */
         fun discard()
     }
@@ -139,12 +143,21 @@ class DiscCopyFlow(
             val cancelling: Boolean = false,
             val pausing: Boolean = false,
             val askContinue: Boolean = false,
+            /** CD audio : piste en cours, nombre de pistes. */
+            val track: Pair<Int, Int>? = null,
         ) : Screen {
             val percent get() = percentOf(doneBytes, totalBytes)
             val focus get() = if (askContinue) Focus.CONTINUE else if (askCancel) Focus.NO else Focus.PAUSE
         }
         /** S1 — copie terminée sous [key] ; [unreadableSectors] remplacés par des zéros. OK (focus) → la bibliothèque. */
-        data class Done(val title: String, val key: String, val unreadableSectors: Long, val resumed: Boolean) : Screen {
+        data class Done(
+            val title: String,
+            val key: String,
+            val unreadableSectors: Long,
+            val resumed: Boolean,
+            val audioCd: Boolean = false,
+            val dataSkipped: Boolean = false,
+        ) : Screen {
             val focus get() = Focus.OK
         }
         /** S5 — un message par cause ; OK (focus), ou « Autoriser Google Drive » si GOOGLE_AUTH. */
@@ -174,7 +187,7 @@ class DiscCopyFlow(
         autoResume: Boolean = false,
     ) {
         if (screen != Screen.Closed) return
-        val dests = backend.destinations()
+        val dests = backend.destinations(drive)
         if (dests.isEmpty()) { screen = Screen.Failed(title, Problem(Kind.NO_WRITE_KEY)); return }
         pendingDrive = drive
         pendingTitle = title
@@ -366,11 +379,12 @@ class DiscCopyFlow(
                 j.run(plan, progress@{ done, all, bad ->
                     val now = clock()
                     if (!meter.due(now, done, all)) return@progress
+                    val track = j.track()
                     post {
                         val c = screen as? Screen.Copying
                         if (gen == generation && c != null) {
                             val speed = meter.speed(now, done)
-                            screen = c.copy(doneBytes = done, totalBytes = all, unreadable = bad, bytesPerSecond = speed,
+                            screen = c.copy(doneBytes = done, totalBytes = all, unreadable = bad, track = track, bytesPerSecond = speed,
                                             remainingMs = speed?.let { (all - done) * 1000 / it })
                         }
                     }
@@ -380,7 +394,7 @@ class DiscCopyFlow(
                 if (gen != generation) return@post
                 r.fold(
                     onSuccess = { res ->
-                        screen = Screen.Done(title, res.key, res.report.unreadable.sumOf { it.count }, res.resumed)
+                        screen = Screen.Done(title, res.key, res.unreadableSectors, res.resumed, res.audioCd, res.dataSkipped)
                         closeJob()
                     },
                     onFailure = { e ->

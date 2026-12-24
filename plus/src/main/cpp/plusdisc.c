@@ -164,3 +164,82 @@ JNIEXPORT void JNICALL JNI(nativeClose)(JNIEnv *env, jclass cls, jlong h) {
     free(d->buf);
     free(d);
 }
+
+/* --- FEAT-060 : CD audio. Pas de session CSS ; symboles cherchés à part, la copie de DVD n'en dépend pas. --- */
+#define CD_SECTOR 2352
+#define LASER_CD_SECTOR_AUDIO 0
+
+static struct {
+    int ready;
+    int (*laser_read_cd_blocks)(int, uint32_t, int, int, uint8_t *);
+    int (*laser_scsi_cdb)(int, const uint8_t *, int, uint8_t *, int, int, int *);
+} cd_api;
+
+typedef struct {
+    int token;
+    uint8_t *buf;
+    int buf_blocks;
+} cd_t;
+
+static int load_cd(void) {
+    if (cd_api.ready) return 1;
+    if (!load()) return 0;
+    void *h = dlopen("libvlc.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) return 0;
+#define SYM(n) if (!(*(void **)&cd_api.n = dlsym(h, #n))) { \
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "symbole absent : %s", #n); return 0; }
+    SYM(laser_read_cd_blocks) SYM(laser_scsi_cdb)
+#undef SYM
+    cd_api.ready = 1;
+    return 1;
+}
+
+#define JNI_CD(name) Java_io_github_manadthan_lmpplus_copy_NativeCd_##name
+
+JNIEXPORT jlong JNICALL JNI_CD(nativeOpen)(JNIEnv *env, jclass cls, jint token) {
+    (void)env; (void)cls;
+    if (!load_cd()) return 0;
+    if (api.laser_acquire(token) != LASER_OK) return 0;
+    cd_t *d = calloc(1, sizeof *d);
+    if (!d) { api.laser_release(token); return 0; }
+    d->token = token;
+    return (jlong)(intptr_t)d;
+}
+
+/* READ TOC, format 0 (pistes) ou 1 (sessions), adresses en secteurs ; null si le lecteur ne répond pas. */
+JNIEXPORT jbyteArray JNICALL JNI_CD(nativeToc)(JNIEnv *env, jclass cls, jlong h, jint format) {
+    (void)cls;
+    cd_t *d = (cd_t *)(intptr_t)h;
+    uint8_t toc[4 + 100 * 8] = { 0 };
+    const uint8_t cdb[10] = { 0x43, 0, (uint8_t)(format & 0x0F), 0, 0, 0, 0, sizeof toc >> 8, sizeof toc & 0xFF, 0 };
+    int got = 0;
+    if (cd_api.laser_scsi_cdb(d->token, cdb, sizeof cdb, toc, sizeof toc, 1, &got) != LASER_OK || got < 4) return NULL;
+    if (got > (int)sizeof toc) got = sizeof toc;
+    jbyteArray out = (*env)->NewByteArray(env, got);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, got, (const jbyte *)toc);
+    return out;
+}
+
+/* [count] secteurs audio à [lba] ; nombre lu (lecture courte possible) ou statut négatif de liblaser. */
+JNIEXPORT jint JNICALL JNI_CD(nativeRead)(JNIEnv *env, jclass cls, jlong h, jint lba, jint count, jbyteArray out) {
+    (void)cls;
+    cd_t *d = (cd_t *)(intptr_t)h;
+    if (count <= 0) return 0;
+    if (d->buf_blocks < count) {
+        uint8_t *b = realloc(d->buf, (size_t)count * CD_SECTOR);
+        if (!b) return -1;
+        d->buf = b; d->buf_blocks = count;
+    }
+    int n = cd_api.laser_read_cd_blocks(d->token, (uint32_t)lba, count, LASER_CD_SECTOR_AUDIO, d->buf);
+    if (n > 0) (*env)->SetByteArrayRegion(env, out, 0, n * CD_SECTOR, (const jbyte *)d->buf);
+    return n;
+}
+
+JNIEXPORT void JNICALL JNI_CD(nativeClose)(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    cd_t *d = (cd_t *)(intptr_t)h;
+    if (!d) return;
+    api.laser_release(d->token);
+    free(d->buf);
+    free(d);
+}

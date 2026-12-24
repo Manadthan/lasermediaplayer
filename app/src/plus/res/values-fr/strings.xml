@@ -124,4 +124,9 @@
     <string name="bg_copy_exit_message">Copie vers le cloud à %1$d %%. Que souhaitez-vous faire ?</string>
     <string name="bg_copy_exit_pause">Mettre en pause</string>
     <string name="bg_copy_exit_continue">Continuer la copie</string>
+    <!-- FEAT-060 : copie d'un CD audio -->
+    <string name="copy_cd_track">Piste %1$d / %2$d</string>
+    <string name="copy_cd_done">CD copié dans Google Drive.</string>
+    <string name="copy_cd_done_unreadable">CD copié ; %1$d secteurs illisibles ont été remplacés par du silence.</string>
+    <string name="copy_cd_data_skipped">Ce CD contient aussi des données : seule la musique a été copiée.</string>
 </resources>

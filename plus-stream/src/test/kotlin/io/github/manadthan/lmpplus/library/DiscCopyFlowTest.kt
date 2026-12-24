@@ -384,4 +384,43 @@ class DiscCopyFlowTest {
         assertEquals(Kind.NO_SPACE, DiscCopyFlow.problemOf(DriveException(DriveException.Kind.NO_SPACE, 403, "storageQuotaExceeded", "x")).kind)
         assertEquals(Kind.FOLDER_NOT_FOUND, DiscCopyFlow.problemOf(DriveException(DriveException.Kind.NOT_FOUND, 404, "notFound", "x")).kind)
     }
+
+    // --- FEAT-060 : CD audio --------------------------------------------------------------------------------------------
+
+    @Test fun `FEAT-060 - CD audio vers Drive sans choix de destination, piste en cours, fin propre aux CD`() {
+        val screens = ArrayList<Screen>()
+        val job = object : DiscCopyFlow.Job {
+            var n = 0
+            override fun plan(): CloudCopy.Plan = CloudCopy.Plan.Fresh("X")
+            override fun track() = n to 2
+            override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Outcome {
+                n = 1; progress.update(10, 20, 0)
+                n = 2; progress.update(20, 20, 3)
+                return object : CloudCopy.Outcome {
+                    override val key = "id"
+                    override val resumed = false
+                    override val unreadableSectors = 3L
+                    override val audioCd = true
+                    override val dataSkipped = true
+                }
+            }
+            override fun discard() {}
+            override fun close() {}
+        }
+        var asked: String? = null
+        val flow = DiscCopyFlow(object : DiscCopyFlow.Backend {
+            override fun destinations() = listOf(CloudLibrary.SourceKind.S3, CloudLibrary.SourceKind.DRIVE)
+            override fun destinations(drive: String) = listOf(CloudLibrary.SourceKind.DRIVE).also { asked = drive }
+            override fun prepare(drive: String, destination: CloudLibrary.SourceKind): DiscCopyFlow.Job =
+                job.also { assertEquals(CloudLibrary.SourceKind.DRIVE, destination) }
+        }, background = { it() }, post = { it() }, clock = { 0L })
+        flow.listener = { screens += it }
+        flow.start("usb", "Mon CD")
+        assertEquals("usb", asked)
+        assertTrue(screens.none { it is Screen.ChooseDestination })
+        assertEquals(listOf(null, 1 to 2, 2 to 2), screens.filterIsInstance<Screen.Copying>().map { it.track })
+        assertEquals(Screen.Done("Mon CD", "id", 3, false, audioCd = true, dataSkipped = true), flow.screen)
+        assertEquals("id", flow.acknowledge())
+        assertEquals(Screen.Closed, flow.screen)
+    }
 }

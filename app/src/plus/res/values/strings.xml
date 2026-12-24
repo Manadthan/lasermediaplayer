@@ -128,4 +128,9 @@
     <string name="bg_copy_exit_message">Cloud copy is at %1$d%%. What would you like to do?</string>
     <string name="bg_copy_exit_pause">Pause</string>
     <string name="bg_copy_exit_continue">Continue copying</string>
+    <!-- FEAT-060 : copie d'un CD audio -->
+    <string name="copy_cd_track">Track %1$d of %2$d</string>
+    <string name="copy_cd_done">CD copied to Google Drive.</string>
+    <string name="copy_cd_done_unreadable">CD copied; %1$d unreadable sectors were replaced with silence.</string>
+    <string name="copy_cd_data_skipped">This CD also holds data: only the music was copied.</string>
 </resources>
