@@ -303,6 +303,23 @@ class LightImageTest {
     }
 
     /** FEAT-044 A6 — repli sur le seul temps GPU, seuils, période périmée, extension absente. */
+    /** FEAT-046 — essai Tab S3 du 2026-12-24 : 440 images et 181 dessins du curseur « Avant / Après », dont des lents. */
+    @Test fun redrawnPicturesNeverCauseAFallback() {
+        val g = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE)
+        fun draw(newPicture: Boolean, ms: Double) { if (g.startDraw(newPicture)) g.record(ms, false) }
+        for (i in 0 until 440) {
+            val dragged = i in 100 until 281
+            draw(true, if (dragged && i % 14 == 0) 40.0 else 6.0)               // image retenue par le dessin d'avant
+            if (dragged) draw(false, 40.0)
+        }
+        val report = g.take()!!
+        assertNull(report.fallbackMessage); assertEquals(ImageProfile.ANIME_90S, g.profile)
+        assertEquals(259, report.frames); assertTrue(report.line, report.line.endsWith("redessinées=181"))
+        // Un vrai retard, sans image redessinée, fait toujours baisser le profil
+        for (i in 0 until 600) draw(true, if (i % 40 == 0) 40.0 else 6.0)
+        assertNotNull(g.take()!!.fallbackMessage); assertEquals(ImageProfile.LIGHT, g.profile)
+    }
+
     @Test fun feat044A6GpuGovernor() {
         fun gov() = RenderGovernor(ImageProfile.ANIME_90S, AspectMode.SMPTE).apply { gpuSupported = true }
         fun RenderGovernor.gpu(ms: Double) = recordGpu(epoch, mapOf(GpuPass.SOURCE to ms * 0.4, GpuPass.UPSCALE to ms * 0.4, GpuPass.SCREEN to ms * 0.2))

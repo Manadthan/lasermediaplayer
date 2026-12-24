@@ -312,6 +312,20 @@ class RenderGovernor(
     private var received = 0
     private var replaced = 0
 
+    private var redrawn = 0
+    private var afterRedraw = false
+
+    /**
+     * FEAT-046 — un dessin commence ; vrai : il compte dans le bilan et pour le repli. Une image redessinée (curseur « Avant / Après »,
+     * réglage, « Original ») ne compte pas, ni l'image nouvelle qui la suit : elle attend la fin de ce dessin en plus.
+     */
+    @Synchronized fun startDraw(newPicture: Boolean): Boolean {
+        val counts = newPicture && !afterRedraw
+        afterRedraw = !newPicture
+        if (!newPicture) redrawn++
+        return counts
+    }
+
     /** Une image dessinée : durée sur le fil GL, dont temps processeur [threadCpuMs] (null si non mesuré). */
     @Synchronized fun record(frameRenderMs: Double, deinterlaced: Boolean, threadCpuMs: Double? = null) {
         renderMs += frameRenderMs
@@ -335,7 +349,7 @@ class RenderGovernor(
 
     private fun clearWindow() {
         renderMs.clear(); cpuMs.clear(); gpuFrames.clear()
-        lateCount = 0; deinterlacedCount = 0; received = 0; replaced = 0
+        lateCount = 0; deinterlacedCount = 0; received = 0; replaced = 0; redrawn = 0
     }
 
     private fun switchTo(newProfile: ImageProfile) {
@@ -393,8 +407,9 @@ class RenderGovernor(
         val label = String.format(Locale.ROOT, "%s (%s, désentrelacées=%.1f %%)", profile.label, aspectMode.label, deiPct)
         val line = String.format(
             Locale.ROOT,
-            "Rendu bilan %s images=%d retard=%d (%.1f %%) rendu_médian=%.1f ms rendu_p95=%.1f ms budget=%.1f ms%s%s%s remplacées=%d/%d",
+            "Rendu bilan %s images=%d retard=%d (%.1f %%) rendu_médian=%.1f ms rendu_p95=%.1f ms budget=%.1f ms%s%s%s remplacées=%d/%d%s",
             label, n, late, latePct, med, p95, budgetMs, gpuStr, cpuStr, gpuLateStr, replaced, received,
+            if (redrawn == 0) "" else " redessinées=$redrawn",
         )
         var fallback: String? = null
         val next = profile.stepDown()
