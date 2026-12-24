@@ -48,6 +48,12 @@ interface PlayerAccess {
     /** libVLC's counters since the media opened, or null if unknown.
      * Plus: frames kept up or lost, shader or not (docs/dbz/SOCLE-PATCHES.md). */
     fun stats(): PlaybackStats? = null
+    /** The video track's frame rate as libVLC announces it; 0 until known. */
+    val frameRate: Float get() = 0f
+    /** The frame rate the display is matched to, instead of the track's; null
+     * for the track's. Plus FEAT-026: a DVD's soft telecine is announced at
+     * 29.97 and shown at 23.976 (docs/dbz/SOCLE-PATCHES.md). Main thread. */
+    fun setDisplayFrameRate(fps: Float?) {}
     /** Pauses or resumes playback, as the play/pause button does. Plus:
      * an ISO from the cloud paused at launch to buffer ahead
      * (docs/dbz/SOCLE-PATCHES.md). Main thread. */

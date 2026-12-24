@@ -113,6 +113,8 @@ data class PlayerUi(
     /** The video's frame rate, in frames per second; 0 until known. The
      * screen asks the display for a refresh rate it divides (DisplayRate). */
     val frameRate: Float = 0f,
+    /** Plus FEAT-026: the rate an extension found instead, or null (docs/dbz/SOCLE-PATCHES.md). */
+    val displayFrameRate: Float? = null,
     /** The picture fills the screen, cropped, rather than fitting in it:
      * chosen for the disc, and remembered. */
     val fill: Boolean = false,
@@ -369,6 +371,9 @@ class PlayerController(private val app: LaserApp, private val request: PlaybackR
                     it.decodedVideo.toLong(), it.displayedPictures.toLong(), it.lostPictures.toLong(), it.lostAbuffers.toLong()) }
             } finally { m.release() }
         }
+        /* Plus FEAT-026: the display matched to the rate really shown (docs/dbz/SOCLE-PATCHES.md). */
+        override val frameRate get() = _state.value.frameRate
+        override fun setDisplayFrameRate(fps: Float?) { _state.update { it.copy(displayFrameRate = fps) } }
         /* Plus: an ISO from the cloud paused at launch to buffer ahead (docs/dbz/SOCLE-PATCHES.md). */
         override fun setPaused(paused: Boolean) {
             if (finished) return
