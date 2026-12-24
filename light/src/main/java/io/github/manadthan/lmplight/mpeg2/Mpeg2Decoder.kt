@@ -53,6 +53,7 @@ class Mpeg2Decoder(
     @Volatile var outputMode: Int = C.VIDEO_OUTPUT_MODE_NONE
 
     init {
+        fields?.wholeFrames?.forget()
         Mpeg2Native.status.error?.let { throw Mpeg2DecoderException(it) }
         val err = arrayOfNulls<String>(1)
         handle = Mpeg2Native.nativeOpen(threads, extradata, err)
@@ -81,7 +82,8 @@ class Mpeg2Decoder(
             val mode = outputMode
             outputBuffer.init(info[2], mode, null)
             fields?.onDecoded(info[2],
-                if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null, info[11] / 1e6)
+                if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt(),
+                    info[12].toInt(), info[13].toInt(), info[14].toInt()) else null, info[11] / 1e6)
             if (skip?.invoke(info[2]) == true) {          // FEAT-030b : décodée (référence), pas présentée
                 outputBuffer.shouldBeSkipped = true
                 stats.times.record(System.nanoTime() - t0)

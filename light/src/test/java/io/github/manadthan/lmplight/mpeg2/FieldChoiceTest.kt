@@ -24,7 +24,7 @@ class FieldChoiceTest {
     private val ffmpeg = System.getProperty("light.ffmpeg") ?: "ffmpeg"
     private val w = 720; private val h = 576
 
-    private class Choice(val bottom: Boolean, val crc: Long)
+    private class Choice(val bottom: Boolean, val crc: Long, val whole: Boolean)
 
     private fun choose(es: ByteArray): Pair<List<Choice>, String?> {
         val frames = Mpeg2Host.split(es)
@@ -36,13 +36,14 @@ class FieldChoiceTest {
         val source = ArrayList<VideoFrame>()                                     // image d'origine : drapeaux du parseur, comme l'appli
         fun show(i: Int) {
             val f = source[i]
-            val action = DeinterlaceRule.decide(FrameFlags(f.progressiveFrame, f.topFieldFirst, f.repeatFirstField)) { chooser.keepBottom(i * 40_000L) }
-            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i])
+            val action = DeinterlaceRule.decide(FrameFlags(f.progressiveFrame, f.topFieldFirst, f.repeatFirstField), { chooser.wholeFrames.whole(i * 40_000L) }) { chooser.keepBottom(i * 40_000L) }
+            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i], action == DeinterlaceAction.NONE)
         }
         Mpeg2Host(2).use { host ->
             fun take() {
                 source += frames[info[2].toInt()]
-                val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null
+                val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt(),
+                    info[12].toInt(), info[13].toInt(), info[14].toInt()) else null
                 chooser.onDecoded(crcs.size * 40_000L, v, info[11] / 1e6)
                 check(Mpeg2Native.nativeCopy(host.handle, image, w, w / 2) == 0)
                 image.clear(); image.get(luma)
@@ -167,6 +168,32 @@ class FieldChoiceTest {
         assertTrue("$late pas irréguliers en 3 s, dès 1 s après la coupe", late <= 6)
     }
 
+    /** FEAT-064 A2 / S3 : aucune image de vrai entrelacé affichée entière, même après 10 s de faux entrelacé. */
+    @Test fun trueInterlacedIsNeverShownWhole() {
+        ready(); val s = scene(7); val part = 250; val n = 4 * part
+        fun mixed(motion: (Int, Int, ByteArray) -> Unit) = { k: Int, y: Int, row: ByteArray ->
+            if (k / 2 / part % 2 == 0) motion(k / 2 * 2, y, row) else motion(k, y, row)
+        }
+        fun character(px: Int) = { k: Int, y: Int, row: ByteArray ->
+            copy(s, y, 0, row); if (y in 150..420) for (x in 0 until 180) row[250 + x] = s[y][Math.floorMod(x + k * px, 1440)] }
+        val cases = listOf<Pair<String, (Int, Int, ByteArray) -> Unit>>(
+            "travelling" to mixed { k, y, row -> copy(s, y, k * 3, row) },
+            "travelling lent" to mixed { k, y, row -> copy(s, y, k, row) },
+            "personnage" to mixed(character(3)),
+            "film converti" to { k, y, row -> copy(s, y, (if (k / 2 / part % 2 == 0) k / 2 else drawing(k)) * 6, row) },
+        )
+        val res = cases.parallelStream().map { (name, f) -> name to choose(encode(n, f)).first }.toList()
+        for ((name, c) in res) {
+            val real = c.indices.count { it / part % 2 == 1 && c[it].whole }; val fake = c.indices.count { it / part % 2 == 0 && c[it].whole }
+            println("FEAT-064 $name : entières $real/${2 * part} en vrai entrelacé, $fake/${2 * part} en faux")
+            Mpeg2Host.report("FEAT-064 $name", "vrai=$real faux=$fake sur ${2 * part}")
+            // film converti : les images dont les deux trames portent le même dessin n'ont pas de peigne
+            val combed = c.indices.count { it / part % 2 == 1 && c[it].whole && (name != "film converti" || drawing(2 * it) != drawing(2 * it + 1)) }
+            assertEquals("$name : images à peigne affichées entières", 0, combed)
+            assertTrue("$name : faux entrelacé affiché entier ($fake)", fake > part)
+        }
+    }
+
     /** A3 : trames choisies sur de vrais extraits, relues par `tools/field_cadence.py` du labo (`<extrait>.choix`). */
     @Test fun realClips() {
         val dir = System.getProperty("light.fieldclips")?.let(::File)?.takeIf { it.isDirectory }
@@ -177,6 +204,9 @@ class FieldChoiceTest {
                 .redirectError(File("/dev/null")).start()
             val (c, l) = choose(p.inputStream.readBytes())
             File(dir, v.name + ".choix").writeText(c.joinToString("\n") { "${it.crc} ${if (it.bottom) "B" else "H"}" } + "\n")
+            val whole = c.count { it.whole }; val after2s = c.drop(50); val first = c.indexOfFirst { it.whole }
+            println("FEAT-064 ${v.name} : entières $whole/${c.size}, 1re à $first, après 2 s ${after2s.count { it.whole }}/${after2s.size}")
+            if (v.name.startsWith("seiya")) assertEquals("${v.name} : vrai entrelacé", 0, whole)
             println("FEAT-045 ${v.name} : $l")
         }
     }

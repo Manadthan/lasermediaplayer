@@ -98,7 +98,11 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Grain (FEAT-046), `Anime 90s` : `grain_temporal.frag` mélange l'image à la précédente déjà débruitée là où rien
   ne bouge, avant les autres filtres ; deux textures `RGB10_A2`. `GrainHistory` (light-core) décide : départ, mélange, image
   redessinée. Shader ou texture refusé : sans débruitage temporel. Journal : `Grain bilan`.
-  Images entrelacées (FEAT-064) : même passe après le désentrelacement, puis lissage large des aplats (`uGrainWide`) dans `anime90s_source.frag`.
+  Images entrelacées (FEAT-064) : même passe après le désentrelacement, puis lissage large des aplats : `anime90s_source.frag` compilé avec `#define WIDE`
+  (13 lectures par point ; un point suit le chemin « aplat » ou le chemin « contour », jamais les deux).
+- **Images entières** (FEAT-064, tous profils) : des disques sont marqués entrelacés alors que leurs deux trames viennent du même instant. `WholeFrames`
+  (light-core) le reconnaît d'après la comparaison de trames du décodeur (`lmp_mpeg2.c`) : 25 images en mouvement sans peigne pour commencer, une seule
+  image douteuse pour arrêter, jamais une image pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.
   Affichage calé (FEAT-045b) : `VsyncScheduler` (light-core) vise le rafraîchissement le plus proche de l'heure du son ; le
   lecteur remet l'image ≈ 75 ms avant, `LightVideoView` la programme (`eglPresentationTimeANDROID`). `Affichage bilan` relit
   l'heure réelle d'affichage (`lmp_display.c`, `EGL_ANDROID_get_frame_timestamps`) et compte les images mal placées.

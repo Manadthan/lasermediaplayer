@@ -52,6 +52,7 @@ import javax.microedition.khronos.opengles.GL10
  *   identiques à FEAT-029b de Plus), avec retour automatique à Puriste si > 2 % de retard sur 25 s (Q4) ;
  * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`) ; FEAT-044 : temps GPU par passe, images
  *   remplacées, et `Affichage bilan` (régularité d'affichage) ;
+ * - FEAT-064 : images marquées entrelacées mais d'un seul instant affichées entières ([FieldChooser.wholeFrames]) ;
  * - FEAT-046 : grain des images progressives réduit dans le temps en `Anime 90s` ([GrainHistory]) ;
  * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
@@ -296,6 +297,7 @@ class LightVideoView(
         private var lightProg = 0
         private var screenProg = 0
         private var animeSrcProg = 0
+        private var animeWideProg = 0                                    // FEAT-064 : images entrelacées ; 0 = refusé, programme ordinaire
         private var animeUpProg = 0
         private var lightOk = false
         private var animeOk = false
@@ -332,10 +334,24 @@ class LightVideoView(
         private var uLightUseGamut = -1; private var uLightGamut = -1; private var uLightDither = -1
 
         // Uniforms anime90s_source.frag
-        private var uASrcMat = -1; private var uASrcTex = -1; private var uASrcSize = -1; private var uASrcStep = -1
-        private var uASrcDeblock = -1; private var uASrcDeband = -1; private var uASrcChroma = -1; private var uASrcWide = -1
-        private var uASrcUseColor = -1; private var uASrcGain = -1; private var uASrcBlack = -1
-        private var uASrcGamma = -1; private var uASrcSat = -1; private var uASrcUseGamut = -1; private var uASrcGamut = -1
+        private inner class SourceUniforms(p: Int) {
+            val mat = GLES30.glGetUniformLocation(p, "uTexMatrix")
+            val tex = GLES30.glGetUniformLocation(p, "uTexture")
+            val size = GLES30.glGetUniformLocation(p, "uSourceSize")
+            val step = GLES30.glGetUniformLocation(p, "uTexelStep")
+            val deblock = GLES30.glGetUniformLocation(p, "uDeblockStrength")
+            val deband = GLES30.glGetUniformLocation(p, "uDebandStrength")
+            val chroma = GLES30.glGetUniformLocation(p, "uChromaSharpen")
+            val useColor = GLES30.glGetUniformLocation(p, "uUseColor")
+            val gain = GLES30.glGetUniformLocation(p, "uColorGain")
+            val black = GLES30.glGetUniformLocation(p, "uBlackLift")
+            val gamma = GLES30.glGetUniformLocation(p, "uGamma")
+            val sat = GLES30.glGetUniformLocation(p, "uSaturation")
+            val useGamut = GLES30.glGetUniformLocation(p, "uUseGamut")
+            val gamut = GLES30.glGetUniformLocation(p, "uGamutMatrix")
+        }
+        private var uASrc: SourceUniforms? = null
+        private var uAWide: SourceUniforms? = null
 
         // Uniforms anime90s_upscale2x.frag
         private var uAUpMat = -1; private var uAUpTex = -1; private var uAUpSize = -1
@@ -370,7 +386,7 @@ class LightVideoView(
             yuvProg = linkProgram(vert, loadAsset("shaders/yuv_render.frag"))
             if (yuvProg != 0) uYuv = YuvUniforms(yuvProg)
             motionProg = linkProgram(vert, loadAsset("shaders/yuv_motion.frag"))
-            combProg = linkProgram(vert, withHistory(loadAsset("shaders/yuv_render.frag")))
+            combProg = linkProgram(vert, withDefine(loadAsset("shaders/yuv_render.frag"), "HISTORY"))
             combOk = motionProg != 0 && combProg != 0
             if (combOk) {
                 uComb = YuvUniforms(combProg)
@@ -399,24 +415,13 @@ class LightVideoView(
                 uScreenTex = GLES30.glGetUniformLocation(screenProg, "uTexture")
             }
             animeSrcProg = linkProgram(vert, loadAsset("shaders/anime90s_source.frag"))
+            animeWideProg = linkProgram(vert, withDefine(loadAsset("shaders/anime90s_source.frag"), "WIDE"))
+            if (animeWideProg != 0) uAWide = SourceUniforms(animeWideProg)
+            else LightLog.w("Grain : shader des images entrelacées refusé, lissage ordinaire")
             animeUpProg = linkProgram(vert, loadAsset("shaders/anime90s_upscale2x.frag"))
             animeOk = animeSrcProg != 0 && animeUpProg != 0 && screenProg != 0
             if (animeOk) {
-                uASrcMat = GLES30.glGetUniformLocation(animeSrcProg, "uTexMatrix")
-                uASrcTex = GLES30.glGetUniformLocation(animeSrcProg, "uTexture")
-                uASrcSize = GLES30.glGetUniformLocation(animeSrcProg, "uSourceSize")
-                uASrcStep = GLES30.glGetUniformLocation(animeSrcProg, "uTexelStep")
-                uASrcDeblock = GLES30.glGetUniformLocation(animeSrcProg, "uDeblockStrength")
-                uASrcWide = GLES30.glGetUniformLocation(animeSrcProg, "uGrainWide")
-                uASrcDeband = GLES30.glGetUniformLocation(animeSrcProg, "uDebandStrength")
-                uASrcChroma = GLES30.glGetUniformLocation(animeSrcProg, "uChromaSharpen")
-                uASrcUseColor = GLES30.glGetUniformLocation(animeSrcProg, "uUseColor")
-                uASrcGain = GLES30.glGetUniformLocation(animeSrcProg, "uColorGain")
-                uASrcBlack = GLES30.glGetUniformLocation(animeSrcProg, "uBlackLift")
-                uASrcGamma = GLES30.glGetUniformLocation(animeSrcProg, "uGamma")
-                uASrcSat = GLES30.glGetUniformLocation(animeSrcProg, "uSaturation")
-                uASrcUseGamut = GLES30.glGetUniformLocation(animeSrcProg, "uUseGamut")
-                uASrcGamut = GLES30.glGetUniformLocation(animeSrcProg, "uGamutMatrix")
+                uASrc = SourceUniforms(animeSrcProg)
                 uAUpMat = GLES30.glGetUniformLocation(animeUpProg, "uTexMatrix")
                 uAUpTex = GLES30.glGetUniformLocation(animeUpProg, "uTexture")
                 uAUpSize = GLES30.glGetUniformLocation(animeUpProg, "uSourceSize")
@@ -495,7 +500,7 @@ class LightVideoView(
             val t0 = System.nanoTime()
             val sw = buf.width
             val sh = buf.height
-            val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs)) { fields?.keepBottom(buf.timeUs) == true }
+            val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs), { fields?.wholeFrames?.whole(buf.timeUs) == true }) { fields?.keepBottom(buf.timeUs) == true }
             if (uploaded !== frame) {                                    // redessinée : textures et comparaison déjà en place
                 uploaded = frame
                 shownSet = 1 - shownSet
@@ -926,24 +931,25 @@ class LightVideoView(
         }
 
         private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean) {
-            GLES30.glUseProgram(animeSrcProg)
-            GLES30.glUniformMatrix4fv(uASrcMat, 1, false, RenderGeometry.IDENTITY, 0)
+            val wide = interlaced && animeWideProg != 0
+            val u = (if (wide) uAWide else uASrc) ?: return
+            GLES30.glUseProgram(if (wide) animeWideProg else animeSrcProg)
+            GLES30.glUniformMatrix4fv(u.mat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
-            GLES30.glUniform1i(uASrcTex, 0)
-            GLES30.glUniform2f(uASrcSize, sw.toFloat(), sh.toFloat())
-            GLES30.glUniform2f(uASrcStep, 1f / sw, 1f / sh)
-            GLES30.glUniform1f(uASrcDeblock, Anime90sFilterParams.DEBLOCK_STRENGTH)
-            GLES30.glUniform1f(uASrcDeband, Anime90sFilterParams.DEBAND_STRENGTH)
-            GLES30.glUniform1f(uASrcWide, if (interlaced) Anime90sFilterParams.GRAIN_WIDE_INTERLACED else 0f)
-            GLES30.glUniform1f(uASrcChroma, Anime90sFilterParams.CHROMA_SHARPEN)
-            GLES30.glUniform1i(uASrcUseColor, 1)
-            GLES30.glUniform3f(uASrcGain, 1f, 1f, 1f)
-            GLES30.glUniform1f(uASrcBlack, Anime90sFilterParams.BLACK_LIFT)
-            GLES30.glUniform1f(uASrcGamma, Anime90sFilterParams.GAMMA)
-            GLES30.glUniform1f(uASrcSat, Anime90sFilterParams.SATURATION)
-            GLES30.glUniform1i(uASrcUseGamut, 1)
-            GLES30.glUniformMatrix3fv(uASrcGamut, 1, false, LightFilterParams.gamutFor(sh), 0)
+            GLES30.glUniform1i(u.tex, 0)
+            GLES30.glUniform2f(u.size, sw.toFloat(), sh.toFloat())
+            GLES30.glUniform2f(u.step, 1f / sw, 1f / sh)
+            GLES30.glUniform1f(u.deblock, Anime90sFilterParams.DEBLOCK_STRENGTH)
+            GLES30.glUniform1f(u.deband, Anime90sFilterParams.DEBAND_STRENGTH)
+            GLES30.glUniform1f(u.chroma, Anime90sFilterParams.CHROMA_SHARPEN)
+            GLES30.glUniform1i(u.useColor, 1)
+            GLES30.glUniform3f(u.gain, 1f, 1f, 1f)
+            GLES30.glUniform1f(u.black, Anime90sFilterParams.BLACK_LIFT)
+            GLES30.glUniform1f(u.gamma, Anime90sFilterParams.GAMMA)
+            GLES30.glUniform1f(u.sat, Anime90sFilterParams.SATURATION)
+            GLES30.glUniform1i(u.useGamut, 1)
+            GLES30.glUniformMatrix3fv(u.gamut, 1, false, LightFilterParams.gamutFor(sh), 0)
             drawQuad(quadFbo)
         }
 
@@ -1044,7 +1050,7 @@ class LightVideoView(
             runCatching { context.assets.open(path).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
 
         /** Même shader, compilé avec la comparaison à l'image d'avant (`#define` juste après `#version`). */
-        private fun withHistory(src: String): String = src.replaceFirst("\n", "\n#define HISTORY\n")
+        private fun withDefine(src: String, name: String): String = src.replaceFirst("\n", "\n#define $name\n")
 
         private fun compile(type: Int, src: String): Int {
             if (src.isBlank()) return 0

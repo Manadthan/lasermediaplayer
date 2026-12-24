@@ -26,6 +26,9 @@ typedef struct {
     /* FEAT-045 S3 — image PRÉCÉDENTE (ordre d'affichage) : blocs dont la trame basse ressemble plus à la trame haute de la
      * même image (inside) ou à celle de cette image-ci (across), blocs détaillés ; detailed = -1 : pas de comparaison. */
     int inside, across, detailed;
+    /* FEAT-064 — même image précédente : blocs détaillés qui changent jusqu'à celle-ci, dont ceux qui votent inside, et ceux où
+     * ses deux trames font un peigne. */
+    int moving, moving_inside, combed;
     int64_t vote_ns;    /* durée de la comparaison */
 } LmpFrameInfo;
 

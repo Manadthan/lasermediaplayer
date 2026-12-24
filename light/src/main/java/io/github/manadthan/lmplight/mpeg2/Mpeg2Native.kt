@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
  */
 object Mpeg2Native {
     /** Taille du tableau `info` de [nativeDecode] / [nativeDrain]. */
-    const val INFO = 12
+    const val INFO = 15
     const val FLAG_KEY = 1L
     const val FLAG_INTERLACED = 2L
     const val FLAG_TFF = 4L

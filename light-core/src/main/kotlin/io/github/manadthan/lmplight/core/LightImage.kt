@@ -111,13 +111,16 @@ data class FrameFlags(
  * - `progressive_frame = 1` → [DeinterlaceAction.NONE] (S2 : images progressives intactes, 0 sur 35 473 au Vol. 18) ;
  * - `progressive_frame = 0` → [DeinterlaceAction.TOP_FIELD] si `top_field_first`, sinon [DeinterlaceAction.BOTTOM_FIELD] (S3).
  * FEAT-045 S3 : une image trame haute d'abord peut garder sa trame basse (`keepBottom`, [FieldChooser]).
+ * FEAT-064 S1 : une image marquée entrelacée mais d'un seul instant est affichée entière (`whole`, [WholeFrames]).
  * Le shader GPU adaptatif au mouvement n'interpole que les zones où un peigne est détecté, ce qui évite tout
  * scintillement sur une séquence à drapeaux mélangés (S5).
  */
 object DeinterlaceRule {
-    inline fun decide(flags: FrameFlags?, keepBottom: () -> Boolean = { false }): DeinterlaceAction {
+    inline fun decide(flags: FrameFlags?, whole: () -> Boolean = { false }, keepBottom: () -> Boolean = { false }): DeinterlaceAction {
         if (flags == null || flags.progressiveFrame) return DeinterlaceAction.NONE
-        return if (flags.topFieldFirst && !keepBottom()) DeinterlaceAction.TOP_FIELD else DeinterlaceAction.BOTTOM_FIELD
+        val bottom = flags.topFieldFirst && keepBottom()                     // demandé même pour une image entière : bilan
+        if (whole()) return DeinterlaceAction.NONE
+        return if (flags.topFieldFirst && !bottom) DeinterlaceAction.TOP_FIELD else DeinterlaceAction.BOTTOM_FIELD
     }
 }
 
@@ -211,8 +214,6 @@ object Anime90sFilterParams {
     const val GRAIN_STRENGTH = 0.60f
     /** FEAT-064 — la même part pour une image désentrelacée : le grain des DVD PAL y gênait davantage. */
     const val GRAIN_STRENGTH_INTERLACED = 0.70f
-    /** FEAT-064 — lissage large des aplats (gros grain coloré), image désentrelacée seulement ; hachures et contours gardés. */
-    const val GRAIN_WIDE_INTERLACED = 1f
 }
 
 /**
