@@ -95,6 +95,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   dit si l'image d'avant est comparable (saut, coupe, progressif : non). `yuv_motion.frag` fait une carte de mouvement par blocs de
   8 × 8, puis `yuv_render.frag` compilé avec `#define HISTORY` affiche les deux trames dans les zones fixes et reconstruit les zones
   mobiles depuis une seule. Shader ou texture refusé : une seule trame partout. Journal : `Trame bilan`, `Peigne bilan`.
+  Grain (FEAT-046), `Anime 90s`, images progressives : `grain_temporal.frag` mélange l'image à la précédente déjà débruitée là où rien
+  ne bouge, avant les autres filtres ; deux textures `RGB10_A2`. `GrainHistory` (light-core) décide : départ, mélange, image
+  redessinée. Shader ou texture refusé : sans débruitage temporel. Journal : `Grain bilan`.
   Affichage calé (FEAT-045b) : `VsyncScheduler` (light-core) vise le rafraîchissement le plus proche de l'heure du son ; le
   lecteur remet l'image ≈ 75 ms avant, `LightVideoView` la programme (`eglPresentationTimeANDROID`). `Affichage bilan` relit
   l'heure réelle d'affichage (`lmp_display.c`, `EGL_ANDROID_get_frame_timestamps`) et compte les images mal placées.

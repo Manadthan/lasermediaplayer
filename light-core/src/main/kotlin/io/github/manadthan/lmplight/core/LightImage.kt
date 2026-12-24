@@ -207,6 +207,8 @@ object Anime90sFilterParams {
     const val SATURATION = 1.04f
     const val OVERSCAN_X = 0.02f
     const val OVERSCAN_Y = 0.02f
+    /** FEAT-046 — part de l'image d'avant dans une zone fixe : le grain est réduit, pas effacé (Q3). */
+    const val GRAIN_STRENGTH = 0.60f
 }
 
 /**

@@ -47,6 +47,13 @@ class LightShadersParityTest {
         assertTrue("yuv_render.frag doit utiliser mediump (Adreno 530)", yuv.contains("precision mediump float;"))
     }
 
+    /** FEAT-046 — l'historique est en 10 bits : une lecture lowp (défaut des sampler2D) en perdrait deux. */
+    @Test fun grainShaderReadsItsHistoryInHighp() {
+        val grain = findFile("light/src/main/assets/shaders/grain_temporal.frag").readText()
+        for (u in listOf("uTexture", "uHistory")) assertTrue(grain.contains("uniform highp sampler2D $u;"))
+        for (u in listOf("uTexelStep", "uStrength")) assertTrue("uniform $u manquant dans grain_temporal.frag", grain.contains(u))
+    }
+
     @Test fun anime90sShadersPresentAndMediump() {
         val src = findFile("light/src/main/assets/shaders/anime90s_source.frag").readText()
         val up = findFile("light/src/main/assets/shaders/anime90s_upscale2x.frag").readText()

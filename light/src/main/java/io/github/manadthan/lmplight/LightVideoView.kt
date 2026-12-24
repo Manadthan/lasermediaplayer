@@ -22,6 +22,8 @@ import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldHistory
 import io.github.manadthan.lmplight.core.FrameFlagMap
 import io.github.manadthan.lmplight.core.FrameTrace
+import io.github.manadthan.lmplight.core.GrainHistory
+import io.github.manadthan.lmplight.core.GrainStep
 import io.github.manadthan.lmplight.core.HitchLog
 import io.github.manadthan.lmplight.core.GpuPass
 import io.github.manadthan.lmplight.core.GpuPassTimings
@@ -50,6 +52,7 @@ import javax.microedition.khronos.opengles.GL10
  *   identiques à FEAT-029b de Plus), avec retour automatique à Puriste si > 2 % de retard sur 25 s (Q4) ;
  * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`) ; FEAT-044 : temps GPU par passe, images
  *   remplacées, et `Affichage bilan` (régularité d'affichage) ;
+ * - FEAT-046 : grain des images progressives réduit dans le temps en `Anime 90s` ([GrainHistory]) ;
  * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
 @UnstableApi
@@ -193,7 +196,10 @@ class LightVideoView(
         displayEpoch++
         cadence.discontinuity()
         scheduler.discontinuity()
-        if (dropPending) releasePending()
+        if (dropPending) {
+            releasePending()
+            renderer.grain.onSeek()
+        }
     }
 
     private fun releasePending() {
@@ -232,6 +238,7 @@ class LightVideoView(
         cadence.take()?.let { LightLog.i(it.line) }
         fields?.take()?.let { LightLog.i(it) }
         renderer.takeComb()?.let { LightLog.i(it) }
+        renderer.grain.take()?.let { LightLog.i(it) }
         releasePending()
     }
 
@@ -272,6 +279,18 @@ class LightVideoView(
         private var motionW = 0
         private var motionH = 0
         private var uMotMat = -1; private var uMotSize = -1; private var uMotY = -1; private var uMotPrev = -1
+
+        // FEAT-046 — débruitage temporel : résultat de l'image à l'écran et de celle d'avant, en alternance (10 bits par couleur)
+        val grain = GrainHistory()
+        private var grainProg = 0
+        private var grainOk = false
+        private val grainFbos = IntArray(2)
+        private val grainTex = IntArray(2)
+        private var grainW = 0
+        private var grainH = 0
+        private var grainShown = 0
+        private var uGrainMat = -1; private var uGrainTex = -1; private var uGrainHistory = -1
+        private var uGrainStep = -1; private var uGrainStrength = -1
 
         private var yuvProg = 0
         private var lightProg = 0
@@ -405,6 +424,15 @@ class LightVideoView(
                     uScreenTex = GLES30.glGetUniformLocation(screenProg, "uTexture")
                 }
             }
+            grainProg = linkProgram(vert, loadAsset("shaders/grain_temporal.frag"))
+            grainOk = grainProg != 0
+            if (grainOk) {
+                uGrainMat = GLES30.glGetUniformLocation(grainProg, "uTexMatrix")
+                uGrainTex = GLES30.glGetUniformLocation(grainProg, "uTexture")
+                uGrainHistory = GLES30.glGetUniformLocation(grainProg, "uHistory")
+                uGrainStep = GLES30.glGetUniformLocation(grainProg, "uTexelStep")
+                uGrainStrength = GLES30.glGetUniformLocation(grainProg, "uStrength")
+            } else LightLog.w("Grain : shader refusé, Anime 90s sans débruitage temporel")
             for (set in yuvSets) GLES30.glGenTextures(3, set, 0)
             for (i in 0..5) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, yuvSets[i / 3][i % 3])
@@ -416,6 +444,7 @@ class LightVideoView(
             for (i in 0..1) { setW[i].fill(0); setH[i].fill(0) }
             uploaded = null; comparable = false; history.reset()
             motionTex = 0; motionFbo = 0; motionW = 0; motionH = 0
+            grainFbos.fill(0); grainTex.fill(0); grainW = 0; grainH = 0; grain.forget()
             fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0)
             fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0
             // Contexte GL neuf : les anciennes requêtes ont disparu avec le précédent
@@ -472,6 +501,7 @@ class LightVideoView(
                 planes[0].position(0)
                 val follows = history.onFrame(buf.timeUs, action != DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
                 comparable = follows && combOk && ensureMotion(sw, sh)
+                grain.onFrame(buf.timeUs, action == DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
             }
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
             val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
@@ -491,6 +521,7 @@ class LightVideoView(
             val fbo1xOk = if (needFbo1x) ensureFbos(sw, sh) else false
             val fbo2xOk = if (requested == ImageProfile.ANIME_90S && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
             if (requested != ImageProfile.ANIME_90S && fbo2x != 0) releaseFbo2x()
+            if (requested != ImageProfile.ANIME_90S && grainFbos[0] != 0) releaseGrain()
             val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk)
             if (active != requested) {
                 val reason = when {
@@ -557,10 +588,12 @@ class LightVideoView(
                 ImageProfile.ANIME_90S -> {
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
+                    // FEAT-046 — grain réduit d'après l'image d'avant (DVD -> historique), comptée dans la passe source
+                    val source = drawGrain(fboTex[0], sw, sh, action == DeinterlaceAction.NONE)
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawAnime90sSource(fboTex[0], sw, sh)
+                    drawAnime90sSource(source, sw, sh)
                     gpu?.end()
 
                     // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales)
@@ -627,6 +660,7 @@ class LightVideoView(
                     LightLog.i(report.line)
                     f?.take()?.let { LightLog.i(it) }
                     takeComb()?.let { LightLog.i(it) }
+                    grain.take()?.let { LightLog.i(it) }
                     if (report.fieldChoiceOff) f?.disable()
                     report.fallbackMessage?.let { msg ->
                         LightLog.w(msg)
@@ -811,6 +845,63 @@ class LightVideoView(
         }
 
         fun takeComb(): String? = history.take(combOk)
+
+        /** FEAT-046 — texture à filtrer ensuite : l'image débruitée, ou [srcTex] si le débruitage ne s'applique pas. */
+        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, progressive: Boolean): Int {
+            val step = grain.step(progressive && grainOk && ensureGrain(sw, sh))
+            if (step == GrainStep.OFF) return srcTex
+            if (step == GrainStep.REUSE) return grainTex[grainShown]
+            val before = grainTex[grainShown]
+            grainShown = 1 - grainShown
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, grainFbos[grainShown])
+            GLES30.glViewport(0, 0, sw, sh)
+            GLES30.glUseProgram(grainProg)
+            GLES30.glUniformMatrix4fv(uGrainMat, 1, false, RenderGeometry.IDENTITY, 0)
+            bindUnit(1, before); GLES30.glUniform1i(uGrainHistory, 1)
+            bindUnit(0, srcTex); GLES30.glUniform1i(uGrainTex, 0)
+            GLES30.glUniform2f(uGrainStep, 1f / sw, 1f / sh)
+            GLES30.glUniform1f(uGrainStrength, if (step == GrainStep.BLEND) Anime90sFilterParams.GRAIN_STRENGTH else 0f)
+            drawQuad(quadFbo)
+            return grainTex[grainShown]
+        }
+
+        /** S5 — texture ou FBO refusé : `Anime 90s` continue sans débruitage temporel. */
+        private fun ensureGrain(w: Int, h: Int): Boolean {
+            if (grainFbos[0] != 0 && grainW == w && grainH == h) return true
+            releaseGrain()
+            repeat(8) { GLES30.glGetError() }                            // erreurs d'avant : pas les nôtres
+            GLES30.glGenFramebuffers(2, grainFbos, 0)
+            GLES30.glGenTextures(2, grainTex, 0)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            var complete = true
+            for (i in 0..1) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, grainTex[i])
+                GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGB10_A2, w, h)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, grainFbos[i])
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, grainTex[i], 0)
+                complete = complete && GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
+            }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            val error = GLES30.glGetError()
+            grainW = w; grainH = h
+            if (complete && error == GLES30.GL_NO_ERROR) return true
+            releaseGrain()
+            grainOk = false
+            LightLog.w("Grain : texture refusée (erreur GL $error), Anime 90s sans débruitage temporel")
+            return false
+        }
+
+        private fun releaseGrain() {
+            grain.forget()
+            if (grainFbos[0] == 0) return
+            GLES30.glDeleteFramebuffers(2, grainFbos, 0)
+            GLES30.glDeleteTextures(2, grainTex, 0)
+            grainFbos.fill(0); grainTex.fill(0); grainW = 0; grainH = 0
+        }
 
         private fun drawLight(srcTex: Int, sw: Int, sh: Int) {
             GLES30.glUseProgram(lightProg)
