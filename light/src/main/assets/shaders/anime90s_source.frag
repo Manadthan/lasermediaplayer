@@ -17,6 +17,7 @@ uniform highp vec2 uTexelStep;    // (1/largeur, 1/hauteur)
 uniform float uDeblockStrength;   // 0.0 .. 1.0
 uniform float uDebandStrength;    // 0.0 .. 1.0
 uniform float uChromaSharpen;     // 0.0 .. 1.0
+uniform float uGrainWide;         // FEAT-064 : 0 = lissage 3×3 des aplats ; 1 = zone élargie, contre le gros grain coloré
 uniform int uUseColor;
 uniform vec3 uColorGain;
 uniform float uBlackLift;
@@ -67,17 +68,36 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     return outCol;
 }
 
+const float DIAG = 1.5;
+const float CARD = 2.0;
+const float CORNER = 1.5;
+const float WIDE_MIX = 0.95;
+const float WIDE_DEBAND = 0.80;
+
+// Poids d'un voisin d'après son écart. Zone large : tout le grain (≈ 3/255) est pris, un trait dès 10/255 est écarté
+const float LINE = 600.0;
+const float COLOR = 0.03;
+float alike(vec3 diff) {
+    float d2 = dot(diff, diff);
+    float dl = dot(diff, LUMA);
+    float k = min((3.0 * dl * dl + COLOR * d2) * LINE, 200.0);
+    return 1.0 / (1.0 + mix(d2 * 85.0, k * k, uGrainWide));
+}
+
 // 1b. FEAT-041 S2 — débruitage bilatéral 3×3 (8 taps) sur aplats avec masque Sobel (nettoie le grain 16 mm
 //     dans les aplats/peaux/ciels tout en préservant les traits d'encre et les frontières franches, FP16 à 720×480)
 vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
-    vec3 nw = texture(uTexture, clamp(uv + vec2(-px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 n  = texture(uTexture, clamp(uv + vec2(  0.0, -px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 ne = texture(uTexture, clamp(uv + vec2( px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 w  = texture(uTexture, clamp(uv + vec2(-px.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
-    vec3 e  = texture(uTexture, clamp(uv + vec2( px.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
-    vec3 sw = texture(uTexture, clamp(uv + vec2(-px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 s  = texture(uTexture, clamp(uv + vec2(  0.0,  px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 se = texture(uTexture, clamp(uv + vec2( px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
+    // FEAT-064 : lectures entre quatre pixels (diagonales à 1,5) et à 2 pixels, bien plus de pixels moyennés sans lecture en plus
+    highp vec2 d = px * mix(1.0, DIAG, uGrainWide);
+    highp vec2 c = px * mix(1.0, CARD, uGrainWide);
+    vec3 nw = texture(uTexture, clamp(uv + vec2(-d.x, -d.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 n  = texture(uTexture, clamp(uv + vec2(  0.0, -c.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 ne = texture(uTexture, clamp(uv + vec2( d.x, -d.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 w  = texture(uTexture, clamp(uv + vec2(-c.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
+    vec3 e  = texture(uTexture, clamp(uv + vec2( c.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
+    vec3 sw = texture(uTexture, clamp(uv + vec2(-d.x,  d.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 s  = texture(uTexture, clamp(uv + vec2(  0.0,  c.y), vec2(0.0), vec2(1.0))).rgb;
+    vec3 se = texture(uTexture, clamp(uv + vec2( d.x,  d.y), vec2(0.0), vec2(1.0))).rgb;
 
     // Gradient de Sobel 3×3 sur luminance : annule le grain aléatoire, reste élevé sur les vrais traits d'encre
     float lnw = dot(nw, LUMA), ln = dot(n, LUMA), lne = dot(ne, LUMA);
@@ -90,18 +110,24 @@ vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     float flatMask = 1.0 - smoothstep(0.065, 0.165, grad);
     if (flatMask <= 0.001) return col;
 
-    vec3 dn  = n  - col; float wn  = 1.0 / (1.0 + dot(dn,  dn)  * 85.0);
-    vec3 ds  = s  - col; float ws  = 1.0 / (1.0 + dot(ds,  ds)  * 85.0);
-    vec3 dw  = w  - col; float ww  = 1.0 / (1.0 + dot(dw,  dw)  * 85.0);
-    vec3 de  = e  - col; float we  = 1.0 / (1.0 + dot(de,  de)  * 85.0);
-    vec3 dnw = nw - col; float wnw = 0.7 / (1.0 + dot(dnw, dnw) * 85.0);
-    vec3 dne = ne - col; float wne = 0.7 / (1.0 + dot(dne, dne) * 85.0);
-    vec3 dsw = sw - col; float wsw = 0.7 / (1.0 + dot(dsw, dsw) * 85.0);
-    vec3 dse = se - col; float wse = 0.7 / (1.0 + dot(dse, dse) * 85.0);
+    float corner = mix(0.7, CORNER, uGrainWide);
+    float wn = alike(n - col), ws = alike(s - col), ww = alike(w - col), we = alike(e - col);
+    float wnw = corner * alike(nw - col), wne = corner * alike(ne - col), wsw = corner * alike(sw - col), wse = corner * alike(se - col);
 
-    float wSum = 1.0 + wn + ws + ww + we + wnw + wne + wsw + wse;
-    vec3 bilat = (col + n * wn + s * ws + w * ww + e * we + nw * wnw + ne * wne + sw * wsw + se * wse) / wSum;
-    return mix(col, bilat, flatMask * clamp(strength * 1.25, 0.0, 0.90));
+    vec4 sum = vec4(col, 1.0);
+    sum += vec4(n, 1.0) * wn + vec4(s, 1.0) * ws + vec4(w, 1.0) * ww + vec4(e, 1.0) * we;
+    sum += vec4(nw, 1.0) * wnw + vec4(ne, 1.0) * wne + vec4(sw, 1.0) * wsw + vec4(se, 1.0) * wse;
+    if (uGrainWide > 0.0) {                                          // 2e couronne, 4 lectures : le gros grain dépasse 5×5
+        vec3 f0 = texture(uTexture, clamp(uv + vec2( 3.5, 1.5) * px, vec2(0.0), vec2(1.0))).rgb;
+        vec3 f1 = texture(uTexture, clamp(uv + vec2(-1.5, 3.5) * px, vec2(0.0), vec2(1.0))).rgb;
+        vec3 f2 = texture(uTexture, clamp(uv + vec2(-3.5,-1.5) * px, vec2(0.0), vec2(1.0))).rgb;
+        vec3 f3 = texture(uTexture, clamp(uv + vec2( 1.5,-3.5) * px, vec2(0.0), vec2(1.0))).rgb;
+        float far = CORNER * uGrainWide;
+        sum += vec4(f0, 1.0) * (far * alike(f0 - col)) + vec4(f1, 1.0) * (far * alike(f1 - col));
+        sum += vec4(f2, 1.0) * (far * alike(f2 - col)) + vec4(f3, 1.0) * (far * alike(f3 - col));
+    }
+    vec3 bilat = sum.rgb / sum.a;
+    return mix(col, bilat, flatMask * mix(clamp(strength * 1.25, 0.0, 0.90), WIDE_MIX, uGrainWide));
 }
 
 // 2. Debanding spatial stochastique (4 taps symétriques : lisse aplats et grain léger, préserve les traits)
@@ -124,7 +150,8 @@ vec3 applySpatialDeband(highp vec2 uv, vec3 col, highp vec2 px, float strength) 
     float threshold = mix(0.020, 0.055, strength);
 
     float factor = clamp(1.0 - maxDiff / threshold, 0.0, 1.0);
-    return mix(col, avg, factor * strength * 0.85);
+    // Après le lissage large, un peu moins de ces 4 points : ils ne sont pas lissés
+    return mix(col, avg, factor * strength * mix(0.85, WIDE_DEBAND, uGrainWide));
 }
 
 // 3. Netteté chroma 4:2:0 guidée par la luminance (réduit le bavage rouge/bleu)
@@ -156,11 +183,14 @@ vec3 applyChromaSharpen(highp vec2 uv, vec3 col, highp vec2 px, float strength) 
     float wSum = wN + wS + wW + wE;
 
     vec2 guidedChroma = (yccN.yz * wN + yccS.yz * wS + yccW.yz * wW + yccE.yz * wE) / wSum;
-    vec2 sharpenedChroma = yccC.yz + (yccC.yz - guidedChroma) * (0.45 * strength);
     float lumaEdge = clamp(
         (abs(yccC.x - yccN.x) + abs(yccC.x - yccS.x) + abs(yccC.x - yccW.x) + abs(yccC.x - yccE.x)) * 2.5,
         0.0, 1.0
     );
+    // Les voisins relus ici ne sont pas lissés : sans contour, cet écart n'est que du grain coloré
+    vec2 chromaStep = yccC.yz - guidedChroma;
+    float drawn = smoothstep(0.15, 0.40, max(lumaEdge, 10.0 * max(abs(chromaStep.x), abs(chromaStep.y))));
+    vec2 sharpenedChroma = yccC.yz + chromaStep * (0.45 * strength * mix(1.0, drawn, uGrainWide));
     vec2 finalChroma = mix(sharpenedChroma, guidedChroma, lumaEdge * 0.65 * strength);
     return ycbcrToRgb(vec3(yccC.x, finalChroma));
 }

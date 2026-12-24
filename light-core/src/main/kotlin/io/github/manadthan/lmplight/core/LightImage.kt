@@ -209,6 +209,10 @@ object Anime90sFilterParams {
     const val OVERSCAN_Y = 0.02f
     /** FEAT-046 — part de l'image d'avant dans une zone fixe : le grain est réduit, pas effacé (Q3). */
     const val GRAIN_STRENGTH = 0.60f
+    /** FEAT-064 — la même part pour une image désentrelacée : le grain des DVD PAL y gênait davantage. */
+    const val GRAIN_STRENGTH_INTERLACED = 0.70f
+    /** FEAT-064 — lissage large des aplats (gros grain coloré), image désentrelacée seulement ; hachures et contours gardés. */
+    const val GRAIN_WIDE_INTERLACED = 1f
 }
 
 /**

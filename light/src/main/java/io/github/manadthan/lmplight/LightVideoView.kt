@@ -333,7 +333,7 @@ class LightVideoView(
 
         // Uniforms anime90s_source.frag
         private var uASrcMat = -1; private var uASrcTex = -1; private var uASrcSize = -1; private var uASrcStep = -1
-        private var uASrcDeblock = -1; private var uASrcDeband = -1; private var uASrcChroma = -1
+        private var uASrcDeblock = -1; private var uASrcDeband = -1; private var uASrcChroma = -1; private var uASrcWide = -1
         private var uASrcUseColor = -1; private var uASrcGain = -1; private var uASrcBlack = -1
         private var uASrcGamma = -1; private var uASrcSat = -1; private var uASrcUseGamut = -1; private var uASrcGamut = -1
 
@@ -407,6 +407,7 @@ class LightVideoView(
                 uASrcSize = GLES30.glGetUniformLocation(animeSrcProg, "uSourceSize")
                 uASrcStep = GLES30.glGetUniformLocation(animeSrcProg, "uTexelStep")
                 uASrcDeblock = GLES30.glGetUniformLocation(animeSrcProg, "uDeblockStrength")
+                uASrcWide = GLES30.glGetUniformLocation(animeSrcProg, "uGrainWide")
                 uASrcDeband = GLES30.glGetUniformLocation(animeSrcProg, "uDebandStrength")
                 uASrcChroma = GLES30.glGetUniformLocation(animeSrcProg, "uChromaSharpen")
                 uASrcUseColor = GLES30.glGetUniformLocation(animeSrcProg, "uUseColor")
@@ -590,11 +591,11 @@ class LightVideoView(
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // FEAT-046 — grain réduit d'après l'image d'avant (DVD -> historique), comptée dans la passe source
-                    val source = drawGrain(fboTex[0], sw, sh, action == DeinterlaceAction.NONE)
+                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE)
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawAnime90sSource(source, sw, sh)
+                    drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE)
                     gpu?.end()
 
                     // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales)
@@ -848,8 +849,8 @@ class LightVideoView(
         fun takeComb(): String? = history.take(combOk)
 
         /** FEAT-046 — texture à filtrer ensuite : l'image débruitée, ou [srcTex] si le débruitage ne s'applique pas. */
-        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, progressive: Boolean): Int {
-            val step = grain.step(progressive && grainOk && ensureGrain(sw, sh))
+        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean): Int {
+            val step = grain.step(grainOk && ensureGrain(sw, sh))
             if (step == GrainStep.OFF) return srcTex
             if (step == GrainStep.REUSE) return grainTex[grainShown]
             val before = grainTex[grainShown]
@@ -861,7 +862,8 @@ class LightVideoView(
             bindUnit(1, before); GLES30.glUniform1i(uGrainHistory, 1)
             bindUnit(0, srcTex); GLES30.glUniform1i(uGrainTex, 0)
             GLES30.glUniform2f(uGrainStep, 1f / sw, 1f / sh)
-            GLES30.glUniform1f(uGrainStrength, if (step == GrainStep.BLEND) Anime90sFilterParams.GRAIN_STRENGTH else 0f)
+            val part = if (interlaced) Anime90sFilterParams.GRAIN_STRENGTH_INTERLACED else Anime90sFilterParams.GRAIN_STRENGTH
+            GLES30.glUniform1f(uGrainStrength, if (step == GrainStep.BLEND) part else 0f)
             drawQuad(quadFbo)
             return grainTex[grainShown]
         }
@@ -923,7 +925,7 @@ class LightVideoView(
             drawQuad(quadFbo)
         }
 
-        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int) {
+        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean) {
             GLES30.glUseProgram(animeSrcProg)
             GLES30.glUniformMatrix4fv(uASrcMat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -933,6 +935,7 @@ class LightVideoView(
             GLES30.glUniform2f(uASrcStep, 1f / sw, 1f / sh)
             GLES30.glUniform1f(uASrcDeblock, Anime90sFilterParams.DEBLOCK_STRENGTH)
             GLES30.glUniform1f(uASrcDeband, Anime90sFilterParams.DEBAND_STRENGTH)
+            GLES30.glUniform1f(uASrcWide, if (interlaced) Anime90sFilterParams.GRAIN_WIDE_INTERLACED else 0f)
             GLES30.glUniform1f(uASrcChroma, Anime90sFilterParams.CHROMA_SHARPEN)
             GLES30.glUniform1i(uASrcUseColor, 1)
             GLES30.glUniform3f(uASrcGain, 1f, 1f, 1f)
