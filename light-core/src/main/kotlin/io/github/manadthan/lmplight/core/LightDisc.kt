@@ -21,9 +21,13 @@ data class Cell(val firstSector: Long, val lastVobuStart: Long, val lastSector: 
  */
 data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false, val gt: Int? = null,
     /** Nom du film (coffret [MovieBox]). */
-    val film: String? = null) {
+    val film: String? = null,
+    /** FEAT-062 : n° d'épisode d'un disque Dragon Box US ([episode] est alors une clé à part, voir [UsBox]). */
+    val us: Int? = null,
+    /** FEAT-062 : cellules à ne pas lire au début de [chapters] (avant le générique). */
+    val skipCells: Int = 0) {
     /** N° d'épisode montré et cherché dans les noms de fichiers. */
-    val number: Int get() = gt ?: episode
+    val number: Int get() = gt ?: us ?: episode
     val label: String get() = if (generic) film ?: "Titre $title" else "Épisode $number"
     /** « Épisode 5 — titre » (GT), sinon [label]. */
     val fullLabel: String get() = gt?.let(GtBox::titleOf)?.let { "$label — $it" } ?: label
@@ -85,8 +89,45 @@ class LightDisc private constructor(
     /** FEAT-052 — disque GT reconnu (1 à 11 : épisodes ; 12 : bonus, ouvert en liste de titres), ou null. */
     val gtDisc: Int? by lazy { gtNamed?.takeIf { gtProblem == null } }
 
-    private val boxNamed: MovieBox.Disc? by lazy {
+    /** FEAT-062 — disque Dragon Box US d'après l'étiquette, sinon le nom de l'ISO. */
+    private val usNamed: UsBox.Disc? by lazy {
         if (volume != null || gtNamed != null) null
+        else listOfNotNull(udfLabel, isoLabel).firstNotNullOfOrNull(UsBox::find) ?: UsBox.find(isoName)
+    }
+
+    private val usTitles: List<UsBox.TitleCells> by lazy {
+        if (usNamed == null) emptyList()
+        else vmg.titles.mapIndexedNotNull { i, t ->
+            runCatching {
+                val v = vts(t.titleSet)
+                UsBox.TitleCells(i + 1, (1..v.chapterCountOf(t.vtsTitle)).map { v.cellsOf(t.vtsTitle, it..it) })
+            }.getOrNull()
+        }
+    }
+
+    private val usLayout: UsBox.Layout? by lazy { usNamed?.let { UsBox.layout(it, usTitles) } }
+
+    /** FEAT-062 S7 / S8 — pourquoi un disque US est ouvert en liste de titres ; null si tout va bien (lit les IFO). */
+    val usProblem: String? get() = usLayout?.problem
+
+    /** FEAT-062 — disque Dragon Box US dont les épisodes sont trouvés, ou null. */
+    val usDisc: UsBox.Disc? get() = usNamed?.takeIf { usProblem == null }
+
+    /** FEAT-062 — titres leurres d'un disque US (vide pour tout autre disque, ou si aucun titre n'est complet). */
+    val decoys: Set<Int> by lazy {
+        if (usTitles.none { it.isComplete }) emptySet() else usTitles.filter { it.isLong && !it.isComplete }.map { it.title }.toSet()
+    }
+
+    /** FEAT-062 — épisode US lu au chapitre [chapter] d'un titre complet (menu du DVD) ; null : leurre, logo, fin du disque… */
+    fun usEpisodeAt(title: Int, chapter: Int): EpisodeRef? {
+        usDisc ?: return null
+        val at = usTitles.firstOrNull { it.title == title && it.isComplete }?.chapters?.getOrNull(chapter.coerceAtLeast(1) - 1)?.lastOrNull() ?: return null
+        val all = UsBox.reference(usTitles)!!.chapters
+        return episodes.firstOrNull { e -> e.chapters!!.any { c -> all[c - 1].any { it.firstSector == at.firstSector } } }
+    }
+
+    private val boxNamed: MovieBox.Disc? by lazy {
+        if (volume != null || gtNamed != null || usNamed != null) null
         else MovieBox.find(udfLabel) ?: MovieBox.find(isoLabel) ?: MovieBox.find(isoName)
     }
 
@@ -97,15 +138,16 @@ class LightDisc private constructor(
     val filmDisc: MovieBox.Disc? by lazy { boxNamed?.takeIf { filmProblem == null } }
 
     /** Ce que l'accueil retient de ce disque. */
-    fun known(): KnownDisc = KnownDisc(volume, label, discId, plain = gtProblem != null || filmProblem != null)
+    fun known(): KnownDisc = KnownDisc(volume, label, discId, plain = gtProblem != null || filmProblem != null || usProblem != null)
 
     /** « Vol. 18 », « Dragon Ball GT, disque 1 », ou null (DVD quelconque). */
     val shelfName: String? get() = volume?.let { "Vol. $it" } ?: gtDisc?.let { "${GtBox.NAME}, disque $it" }
         ?: filmDisc?.let { "${MovieBox.SERIES}, disque ${it.number}" }
+        ?: usDisc?.let { "${UsBox.NAME}, coffret ${it.box}, disque ${it.disc}" }
 
-    /** Épisodes individuels (titres 3..), vide si le disque n'est ni un volume DBZ ni un disque GT à épisodes. */
+    /** Épisodes individuels (titres 3..), vide si le disque n'est ni un volume DBZ, ni un disque GT à épisodes, ni un disque US. */
     val episodes: List<EpisodeRef> by lazy {
-        val v = volume ?: return@lazy gtDisc?.let(GtBox::refs).orEmpty()
+        val v = volume ?: return@lazy gtDisc?.let(GtBox::refs) ?: usLayout?.refs.orEmpty()
         (1..PonyCanyonLayout.episodesInVolume(v)).map {
             EpisodeRef(PonyCanyonLayout.firstEpisode(v) + it - 1, PonyCanyonLayout.FIRST_EPISODE_TITLE + it - 1)
         }
@@ -140,10 +182,10 @@ class LightDisc private constructor(
         }.getOrNull()
     }
 
-    /** FEAT-035 Q1 — titres principaux (durée ≥ [minDurationMs], défaut 60 s) ; si aucun, renvoie tous les titres. */
+    /** FEAT-035 Q1 — titres principaux (durée ≥ [minDurationMs], défaut 60 s), sans les [decoys] ; si aucun, renvoie tous les titres. */
     fun genericTitles(minDurationMs: Long = MIN_GENERIC_TITLE_MS): List<GenericTitle> {
         val all = allTitles()
-        return all.filter { it.durationMs >= minDurationMs }.ifEmpty { all }
+        return all.filter { it.durationMs >= minDurationMs && it.title !in decoys }.ifEmpty { all }
     }
 
     /** FEAT-035 — pistes audio intégrées au VTS du titre [ref]. */
@@ -188,7 +230,7 @@ class LightDisc private constructor(
     fun seekTables(ref: EpisodeRef): List<CellSeek> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: return emptyList()
         val v = vts(t.titleSet)
-        return v.seekTables(t.vtsTitle, ref.chapters, vobBase(t.titleSet, v))
+        return v.seekTables(t.vtsTitle, ref.chapters, vobBase(t.titleSet, v)).drop(ref.skipCells)
     }
 
     /** Cellules (secteurs absolus) de l'épisode, dans l'ordre de lecture. */
@@ -196,7 +238,7 @@ class LightDisc private constructor(
         val t = vmg.titles.getOrNull(ref.title - 1) ?: throw DiscException("titre ${ref.title} absent ($titleCount titres)")
         val v = vts(t.titleSet)
         val base = vobBase(t.titleSet, v)
-        return v.cellsOf(t.vtsTitle, ref.chapters).map { Cell(base + it.firstSector, base + it.lastVobuStart, base + it.lastSector) }
+        return v.cellsOf(t.vtsTitle, ref.chapters).drop(ref.skipCells).map { Cell(base + it.firstSector, base + it.lastVobuStart, base + it.lastSector) }
     }
 
     /**
@@ -206,7 +248,7 @@ class LightDisc private constructor(
     fun cellChapters(ref: EpisodeRef): List<Int> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: throw DiscException("titre ${ref.title} absent")
         val first = ref.chapters?.first ?: 1
-        val raw = vts(t.titleSet).cellChaptersOf(t.vtsTitle, ref.chapters).map { (it - first + 1).coerceAtLeast(1) }
+        val raw = vts(t.titleSet).cellChaptersOf(t.vtsTitle, ref.chapters).drop(ref.skipCells).map { (it - first + 1).coerceAtLeast(1) }
         return if (ref.generic) raw else raw.map { it.coerceAtMost(EpisodeChapters.COUNT) }
     }
 
@@ -222,7 +264,7 @@ class LightDisc private constructor(
     /** Références (PGC, cellule) 1-based de l'épisode dans son VTS (comparaison avec `tools/dvd_cells.py`). */
     fun cellRefs(ref: EpisodeRef): List<Pair<Int, Int>> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: throw DiscException("titre ${ref.title} absent")
-        return vts(t.titleSet).cellRefsOf(t.vtsTitle, ref.chapters)
+        return vts(t.titleSet).cellRefsOf(t.vtsTitle, ref.chapters).drop(ref.skipCells)
     }
 
     /** Plages de l'ISO que l'ouverture a le droit de lire : tête du disque et IFO (contrôle A1). */

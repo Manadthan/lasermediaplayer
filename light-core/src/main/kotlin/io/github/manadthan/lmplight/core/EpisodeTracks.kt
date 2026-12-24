@@ -34,11 +34,13 @@ data class EpisodeTrack(val track: ExternalAudioTrack, val file: FlacFile, val f
  */
 object EpisodeTracks {
     /** [gt] (FEAT-052) : épisode de Dragon Ball GT, qui n'a que les fichiers `DBGT_…` ; DBZ ne les prend jamais. */
-    fun forEpisode(episode: Int, mapping: EpisodeMapping?, files: List<FlacFile>, preference: List<String>, gt: Boolean = false): List<EpisodeTrack> {
+    fun forEpisode(episode: Int, mapping: EpisodeMapping?, files: List<FlacFile>, preference: List<String>, gt: Boolean = false,
+                   /** FEAT-062 S3 : aucun FLAC cherché par son nom (décalage inconnu sur ce disque). */
+                   catalogOnly: Boolean = false): List<EpisodeTrack> {
         val byName = files.groupBy { it.name.lowercase() }
         fun fileOf(audioFile: String) = fileOf(audioFile, files, byName)
         val catalog = mapping?.externalAudioTracks.orEmpty().filter { fileOf(it.audioFile) != null }
-        val discovered = files.filter {
+        val discovered = if (catalogOnly) emptyList() else files.filter {
             if (gt) GtBox.fileIsEpisode(it.name, episode) else TrackRules.matchesEpisode(it.name, episode) && !GtBox.ownsFile(it.name) && !FilmTracks.ownsFile(it.name)
         }.mapNotNull { f ->
             when (TrackRules.classifyTrack(f.path)) {
@@ -51,6 +53,13 @@ object EpisodeTracks {
         val catalogIds = catalog.map { it.id }.toSet()
         return merged.map { t -> EpisodeTrack(t, fileOf(t.audioFile)!!, t.id in catalogIds) }
             .sortedBy { t -> preference.indexOf(t.id).let { if (it < 0) Int.MAX_VALUE else it } }
+    }
+
+    /** Pistes de l'épisode [ref] ; disque US (FEAT-062 S3) : seulement celles que le catalogue de ce `disc_id` règle. */
+    fun forRef(ref: EpisodeRef, catalog: DvdCatalog, discId: String?, label: String?, volume: Int?, files: List<FlacFile>): List<EpisodeTrack> {
+        val us = ref.us != null
+        val mapping = LightCatalog.mapping(catalog, discId, label.takeIf { !us }, volume, ref.number)
+        return forEpisode(ref.number, mapping, files, catalog.defaultTrackPreference, gt = ref.gt != null, catalogOnly = us)
     }
 
     /** Fichier du dossier nommé [audioFile] par un catalogue : même chemin, sinon même nom. */

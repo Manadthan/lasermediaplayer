@@ -155,7 +155,7 @@ object EpisodeSubtitles {
      */
     fun forRef(ref: EpisodeRef, isoName: String, files: List<CloudFile>): Map<String, CloudFile> {
         if (ref.generic) return forTitle(isoName, ref.title, files)
-        val gt = ref.gt ?: return forEpisode(ref.episode, files)
+        val gt = ref.gt ?: return forEpisode(ref.number, files)
         val found = forTitle(isoName, ref.title, files) +
             byLanguage(files.filter { GtBox.fileIsEpisode(nameOf(it), gt) }) { SubtitleNames.languageOf(it.path) }
         return LANGS.filter { it in found }.associateWith { found.getValue(it) }

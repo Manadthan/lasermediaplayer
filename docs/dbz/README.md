@@ -120,6 +120,11 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
   associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT
   garde le n° de titre DVD comme clé** (`EpisodeRef.episode`), le n° d'épisode montré est `EpisodeRef.number`.
+- **Dragon Box US (FEAT-062)** : `light-core/UsBox.kt` reconnaît les 42 disques Funimation (`DRAGON_BOX_S1_D1`) par l'étiquette ou le nom de
+  l'ISO. Leurre = titre de plus d'une heure dont des cellules se répètent ou reculent ; les épisodes sont découpés (5 chapitres chacun) dans
+  le titre complet qui a le plus de chapitres, sans les cellules courtes d'avant le générique (`EpisodeRef.skipCells`). Disposition
+  inattendue : liste de titres sans les leurres. FLAC proposé seulement si un catalogue de ce `disc_id` le règle. **Clé de progression :
+  1000 + n° d'épisode**. Son du DVD : japonais au départ, choix gardé d'un épisode à l'autre. Test réel : `us/DRAGON_BOX_S1_D1.entetes.iso`.
 
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec

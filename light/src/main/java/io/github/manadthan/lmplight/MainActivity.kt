@@ -825,6 +825,8 @@ class MainActivity : Activity() {
                     LightLog.i("ISO ouvert$how en ${SystemClock.elapsedRealtime() - t0} ms : étiquette ${opened.label}, " +
                         "${opened.titleCount} titres, ${opened.shelfName ?: "volume non reconnu"}")
                     opened.gtProblem?.let { LightLog.w("Disque Dragon Ball GT à la disposition inattendue, ouvert comme un DVD quelconque : $it") }
+                    opened.usProblem?.let { LightLog.w("Disque Dragon Box US à la disposition inattendue, ouvert en liste de titres : $it") }
+                    if (opened.decoys.isNotEmpty()) LightLog.i("Titres leurres écartés : ${opened.decoys.size}")
                     opened.filmProblem?.let { LightLog.w("Coffret des films à la disposition inattendue, titres non nommés : $it") }
                 }
                 m.onSuccess { media = it }.onFailure { e ->
@@ -1184,8 +1186,9 @@ class MainActivity : Activity() {
                 }
             },
             onAc3Frame = { frameBytes -> audio.feed(frameBytes) },
-            shouldHandoffToEpisode = { title, _ ->
-                if (d.episodes.isNotEmpty()) d.episodes.any { it.title == title } || title in 1..2
+            shouldHandoffToEpisode = { title, chapter ->
+                if (d.usDisc != null) d.usEpisodeAt(title, chapter) != null
+                else if (d.episodes.isNotEmpty()) d.episodes.any { it.title == title } || title in 1..2
                 else title in genericMainTitles
             },
             onTitleEntered = { title, chapter ->
@@ -1227,6 +1230,7 @@ class MainActivity : Activity() {
     }
 
     private fun episodeForTitle(d: LightDisc, title: Int, chapter: Int): EpisodeRef? {
+        if (d.usDisc != null) return d.usEpisodeAt(title, chapter)
         if (d.episodes.isNotEmpty()) {
             d.episodes.firstOrNull { it.title == title }?.let { return it }
             // Play All : chapitre 1..5 = 1er épisode, 6..10 = 2e épisode, etc.
@@ -1350,8 +1354,7 @@ class MainActivity : Activity() {
         if (e.generic) return FilmTracks.forTitle(m.catalog, d.discId, d.label, e.title, m.flacs) { name ->
             if (missingFlacs.add(name)) LightLog.w("FLAC du catalogue absent du dossier (${e.label}) : $name")
         }
-        val mapping = LightCatalog.mapping(m.catalog, d.discId, d.label, d.volume, e.number)
-        return EpisodeTracks.forEpisode(e.number, mapping, m.flacs, m.catalog.defaultTrackPreference, gt = e.gt != null)
+        return EpisodeTracks.forRef(e, m.catalog, d.discId, d.label, d.volume, m.flacs)
     }
 
     private fun flacListing() = listingOf(flacFolderId())
@@ -1441,7 +1444,9 @@ class MainActivity : Activity() {
             return
         }
         // FEAT-056, FEAT-058 : FLAC ou piste du DVD (épisode enchaîné : la même ; sinon reprise, sinon préférence)
-        val startAudio = if (tracks.isNotEmpty()) FilmAudio.start(tracks, dvdAudio, if (next != null) next.trackId else resume?.trackId, settings.trackPref) else null
+        val savedAudio = if (next != null) next.trackId else resume?.trackId
+        val startAudio = if (tracks.isNotEmpty()) FilmAudio.start(tracks, dvdAudio, savedAudio, settings.trackPref)
+            else if (ref.us != null) FilmAudio.startDvd(dvdAudio, savedAudio) else null
         val chosen: EpisodeTrack? = startAudio?.track
         val subs = subtitlesOf(ref, target, m)
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
@@ -2591,8 +2596,9 @@ class Playing(
 
     /** FEAT-056 : film avec une VF FLAC. */
     val isFilm: Boolean get() = tracks.any { it.film }
-    /** Pistes du DVD proposées à côté des FLAC d'un film ou d'un épisode (FEAT-058) ; vide sans FLAC. */
-    fun dvdChoices(p: EpisodePlayer?): List<io.github.manadthan.lmplight.core.DvdAudioTrack> = if (tracks.isNotEmpty()) p?.dvdAudioTracks.orEmpty() else emptyList()
+    /** Pistes du DVD proposées à côté des FLAC d'un film ou d'un épisode (FEAT-058) ; vide sans FLAC, sauf disque US (FEAT-062 : langue gardée). */
+    fun dvdChoices(p: EpisodePlayer?): List<io.github.manadthan.lmplight.core.DvdAudioTrack> =
+        if (tracks.isNotEmpty() || ref.us != null) p?.dvdAudioTracks.orEmpty() else emptyList()
 }
 
 /** Préférences Android vues comme [KeyValueStore] (points de reprise). */
