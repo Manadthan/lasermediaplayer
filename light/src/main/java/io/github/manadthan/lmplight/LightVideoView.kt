@@ -489,6 +489,7 @@ class LightVideoView(
 
             gpu?.poll()?.forEach { governor.recordGpu(it.tag, it.passMs); gpuMs = it.totalMs }
             val epoch = governor.epoch
+            val counts = governor.startDraw(newPicture = next != null)
             val cpu0 = Debug.threadCpuTimeNanos()
             val t0 = System.nanoTime()
             val sw = buf.width
@@ -636,8 +637,8 @@ class LightVideoView(
             }
 
             val t1 = System.nanoTime()
-            if (holdOriginal) {
-                // « Maintenir : Original » : rendu Puriste, à ne pas compter au profil actif
+            if (holdOriginal || !counts) {
+                // « Maintenir : Original » (rendu Puriste) ou image redessinée : à ne pas compter au profil actif
                 gpu?.abandonFrame()
             } else {
                 gpu?.endFrame(epoch)

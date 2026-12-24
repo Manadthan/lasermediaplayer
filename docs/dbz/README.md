@@ -90,7 +90,7 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   `last_played|<isoKey>` et `played_at|<isoKey>`, non synchronisés.
   Image (FEAT-044) : filtres sur les pixels exacts du DVD, recadrage (SMPTE + overscan) dans la seule passe écran
   (`RenderGeometry`) ; primaires EBU en 576 lignes, SMPTE-C sinon ; journal `Rendu bilan` (temps GPU par passe, images
-  remplacées ; repli si > 2 % des images dépassent 33,3 ms, GPU compris) et `Affichage bilan` (régularité estimée).
+  remplacées ; repli si > 2 % des images dépassent 33,3 ms, GPU compris, images redessinées exclues) et `Affichage bilan` (régularité estimée).
   DVD entrelacés (FEAT-045) : `FieldChooser` garde, 9 images à l'avance, la trame qui rend le mouvement régulier ; `FieldHistory`
   dit si l'image d'avant est comparable (saut, coupe, progressif : non). `yuv_motion.frag` fait une carte de mouvement par blocs de
   8 × 8, puis `yuv_render.frag` compilé avec `#define HISTORY` affiche les deux trames dans les zones fixes et reconstruit les zones
