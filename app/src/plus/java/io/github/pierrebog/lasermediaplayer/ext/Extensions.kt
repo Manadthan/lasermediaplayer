@@ -602,6 +602,7 @@ private class PlaybackStatsProbe(
     private val deinterlace = io.github.manadthan.lmpplus.video.PlaybackStatsWindow.deinterlaceLabel(inner.mediaOptions)
     private val cadence = io.github.manadthan.lmpplus.video.FilmCadenceDetector()
     private var displayRate: Float? = null
+    private var logScreen = false
     private var playing = false
 
     private fun sample() {
@@ -611,6 +612,9 @@ private class PlaybackStatsProbe(
         val counters = io.github.manadthan.lmpplus.video.VlcCounters(
             s.decodedVideo, s.displayedPictures, s.lostPictures, s.lostAudioBuffers)
         window.sample(now, counters)?.let { SessionLog.i(app, it.line(shader, deinterlace)) }
+        val due = cadence.wantsSample(now)
+        /* Une fenêtre (4 s) après la demande : la fréquence que l'écran a vraiment prise. */
+        if (due && logScreen) { logScreen = false; logScreenMode() }
         cadence.sample(now, counters, player.frameRate)
         applyDisplayRate()
     }
@@ -621,6 +625,17 @@ private class PlaybackStatsProbe(
         displayRate = rate
         SessionLog.i(app, cadence.line(player.frameRate))
         player.setDisplayFrameRate(rate)
+        logScreen = true
+    }
+
+    /** Fréquence de l'écran et modes proposés, dans dbz.log : lisible sans PC (la ligne `display …` n'est qu'au logcat). */
+    private fun logScreenMode() {
+        val display = try {
+            app.getSystemService(android.hardware.display.DisplayManager::class.java)
+                ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        } catch (e: Exception) { null } ?: return
+        SessionLog.i(app, "Écran : ${display.mode.refreshRate} Hz (modes : " +
+            display.supportedModes.joinToString { "${it.physicalWidth}x${it.physicalHeight}@${it.refreshRate}" } + ")")
     }
 
     private fun interrupted() { window.reset(); cadence.interrupted() }
