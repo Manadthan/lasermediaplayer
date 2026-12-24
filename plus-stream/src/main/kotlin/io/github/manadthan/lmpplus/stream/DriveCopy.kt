@@ -15,6 +15,8 @@ import java.io.OutputStream
  * relance, l'avancement déjà reçu est relu sur Google ([DriveClient.queryUploadStatus]) et la copie repart à l'octet
  * suivant. Annulation ou échec définitif : la session est abandonnée, aucun fichier partiel n'est visible (S5).
  * Aucun jeton ni URI de session dans les messages.
+ *
+ * FEAT-062 — une fois la copie lancée, une coupure est attendue et l'envoi refait selon [retry].
  */
 class DriveCopy(
     private val client: DriveClient,
@@ -22,6 +24,7 @@ class DriveCopy(
     private val chunkSize: Int = DEFAULT_CHUNK_SIZE,
     private val copier: DiscCopier = DiscCopier(),
     private val subfolder: String = "",
+    private val retry: NetworkRetry = NetworkRetry.none(),
 ) {
     init {
         require(chunkSize >= MIN_CHUNK_SIZE && chunkSize % MIN_CHUNK_SIZE == 0 && chunkSize % SECTOR == 0) {
@@ -112,7 +115,10 @@ class DriveCopy(
             startByte = 0L
         }
         val activeState = st
-        val out = ChunkStream(index.discId, activeState, startByte, total, skipInitial = (startByte % SECTOR).toInt())
+        val out = ChunkStream(index.discId, activeState, startByte, total, skipInitial = (startByte % SECTOR).toInt()) { at ->
+            if (cancelled()) throw CopyCancelledException(at / SECTOR)
+            if (paused()) throw CopyPausedException(at / SECTOR)
+        }
         val report = try {
             copier.copy(
                 raw, keys, out,
@@ -136,7 +142,10 @@ class DriveCopy(
             ?: (runCatching { client.queryUploadStatus(activeState.sessionUri, total) }.getOrNull() as? DriveClient.UploadStatus.Complete)?.file
             ?: throw IOException("envoi Google Drive incomplet")
         if (file.size > 0 && file.size != total) throw IOException("objet envoyé incomplet : ${file.size} / $total octets")
-        uploadIndex(folderId, activeState.fileName, report.index)
+        // l'ISO est complet, seul l'index manque : annuler pendant une coupure garde l'état, il sera posé à la relance
+        retry.run({ if (cancelled() || paused()) throw CopyPausedException(total / SECTOR) }) {
+            uploadIndex(folderId, activeState.fileName, report.index)
+        }
         clearState(index.discId)
         return CloudCopy.Result(file.key, report, resumed = startByte > 0, parts = out.chunksSent)
     }
@@ -169,7 +178,9 @@ class DriveCopy(
         private var sentOffset: Long,
         private val total: Long,
         private var skipInitial: Int,
+        private val stop: (Long) -> Unit,
     ) : OutputStream() {
+        private val sender = DriveChunkSender(client, st.sessionUri, total, retry)
         private val buf = ByteArray(st.chunkSize)
         private var fill = 0
         var completed: CloudObject? = null
@@ -197,34 +208,28 @@ class DriveCopy(
         fun finish() { if (fill > 0) flushChunk() }
 
         private fun flushChunk() {
-            val data = if (fill == buf.size) buf else buf.copyOf(fill)
-            val isFinal = sentOffset + data.size == total
-            val status = try {
-                client.uploadChunk(st.sessionUri, sentOffset, data, total)
-            } catch (e: DriveException) {
-                // réponse perdue sur le dernier bloc : le fichier peut être finalisé côté Google
-                if (isFinal && e.kind == DriveException.Kind.NETWORK) {
-                    val q = runCatching { client.queryUploadStatus(st.sessionUri, total) }.getOrNull()
-                    if (q is DriveClient.UploadStatus.Complete) q else throw e
-                } else throw e
-            }
-            when (status) {
-                is DriveClient.UploadStatus.Complete -> {
-                    completed = status.file
-                    sentOffset += data.size
-                    chunksSent++
-                    fill = 0
-                }
-                is DriveClient.UploadStatus.Incomplete -> {
-                    sentOffset = status.receivedBytes
-                    chunksSent++
-                    fill = 0
-                }
-                DriveClient.UploadStatus.Gone -> {
-                    clearState(discId)
-                    throw IOException("session d'envoi expirée")
+            val end = sentOffset + fill
+            while (sentOffset < end) {
+                val from = fill - (end - sentOffset).toInt()            // Google a pu ne garder que le début du bloc
+                val data = if (from == 0 && fill == buf.size) buf else buf.copyOfRange(from, fill)
+                when (val status = sender.send(sentOffset, data) { stop(sentOffset) }) {
+                    is DriveClient.UploadStatus.Complete -> {
+                        completed = status.file
+                        sentOffset = end
+                    }
+                    is DriveClient.UploadStatus.Incomplete -> {
+                        // des octets déjà confirmés ont disparu : ils ne sont plus en mémoire, la reprise les relira
+                        if (status.receivedBytes < sentOffset) throw IOException("envoi Google Drive revenu en arrière")
+                        sentOffset = minOf(status.receivedBytes, end)
+                    }
+                    DriveClient.UploadStatus.Gone -> {
+                        clearState(discId)
+                        throw IOException("session d'envoi expirée")
+                    }
                 }
             }
+            chunksSent++
+            fill = 0
         }
     }
 

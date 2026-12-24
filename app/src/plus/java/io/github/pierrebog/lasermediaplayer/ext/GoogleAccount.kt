@@ -13,6 +13,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
 import io.github.manadthan.lmpplus.storage.SessionLog
@@ -22,6 +23,7 @@ import io.github.manadthan.lmpplus.stream.GoogleOAuth
 import io.github.manadthan.lmpplus.stream.GoogleToken
 import io.github.pierrebog.lasermediaplayer.MainActivity
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * FEAT-006b Q1 — le compte Google pour Drive :
@@ -118,7 +120,9 @@ internal object GoogleAccount : GoogleToken {
             val code = errorCode(e)
             Log.w(TAG, "FEAT-006b: Google authorization failed (write=$write, $code)")
             SessionLog.i(app, "Google Drive : échec autorisation ($code)")
-            throw DriveException(DriveException.Kind.AUTH, null, code, "connexion Google impossible")
+            // FEAT-062 : une coupure n'est pas un refus d'accès, la copie doit réessayer
+            val kind = if (offline(e)) DriveException.Kind.NETWORK else DriveException.Kind.AUTH
+            throw DriveException(kind, null, code, "connexion Google impossible")
         }
         if (r.hasResolution()) throw DriveException(DriveException.Kind.AUTH, null, "resolution", "connexion Google à refaire")
         return accept(r, write)
@@ -143,6 +147,11 @@ internal object GoogleAccount : GoogleToken {
         res.refreshToken?.takeIf { it.isNotBlank() }?.let { putSecret(refreshKey, it) }
         Log.i(TAG, "FEAT-006b: Google OAuth access refreshed (write=$write)")
         return res.accessToken
+    }
+
+    private fun offline(e: Exception): Boolean {
+        val api = (e.cause as? ApiException) ?: (e as? ApiException)
+        return e is TimeoutException || api?.statusCode == CommonStatusCodes.NETWORK_ERROR || api?.statusCode == CommonStatusCodes.TIMEOUT
     }
 
     private fun errorCode(e: Exception): String {

@@ -15,6 +15,8 @@ import java.io.OutputStream
  * relance, les parties déjà reçues sont relues sur le serveur ([S3Client.listParts]) et la copie repart au secteur de
  * la 1re partie manquante. Annulation ou échec définitif : l'envoi est abandonné, rien n'est visible (S5).
  * Aucune clé, URL signée ni nom de bucket dans les messages.
+ *
+ * FEAT-062 — une fois la copie lancée, une coupure est attendue et l'envoi refait selon [retry].
  */
 class CloudCopy(
     private val client: S3Client,
@@ -22,6 +24,7 @@ class CloudCopy(
     private val partSize: Int = DEFAULT_PART_SIZE,
     private val copier: DiscCopier = DiscCopier(),
     private val subfolder: String = "",
+    private val retry: NetworkRetry = NetworkRetry.none(),
 ) {
     init { require(partSize >= MIN_PART_SIZE && partSize % SECTOR == 0) { "taille de partie invalide : $partSize" } }
 
@@ -101,11 +104,16 @@ class CloudCopy(
         val parts = ArrayList(done.orEmpty())
         val startByte = parts.sumOf { it.size }
         check(startByte % SECTOR == 0L && parts.all { it.size == st.partSize.toLong() }) { "parties reçues incohérentes" }
-        val out = PartStream(st, parts)
+        val sent = { parts.sumOf { it.size } / SECTOR }
+        val stop = {
+            if (cancelled()) throw CopyCancelledException(sent())
+            if (paused()) throw CopyPausedException(sent())
+        }
+        val out = PartStream(st, parts, stop)
         val report = try {
             copier.copy(raw, keys, out, progress = { done, _, bad -> progress.update(done * SECTOR, total, bad) }, cancelled = cancelled,
                 startSector = startByte / SECTOR, paused = paused, trouble = trouble, onLimit = onLimit)
-                .also { out.finish() }
+                .also { out.finish(); retry.run(stop) { assemble(st, parts, total) } }
         } catch (e: CopyCancelledException) {
             abort(index.discId, st); throw e
         } catch (e: MissingTitleKeyException) {
@@ -115,17 +123,28 @@ class CloudCopy(
         } catch (e: NotDvdVideoException) {
             abort(index.discId, st); throw e
         }
+        // l'ISO est complet, seul l'index manque : annuler pendant une coupure garde l'état, il sera posé à la relance
+        retry.run({ if (cancelled() || paused()) throw CopyPausedException(sent()) }) {
+            val written = client.head(st.key)?.size
+            if (written != total) throw IOException("objet envoyé incomplet : $written / $total octets")
+            client.put(indexKey(st.key), report.index.toJson().toByteArray(), "application/json")
+        }
+        clearState(index.discId)
+        return Result(st.key, report, resumed = startByte > 0, parts = parts.size)
+    }
+
+    private fun assemble(st: CopyState, parts: List<S3Client.Part>, total: Long) {
         try {
             client.completeMultipart(st.key, st.uploadId, parts)
         } catch (e: S3Exception) {
-            // réponse perdue : l'objet peut être assemblé quand même ; sinon l'état reste pour la reprise
-            if (e.kind != S3Exception.Kind.NETWORK || runCatching { client.head(st.key)?.size }.getOrNull() != total) throw e
+            // réponse perdue : l'objet peut être assemblé quand même (l'envoi n'existe alors plus) ; sinon l'état reste
+            // pour la reprise. La taille seule ne suffit pas : en recopie, l'ancien objet a la même.
+            if (e.httpCode != 404 && !NetworkRetry.isTransient(e)) throw e
+            val done = runCatching { client.listParts(st.key, st.uploadId) == null && client.head(st.key)?.size == total }
+            if (done.getOrDefault(false)) return
+            // le réseau a coupé de nouveau pendant la vérification : c'est cette erreur qui dit de réessayer
+            throw done.exceptionOrNull() ?: e
         }
-        val written = client.head(st.key)?.size
-        if (written != total) throw IOException("objet envoyé incomplet : $written / $total octets")
-        client.put(indexKey(st.key), report.index.toJson().toByteArray(), "application/json")
-        clearState(index.discId)
-        return Result(st.key, report, resumed = startByte > 0, parts = parts.size)
     }
 
     /** Abandonne l'envoi en cours de ce disque, s'il y en a un (Annuler depuis l'écran de reprise). */
@@ -134,14 +153,16 @@ class CloudCopy(
     }
 
     private fun abort(discId: String, st: CopyState) {
-        runCatching { client.abortMultipart(st.key, st.uploadId) }
-        clearState(discId)
+        val failed = runCatching { client.abortMultipart(st.key, st.uploadId) }.exceptionOrNull()
+        // hors ligne : garder la trace de l'envoi, sinon ses parties resteraient (et seraient facturées) sans moyen de les effacer
+        if (failed == null || !NetworkRetry.isTransient(failed)) clearState(discId)
     }
 
     /** Découpe le flux de la copie en parties envoyées au fil de l'eau (une partie en mémoire au plus). */
     private inner class PartStream(
         private val st: CopyState,
         private val parts: MutableList<S3Client.Part>,
+        private val stop: () -> Unit,
     ) : OutputStream() {
         private val buf = ByteArray(st.partSize)
         private var fill = 0
@@ -164,7 +185,7 @@ class CloudCopy(
         private fun flushPart() {
             val data = if (fill == buf.size) buf else buf.copyOf(fill)
             val number = parts.size + 1
-            val etag = client.uploadPart(st.key, st.uploadId, number, data)
+            val etag = retry.run(stop) { client.uploadPart(st.key, st.uploadId, number, data) }
             parts += S3Client.Part(number, etag, fill.toLong())
             fill = 0
         }

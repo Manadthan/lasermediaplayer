@@ -21,6 +21,7 @@ import io.github.manadthan.lmpplus.stream.DriveDisc
 import io.github.manadthan.lmpplus.stream.DriveReadException
 import io.github.manadthan.lmpplus.stream.DvdIndex
 import io.github.manadthan.lmpplus.stream.DvdIndexer
+import io.github.manadthan.lmpplus.stream.NetworkRetry
 import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.TitleKeys
@@ -79,17 +80,18 @@ internal object DiscCopyHost {
             if (discIn(drive)?.kind == DiscKind.CD_AUDIO) return prepareCd(drive)
             val stateDir = File(app.filesDir, "cloud-copy")
             val subfolder = UserPrefsStore(app).copySubfolder
+            val retry = NetworkRetry(log = { log(Log.WARN, "copie : $it") })
             val target: Target = when (destination) {
                 CloudLibrary.SourceKind.S3 -> {
                     val config = CloudLibraryHost.source()?.forWriting() ?: throw IOException("pas de clé d'écriture")
-                    S3Target(CloudCopy(S3Client(config), stateDir, subfolder = subfolder))
+                    S3Target(CloudCopy(S3Client(config), stateDir, subfolder = subfolder, retry = retry))
                 }
                 CloudLibrary.SourceKind.DRIVE -> {
                     val config = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
                     val client = CloudLibraryHost.driveWriterFor(config)
                     // vérifier l'accès écriture et le dossier cible avant d'ouvrir le lecteur USB
                     client.resolveSubfolderId(subfolder)
-                    DriveTarget(DriveCopy(client, stateDir, subfolder = subfolder))
+                    DriveTarget(DriveCopy(client, stateDir, subfolder = subfolder, retry = retry))
                 }
             }
             val token = DriveConnections.fd(drive) ?: throw DiscGoneException(DriveReadException(DriveReadException.LASER_ERR_NO_DEVICE))
@@ -100,7 +102,7 @@ internal object DiscCopyHost {
                 disc = openDriveDisc(token) ?: throw IOException("lecteur inaccessible")
                 log(Log.INFO, "disque ouvert, destination=$destination, ${disc.size / 2048} secteurs")
                 val index = DvdIndexer.index(DecryptingSource(disc, NO_KEYS))
-                return Job(drive, disc, index, target)
+                return Job(drive, disc, index, target, retry)
             } catch (e: Throwable) {
                 runCatching { disc?.close() }
                 drives.endPlayback(drive, eject = false)
@@ -130,9 +132,10 @@ internal object DiscCopyHost {
             cd = NativeCd.open(token) ?: throw IOException("lecteur inaccessible")
             val toc = cd.toc() ?: throw IOException("table des matières illisible")
             log(Log.INFO, "CD audio ouvert, ${toc.tracks.size} pistes, ${toc.sectors} secteurs, données=${toc.dataTracks}, titres=${album?.title != null}")
+            val retry = NetworkRetry(log = { log(Log.WARN, "copie CD : $it") })
             val copy = CdCopy(client, File(app.filesDir, "cloud-copy"), File(app.cacheDir, "cd-copy"), toc, names, album?.cover,
-                              log = { log(Log.INFO, "copie CD : $it") })
-            return CdJob(drive, cd, copy)
+                              retry = retry, log = { log(Log.INFO, "copie CD : $it") })
+            return CdJob(drive, cd, copy, retry)
         } catch (e: Throwable) {
             runCatching { cd?.close() }
             drives.endPlayback(drive, eject = false)
@@ -140,11 +143,17 @@ internal object DiscCopyHost {
         }
     }
 
-    private class CdJob(private val drive: String, private val cd: NativeCd, private val copy: CdCopy) : DiscCopyFlow.Job {
+    private class CdJob(
+        private val drive: String,
+        private val cd: NativeCd,
+        private val copy: CdCopy,
+        private val retry: NetworkRetry,
+    ) : DiscCopyFlow.Job {
         private var closed = false
 
         override fun plan(): CloudCopy.Plan = copy.plan().also { log(Log.INFO, "copie CD : plan ${it.javaClass.simpleName}") }
         override fun track() = copy.track
+        override fun onNetworkLost(listener: (Boolean) -> Unit) { retry.listener = listener }
         override fun discard() = copy.discard()
 
         override fun run(
@@ -241,8 +250,11 @@ internal object DiscCopyHost {
         private val disc: DriveDisc,
         private val index: DvdIndex,
         private val target: Target,
+        private val retry: NetworkRetry,
     ) : DiscCopyFlow.Job {
         private var closed = false
+
+        override fun onNetworkLost(listener: (Boolean) -> Unit) { retry.listener = listener }
 
         override fun plan(): CloudCopy.Plan = target.plan(index).also { log(Log.INFO, "copie : plan ${it.javaClass.simpleName}") }
 

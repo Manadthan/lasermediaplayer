@@ -33,6 +33,7 @@ import io.github.manadthan.lmpplus.stream.DriveCopy
 import io.github.manadthan.lmpplus.stream.DvdIndexer
 import io.github.manadthan.lmpplus.stream.LocalIsoServer
 import io.github.manadthan.lmpplus.stream.PriorityByteSource
+import io.github.manadthan.lmpplus.stream.NetworkRetry
 import io.github.manadthan.lmpplus.stream.ReadTrouble
 import io.github.manadthan.lmpplus.stream.S3Client
 import io.github.manadthan.lmpplus.stream.TitleKeys
@@ -106,6 +107,7 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
             }
         }
 
+        val retry = NetworkRetry(log = { SessionLog.tagged(app, TAG, Log.WARN, "copie pendant la lecture : $it") })   // FEAT-062
         val backend = object : BackgroundCopyController.Backend {
             override fun prepare(): BackgroundCopyController.Job {
                 val index = DvdIndexer.index(DecryptingSource(low, NO_KEYS))
@@ -113,7 +115,7 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
                 return when (destination) {
                     CloudLibrary.SourceKind.S3 -> {
                         val config = CloudLibraryHost.source()?.forWriting() ?: throw IOException("pas de clé d'écriture")
-                        val copy = CloudCopy(S3Client(config), stateDir, subfolder = subfolder)
+                        val copy = CloudCopy(S3Client(config), stateDir, subfolder = subfolder, retry = retry)
                         object : BackgroundCopyController.Job {
                             override fun plan() = copy.plan(index)
                             override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, paused: () -> Boolean) =
@@ -124,7 +126,7 @@ internal class BackgroundCopyExtension(private val app: LaserApp) : PlaybackExte
                         val config = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
                         val client = CloudLibraryHost.driveWriterFor(config)
                         client.resolveSubfolderId(subfolder)
-                        val copy = DriveCopy(client, stateDir, subfolder = subfolder)
+                        val copy = DriveCopy(client, stateDir, subfolder = subfolder, retry = retry)
                         object : BackgroundCopyController.Job {
                             override fun plan() = copy.plan(index)
                             override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, paused: () -> Boolean) =

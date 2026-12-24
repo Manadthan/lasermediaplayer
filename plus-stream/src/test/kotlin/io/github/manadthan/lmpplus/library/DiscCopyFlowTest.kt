@@ -312,6 +312,32 @@ class DiscCopyFlowTest {
         assertTrue(rig.closed)
     }
 
+    @Test fun `FEAT-062 - reseau perdu affiche puis efface, l'attente ne compte pas dans le debit`() {
+        val seen = mutableListOf<Screen.Copying>()
+        var net: (Boolean) -> Unit = {}
+        val job = object : DiscCopyFlow.Job {
+            override fun plan() = CloudCopy.Plan.Fresh("dvd/DISC.iso")
+            override fun discard() {}
+            override fun close() {}
+            override fun onNetworkLost(listener: (Boolean) -> Unit) { net = listener }
+            override fun run(plan: CloudCopy.Plan, progress: CloudCopy.Progress, cancelled: () -> Boolean): CloudCopy.Outcome {
+                now += 10_000; progress.update(10_000_000, 100_000_000, 0)          // 1 Mo/s
+                net(true); now += 600_000; net(false)
+                now += 10_000; progress.update(20_000_000, 100_000_000, 0)
+                return CloudCopy.Result("dvd/DISC.iso", report(), resumed = false, parts = 1)
+            }
+        }
+        val f = DiscCopyFlow(object : DiscCopyFlow.Backend {
+            override fun destinations() = listOf(CloudLibrary.SourceKind.S3)
+            override fun prepare(drive: String, destination: CloudLibrary.SourceKind) = job
+        }, background = { it() }, post = { it() }, clock = { now })
+        f.listener = { (it as? Screen.Copying)?.let(seen::add) }
+        f.start("d", "Disque")
+        assertEquals(listOf(false, false, true, false, false), seen.map { it.networkLost })
+        assertEquals(1_000_000L, seen.last().bytesPerSecond)
+        assertTrue(f.screen is Screen.Done)
+    }
+
     @Test fun `Google Drive seul - copie directe vers Drive sans ecran de choix`() {
         val chosen = mutableListOf<CloudLibrary.SourceKind>()
         val multi = object : DiscCopyFlow.Backend {

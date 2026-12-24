@@ -224,6 +224,7 @@ private fun CopyingScreen(flow: DiscCopyFlow, s: Screen.Copying) {
         Muted(when {
             s.cancelling -> stringResource(R.string.copy_cancelling)
             s.pausing -> stringResource(R.string.copy_pausing)
+            s.networkLost -> stringResource(R.string.copy_network_lost)
             speed == null -> stringResource(R.string.copy_measuring)
             else -> stringResource(R.string.copy_speed, String.format(locale, "%.1f", speed / 1e6),
                                    formatDuration(s.remainingMs ?: 0))
