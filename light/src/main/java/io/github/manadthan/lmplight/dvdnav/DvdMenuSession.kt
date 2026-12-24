@@ -2,6 +2,7 @@ package io.github.manadthan.lmplight.dvdnav
 
 import io.github.manadthan.lmplight.core.DvdSpuDecoder
 import io.github.manadthan.lmplight.core.MenuAc3Demuxer
+import io.github.manadthan.lmplight.core.MenuHandoff
 import io.github.manadthan.lmplight.core.Mpeg2EsParser
 import io.github.manadthan.lmplight.core.RangeFetcher
 import io.github.manadthan.lmplight.core.SequenceInfo
@@ -304,6 +305,7 @@ class DvdMenuSession(
     @Volatile private var currentButtons: List<DvdMenuButton> = emptyList()
     @Volatile private var currentHighlight: Int = 1
     @Volatile private var inBonusTitle: Boolean = false
+    private val handoff = MenuHandoff()
     private var clockBasePts: Long = -1L
     private var clockBaseWallNs: Long = 0L
     private var thread: Thread? = null
@@ -331,6 +333,7 @@ class DvdMenuSession(
             val h = handle
             if (h != 0L) {
                 val hit = DvdNavNative.nativeMouseActivate(h, dvdX, dvdY) != 0
+                if (hit) handoff.onChosen()
                 if (!hit && currentButtons.isEmpty()) {
                     DvdNavNative.nativeStillSkip(h)
                 }
@@ -343,7 +346,7 @@ class DvdMenuSession(
         postAction {
             val h = handle
             if (h != 0L) {
-                DvdNavNative.nativeActivateButton(h, buttonId)
+                if (DvdNavNative.nativeActivateButton(h, buttonId) != 0) handoff.onChosen()
             }
         }
     }
@@ -419,8 +422,6 @@ class DvdMenuSession(
         val spuAssembler = SpuAssembler()
         val ac3Demuxer = MenuAc3Demuxer()
         var lastSpu: SpuImage? = null
-        var jumpedToRoot = false
-        var menuShown = false
         val frameSink: (ByteBuffer, Int, Int, Long) -> Unit = { yuv, w, fh, pts -> paceAndEmit(yuv, w, fh, pts) }
         try {
             while (!closed.get()) {
@@ -435,24 +436,23 @@ class DvdMenuSession(
                 val title = meta[3]
                 val part = meta[4]
                 if (isVts && title > 0) {
-                    if (menuShown) {
-                        if (shouldHandoffToEpisode(title, part)) {
+                    when (handoff.onTitle(shouldHandoffToEpisode(title, part), skipIntros = !playPreMenuIntros)) {
+                        MenuHandoff.Action.PLAYER -> {
                             // Titre du catalogue : fermeture immédiate et bascule vers EpisodePlayer
                             onTitleEntered(title, part)
                             break
-                        } else {
-                            // FEAT-031b : bonus / titre hors catalogue lu directement avec son AC-3
-                            inBonusTitle = true
                         }
-                    } else if (!jumpedToRoot && (!playPreMenuIntros || shouldHandoffToEpisode(title, part))) {
-                        // Fin des annonces d'avant-menu sur un disque qui enchaîne vers Play All (ex. DBZ Vol. 18) :
-                        // comme l'utilisateur a demandé le menu DVD, bascule vers le menu racine.
-                        jumpedToRoot = true
-                        resetClock()
-                        if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
-                            DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
+                        MenuHandoff.Action.ROOT_MENU -> {
+                            // Fin des annonces d'avant-menu sur un disque qui enchaîne vers Play All (ex. DBZ Vol. 18) :
+                            // comme l'utilisateur a demandé le menu DVD, bascule vers le menu racine.
+                            resetClock()
+                            if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
+                                DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
+                            }
+                            continue
                         }
-                        continue
+                        // FEAT-031b : bonus / titre hors catalogue lu directement avec son AC-3
+                        MenuHandoff.Action.STAY -> if (handoff.menuShown) inBonusTitle = true
                     }
                 } else {
                     inBonusTitle = false
@@ -477,13 +477,13 @@ class DvdMenuSession(
                     DvdNavNative.NAV_PACKET, DvdNavNative.HIGHLIGHT -> {
                         currentHighlight = meta[5].coerceAtLeast(1)
                         if (refreshButtons(h)) {
-                            menuShown = true
+                            handoff.onButtons()
                             lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
-                        } else if (!playPreMenuIntros && !jumpedToRoot && !menuShown) {
+                        } else if (!playPreMenuIntros && !handoff.jumpedToRoot && !handoff.menuShown) {
                             // Mode saut d'intro : saut direct au menu racine (A1/A2 ≤ 15 Mo)
                             if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) != 0 ||
                                 DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE) != 0) {
-                                jumpedToRoot = true
+                                handoff.onRootJump()
                                 resetClock()
                             }
                         }
@@ -491,11 +491,11 @@ class DvdMenuSession(
                     DvdNavNative.STILL_FRAME -> {
                         decoder.flush(frameSink)
                         resetClock()
-                        if (refreshButtons(h)) menuShown = true
+                        if (refreshButtons(h)) handoff.onButtons()
                         lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                         val stillSec = meta[1]
-                        if (!playPreMenuIntros && !menuShown && !jumpedToRoot) {
-                            jumpedToRoot = true
+                        if (!playPreMenuIntros && !handoff.menuShown && !handoff.jumpedToRoot) {
+                            handoff.onRootJump()
                             DvdNavNative.nativeStillSkip(h)
                             if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) == 0) {
                                 DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_TITLE)
@@ -514,7 +514,7 @@ class DvdMenuSession(
                         lastSpu = null
                         ac3Demuxer.reset()
                         DvdNavNative.nativeClut(h, clut)
-                        if (refreshButtons(h)) menuShown = true
+                        if (refreshButtons(h)) handoff.onButtons()
                     }
                 }
             }

@@ -118,6 +118,32 @@ class DvdMenuNativeTest {
         }
     }
 
+    /**
+     * FEAT-062 — vrais menus d'un disque aux boutons invisibles avant les bandes-annonces (ISO creuse, séquences raccourcies, hors Git) :
+     * même si une bande-annonce compte comme titre principal, le menu s'affiche et rien ne part dans le lecteur sans un choix.
+     */
+    @Test fun feat062HiddenButtonsBeforeTrailers() {
+        assumeTrue("liblmplight.so hôte absente", DvdNavNative.available)
+        val iso = File(System.getenv("MEDIA_DIR") ?: "${System.getProperty("user.home")}/lab-media", "us/DRAGON_BOX_S1_D1.menus.iso")
+        assumeTrue("menus du disque US absents", iso.isFile)
+        for (mains in listOf((25..26).toSet(), (3..26).toSet())) {
+            val (fetcher, closeable) = fileFetcher(iso)
+            closeable.use {
+                val menu = CountDownLatch(1); val title = CountDownLatch(1)
+                val entered = AtomicReference<Pair<Int, Int>?>(null)
+                val s = DvdMenuSession(BlockCachedReader(fetcher, iso.length()), onButtons = { b, _ -> if (b.size == 3) menu.countDown() },
+                    shouldHandoffToEpisode = { t, _ -> t in mains }, onTitleEntered = { t, p -> entered.set(t to p); title.countDown() }, pacePlayback = false)
+                s.start()
+                try {
+                    assertTrue("menu affiché ($mains)", menu.await(5, TimeUnit.SECONDS))
+                    assertEquals("rien ne s'ouvre sans choix", null, entered.get())
+                    s.activateButton(1)
+                    assertTrue(title.await(5, TimeUnit.SECONDS)); assertEquals(25 to 1, entered.get())
+                } finally { s.close() }
+            }
+        }
+    }
+
     /** A2 — 5 cycles ouvrir/fermer sur Vol. 18 : 0 session restante et 0 fuite mémoire native significative. */
     @Test fun a2FiveOpenCloseCyclesNoNativeLeak() {
         assumeTrue("liblmplight.so hôte absente", DvdNavNative.available)
