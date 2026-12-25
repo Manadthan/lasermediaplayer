@@ -28,6 +28,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import io.github.manadthan.lmplight.core.TvFocusRule
 import io.github.manadthan.lmplight.core.CdDisc
 import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.DiscState
@@ -154,10 +155,15 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private var offlineOn = false
     private val boundRows = HashSet<RowHolder>()
 
+    /** FEAT-068 : vues refaites (série choisie, recherche, liste relue). */
+    var onRendered: (() -> Unit)? = null
+    /** FEAT-068 : marges de sécurité d'une TV, en plus de celles des rangées. */
+    private val edge = if (Tv.on) Tv.EDGE_H - MARGIN else 0
+
     init {
         orientation = VERTICAL
         setBackgroundColor(LightPalette.BG_DEEP)
-        isFocusableInTouchMode = true
+        if (Tv.on) setPadding(dp(edge), dp(Tv.EDGE_V - 12), dp(edge), dp(Tv.EDGE_V)) else isFocusableInTouchMode = true
         addView(top, LayoutParams(MATCH, WRAP))
         addView(notices, LayoutParams(MATCH, WRAP).apply { marginStart = dp(MARGIN); marginEnd = dp(MARGIN) })
         list.setPadding(0, dp(4), 0, dp(24))
@@ -170,7 +176,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private fun dp(v: Int) = LightStyle.dp(act, v)
     private val landscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private val coverW get() = if (landscape) 168 else 156
-    private fun columns() = ((resources.configuration.screenWidthDp - 2 * MARGIN + GAP) / (coverW + GAP)).coerceAtLeast(2)
+    private fun columns() = ((resources.configuration.screenWidthDp - 2 * edge - 2 * MARGIN + GAP) / (coverW + GAP)).coerceAtLeast(2)
 
     /** Bouton « Hors-ligne (n) » de l'en-tête. */
     fun setOffline(label: String, on: Boolean) { offlineLabel = label; offlineOn = on }
@@ -209,7 +215,46 @@ class LightHome(private val act: Activity, private val state: HomeState, private
 
     private fun hideKeyboard() {
         (act.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
-        requestFocus()
+        if (Tv.on) list.requestFocus() else requestFocus()
+    }
+
+    /**
+     * FEAT-068 S2 — haut / bas à la télécommande : rangée voisine amenée à l'écran, élément le plus proche en largeur.
+     * RecyclerView seul recycle la rangée qui a le focus quand la suivante dépasse de l'écran, et le focus part en haut.
+     * [focused] : bas de la liste, on n'en sort pas ; null : recherche normale (haut de la liste, vers l'en-tête).
+     */
+    private fun nextRow(focused: View, down: Boolean, cols: Int): View? {
+        val item = list.findContainingItemView(focused) ?: return null
+        val x = centerX(focused)
+        // du bouton « tout afficher » à ses jaquettes
+        if (down && focused is Button) (item as? ViewGroup)?.let { inner(it) }?.let { r -> closest(r, x)?.let { return it } }
+        var pos = list.getChildAdapterPosition(item)
+        if (pos < 0) return null
+        while (true) {
+            pos = TvFocusRule.neighbour(pos, down, cols, rows.size) { rows[it] is Row.Cell } ?: return if (down) focused else null
+            val target = reveal(pos, down) ?: return focused
+            closest(inner(target) ?: target, x)?.let { return it }
+        }
+    }
+
+    private fun inner(item: View): RecyclerView? = (item as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { g.getChildAt(it) as? RecyclerView } }
+
+    private fun centerX(v: View): Int { val at = IntArray(2); v.getLocationOnScreen(at); return at[0] + v.width / 2 }
+
+    private fun closest(root: View, x: Int): View? =
+        root.getFocusables(View.FOCUS_DOWN).filter { it.isShown && it !is RecyclerView }.minByOrNull { kotlin.math.abs(centerX(it) - x) }
+
+    /** Amène l'élément [pos] entier à l'écran (défilement immédiat). */
+    private fun reveal(pos: Int, down: Boolean): View? {
+        val lm = list.layoutManager ?: return null
+        val step = (list.height / 3).coerceAtLeast(1) * if (down) 1 else -1
+        var left = 40
+        while (lm.findViewByPosition(pos) == null && left-- > 0) list.scrollBy(0, step)
+        val v = lm.findViewByPosition(pos) ?: return null
+        val low = v.bottom - (list.height - list.paddingBottom)
+        val high = v.top - list.paddingTop
+        if (high < 0) list.scrollBy(0, high) else if (low > 0) list.scrollBy(0, minOf(low, high))
+        return lm.findViewByPosition(pos)
     }
 
     private val onAll get() = !state.searching && state.series == null && (data?.series?.size ?: 0) > 1
@@ -233,7 +278,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         if (state.searching && d != null) searchHeader(d) else homeHeader(d)
         val cols = columns()
         val side = dp(MARGIN - GAP / 2)
-        val lm = GridLayoutManager(act, cols)
+        val lm = object : GridLayoutManager(act, cols) {
+            override fun onInterceptFocusSearch(focused: View, direction: Int): View? =
+                if (Tv.on && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP)) nextRow(focused, direction == View.FOCUS_DOWN, cols)
+                else super.onInterceptFocusSearch(focused, direction)
+        }
         lm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
             override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Cell) 1 else cols
         }
@@ -245,6 +294,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             if (state.order != order()) { state.allScroll = null; state.rowScroll.clear() }
             state.allScroll?.let(lm::onRestoreInstanceState)
         } else state.viewScroll?.let(lm::onRestoreInstanceState)
+        onRendered?.invoke()
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -350,6 +400,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             setOnEditorActionListener { _, _, _ -> hideKeyboard(); true }
             layoutParams = LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8); marginEnd = dp(8) }
         }
+        if (state.query.isEmpty()) Tv.mark(edit, "recherche", Tv.FIELD)
         val clear = LightStyle.button(act, "Effacer") { edit.setText("") }.apply {
             minimumHeight = dp(48)
             visibility = if (state.query.isEmpty()) View.GONE else View.VISIBLE
@@ -420,7 +471,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                     gravity = Gravity.CENTER_HORIZONTAL
                     setPadding(dp(16), dp(40), dp(16), dp(20))
                     addView(label(r.text, 17f, secondary = true).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(14)) })
-                    r.action?.let { a -> addView(LightStyle.button(act, a, accent = true) { r.onClick() }.apply { minimumHeight = dp(48) }, LayoutParams(WRAP, WRAP)) }
+                    r.action?.let { a -> addView(LightStyle.button(act, a, accent = true) { r.onClick() }.apply { minimumHeight = dp(48); Tv.mark(this, "message", Tv.ACTION) }, LayoutParams(WRAP, WRAP)) }
                 }
             }
         }
@@ -602,6 +653,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 seriesName ?: series.name, disc.label, disc.detail,
                 if (st.seen) "vu" else null, if (st.fraction != null) "commencé" else null, if (pinned) "hors-ligne" else null,
             ).joinToString(", ")
+            Tv.mark(itemView, "disque|$key")
             itemView.setOnClickListener { cb.openDisc(disc) }
             itemView.setOnLongClickListener { cb.moveDisc(series, disc); true }
         }
@@ -643,6 +695,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             image.setImageBitmap(null)
             if (cd.images[CdImage.FRONT] != null) cb.cdCover(cd) { b -> if (b != null && image.tag == cd.folder) image.setImageBitmap(b) }
             itemView.contentDescription = listOf("CD audio", cd.title, who).filter { it.isNotEmpty() }.joinToString(", ")
+            Tv.mark(itemView, "cd|${cd.folder}")
             itemView.setOnClickListener { cb.openCd(cd) }
         }
     }
@@ -690,6 +743,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             bar.visibility = if (known) View.VISIBLE else View.GONE
             bar.progress = last.progressFraction
             card.contentDescription = "Reprendre ${s.name}, ${name.text}, ${time.text}"
+            Tv.mark(card, "reprise|${last.isoKey}")
             card.setOnClickListener { cb.resume(last, disc) }
         }
     }

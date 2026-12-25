@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -81,7 +82,7 @@ class CdAlbumView(
         body.addView(top, LayoutParams(MATCH, WRAP))
         list.divider = ColorDrawable(Color.TRANSPARENT)
         list.dividerHeight = dp(6)
-        list.selector = ColorDrawable(Color.TRANSPARENT)
+        Tv.styleList(list)
         list.setPadding(0, dp(6), 0, dp(12))
         list.clipToPadding = false
         list.adapter = Tracks()
@@ -94,6 +95,15 @@ class CdAlbumView(
             override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
             override fun onStopTrackingTouch(s: SeekBar) { dragging = false; if (CdMusic.isCurrent(disc)) CdMusic.seek(s.progress.toLong()) }
         })
+        // FEAT-068 : flèches de la télécommande sur le curseur
+        if (Tv.on) seek.setOnKeyListener { _, key, e ->
+            val step = when (key) { KeyEvent.KEYCODE_DPAD_LEFT -> -10_000L; KeyEvent.KEYCODE_DPAD_RIGHT -> 10_000L; else -> 0L }
+            if (step != 0L && e.action == KeyEvent.ACTION_DOWN && CdMusic.isCurrent(disc)) {
+                CdMusic.seek((CdMusic.positionMs + step).coerceIn(0L, CdMusic.durationMs.coerceAtLeast(0L)))
+                progress()
+            }
+            step != 0L
+        }
         bar.addView(now)
         bar.addView(seek, LayoutParams(MATCH, dp(40)))
         bar.addView(LinearLayout(context).apply {

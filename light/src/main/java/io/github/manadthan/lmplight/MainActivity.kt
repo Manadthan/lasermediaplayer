@@ -111,6 +111,9 @@ import io.github.manadthan.lmplight.core.SubtitleSize
 import io.github.manadthan.lmplight.core.SubtitleTrack
 import io.github.manadthan.lmplight.core.DvdSpuDecoder
 import io.github.manadthan.lmplight.core.VideoDecoderChoice
+import io.github.manadthan.lmplight.core.TvKeyAction
+import io.github.manadthan.lmplight.core.TvPlayerKeys
+import io.github.manadthan.lmplight.core.TvPlayerState
 import io.github.manadthan.lmplight.core.VideoDecoderRule
 import io.github.manadthan.lmplight.core.VolumeProgress
 import io.github.manadthan.lmplight.core.WatchedStore
@@ -239,11 +242,13 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         System.setProperty("http.maxConnections", "8")
         LightLog.init(this)
+        Tv.init(this)
+        if (Tv.on) focus = TvFocus(this, ::focusScreen)
         LightNet.install()
         auth = GoogleAuth(this)
         updater = LightUpdater(this, side, main, busy = { offlineDownloadingKey != null })
         updater.flow.listener = { refreshUpdateBanner() }
-        LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}")
+        LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}${if (Tv.on) ", TV" else ""}")
         if (settings.autoCheckUpdates) updater.check()
         isoPath += DriveFolder("root", "Mon Drive")
         prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") isoPath += DriveFolder(it[0], it[1]) }
@@ -294,28 +299,90 @@ class MainActivity : Activity() {
         backRow?.arrange()   // FEAT-051 : vignette du dos à côté ou au-dessus, liste laissée en place
     }
 
+    // --- FEAT-068 : télécommande d'une TV ----------------------------------------------------------------------
+
+    /** Focus des écrans ; null sur tablette. */
+    private var focus: TvFocus? = null
+    /** Carte posée sur l'image du lecteur (erreur, épisode suivant). */
+    private var playerCard: View? = null
+    /** Touches dont l'appui a été traité ici : leur relâchement l'est aussi. */
+    private val heldKeys = HashSet<Int>()
+    private var lastJumpAt = 0L
+
+    /** Écran dont [TvFocus] place le focus ; null dans le lecteur, qui a ses propres règles ([TvPlayerKeys]). */
+    private fun focusScreen(): String? = when (screen) {
+        Screen.PLAYER -> if (player != null) null else "PLAYER"
+        Screen.LIBRARY -> "LIBRARY|" + if (homeState.searching) "recherche" else homeState.series.orEmpty()
+        Screen.EPISODES -> "EPISODES|" + iso?.key
+        Screen.FOLDERS -> "FOLDERS|" + if (auth.connected) browse.lastOrNull()?.id else "connexion"
+        Screen.CD -> "CD|" + cdView?.disc?.folder
+        else -> screen.name
+    }
+
+    override fun setContentView(view: View?) {
+        super.setContentView(view)
+        focus?.rebuilt()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val f = focus ?: return super.dispatchKeyEvent(event)
+        if (screen == Screen.PLAYER && player != null) return playerKey(event) || super.dispatchKeyEvent(event)
+        // touche pressée dans le lecteur et relâchée sur l'écran suivant : pas un clic
+        if (event.action == KeyEvent.ACTION_UP && heldKeys.remove(event.keyCode)) return true
+        f.onKey(event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** S3 à S6 — touche dans le lecteur ; faux : laissée à Android. */
+    private fun playerKey(event: KeyEvent): Boolean {
+        val key = event.keyCode
+        if (event.action == KeyEvent.ACTION_UP) return heldKeys.remove(key)
+        val bar = activePlayerBar
+        if (event.action != KeyEvent.ACTION_DOWN || bar == null) return false
+        val state = if (playerCard?.visibility == View.VISIBLE) TvPlayerState.CARD else bar.tvState()
+        val action = TvPlayerKeys.action(state, key)
+        if (state != TvPlayerState.CARD) bar.poke()
+        if (action == TvKeyAction.Pass) return false
+        val t = SystemClock.elapsedRealtime()
+        if (event.repeatCount > 0 && !TvPlayerKeys.repeats(action, t - lastJumpAt)) return true
+        lastJumpAt = t
+        heldKeys += key
+        when (action) {
+            TvKeyAction.ShowControls -> bar.show()
+            TvKeyAction.HideControls -> bar.hide()
+            TvKeyAction.ToggleAndShow -> { mediaAction(MediaKeyAction.PLAY_PAUSE); bar.show() }
+            TvKeyAction.Skip -> bar.skip()
+            is TvKeyAction.Media -> mediaAction(action.action)
+            TvKeyAction.Pass -> Unit
+        }
+        return true
+    }
+
     /** FEAT-043 S1 / S6 — commandes média matérielles (casque Bluetooth, télécommande, clavier), ignorées si verrouillé. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (screen == Screen.PLAYER && !playerLocked) {
-            val pl = player
-            val ch = activeChapters
-            val bar = activePlayerBar
+        // TV : déjà traitées par [playerKey] ; ici les flèches doivent rester au focus
+        if (!Tv.on && screen == Screen.PLAYER && !playerLocked) {
             val action = MediaKeyMapper.map(keyCode)
-            if (pl != null && ch != null && action != null) {
-                when (action) {
-                    MediaKeyAction.PLAY_PAUSE -> { pl.togglePause(); bar?.onNotify?.invoke(if (pl.isPlaying) "Lecture" else "Pause") }
-                    MediaKeyAction.PLAY -> { pl.play(); bar?.onNotify?.invoke("Lecture") }
-                    MediaKeyAction.PAUSE -> { pl.pause(); bar?.onNotify?.invoke("Pause") }
-                    MediaKeyAction.BACK_10 -> { pl.seekTo(Jumps.back10(pl.positionMs, ch), JumpKind.BACK10); bar?.onNotify?.invoke("−10 s") }
-                    MediaKeyAction.FORWARD_10 -> { pl.seekTo(Jumps.forward10(pl.positionMs, ch), JumpKind.FORWARD10); bar?.onNotify?.invoke("+10 s") }
-                    MediaKeyAction.PREV_CHAPTER -> { pl.seekTo(Jumps.previousChapter(pl.positionMs, ch), JumpKind.PREV_CHAPTER); bar?.onNotify?.invoke("Chapitre précédent") }
-                    MediaKeyAction.NEXT_CHAPTER -> Jumps.nextChapter(pl.positionMs, ch)?.let { pl.seekTo(it, JumpKind.NEXT_CHAPTER); bar?.onNotify?.invoke("Chapitre suivant") }
-                }
-                subtitles?.refresh()
-                return true
-            }
+            if (action != null && mediaAction(action)) return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun mediaAction(action: MediaKeyAction): Boolean {
+        val pl = player ?: return false
+        val ch = activeChapters ?: return false
+        val bar = activePlayerBar
+        when (action) {
+            MediaKeyAction.PLAY_PAUSE -> { pl.togglePause(); bar?.onNotify?.invoke(if (pl.isPlaying) "Lecture" else "Pause") }
+            MediaKeyAction.PLAY -> { pl.play(); bar?.onNotify?.invoke("Lecture") }
+            MediaKeyAction.PAUSE -> { pl.pause(); bar?.onNotify?.invoke("Pause") }
+            MediaKeyAction.BACK_10 -> { pl.seekTo(Jumps.back10(pl.positionMs, ch), JumpKind.BACK10); bar?.onNotify?.invoke("−10 s") }
+            MediaKeyAction.FORWARD_10 -> { pl.seekTo(Jumps.forward10(pl.positionMs, ch), JumpKind.FORWARD10); bar?.onNotify?.invoke("+10 s") }
+            MediaKeyAction.PREV_CHAPTER -> { pl.seekTo(Jumps.previousChapter(pl.positionMs, ch), JumpKind.PREV_CHAPTER); bar?.onNotify?.invoke("Chapitre précédent") }
+            MediaKeyAction.NEXT_CHAPTER -> Jumps.nextChapter(pl.positionMs, ch)?.let { pl.seekTo(it, JumpKind.NEXT_CHAPTER); bar?.onNotify?.invoke("Chapitre suivant") }
+        }
+        subtitles?.refresh()
+        return true
     }
 
     @Deprecated("Retour Android (API 28)")
@@ -372,7 +439,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(LightPalette.BG)
-            setPadding(dp(20), dp(14), dp(20), dp(14))
+            if (Tv.on) setPadding(dp(Tv.EDGE_H), dp(Tv.EDGE_V), dp(Tv.EDGE_H), dp(Tv.EDGE_V)) else setPadding(dp(20), dp(14), dp(20), dp(14))
         }
         val heading = text(title, 24f, bold = true).apply {
             setPadding(dp(2), dp(2), dp(2), dp(8))
@@ -402,7 +469,7 @@ class MainActivity : Activity() {
         val lv = ListView(this).apply {
             divider = ColorDrawable(Color.TRANSPARENT)
             dividerHeight = dp(8)
-            selector = ColorDrawable(Color.TRANSPARENT)
+            Tv.styleList(this)
             setPadding(0, dp(4), 0, dp(8))
             clipToPadding = false
         }
@@ -429,7 +496,7 @@ class MainActivity : Activity() {
     private fun error(col: LinearLayout, message: String, retry: (() -> Unit)?) {
         col.addView(text(message, 17f).apply { setTextColor(LightPalette.WARNING) })
         val actions = ArrayList<View>()
-        if (retry != null) actions += button("Réessayer", accent = true, onClick = retry)
+        if (retry != null) actions += button("Réessayer", accent = true, onClick = retry).also { Tv.mark(it, "réessayer", Tv.ACTION) }
         if (auth.connected) actions += button("Réglages", iconRes = R.drawable.ic_hud_settings) { showSettings() }
         if (actions.isNotEmpty()) {
             col.addView(LightStyle.scrollRow(this, actions, gapDp = 8),
@@ -596,6 +663,7 @@ class MainActivity : Activity() {
             here ?: if (local) null else LightLibrary.cover(d.item, cache, listing.peek()?.images)
         }
         val h = LightHome(this, homeState, covers, homeCallbacks)
+        h.onRendered = { focus?.rebuilt() }
         h.setOffline("Hors-ligne (${pinnedList.size})", local)
         applyWindow(LightPalette.BG_DEEP)
         setContentView(h)
@@ -726,7 +794,7 @@ class MainActivity : Activity() {
         val col = page("Renommer ou ranger")
         screen = Screen.SERIES_EDIT
         gen++
-        col.isFocusableInTouchMode = true
+        if (!Tv.on) col.isFocusableInTouchMode = true
         val body = scrollBody(col)
         body.addView(text("Nom de la série", 18f, bold = true))
         val field = nameField(series.name, "Nom de la série")
@@ -772,7 +840,7 @@ class MainActivity : Activity() {
         val col = page("Ranger « ${disc.label} »")
         screen = Screen.SERIES_EDIT
         gen++
-        col.isFocusableInTouchMode = true
+        if (!Tv.on) col.isFocusableInTouchMode = true
         fun move(name: String?) {
             choices.move(disc.isoKey, name)
             LightLog.i("Disque ${if (name == null) "remis au rangement automatique" else "déplacé"}")
@@ -1099,7 +1167,7 @@ class MainActivity : Activity() {
         val lv = ListView(this).apply {
             divider = ColorDrawable(Color.TRANSPARENT)
             dividerHeight = dp(10)
-            selector = ColorDrawable(Color.TRANSPARENT)
+            Tv.styleList(this)
             setPadding(0, dp(6), 0, dp(12))
             clipToPadding = false
         }
@@ -1204,7 +1272,8 @@ class MainActivity : Activity() {
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.argb(150, 0, 0, 0)); setPadding(dp(12), dp(6), dp(12), dp(6))
+            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            if (Tv.on) setPadding(dp(Tv.EDGE_H), dp(Tv.EDGE_V), dp(Tv.EDGE_H), dp(6)) else setPadding(dp(12), dp(6), dp(12), dp(6))
         }
         val info = text("Ouverture du menu DVD…", 16f).apply { setTextColor(Color.WHITE) }
         topBar.addView(button("Épisodes") { stopDvdMenu(); showEpisodes() })
@@ -1565,7 +1634,8 @@ class MainActivity : Activity() {
         // FEAT-056, FEAT-058 : FLAC ou piste du DVD (épisode enchaîné : la même ; sinon reprise, sinon préférence)
         val savedAudio = if (next != null) next.trackId else resume?.trackId
         val startAudio = if (tracks.isNotEmpty()) FilmAudio.start(tracks, dvdAudio, savedAudio, settings.trackPref)
-            else if (ref.us != null) FilmAudio.startDvd(dvdAudio, savedAudio) else null
+            else if (ref.us != null) FilmAudio.startDvd(dvdAudio, savedAudio)
+            else if (Tv.on) FilmAudio.startFrench(dvdAudio, savedAudio) else null
         val chosen: EpisodeTrack? = startAudio?.track
         val subs = subtitlesOf(ref, target, m)
         val subLang = if (next != null) NextEpisode.subtitle(subs, next) else settings.startSubtitle(subs)
@@ -1579,11 +1649,12 @@ class MainActivity : Activity() {
         }
         val decoders = Diagnostics.decoders()
         // FEAT-030a2 S2 / S4 : MediaCodec s'il existe, sinon le décodeur intégré, sinon le message (pas d'écran noir)
-        val choice = VideoDecoderRule.choose(decoders, Mpeg2Native.status)
+        val choice = VideoDecoderRule.choose(decoders, Mpeg2Native.status, Tv.on)
         if (choice is VideoDecoderChoice.Unavailable) {
             LightLog.e("${choice.message} : ${ref.label} non lu (aucun décodeur video/mpeg2 MediaCodec)")
             val col = page(ref.label)
             col.addView(text(choice.message, 20f))
+            if (Tv.on) col.addView(button("Retour") { onBackPressed() })
             screen = Screen.PLAYER
             return
         }
@@ -1736,6 +1807,7 @@ class MainActivity : Activity() {
         }
         val overlayText = text("", 20f).apply { setTextColor(LightPalette.TEXT_PRIMARY); gravity = Gravity.CENTER }
         overlay.addView(overlayText)
+        playerCard = overlay
         val bar = PlayerBar(root, ref.label)
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // FEAT-030c S3 / S5 + FEAT-038 : pilule « Mise en mémoire… n % » au centre
@@ -1775,8 +1847,22 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
                 overlay.visibility = View.VISIBLE
                 bar.hide()
+                focus?.enter(overlay)
             }
             override fun onEnded() { episodeEnded(root, overlay, bar) }
+            override fun onNoSound(formats: String) {
+                player?.pause()
+                overlay.removeAllViews(); overlay.addView(overlayText)
+                overlayText.text = "Le son de ce disque ($formats) n'est pas lisible sur cet appareil."
+                overlay.addView(LightStyle.scrollRow(this@MainActivity, listOf(
+                    button("Retour", accent = true) { onBackPressed() },
+                    button("Continuer sans le son") { overlay.visibility = View.GONE; player?.play() },
+                ), gapDp = 12, centered = true),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
+                overlay.visibility = View.VISIBLE
+                bar.hide()
+                focus?.enter(overlay)
+            }
             override fun onBuffering(percent: Int?) {
                 if (percent == null) buffering.visibility = View.GONE
                 else { buffering.text = "Mise en mémoire… $percent %"; buffering.visibility = View.VISIBLE }
@@ -1919,12 +2005,13 @@ class MainActivity : Activity() {
         card.addView(label)
         val actions = listOf(
             button("Annuler") { LightLog.i("Enchaînement annulé"); cancelCountdown(); stopPlayer(); showEpisodes() },
-            button("Lire maintenant", accent = true, iconRes = R.drawable.ic_hud_play) { cancelCountdown(); playNext(decision) },
+            button("Lire maintenant", accent = true, iconRes = R.drawable.ic_hud_play) { cancelCountdown(); playNext(decision) }.also { Tv.mark(it, "suivant", Tv.ACTION) },
         )
         card.addView(LightStyle.scrollRow(this, actions, gapDp = 12, centered = true),
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
         overlay.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         overlay.visibility = View.VISIBLE
+        focus?.enter(overlay)
         var left = NextEpisode.COUNTDOWN_S
         val tick = object : Runnable {
             override fun run() {
@@ -1958,16 +2045,18 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = LightStyle.hudGradient(topToBottom = true)
-            setPadding(dp(16), dp(14), dp(16), dp(22))
+            if (Tv.on) setPadding(dp(Tv.EDGE_H), dp(Tv.EDGE_V), dp(Tv.EDGE_H), dp(22)) else setPadding(dp(16), dp(14), dp(16), dp(22))
             visibility = View.GONE
             isClickable = true
+            if (Tv.on) isFocusable = false
         }
         private val panel = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             background = LightStyle.hudGradient(topToBottom = false)
-            setPadding(dp(18), dp(24), dp(18), dp(14))
+            if (Tv.on) setPadding(dp(Tv.EDGE_H), dp(24), dp(Tv.EDGE_H), dp(Tv.EDGE_V)) else setPadding(dp(18), dp(24), dp(18), dp(14))
             visibility = View.GONE
             isClickable = true
+            if (Tv.on) isFocusable = false
         }
         private val time = text("", 15f).apply {
             setTextColor(LightPalette.TEXT_PRIMARY)
@@ -2055,7 +2144,47 @@ class MainActivity : Activity() {
         }
 
         private fun skipPillVisibility(show: Boolean) {
+            val was = skipPill.visibility == View.VISIBLE
+            if (was == show) return
+            val hadFocus = skipPill.isFocused
             skipPill.visibility = if (show) View.VISIBLE else View.GONE
+            if (!Tv.on) return
+            // FEAT-068 S6 : contour sur la pilule si les commandes sont masquées ; sinon le focus reste où il est
+            if (show && !visible) skipPill.requestFocus() else if (!show && hadFocus && visible) pause.requestFocus()
+        }
+
+        // --- FEAT-068 : télécommande ---------------------------------------------------------------------------
+
+        fun tvState(): TvPlayerState = when {
+            !visible -> if (skipPill.visibility == View.VISIBLE) TvPlayerState.HIDDEN_SKIP else TvPlayerState.HIDDEN
+            seek.isFocused -> TvPlayerState.SHOWN_SEEK
+            else -> TvPlayerState.SHOWN
+        }
+
+        fun skip() { skipPill.performClick() }
+
+        /** S4 — chaque touche repousse le masquage des commandes. */
+        fun poke() {
+            if (!visible) return
+            if (choicesScroll.visibility != View.VISIBLE) openChoices = null      // refermée par son propre bouton
+            main.removeCallbacks(hide)
+            main.postDelayed(hide, 3_500)
+        }
+
+        /** Bouton qui a ouvert la rangée de choix (piste, sous-titres…), et le choix en cours. */
+        private var choicesOwner: View? = null
+        private var openChoices: String? = null
+
+        /** Rangée ouverte : focus sur le choix en cours ; refermée : retour au bouton. */
+        private fun focusChoices() {
+            val open = if (choicesScroll.visibility == View.VISIBLE) choicesKind else null
+            if (open == openChoices) return
+            if (open != null) {
+                if (openChoices == null) choicesOwner = window.decorView.findFocus()
+                val chips = (0 until choices.childCount).map(choices::getChildAt)
+                (chips.firstOrNull { it.isSelected } ?: chips.firstOrNull { it.isFocusable })?.requestFocus()
+            } else (choicesOwner?.takeIf { it.isShown } ?: pause).requestFocus()
+            openChoices = open
         }
 
         fun setLocked(isLocked: Boolean) {
@@ -2093,7 +2222,8 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(12), 0, dp(8), 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, "Verrouiller l'écran", sizeDp = 46) {
+            // FEAT-068 S8 : pas d'écran tactile à verrouiller sur TV
+            if (!Tv.on) topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, "Verrouiller l'écran", sizeDp = 46) {
                 onLockRequested?.invoke()
             })
             root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -2115,8 +2245,8 @@ class MainActivity : Activity() {
             panel.addView(btnScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
             root.addView(skipPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-                bottomMargin = dp(116)
-                marginEnd = dp(18)
+                bottomMargin = dp(if (Tv.on) 140 else 116)
+                marginEnd = dp(if (Tv.on) Tv.EDGE_H else 18)
             })
         }
 
@@ -2190,6 +2320,7 @@ class MainActivity : Activity() {
 
         private fun addChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
             val c = LightStyle.chip(this@MainActivity, label, selected, onClick)
+            if (Tv.on) c.isSelected = selected
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(4); marginEnd = dp(4)
             }
@@ -2295,6 +2426,13 @@ class MainActivity : Activity() {
                         else -> false
                     }
                 }
+                // FEAT-068 S8 : OK maintenu = doigt maintenu
+                if (Tv.on) holdBtn.setOnKeyListener { _, key, ev ->
+                    if (TvPlayerKeys.isOk(key)) {
+                        if (ev.action == KeyEvent.ACTION_UP) lv.setHoldOriginal(false) else if (ev.repeatCount == 0) lv.setHoldOriginal(true)
+                        true
+                    } else false
+                }
                 val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginStart = dp(4); marginEnd = dp(4)
                 }
@@ -2396,6 +2534,7 @@ class MainActivity : Activity() {
 
         fun show() {
             main.removeCallbacks(hide)
+            val appears = !visible
             if (!visible) {
                 visible = true
                 for (v in listOf(topBar, panel)) {
@@ -2404,6 +2543,10 @@ class MainActivity : Activity() {
                     v.visibility = View.VISIBLE
                     v.animate().alpha(1f).setDuration(180).start()
                 }
+            }
+            if (Tv.on) {
+                if (appears) { openChoices = null; choicesOwner = null; pause.requestFocus() }
+                focusChoices()
             }
             ensureUpdateTick()
             main.postDelayed(hide, 3_500)
@@ -2473,6 +2616,7 @@ class MainActivity : Activity() {
         glView = null
         activePlayerBar = null
         activeChapters = null
+        playerCard = null
         playerLocked = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (settings.progressSyncEnabled) syncProgress(manual = true)

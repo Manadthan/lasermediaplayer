@@ -32,6 +32,16 @@ class VideoDecoderChoiceTest {
         assertEquals("intégré", c.kind)
     }
 
+    /** FEAT-068 A3 — TV : intégré d'abord, MediaCodec en repli ; hors TV, inchangé. */
+    @Test fun tvPrefersIntegrated() {
+        val shield = listOf(DecoderInfo("OMX.fabricant.mpeg2.decode", "video/mpeg2", 1920, 1088))
+        assertEquals(VideoDecoderChoice.Integrated("9.1"), VideoDecoderRule.choose(shield, lib, tv = true))
+        assertEquals(VideoDecoderChoice.MediaCodec("OMX.fabricant.mpeg2.decode"), VideoDecoderRule.choose(shield, noLib, tv = true))
+        assertEquals(VideoDecoderChoice.MediaCodec("OMX.fabricant.mpeg2.decode"), VideoDecoderRule.choose(shield, lib))
+        assertTrue(VideoDecoderRule.choose(emptyList(), noLib, tv = true) is VideoDecoderChoice.Unavailable)
+        assertTrue(VideoDecoderRule.render(shield, lib, 2, tv = true).endsWith("vidéo MPEG-2 : décodeur intégré (TV)\n"))
+    }
+
     @Test fun unavailableMessage() {
         val c = VideoDecoderRule.choose(tabS3, noLib) as VideoDecoderChoice.Unavailable
         assertEquals("Décodeur intégré indisponible (bibliothèque liblmplight.so absente ou refusée par l'appareil : x86)", c.message)

@@ -164,6 +164,8 @@ class EpisodePlayer(
         fun onEnded()
         /** FEAT-030c S3 / S5 — « Mise en mémoire… [percent] % » ; null : masquer. */
         fun onBuffering(percent: Int?)
+        /** FEAT-068 S11 — l'appareil ne sait lire aucune piste de son ; [formats] : ceux du DVD. */
+        fun onNoSound(formats: String) {}
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -514,6 +516,12 @@ class EpisodePlayer(
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 if (pendingDvd && this@EpisodePlayer.track == null && selectDvdAudio(this@EpisodePlayer.dvdAudioIndex)) pendingDvd = false
+                if (!noSoundTold && tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSupported(C.TRACK_TYPE_AUDIO)) {
+                    noSoundTold = true
+                    val formats = this@EpisodePlayer.dvdAudioTracks.map { it.codec.label }.distinct().joinToString(", ").ifEmpty { "FLAC" }
+                    LightLog.e("Aucune piste de son lisible sur cet appareil ($formats)")
+                    listener.onNoSound(formats)
+                }
             }
 
             override fun onRenderedFirstFrame() = onVideoFrameRendered()
@@ -558,6 +566,8 @@ class EpisodePlayer(
         start(track, startMs, if (startMs > 0) JumpKind.RESUME else null, reuseRunner = false)
         main.postDelayed(tick, 1_000)
     }
+
+    private var noSoundTold = false
 
     /** FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). */
     fun selectDvdAudio(index: Int): Boolean {

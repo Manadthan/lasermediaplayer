@@ -43,6 +43,12 @@ data class FilmAudio(val track: EpisodeTrack?, val dvdIndex: Int) {
         /** FEAT-062 — disque US sans FLAC : la piste [saved], sinon le japonais, langue par défaut de ces disques. */
         fun startDvd(dvd: List<DvdAudioTrack>, saved: String?): FilmAudio = start(emptyList(), dvd, saved, PREF_DVD)
 
+        /** FEAT-068 S10 — DVD quelconque sur TV : la piste [saved], sinon la première en français, sinon la première. */
+        fun startFrench(dvd: List<DvdAudioTrack>, saved: String?): FilmAudio {
+            val i = dvd.indexOfFirst { idOf(it) == saved }.takeIf { it >= 0 } ?: dvd.indexOfFirst { it.lang.equals("fr", ignoreCase = true) }
+            return FilmAudio(null, i.coerceAtLeast(0))
+        }
+
         /** [saved] : piste de la reprise, ou de l'épisode précédent s'il est enchaîné (FEAT-058). */
         fun start(tracks: List<EpisodeTrack>, dvd: List<DvdAudioTrack>, saved: String?, preference: String?): FilmAudio {
             tracks.firstOrNull { it.id == saved }?.let { return FilmAudio(it, 0) }

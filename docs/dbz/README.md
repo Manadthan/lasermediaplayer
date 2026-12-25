@@ -134,6 +134,17 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   inattendue : liste de titres sans les leurres. FLAC proposé seulement si un catalogue de ce `disc_id` le règle. **Clé de progression :
   1000 + n° d'épisode**. Son du DVD : japonais au départ, choix gardé d'un épisode à l'autre. Test réel : `us/DRAGON_BOX_S1_D1.entetes.iso`.
 
+### Android TV et télécommande (FEAT-068, 2026-12-25)
+Même APK que la tablette ; tout dépend de `Tv.on` (`UI_MODE_TYPE_TELEVISION`), faux sur tablette, où rien ne change.
+- Règles en Kotlin pur, `light-core/TvRemote.kt` : `TvPlayerKeys` (touches du lecteur selon l'état des commandes), `TvFocusRule`
+  (élément qui reçoit le focus à l'arrivée et au retour, voisin haut / bas dans l'accueil).
+- `light/TvFocus.kt` : contour du focus, focus placé après chaque écran refait. Un nouvel écran n'a rien à faire ; `Tv.mark(vue, clé)`
+  désigne son contenu principal et le retrouve au retour. `LightHome.nextRow` : haut / bas entre rangées (RecyclerView seul perd le focus).
+- Lecteur : `MainActivity.playerKey`. Verrouillage et gestes masqués ; appui long = OK maintenu.
+- Vidéo : décodeur intégré même si l'appareil a un décodeur MPEG-2 (sinon ni désentrelacement ni profils).
+- Son : `onNoSound` prévient si l'appareil ne sait lire aucune piste (AC-3 : décodeur de l'appareil). DVD quelconque : piste française d'abord.
+- Bannière vectorielle `drawable/banner.xml` (pas de PNG dans Light, `LightThemeResourcesTest`).
+
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec
 s'il existe (chemin de FEAT-030a), sinon le **décodeur intégré**, sinon le message « Décodeur intégré indisponible (cause) ».

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FEAT-068 — repère de focus d'une vue sur TV -->
+    <item name="tv_focus" type="id" />
+</resources>

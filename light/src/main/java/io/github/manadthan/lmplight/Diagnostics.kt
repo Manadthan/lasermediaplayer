@@ -42,7 +42,7 @@ object Diagnostics {
     fun decodersText(): String {
         val list = decoders()
         return DecoderRule.render(list) + "\n" +
-            VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS) +
+            VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS, Tv.on) +
             "\nMenus DVD : ${DvdNavNative.version()} (assets/licenses/DVDNAV-SOURCES.txt)\n"
     }
 

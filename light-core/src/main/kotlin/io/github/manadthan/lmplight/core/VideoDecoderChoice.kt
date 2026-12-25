@@ -50,9 +50,11 @@ sealed interface VideoDecoderChoice {
 /**
  * FEAT-030a2 A3 — règle du choix (Q3) : un décodeur `video/mpeg2` MediaCodec existe → lui (le premier dans l'ordre
  * de [DecoderRule.sorted] : matériel d'abord) ; sinon le décodeur intégré ; sinon le message S4. Pas de réglage.
+ * FEAT-068 S7 — TV ([tv]) : le décodeur intégré d'abord, seul à donner proportions, désentrelacement et profils d'image.
  */
 object VideoDecoderRule {
-    fun choose(decoders: List<DecoderInfo>, integrated: IntegratedDecoder): VideoDecoderChoice {
+    fun choose(decoders: List<DecoderInfo>, integrated: IntegratedDecoder, tv: Boolean = false): VideoDecoderChoice {
+        if (tv && integrated.available) return VideoDecoderChoice.Integrated(integrated.version!!)
         val mc = DecoderRule.sorted(decoders).firstOrNull { it.mime == "video/mpeg2" }
         return when {
             mc != null -> VideoDecoderChoice.MediaCodec(mc.name)
@@ -62,7 +64,7 @@ object VideoDecoderRule {
     }
 
     /** Lignes « décodeur intégré » de l'écran « Décodeurs » et de `info.txt` (S2, licence Q6). */
-    fun render(decoders: List<DecoderInfo>, integrated: IntegratedDecoder, threads: Int): String = buildString {
+    fun render(decoders: List<DecoderInfo>, integrated: IntegratedDecoder, threads: Int, tv: Boolean = false): String = buildString {
         if (integrated.available) {
             val v = integrated.version!!
             append("décodeur intégré : ").append(IntegratedDecoder.NAME).append(' ').append(v)
@@ -74,11 +76,11 @@ object VideoDecoderRule {
         } else {
             append("décodeur intégré : indisponible (").append(integrated.error ?: "bibliothèque absente").append(")\n")
         }
-        val choice = choose(decoders, integrated)
+        val choice = choose(decoders, integrated, tv)
         append("vidéo MPEG-2 : ").append(
             when (choice) {
                 is VideoDecoderChoice.MediaCodec -> "MediaCodec ${choice.name}"
-                is VideoDecoderChoice.Integrated -> "décodeur intégré (aucun décodeur video/mpeg2 MediaCodec)"
+                is VideoDecoderChoice.Integrated -> if (tv) "décodeur intégré (TV)" else "décodeur intégré (aucun décodeur video/mpeg2 MediaCodec)"
                 is VideoDecoderChoice.Unavailable -> "aucun décodeur — ${choice.message}"
             }).append('\n')
     }
