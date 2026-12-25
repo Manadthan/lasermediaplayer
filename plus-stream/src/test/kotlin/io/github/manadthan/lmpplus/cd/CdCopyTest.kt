@@ -270,6 +270,22 @@ class CdCopyTest {
         assertEquals(setOf("Artiste - Album_ un", "Artiste - Album_ un (${CdNames.shortId(disc2.id)})"), children(cdRoot().id).map { it.name }.toSet())
     }
 
+    @Test fun `dossier des CD choisi - le dossier CD lui-meme ou celui qui le contient, jamais CD dans CD`() {
+        val media = drive.folder("Media")
+        fun at(folder: String) = CdCopy(DriveClient(DriveConfig(folder), token, drive.api, timeoutMs = 5_000), File(dir, "state"),
+            File(dir, "work"), toc, names, null, DriveClient.UPLOAD_UNIT)
+        at("Media").let { it.run(Cd(), it.plan()) }
+        val cd = children(media).single { it.name == "CD" }
+        assertEquals(listOf("Artiste - Album_ un"), children(cd.id).map { it.name })
+        assertTrue(children(library).isEmpty())
+        for (f in listOf("Media/CD", cd.id, "https://drive.google.com/drive/folders/${cd.id}", "Media"))
+            assertEquals(f, CloudCopy.Plan.AlreadyCopied("Artiste - Album_ un"), at(f).plan())
+        val autre = CdCopy(DriveClient(DriveConfig("Media/CD"), token, drive.api, timeoutMs = 5_000), File(dir, "state"), File(dir, "work"),
+            CdToc(listOf(CdTrack(1, 0, 100)), 0), CdNames("Deux", "Artiste"), null, DriveClient.UPLOAD_UNIT)
+        autre.run(Cd(), autre.plan())
+        assertEquals(setOf("Artiste - Album_ un", "Artiste - Deux"), children(cd.id).map { it.name }.toSet())
+    }
+
     @Test fun `A3 S7 - annulation, tout ce qui a ete envoye disparait`() {
         var stop = false
         val c = copy()

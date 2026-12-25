@@ -308,6 +308,9 @@ class DriveClient(
     fun findFolder(parent: String, name: String): String? =
         items("'$parent' in parents and name = '${escapeQuery(name)}' and mimeType = '$FOLDER' and trashed = false").firstOrNull()?.id
 
+    /** Nom du dossier [id]. */
+    fun folderName(id: String): String? = request("$api/drive/v3/files/${enc(id)}?fields=id,name,mimeType") { json(it) }.str("name")
+
     /** Sous-dossiers directs de [parent]. */
     fun folders(parent: String): List<Item> = items("'$parent' in parents and mimeType = '$FOLDER' and trashed = false")
 

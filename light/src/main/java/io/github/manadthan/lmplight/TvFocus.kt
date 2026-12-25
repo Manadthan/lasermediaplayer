@@ -74,6 +74,8 @@ class TvFocus(private val act: Activity, private val screenId: () -> String?) {
     /** Vues refaites ou écran nouveau : focus à placer, jusqu'à ce que le contenu soit là ou qu'une touche soit pressée. */
     private var pending = true
     private var ringed: View? = null
+    /** Écrans partagés par des contenus différents (ranger un disque, séparer un coffret) : toujours pris au début. */
+    private val forgetful = setOf("SERIES_EDIT")
 
     init {
         decor.viewTreeObserver.addOnGlobalFocusChangeListener { _, now -> outline(now) }
@@ -109,7 +111,10 @@ class TvFocus(private val act: Activity, private val screenId: () -> String?) {
 
     private fun place() {
         val id = screenId() ?: return
-        if (id != current) { current = id; pending = true }
+        if (id != current) {
+            current = id; pending = true
+            if (id in forgetful) anchors.remove(id)
+        }
         val root = content() ?: return
         if (root.isInTouchMode) return                      // souris : le focus revient à la première flèche
         val now = decor.findFocus()?.takeIf { it.isShown }

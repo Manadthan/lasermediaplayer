@@ -56,6 +56,7 @@ class AdvancedCategoriesTest {
     private val added = listOf(
         "Proportions exactes (SMPTE)",  // FEAT-027
         "Annonces avant le menu (ISO cloud)",
+        "Dossier de copie des CD audio",
     )
 
     private fun AdvancedRow.key() = label ?: "@string/cover_folder"
@@ -64,7 +65,7 @@ class AdvancedCategoriesTest {
         val after = AdvancedCategory.entries.flatMap { c -> c.rows.map { it.key() } }
         assertEquals("aucun réglage doublé", after.size, after.toSet().size)
         assertEquals("ni perdu ni ajouté hors ajouts recensés", (before + added).sorted(), after.sorted())
-        assertEquals(43, after.size)
+        assertEquals(44, after.size)
     }
 
     @Test fun `aucune catégorie vide et ordre des catégories`() {
@@ -76,7 +77,7 @@ class AdvancedCategoriesTest {
     @Test fun `répartition de la spec`() {
         assertEquals(2, AdvancedCategory.AUDIO.rows.size)
         assertEquals(20, AdvancedCategory.VIDEO.rows.size)  // + FEAT-027
-        assertEquals(8, AdvancedCategory.LIBRARY.rows.size)  // + annonces avant le menu
+        assertEquals(9, AdvancedCategory.LIBRARY.rows.size)  // + annonces avant le menu, dossier des CD
         assertEquals(7, AdvancedCategory.STORAGE.rows.size)
         assertEquals(3, AdvancedCategory.APP.rows.size)
         assertEquals(listOf(AdvancedRow.VIDEO_CLOCK_FILTER, AdvancedRow.LAST_SESSION, AdvancedRow.EXPORT_LOGS),

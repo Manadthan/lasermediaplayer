@@ -58,6 +58,15 @@ import io.github.manadthan.lmplight.core.DriveBrowser
 import io.github.manadthan.lmplight.core.DriveFolder
 import io.github.manadthan.lmplight.core.DriveRangeFetcher
 import io.github.manadthan.lmplight.core.EpisodeChapters
+import io.github.manadthan.lmplight.core.BoxCd
+import io.github.manadthan.lmplight.core.BoxSet
+import io.github.manadthan.lmplight.core.BoxShelf
+import io.github.manadthan.lmplight.core.BoxStore
+import io.github.manadthan.lmplight.core.CdEntry
+import io.github.manadthan.lmplight.core.CdShelf
+import io.github.manadthan.lmplight.core.CoverIds
+import io.github.manadthan.lmplight.core.ShelfEntry
+import io.github.manadthan.lmplight.core.entries
 import io.github.manadthan.lmplight.core.CdDisc
 import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.CdLibrary
@@ -151,9 +160,9 @@ import java.util.concurrent.Executors
 @UnstableApi
 class MainActivity : Activity() {
     private enum class Screen { FOLDERS, LIBRARY, SERIES_EDIT, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS, CD }
-    /** Dossier choisi par l'écran des dossiers : celui des ISO, ou des FLAC ou des sous-titres (réglages). */
+    /** Dossier choisi par l'écran des dossiers : celui des ISO, ou des FLAC, des sous-titres ou des CD (réglages). */
     private enum class FolderTarget(val title: String) {
-        ISO("Dossier des ISO"), FLAC("Dossier des FLAC"), SUBTITLES("Dossier des sous-titres")
+        ISO("Dossier des ISO"), FLAC("Dossier des FLAC"), SUBTITLES("Dossier des sous-titres"), CD("Dossier des CD")
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -201,6 +210,8 @@ class MainActivity : Activity() {
     private var backDialog: BackCoverDialog? = null
     /** FEAT-061 : page du CD affichée ; reprises des CD. */
     private var cdView: CdAlbumView? = null
+    /** FEAT-066 : coffret d'où vient la page de CD affichée (Retour y ramène). */
+    private var cdBox: CdEntry.Box? = null
     private val cdResumes by lazy { CdResumeStore(PrefsStore(prefs)) }
     /** FEAT-043 : confort lecteur (minuteur de sommeil, vitesse de session, verrouillage et barre active). */
     private val sleepTimer = SleepTimerState()
@@ -266,7 +277,7 @@ class MainActivity : Activity() {
     private fun openPlayingCd(intent: Intent?) {
         if (intent?.getBooleanExtra(CdService.OPEN_CD, false) != true || screen == Screen.PLAYER || screen == Screen.DVD_MENU) return
         val d = CdMusic.disc ?: return
-        if (cdView?.disc != d) showCd(d)
+        if (cdView?.shows(d) != true) showCd(d)
     }
 
     override fun onDestroy() {
@@ -312,10 +323,10 @@ class MainActivity : Activity() {
     /** Écran dont [TvFocus] place le focus ; null dans le lecteur, qui a ses propres règles ([TvPlayerKeys]). */
     private fun focusScreen(): String? = when (screen) {
         Screen.PLAYER -> if (player != null) null else "PLAYER"
-        Screen.LIBRARY -> "LIBRARY|" + if (homeState.searching) "recherche" else homeState.series.orEmpty()
+        Screen.LIBRARY -> "LIBRARY|" + (homeState.box?.let { "coffret|${it.first}|${it.second}" } ?: if (homeState.searching) "recherche" else homeState.series.orEmpty())
         Screen.EPISODES -> "EPISODES|" + iso?.key
         Screen.FOLDERS -> "FOLDERS|" + if (auth.connected) browse.lastOrNull()?.id else "connexion"
-        Screen.CD -> "CD|" + cdView?.disc?.folder
+        Screen.CD -> "CD|" + cdView?.id
         else -> screen.name
     }
 
@@ -394,7 +405,7 @@ class MainActivity : Activity() {
                 if (ms != null && ms.playingBonus) ms.jumpRootMenu() else { stopDvdMenu(); showEpisodes() }
             }
             Screen.EPISODES -> showLibrary()
-            Screen.CD -> showLibrary()                     // S4 : la musique continue
+            Screen.CD -> cdBox?.let { showCdBox(it) } ?: showLibrary()   // S4 : la musique continue ; FEAT-066 : disque → coffret
             Screen.EPISODE_MENU -> showEpisodes()
             Screen.SERIES_EDIT -> showLibrary()
             Screen.SETTINGS -> showLibrary()
@@ -525,7 +536,7 @@ class MainActivity : Activity() {
             if (target == FolderTarget.ISO) browse += isoPath
             else {
                 browse += DriveFolder("root", "Mon Drive")
-                (if (target == FolderTarget.FLAC) settings.flacFolder else settings.subtitleFolder)?.let { if (it.id != "root") browse += it }
+                when (target) { FolderTarget.FLAC -> settings.flacFolder; FolderTarget.CD -> settings.cdFolder; else -> settings.subtitleFolder }?.let { if (it.id != "root") browse += it }
             }
         }
         if (!auth.connected) return showSignIn()
@@ -543,7 +554,11 @@ class MainActivity : Activity() {
                 LibraryMemory.clear()
                 LightLog.i("Dossier des ISO choisi (profondeur ${isoPath.size - 1})")
             } else {
-                if (target == FolderTarget.FLAC) settings.flacFolder = folder else settings.subtitleFolder = folder
+                when (target) {
+                    FolderTarget.FLAC -> settings.flacFolder = folder
+                    FolderTarget.CD -> chooseCdFolder(folder)
+                    else -> settings.subtitleFolder = folder
+                }
                 LightLog.i("${target.title} choisi (profondeur ${browse.size - 1})")
             }
             if (fromSettings) showSettings() else showLibrary()
@@ -558,7 +573,13 @@ class MainActivity : Activity() {
             LightLog.i("Dossier des sous-titres : celui des FLAC")
             showSettings()
         })
+        if (target == FolderTarget.CD) row.addView(button("Avec les ISO") {
+            chooseCdFolder(null)
+            LightLog.i("Dossier des CD : celui des ISO")
+            showSettings()
+        })
         col.addView(row)
+        if (target == FolderTarget.CD) col.addView(text("Choisir le dossier « CD », ou celui qui le contient.", 15f, secondary = true))
         val status = text("Chargement des sous-dossiers…", 16f)
         col.addView(status)
         background({ DriveBrowser(auth).folders(folder.id) }) { r ->
@@ -571,6 +592,11 @@ class MainActivity : Activity() {
                 error(col, DriveBrowser.message(e)) { showFolders(target, fromSettings, keepPath = true) }
             }
         }
+    }
+
+    private fun chooseCdFolder(folder: DriveFolder?) {
+        settings.cdFolder = folder
+        LibraryMemory.cds = emptyList(); LibraryMemory.cdLoad++
     }
 
     private fun showSignIn() {
@@ -685,7 +711,7 @@ class MainActivity : Activity() {
             h.show(homeData(listing.peek()?.isos.orEmpty(), pinnedList, onlyPinned = true))
             return
         }
-        if (reload) listing.expire()
+        if (reload) { listing.expire(); settings.cdFolder?.let { listingOf(it.id).expire() } }
         val t0 = SystemClock.elapsedRealtime()
         val status = text("", 15f, secondary = true)
         h.notices.addView(status)
@@ -698,7 +724,7 @@ class MainActivity : Activity() {
                 "($ageLabel), ${known.isos.size} ISO")
             val data = homeData(known.isos, pinnedList, onlyPinned = false)
             h.show(data)
-            shown = known.isos.map { it.key + it.name }
+            shown = shape(known)
             LightLog.i("Accueil : ${data.series.size} séries, ${data.items.size} disques, ${data.resume.size} à reprendre, " +
                 "en ${SystemClock.elapsedRealtime() - t0} ms")
             loadCds(known)
@@ -710,7 +736,7 @@ class MainActivity : Activity() {
             r.onSuccess { l ->
                 LightLog.i("ISO listés : ${l.isos.size} en ${SystemClock.elapsedRealtime() - t0} ms")
                 if (screen != Screen.LIBRARY) return@onSuccess
-                if (l.isos.map { it.key + it.name } != shown) showLibrary()
+                if (shape(l) != shown) showLibrary()
                 else { if (g == gen) status.visibility = View.GONE; loadCds(l) }
                 warmMediaListings()
             }.onFailure { e ->
@@ -725,6 +751,9 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Ce qui change les cases de l'accueil : les ISO, et les images (FEAT-066 : elles disent si des disques forment un coffret). */
+    private fun shape(l: FolderListing): List<String> = l.isos.map { it.key + it.name } + l.images.map { it.path + it.etag }
+
     /**
      * Séries et états, sans réseau ni ouverture d'ISO. S9 : hors-ligne, le rangement se fait sur toute la liste connue puis
      * se réduit aux disques téléchargés — mêmes séries, mêmes noms.
@@ -736,7 +765,8 @@ class MainActivity : Activity() {
             .map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
         val items = LightLibrary.build(isos) { KnownDisc.decode(prefs.getString("disc|" + it.key, null)) }
         val pinnedKeys = pinned.map { it.isoKey }.toSet()
-        val series = SeriesShelf.arrange(items, store).let { all -> if (onlyPinned) all.only { it.isoKey in pinnedKeys } else all }
+        val images = CoverIds(listingOf(isoFolderId()).peek()?.images.orEmpty())
+        val series = BoxShelf.mark(SeriesShelf.arrange(items, store), store, images::of).let { all -> if (onlyPinned) all.only { it.isoKey in pinnedKeys } else all }
         val shown = series.flatMap { s -> s.discs.map { it.item } }
         val history = LastPlayedStore(store)
         return HomeData(
@@ -749,6 +779,7 @@ class MainActivity : Activity() {
             progress = shown.associate { it.iso.key to VolumeProgress.compute(it, store) },
             last = shown.mapNotNull { history.get(it.iso.key) }.associateBy { it.isoKey },
             cds = if (onlyPinned) emptyList() else LibraryMemory.cds,   // FEAT-061 : CD hors-ligne hors périmètre
+            arrangeCds = { CdShelf.arrange(it, store) },
         )
     }
 
@@ -768,6 +799,11 @@ class MainActivity : Activity() {
             if (listingOf(isoFolderId()) !in LibraryMemory.refreshing) showLibrary(reload = true)
         }
         override fun openCd(cd: CdDisc) = showCd(cd)
+        override fun openCdBox(box: CdEntry.Box) = showCdBox(box)
+        override fun editBox(series: Series, box: BoxSet) =
+            showBoxEditor(if (box.name == series.name) series.name else "${series.name}, ${box.name}", box.countLabel, BoxStore(PrefsStore(prefs)), box.discs.map { it.isoKey })
+        override fun editCdBox(box: CdEntry.Box) = showBoxEditor(box.title, box.countLabel, BoxStore(PrefsStore(prefs), BoxStore.CDS), box.discs.map { it.cd.id })
+        override fun moveCd(cd: CdDisc) = showCdMover(cd)
         override fun cdCover(cd: CdDisc, done: (Bitmap?) -> Unit) = cdImage(cd, CdImage.FRONT, dp(168) * 2, "case", done)
     }
 
@@ -826,6 +862,7 @@ class MainActivity : Activity() {
         }.apply { minimumHeight = dp(48) }, 8)
         body.addSpaced(button("Revenir au rangement automatique") {
             SeriesStore(store).reset(series)
+            BoxStore(store).clear(series.discs.map { it.isoKey })   // FEAT-066
             homeState.series = null
             LightLog.i("Série : rangement automatique rétabli")
             showLibrary()
@@ -836,6 +873,7 @@ class MainActivity : Activity() {
     /** FEAT-047 S4 — déplace un disque vers une autre série, ou une nouvelle. */
     private fun showDiscMover(series: Series, disc: SeriesDisc) {
         val others = home?.data?.series.orEmpty().filter { it.key != series.key && !it.isOther }
+        val whole = home?.data?.series?.firstOrNull { it.key == series.key } ?: series
         val choices = SeriesStore(PrefsStore(prefs))
         val col = page("Ranger « ${disc.label} »")
         screen = Screen.SERIES_EDIT
@@ -848,7 +886,17 @@ class MainActivity : Activity() {
         }
         val body = scrollBody(col)
         body.addView(text("Série actuelle : ${series.name}", 16f, secondary = true))
-        if (others.isNotEmpty()) body.addSpaced(text("Déplacer vers", 18f, bold = true))
+        val boxes = BoxStore(PrefsStore(prefs))
+        grouping(body, boxes, disc.isoKey, disc.label, disc.box?.number ?: disc.slot?.number, inBox = disc.box != null,
+            targets = whole.entries.mapNotNull { e ->
+                when (e) {
+                    is ShelfEntry.One -> e.disc.takeIf { it.isoKey != disc.isoKey }?.let { BoxTarget(it.label, null, listOf(it.isoKey), listOfNotNull(it.box?.number ?: it.slot?.number)) }
+                    is ShelfEntry.Box -> e.box.takeIf { b -> b.discs.none { it.isoKey == disc.isoKey } }
+                        ?.let { b -> BoxTarget("${b.name} (${b.countLabel})", b.key, b.discs.map { it.isoKey }, b.discs.map { it.box!!.number }) }
+                }
+            },
+            siblings = whole.discs.filter { it.slot != null && it.slot?.key == disc.slot?.key }.map { it.isoKey })
+        if (others.isNotEmpty()) body.addSpaced(text("Déplacer vers une autre série", 18f, bold = true), 18)
         for (s in others) body.addSpaced(button(s.name) { move(s.name) }.apply { minimumHeight = dp(48) }, 8)
         body.addSpaced(text("Nouvelle série", 18f, bold = true), 18)
         val field = nameField("", "Nom de la nouvelle série")
@@ -859,6 +907,89 @@ class MainActivity : Activity() {
         if (!series.isOther) body.addSpaced(button("Mettre dans « ${SeriesShelf.OTHER_NAME} »") { move(SeriesShelf.OTHER_NAME) }.apply { minimumHeight = dp(48) }, 18)
         if (choices.seriesOf(disc.isoKey) != null) body.addSpaced(button("Rangement automatique") { move(null) }.apply { minimumHeight = dp(48) })
         body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) })
+    }
+
+    // --- FEAT-066 S7 : corriger les coffrets --------------------------------------------------------------------
+
+    /** Avec quoi regrouper un disque : un coffret ([key]) ou un disque seul ([key] null) ; [numbers] déjà pris ou connus. */
+    private class BoxTarget(val label: String, val key: String?, val ids: List<String>, val numbers: List<Int>)
+
+    private fun boxPage(title: String): LinearLayout {
+        val col = page(title)
+        screen = Screen.SERIES_EDIT
+        gen++
+        if (!Tv.on) col.isFocusableInTouchMode = true
+        return scrollBody(col)
+    }
+
+    /** Appui long sur un coffret : le séparer. */
+    private fun showBoxEditor(name: String, count: String, boxes: BoxStore, ids: List<String>) {
+        val body = boxPage("Coffret « $name »")
+        body.addView(text("$count affichés en une seule case.", 16f, secondary = true))
+        body.addSpaced(button("Séparer les disques", accent = true) {
+            boxes.separate(ids)
+            LightLog.i("Coffret séparé (${ids.size} disques)")
+            showLibrary()
+        }.apply { minimumHeight = dp(48) }, 18)
+        body.addSpaced(text("Pour les réunir plus tard : appui long sur un des disques.", 15f, secondary = true))
+        body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) }, 18)
+    }
+
+    /** Choix de coffret d'un disque ou d'un CD : en sortir, revenir au regroupement automatique, rejoindre [targets]. */
+    private fun grouping(body: LinearLayout, boxes: BoxStore, id: String, name: String, known: Int?, inBox: Boolean, targets: List<BoxTarget>, siblings: List<String>) {
+        fun done(what: String) { LightLog.i("Coffret : $what"); showLibrary() }
+        fun add(label: String, onClick: () -> Unit) = body.addSpaced(button(label, onClick = onClick).apply { minimumHeight = dp(48) }, 8)
+        val chosen = siblings.filter { boxes.get(it) != null }
+        if (inBox || chosen.isNotEmpty() || targets.isNotEmpty()) body.addSpaced(text("Coffret", 18f, bold = true), 18)
+        if (inBox) add("Sortir du coffret") { boxes.separate(listOf(id)); done("un disque sorti") }
+        if (chosen.isNotEmpty()) add("Regroupement automatique") { boxes.clear(siblings + id); done("regroupement automatique rétabli") }
+        for (t in targets) add("Regrouper avec « ${t.label} »") { showBoxNumbers(boxes, id, name, known, t) }
+    }
+
+    /** Numéros du disque [name] et, s'il est seul, de celui qu'il rejoint. */
+    private fun showBoxNumbers(boxes: BoxStore, id: String, name: String, known: Int?, target: BoxTarget) {
+        val body = boxPage("Regrouper avec « ${target.label} »")
+        fun field(label: String, value: Int): EditText {
+            body.addSpaced(text("Numéro de « $label »", 18f, bold = true), 14)
+            return nameField("$value", "1").apply { inputType = InputType.TYPE_CLASS_NUMBER }.also { body.addSpaced(it, 4) }
+        }
+        fun EditText.number() = text.toString().trim().toIntOrNull()?.takeIf { it in 1..99 }
+        val alone = target.key == null
+        val otherKnown = if (alone) target.numbers.firstOrNull() ?: if (known == 1) 2 else 1 else null
+        val other = otherKnown?.let { field(target.label, it) }
+        val mine = field(name, BoxStore.suggest(known, if (otherKnown != null) listOf(otherKnown) else target.numbers))
+        val problem = text("", 16f).apply { setTextColor(LightPalette.WARNING); visibility = View.GONE }
+        body.addSpaced(problem)
+        body.addSpaced(button("Regrouper", accent = true) {
+            val n = mine.number()
+            val o = other?.number()
+            val taken = if (alone) listOfNotNull(o) else target.numbers
+            if (n == null || (alone && o == null) || n in taken) {
+                problem.text = if (n != null && n in taken) "Le numéro $n est déjà pris dans ce coffret." else "Un numéro de 1 à 99 est nécessaire."
+                problem.visibility = View.VISIBLE
+            } else {
+                if (alone) boxes.pair(id, n, target.ids[0], o!!) else boxes.join(id, target.key!!, n)
+                LightLog.i("Coffret : disque regroupé")
+                showLibrary()
+            }
+        }.apply { minimumHeight = dp(48) }, 14)
+        body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) })
+    }
+
+    /** Appui long sur un CD seul. */
+    private fun showCdMover(cd: CdDisc) {
+        val entries = home?.data?.cdEntries.orEmpty()
+        val body = boxPage("Ranger « ${cd.title} »")
+        body.addView(text(cd.artist ?: "CD audio", 16f, secondary = true))
+        grouping(body, BoxStore(PrefsStore(prefs), BoxStore.CDS), cd.id, cd.title, cd.discNumber, inBox = false,
+            targets = entries.mapNotNull { e ->
+                when (e) {
+                    is CdEntry.One -> e.cd.takeIf { it.id != cd.id }?.let { BoxTarget(listOfNotNull(it.artist, it.title).joinToString(" - "), null, listOf(it.id), listOfNotNull(it.discNumber)) }
+                    is CdEntry.Box -> BoxTarget("${e.title} (${e.countLabel})", e.key, e.discs.map { it.cd.id }, e.discs.map { it.number })
+                }
+            },
+            siblings = home?.data?.cds.orEmpty().filter { it.artist == cd.artist && CdShelf.albumOf(it.title) == CdShelf.albumOf(cd.title) }.map { it.id })
+        body.addSpaced(button("Annuler") { showLibrary() }.apply { minimumHeight = dp(48) }, 18)
     }
 
     /** Correction 3 : dossier des FLAC ou des sous-titres distinct → sa liste est préparée en arrière-plan dès la bibliothèque. */
@@ -1047,11 +1178,27 @@ class MainActivity : Activity() {
             connectAttempts = DriveBrowser.CONNECT_ATTEMPTS), File(cacheDir, "cd/" + isoFolderId().hashCode().toUInt().toString(16)), 16L shl 20)
     }
 
+    /** CD à montrer sur l'accueil : ceux de la liste des ISO [isos], ou ceux du dossier des CD s'il est choisi. */
+    private fun loadCds(isos: FolderListing) {
+        val folder = settings.cdFolder ?: return readCds(isos, chosen = false)
+        val own = listingOf(folder.id)
+        val known = own.peek()
+        if (known != null) readCds(known, chosen = true)
+        if (!own.stale()) return
+        refreshListing(own, {}) { r ->
+            if (settings.cdFolder?.id != folder.id) return@refreshListing
+            r.onSuccess { readCds(it, chosen = true) }.onFailure { e ->
+                LightLog.e("Dossier des CD : ${DriveBrowser.message(e)}")
+                if (screen == Screen.LIBRARY && !offlineOnly) home?.notices?.addView(text("CD audio : " + folderMessage(e, "des CD"), 15f, secondary = true))
+            }
+        }
+    }
+
     /**
      * S1 — CD de la liste [l] : ceux dont `album.json` est déjà sur la tablette tout de suite, puis tous (seuls les
      * `album.json` nouveaux ou modifiés sont lus sur Drive).
      */
-    private fun loadCds(l: FolderListing) {
+    private fun readCds(l: FolderListing, chosen: Boolean) {
         val turn = ++LibraryMemory.cdLoad
         val texts = cdTexts()
         fun publish(cds: List<CdDisc>) = main.post {
@@ -1060,7 +1207,7 @@ class MainActivity : Activity() {
             home?.takeIf { !offlineOnly && auth.connected }?.showCds(cds)
         }
         Thread({
-            val folders = CdLibrary.folders(l)
+            val folders = CdLibrary.folders(l, chosen)
             fun cached(f: io.github.manadthan.lmplight.core.CdFolder) = texts.cached(f.json)?.let { runCatching { it.readText() }.getOrNull() }
             val known = folders.associateWith(::cached)
             publish(known.filterValues { it != null }.map { (f, t) -> CdLibrary.disc(f, t) })
@@ -1096,20 +1243,34 @@ class MainActivity : Activity() {
     private fun cdImageFailed(e: Throwable) = LightLog.w("Image d'un CD non affichée, ${DriveBrowser.message(e)}")
 
     /** S2, S3, S5, S9 — page d'un CD. */
-    private fun showCd(d: CdDisc) {
-        val col = page(d.title, back = true)
+    private fun showCd(d: CdDisc, from: CdEntry.Box? = null) {
+        val number = from?.discs?.firstOrNull { it.cd == d }?.number
+        showCdPage(if (number == null) d.title else "${from.title} — disque $number", listOf(BoxCd(number ?: 1, d)), boxed = false, images = d)
+        cdBox = from
+    }
+
+    /** FEAT-066 S3 — page d'un coffret de CD : pistes de tous ses disques ; ses autres images sont sur la page de chaque disque. */
+    private fun showCdBox(box: CdEntry.Box) =
+        showCdPage(box.title, box.discs, boxed = true, images = (box.discs.firstOrNull { it.cd.images[CdImage.FRONT] != null } ?: box.discs[0]).cd,
+            kinds = listOf(CdImage.FRONT)) { showCd(it, box) }
+
+    private fun showCdPage(title: String, discs: List<BoxCd>, boxed: Boolean, images: CdDisc, kinds: List<CdImage> = CdImage.entries, openDisc: (CdDisc) -> Unit = {}) {
+        val d = images
+        val col = page(title, back = true)
+        cdBox = null
         screen = Screen.CD
         gen++
-        val v = CdAlbumView(this, d, { cdResumes.get(d) },
-            play = { track, ms ->
-                CdMusic.play(this, auth, cdResumes, d, track, ms)
-                cdImage(d, CdImage.FRONT, BackCoverImages.THUMB_SIDE, "page") { b -> if (b != null) CdMusic.setArt(d, b) }
+        val v = CdAlbumView(this, discs, boxed, { cdResumes.get(it) },
+            play = { cd, track, ms ->
+                CdMusic.play(this, auth, cdResumes, cd, track, ms)
+                cdImage(cd, CdImage.FRONT, BackCoverImages.THUMB_SIDE, "page") { b -> if (b != null) CdMusic.setArt(cd, b) }
             },
-            reload = { showLibrary(reload = true) })
+            reload = { showLibrary(reload = true) },
+            openDisc = openDisc)
         cdView = v
         col.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val cache = mediaCache(isoFolderId())
-        for (kind in d.images.keys) cdImage(d, kind, if (kind == CdImage.DISC) BackCoverImages.DISK_THUMB_SIDE else BackCoverImages.THUMB_SIDE, "page") { b ->
+        for (kind in d.images.keys.filter { it in kinds }) cdImage(d, kind, if (kind == CdImage.DISC) BackCoverImages.DISK_THUMB_SIDE else BackCoverImages.THUMB_SIDE, "page") { b ->
             if (b != null && cdView === v) v.show(kind, b) {
                 openBoxImage(kind.title, { d.images[kind].orEmpty().firstNotNullOfOrNull { f ->
                     BackCover.fetch(f, cache, ::cdImageFailed)?.takeIf { file -> CoverBitmaps.readable(file) }
@@ -2748,6 +2909,8 @@ class MainActivity : Activity() {
         body.addView(button("Changer le dossier des FLAC") { showFolders(FolderTarget.FLAC, fromSettings = true) })
         body.addView(text("Sous-titres : " + (settings.subtitleFolder?.name ?: "même dossier que les FLAC"), 17f))
         body.addView(button("Changer le dossier des sous-titres") { showFolders(FolderTarget.SUBTITLES, fromSettings = true) })
+        body.addView(text("CD audio : " + (settings.cdFolder?.name ?: "« CD » dans le dossier des ISO"), 17f))
+        body.addView(button("Changer le dossier des CD") { showFolders(FolderTarget.CD, fromSettings = true) })
         section("Compte Google")
         body.addView(button("Déconnecter Google") {
             CdMusic.stop(); auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)

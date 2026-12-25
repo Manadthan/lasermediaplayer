@@ -88,6 +88,11 @@ class LightSettings(private val store: KeyValueStore) {
         get() = folder(SUBTITLE_ID, SUBTITLE_NAME)
         set(v) = putFolder(SUBTITLE_ID, SUBTITLE_NAME, v)
 
+    /** Dossier des CD audio, le seul où ils sont cherchés ; null : `CD/` dans le dossier des ISO. */
+    var cdFolder: DriveFolder?
+        get() = folder(CD_ID, CD_NAME)
+        set(v) = putFolder(CD_ID, CD_NAME, v)
+
     /** Dossier où chercher les FLAC, [isoFolderId] étant celui des ISO. */
     fun flacFolderId(isoFolderId: String): String = flacFolder?.id ?: isoFolderId
     /** FEAT-057 — dossier où chercher les sous-titres : le leur, sinon celui des FLAC, sinon celui des ISO. */
@@ -128,6 +133,8 @@ class LightSettings(private val store: KeyValueStore) {
         const val FLAC_NAME = "flac_folder_name"
         const val SUBTITLE_ID = "subtitle_folder_id"
         const val SUBTITLE_NAME = "subtitle_folder_name"
+        const val CD_ID = "cd_folder_id"
+        const val CD_NAME = "cd_folder_name"
         private const val NONE = "none"
     }
 }

@@ -131,6 +131,17 @@ class LightSettingsTest {
         assertEquals("iso" to "iso", ids())
     }
 
+    /** Dossier des CD : gardé au redémarrage, sans effet sur les autres dossiers. */
+    @Test fun cdFolder() {
+        val kv = MemStore()
+        assertNull(LightSettings(kv).cdFolder)
+        LightSettings(kv).cdFolder = DriveFolder("cd", "CD")
+        assertEquals(DriveFolder("cd", "CD"), LightSettings(kv).cdFolder)
+        assertEquals("iso" to "iso", LightSettings(kv).let { it.flacFolderId("iso") to it.subtitleFolderId("iso") })
+        LightSettings(kv).cdFolder = null
+        assertNull(LightSettings(kv).cdFolder)
+    }
+
     @Test fun persistenceAndEffect() {
         val kv = MemStore()
         LightSettings(kv).apply {

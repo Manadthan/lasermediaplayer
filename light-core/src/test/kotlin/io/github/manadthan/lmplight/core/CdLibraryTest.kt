@@ -25,6 +25,16 @@ class CdLibraryTest {
         assertTrue(CdLibrary.folders(FolderListing(listOf(e("DBZ_Vol_01.iso")))).isEmpty())
     }
 
+    @Test fun `dossier des CD choisi - CD lui-meme ou son parent`() {
+        fun names(vararg l: DriveEntry) = CdLibrary.folders(FolderListing(l.toList()), chosen = true).map { it.name }
+        assertEquals(listOf("A - B", "Z - Y"), names(e("Z - Y/album.json"), e("A - B/album.json"), e("A - B/01 - Un.flac"), e("Inachevé/01.flac"),
+            e("album.json"), e("A - B/scans/album.json")))
+        assertEquals(listOf("A - B"), names(e("CD/A - B/album.json"), e("DVD/ISO/x.iso"), e("DVD/FLAC/y.flac")))
+        val d = CdLibrary.disc(CdLibrary.folders(FolderListing(flacs("A - B") + e("A - B/album.json") + e("A - B/front.jpg")), chosen = true).single(), json())
+        assertEquals(listOf("id-A - B/01 - Titre 1.flac", "id-A - B/02 - Titre 2.flac", "id-A - B/03 - Titre 3.flac"), d.tracks.map { it.file?.key })
+        assertEquals("id-A - B/front.jpg", d.images[CdImage.FRONT]!!.single().key)
+    }
+
     @Test fun `A1 - pistes, artiste de piste seulement s'il differe, duree`() {
         val d = one()
         assertEquals(listOf("Album", "Artiste", "1999"), listOf(d.title, d.artist, d.year))
