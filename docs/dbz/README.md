@@ -105,6 +105,10 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   des ISO, 15 Mo au plus. `light-core/BackCover.kt` (recherche dans la liste déjà lue, `ZoomGeometry`), `light/BackCoverViews.kt`
   (vignette sur la page du DVD, plein écran) ; téléchargé avec le disque hors-ligne, jamais pris pour la jaquette avant.
   Image du disque (FEAT-053) : mêmes règles avec `-disk` (ou `-disc`), sous le dos en paysage, à côté en portrait.
+- **Coffrets (FEAT-066, Light)** : `light-core/BoxSets.kt` réunit en une case les disques d'une même saison ou d'un même coffret (`BoxShelf`,
+  jaquettes comparées par le MD5 de la liste Drive, aucune requête) et les CD d'un même album (`CdShelf`, numéro lu dans `album.json`
+  — `discNumber`, `discTitle`, FEAT-067 — sinon à la fin du nom du dossier). Jamais d'office : volumes DBZ, « Autres DVD ». Choix de
+  l'utilisateur dans `BoxStore` (`box_disc|…`, `box_cd|…`). Page d'un coffret de DVD dans `LightHome`, de CD dans `CdAlbumView`.
 - **CD audio (FEAT-061, Light)** : `light-core/CdLibrary.kt` trouve les CD copiés par Plus (`CD/<Artiste> - <Album>/album.json`) dans la
   liste déjà lue, leurs images (`front` sinon `cover.jpg`, `back`, `disc` ou `disk`), la file de lecture, la reprise et les nouveaux
   essais ; `album.json` gardés dans `cache/cd/`. `light/CdMusic.kt` : un lecteur Media3 par processus, toutes les pistes dans une seule

@@ -23,6 +23,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.common.util.UnstableApi
 import io.github.manadthan.lmplight.core.BackCover
+import io.github.manadthan.lmplight.core.BoxCd
 import io.github.manadthan.lmplight.core.CdDisc
 import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.CdResume
@@ -37,11 +38,23 @@ import io.github.manadthan.lmplight.core.LightPalette
 @SuppressLint("ViewConstructor")
 class CdAlbumView(
     context: Context,
-    val disc: CdDisc,
-    private val resume: () -> CdResume?,
-    private val play: (track: Int, positionMs: Long) -> Unit,
+    /** Un CD seul, ou les disques d'un coffret (FEAT-066 S3) : pistes à la suite, sous « Disque 1 », « Disque 2 »… */
+    private val discs: List<BoxCd>,
+    /** Page d'un coffret ; [openDisc] : page d'un de ses disques (images, reprise). */
+    private val boxed: Boolean,
+    private val resume: (CdDisc) -> CdResume?,
+    private val play: (disc: CdDisc, track: Int, positionMs: Long) -> Unit,
     private val reload: () -> Unit,
+    private val openDisc: (CdDisc) -> Unit = {},
 ) : LinearLayout(context), CdMusic.Listener {
+    /** Ligne de la liste : une piste, ou l'en-tête d'un disque ([track] < 0). */
+    private class Line(val disc: BoxCd, val track: Int)
+    private val lines = discs.flatMap { d -> (if (boxed) listOf(Line(d, -1)) else emptyList()) + d.cd.tracks.indices.map { Line(d, it) } }
+
+    fun shows(d: CdDisc) = discs.any { it.cd == d }
+    /** Le CD de cette page en cours d'écoute, ou null. */
+    private fun current(): BoxCd? = discs.firstOrNull { CdMusic.isCurrent(it.cd) }
+
     private val bitmaps = HashMap<CdImage, Bitmap>()
     private val thumbs = CdImage.entries.associateWith { kind ->
         ImageView(context).apply {
@@ -76,8 +89,11 @@ class CdAlbumView(
         toggle = LightStyle.hudIconButton(context, R.drawable.ic_hud_pause, "Pause", 56, accent = true) { CdMusic.toggle() }
         addView(side)
         addView(body)
-        body.addView(label(listOfNotNull(disc.artist, disc.year, if (disc.readable) "${disc.tracks.size} pistes" else null,
-            if (disc.durationMs > 0) Jumps.clock(disc.durationMs) else null).joinToString(" · "), 17f, secondary = true))
+        val first = (discs.firstOrNull { it.cd.readable } ?: discs[0]).cd
+        val count = discs.sumOf { it.cd.tracks.size }
+        val length = discs.sumOf { it.cd.durationMs }
+        body.addView(label(listOfNotNull(first.artist, first.year, if (boxed) "${discs.size} disques" else null, if (first.readable) "$count pistes" else null,
+            if (length > 0) Jumps.clock(length) else null).joinToString(" · "), 17f, secondary = true))
         body.addView(top, LayoutParams(MATCH, WRAP))
         list.divider = ColorDrawable(Color.TRANSPARENT)
         list.dividerHeight = dp(6)
@@ -85,14 +101,17 @@ class CdAlbumView(
         list.setPadding(0, dp(6), 0, dp(12))
         list.clipToPadding = false
         list.adapter = Tracks()
-        list.setOnItemClickListener { _, _, i, _ -> if (disc.tracks[i].file != null) play(i, 0) }
+        list.setOnItemClickListener { _, _, i, _ ->
+            val l = lines[i]
+            if (l.track < 0) openDisc(l.disc.cd) else if (l.disc.cd.tracks[l.track].file != null) play(l.disc.cd, l.track, 0)
+        }
         body.addView(list, LayoutParams(MATCH, 0, 1f))
         LightStyle.styleSeekBar(seek)
         seek.contentDescription = "Position dans la piste"
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) { if (user) time.text = clock(p.toLong(), s.max.toLong()) }
             override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
-            override fun onStopTrackingTouch(s: SeekBar) { dragging = false; if (CdMusic.isCurrent(disc)) CdMusic.seek(s.progress.toLong()) }
+            override fun onStopTrackingTouch(s: SeekBar) { dragging = false; if (current() != null) CdMusic.seek(s.progress.toLong()) }
         })
         bar.addView(now)
         bar.addView(seek, LayoutParams(MATCH, dp(40)))
@@ -127,7 +146,7 @@ class CdAlbumView(
     private fun clock(pos: Long, length: Long) = "${Jumps.clock(pos)} / ${Jumps.clock(length)}"
 
     private fun progress() {
-        if (dragging || !CdMusic.isCurrent(disc)) return
+        if (dragging || current() == null) return
         val length = CdMusic.durationMs
         seek.max = length.toInt().coerceAtLeast(1)
         seek.progress = CdMusic.positionMs.toInt()
@@ -135,47 +154,58 @@ class CdAlbumView(
     }
 
     override fun onCdChanged() {
-        val mine = CdMusic.isCurrent(disc)
+        val on = current()
+        val mine = on != null
         bar.visibility = if (mine) VISIBLE else GONE
-        if (mine) {
-            now.text = CdMusic.track?.let(disc.tracks::getOrNull)?.let { "${it.number}. ${it.title}" }.orEmpty()
+        if (on != null) {
+            now.text = CdMusic.track?.let(on.cd.tracks::getOrNull)?.let { (if (boxed) "Disque ${on.number}, " else "") + "${it.number}. ${it.title}" }.orEmpty()
             toggle.setImageResource(if (CdMusic.playing) R.drawable.ic_hud_pause else R.drawable.ic_hud_play)
             toggle.contentDescription = if (CdMusic.playing) "Pause" else "Lecture"
         }
-        val state = Triple(mine, CdMusic.error.takeIf { mine }, if (mine) null else resume())
+        val state = Triple(mine, CdMusic.error.takeIf { mine }, if (mine) emptyList() else discs.mapNotNull { d -> resume(d.cd)?.let { d to it } })
         if (state != topState) { topState = state; fillTop(mine, state.second, state.third) }
         progress()
         (list.adapter as BaseAdapter).notifyDataSetChanged()
     }
 
     /** Boutons « Écouter » / « Reprendre » (S5), ou ce qui ne va pas et « Réessayer » (S6, S7). */
-    private fun fillTop(mine: Boolean, error: String?, from: CdResume?) {
+    private fun fillTop(mine: Boolean, error: String?, from: List<Pair<BoxCd, CdResume>>) {
         top.removeAllViews()
         fun message(s: String) = top.addView(label(s, 16f).apply { maxLines = 4; setTextColor(LightPalette.WARNING); setPadding(0, dp(8), 0, 0) })
         fun buttons(vararg b: View) = top.addView(LightStyle.scrollRow(context, b.toList()), LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         when {
-            !disc.readable -> {
+            discs.none { it.cd.readable } -> {
                 message("CD indisponible : la liste de ses pistes est illisible ou n'a pas pu être lue sur Google Drive.")
                 buttons(LightStyle.button(context, "Réessayer", accent = true) { reload() })
             }
-            !disc.playable -> message("CD indisponible : aucune de ses pistes n'est dans son dossier Google Drive.")
+            discs.none { it.cd.playable } -> message("CD indisponible : aucune de ses pistes n'est dans son dossier Google Drive.")
             error != null -> { message(error); buttons(LightStyle.button(context, "Réessayer", accent = true) { CdMusic.retry() }) }
             mine -> Unit
-            from == null -> buttons(LightStyle.button(context, "Écouter", accent = true, iconRes = R.drawable.ic_hud_play) { play(0, 0) })
-            else -> buttons(
-                LightStyle.button(context, "Reprendre piste ${disc.tracks[from.track].number} à ${Jumps.clock(from.positionMs)}", accent = true,
-                    iconRes = R.drawable.ic_hud_play) { play(from.track, from.positionMs) },
-                LightStyle.button(context, "Depuis le début") { play(0, 0) })
+            else -> {
+                val start = discs.first { it.cd.playable }.cd
+                val resumes = from.map { (d, r) ->
+                    val what = (if (boxed) "disque ${d.number}, " else "") + "piste ${d.cd.tracks[r.track].number} à ${Jumps.clock(r.positionMs)}"
+                    LightStyle.button(context, "Reprendre $what", accent = true, iconRes = R.drawable.ic_hud_play) { play(d.cd, r.track, r.positionMs) }
+                }
+                buttons(*(resumes + if (resumes.isEmpty()) LightStyle.button(context, "Écouter", accent = true, iconRes = R.drawable.ic_hud_play) { play(start, 0, 0) }
+                    else LightStyle.button(context, "Depuis le début") { play(start, 0, 0) }).toTypedArray())
+            }
         }
     }
 
     private inner class Tracks : BaseAdapter() {
-        override fun getCount() = disc.tracks.size
-        override fun getItem(position: Int) = disc.tracks[position]
+        override fun getCount() = lines.size
+        override fun getItem(position: Int) = lines[position]
         override fun getItemId(position: Int) = position.toLong()
-        override fun isEnabled(position: Int) = disc.tracks[position].file != null
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (lines[position].track < 0) 1 else 0
+        override fun isEnabled(position: Int) = lines[position].let { it.track < 0 || it.disc.cd.tracks[it.track].file != null }
         override fun areAllItemsEnabled() = false
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val line = lines[position]
+            if (line.track < 0) return head(line.disc, convertView as? LinearLayout)
+            val disc = line.disc.cd
+            val track = line.track
             val row = convertView as? LinearLayout ?: LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(56)
@@ -184,8 +214,8 @@ class CdAlbumView(
                 addView(label("", 17f).apply { maxLines = 2 }, LayoutParams(0, WRAP, 1f))
                 addView(label("", 15f, secondary = true), LayoutParams(WRAP, WRAP).apply { marginStart = dp(12) })
             }
-            val t = disc.tracks[position]
-            val current = CdMusic.isCurrent(disc) && CdMusic.track == position
+            val t = disc.tracks[track]
+            val current = CdMusic.isCurrent(disc) && CdMusic.track == track
             row.background = LightStyle.ripple(context, LightPalette.SURFACE, 12, strokeColor = if (current) LightPalette.ACCENT else LightPalette.BORDER)
             row.alpha = if (t.file == null) 0.5f else 1f
             (row.getChildAt(0) as TextView).text = if (current) "▶" else "${t.number}"
@@ -197,6 +227,22 @@ class CdAlbumView(
             row.contentDescription = "Piste ${t.number}, ${t.title}" + (if (current) ", en cours" else "") + (if (t.file == null) ", indisponible" else "")
             return row
         }
+    }
+
+    /** FEAT-066 S3 — en-tête d'un disque du coffret ; le toucher ouvre sa page. */
+    private fun head(d: BoxCd, old: LinearLayout?): View {
+        val row = old ?: LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(4), dp(14), dp(16), dp(4))
+            addView(label("", 19f, bold = true), LayoutParams(0, WRAP, 1f))
+            addView(label("", 15f, secondary = true), LayoutParams(WRAP, WRAP).apply { marginStart = dp(12) })
+        }
+        val length = if (!d.cd.playable) "indisponible" else Jumps.clock(d.cd.durationMs)
+        (row.getChildAt(0) as TextView).text = d.label
+        (row.getChildAt(1) as TextView).text = "$length  ›"
+        row.contentDescription = "${d.label}, $length, ouvrir la page de ce disque"
+        return row
     }
 
     /** S9 — une image arrivée ; les absentes ne laissent aucune place. */

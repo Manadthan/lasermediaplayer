@@ -1,0 +1,233 @@
+package io.github.manadthan.lmplight.core
+
+import io.github.manadthan.lmpplus.cd.CdAlbum
+import io.github.manadthan.lmpplus.stream.CloudFile
+import io.github.manadthan.lmpplus.stream.CloudIso
+import io.github.manadthan.lmpplus.stream.CloudObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** FEAT-066 A1 à A5, A9 — coffrets de DVD et de CD (noms inventés, mêmes formes que la spec). */
+class BoxSetsTest {
+    private class MemStore : KeyValueStore {
+        val map = LinkedHashMap<String, String>()
+        override fun get(key: String): String? = map[key]
+        override fun put(key: String, value: String) { map[key] = value }
+        override fun remove(key: String) { map.remove(key) }
+        override fun keys(): Set<String> = map.keys.toSet()
+    }
+
+    private val store = MemStore()
+    private val choices = BoxStore(store)
+    private val known = HashMap<String, KnownDisc>()
+    private fun md5(n: Int) = n.toString().padStart(32, 'a')
+
+    /** [covers] : ISO -> image ; même nombre = même contenu. [names] : identifiant Drive -> nom, sinon le même. */
+    private fun shelf(vararg ids: String, covers: Map<String, Int> = emptyMap(), names: Map<String, String> = emptyMap()): List<Series> {
+        val isos = ids.map { CloudIso(CloudObject(it, 4_000_000_000L, null), "${names[it] ?: it}.iso", null, null) }
+        val images = CoverIds(covers.map { (iso, n) -> CloudFile("img-$iso", "JAQUETTES/$iso.jpg", 10, md5(n)) })
+        val all = SeriesShelf.arrange(LightLibrary.build(isos) { known[it.key] }, store)
+        return BoxShelf.mark(all, store, images::of).also { assertOnce(ids.toList(), it) }
+    }
+
+    /** A3 : chaque disque une fois et une seule, quel que soit le cas. */
+    private fun assertOnce(ids: List<String>, s: List<Series>) = assertEquals(ids.sorted(), s.flatMap { it.entries }.flatMap { e ->
+        when (e) { is ShelfEntry.One -> listOf(e.disc); is ShelfEntry.Box -> e.box.discs }
+    }.map { it.isoKey }.sorted())
+
+    /** « Saison 1[1,2] » pour un coffret, le nom du disque sinon. */
+    private fun List<Series>.shape() = flatMap { it.entries }.map { e ->
+        when (e) { is ShelfEntry.One -> e.disc.label; is ShelfEntry.Box -> e.box.name + e.box.discs.map { it.box!!.number } }
+    }
+
+    private val movies = (1..8).map { "DSSD1037$it" }.toTypedArray()
+
+    // --- A1, A9 : tableau de la spec
+
+    @Test fun a1SeasonIsOneBoxEvenAloneInItsSeries() {
+        val s = shelf("MAIRIE_CITY_SEASON_1_DISC_1", "MAIRIE_CITY_SEASON_1_DISC_2")
+        assertEquals("une seule série, un seul coffret : une case", listOf("Saison 1[1, 2]"), s.shape())
+        assertEquals("le compteur compte les disques", "2 disques", s.single().countLabel)
+        assertEquals(listOf("Saison 1[1, 2]", "Saison 2[1, 2]"),
+            shelf("SHOW_S1_D1", "SHOW_S1_D2", "SHOW_S2_D2", "SHOW_S2_D1", covers = mapOf("SHOW_S1_D1" to 1, "SHOW_S2_D1" to 2)).shape())
+    }
+
+    @Test fun a1MovieBoxWithTheSameCopiedCover() {
+        assertEquals(listOf("Dragon Ball, les films[1, 2, 3, 4, 5, 6, 7, 8]"), shelf(*movies, covers = movies.associateWith { 1 }).shape())
+        assertEquals("six copies et deux sans image", 1, shelf(*movies, covers = movies.take(6).associateWith { 1 }).shape().size)
+    }
+
+    @Test fun a1DragonBoxUsAndGt() {
+        assertEquals(listOf("Coffret 1[1, 2]", "Coffret 3, disque 3"), shelf("DRAGON_BOX_S1_D1", "DRAGON_BOX_S1_D2", "DRAGON_BOX_S3_D3").shape())
+        val gt = (1..12).map { "DBGT_%02d".format(it) }.toTypedArray()
+        assertEquals(1, shelf(*gt, covers = gt.associateWith { 1 }).shape().size)
+    }
+
+    @Test fun a1DbzVolumesAndOthersNeverGrouped() {
+        assertEquals(listOf("Vol. 18", "Vol. 21"), shelf("DRAGONBALL_Z_18", "DRAGONBALL_Z_21", covers = mapOf("DRAGONBALL_Z_18" to 1, "DRAGONBALL_Z_21" to 1)).shape())
+        assertEquals(listOf("Grand Film", "Petit Film"), shelf("Grand Film", "Petit Film", covers = mapOf("Grand Film" to 1, "Petit Film" to 1)).shape())
+    }
+
+    @Test fun a1TwoDifferentImagesStaySeparate() {
+        val ids = arrayOf("SHOW_DISC_1", "SHOW_DISC_2", "SHOW_DISC_3")
+        assertEquals(3, shelf(*ids, covers = mapOf("SHOW_DISC_1" to 1, "SHOW_DISC_2" to 2)).shape().size)
+        assertEquals(1, shelf(*ids, covers = mapOf("SHOW_DISC_1" to 1, "SHOW_DISC_2" to 1)).shape().size)
+    }
+
+    @Test fun a1VolumesAndFilmsWithoutAnyCoverStaySeparate() {
+        assertEquals(2, shelf("SHOW_VOL_1", "SHOW_VOL_2").shape().size)
+        assertEquals(2, shelf("Creature 1", "Creature 2").shape().size)
+        assertEquals("une même jaquette les réunit", 1, shelf("SHOW_VOL_1", "SHOW_VOL_2", covers = mapOf("SHOW_VOL_1" to 1, "SHOW_VOL_2" to 1)).shape().size)
+    }
+
+    @Test fun a1CoverFoundLikeTheDisplayedOne() {
+        known["x"] = KnownDisc(null, "ETIQUETTE_X", "abcd")
+        fun of(name: String, etag: String?, beside: CloudObject? = null) = CoverIds(listOf(CloudFile("k", name, 1, etag))).of(
+            LightLibrary.build(listOf(CloudIso(CloudObject("x", 1, null), "Mon Film.iso", beside, null))) { known[it.key] }.single())
+        assertEquals(md5(1), of("J/mon_film.JPG", md5(1)))
+        assertEquals(md5(1), of("J/ABCD.png", md5(1)))
+        assertEquals(md5(1), of("etiquette x.png", md5(1)))
+        assertEquals("sans MD5, le fichier compte pour une image à part", "k", of("mon film.jpg", "2026-01-01T00:00:00Z"))
+        assertEquals(md5(2), of("autre.jpg", md5(1), CloudObject("c", 1, md5(2))))
+        assertNull(of("autre.jpg", md5(1)))
+    }
+
+    // --- A3 : S5, S8
+
+    @Test fun a3SameNumberTwiceStaysVisible() {
+        val names = mapOf("a" to "SHOW_DISC_1", "b" to "Copie/SHOW_DISC_1", "c" to "SHOW_DISC_2", "d" to "SHOW_DISC_3")
+        shelf("a", "b", "c", "d", names = names)
+        val same = mapOf("a" to "Show/SHOW_DISC_1", "b" to "Show/SHOW_DISC_01", "c" to "Show/SHOW_DISC_2", "d" to "Show/SHOW_DISC_3")
+        assertEquals("les deux « disque 1 » restent en cases", 3, shelf("a", "b", "c", "d", names = same).shape().size)
+    }
+
+    @Test fun a3OfflineLeavesOneDiscWithItsNumber() {
+        val s = shelf(*movies).only { it.isoKey == "DSSD10373" }
+        val one = s.single().entries.single() as ShelfEntry.One
+        assertEquals(3, one.disc.box!!.number)
+        assertEquals(1, shelf(*movies).only { it.isoKey <= "DSSD10372" }.shape().size)
+    }
+
+    @Test fun boxCoverComesFromTheSameBoxFirst() {
+        val s = shelf("SHOW_S1_D1", "SHOW_S1_D2", "SHOW_S2_D1", "SHOW_S2_D2").single()
+        assertEquals(listOf("SHOW_S2_D1", "SHOW_S2_D2", "SHOW_S1_D1", "SHOW_S1_D2"), SeriesShelf.coverCandidates(s, s.discs[2]).map { it.isoKey })
+    }
+
+    // --- A4
+
+    @Test fun a4BoxState() {
+        val seen = DiscState(true, null); val none = DiscState(false, null)
+        assertEquals(BoxState(none, false), BoxState.of(listOf(none, none), listOf(true, false)))
+        assertEquals(BoxState(seen, true), BoxState.of(listOf(seen, seen), listOf(true, true)))
+        assertEquals(DiscState(false, 0.5f), BoxState.of(listOf(seen, none), listOf(false, false)).disc)
+        assertEquals(DiscState(false, 0.25f), BoxState.of(listOf(DiscState(false, 0.5f), none), listOf(false, false)).disc)
+        assertEquals("commencé : barre visible", 0.05f, BoxState.of(listOf(DiscState(false, 0.05f), none, none), listOf(false)).disc.fraction)
+    }
+
+    // --- A5 : choix de l'utilisateur
+
+    @Test fun a5SeparateThenBackSurvivesRename() {
+        val ids = arrayOf("a", "b", "c")
+        val names = mapOf("a" to "SHOW_DISC_1", "b" to "SHOW_DISC_2", "c" to "SHOW_DISC_3")
+        choices.separate(listOf("c"))
+        assertEquals(listOf("Show[1, 2]", "Disque 3"), shelf(*ids, names = names).shape())
+        choices.separate(listOf("a", "b"))
+        assertEquals(3, shelf(*ids, names = names).shape().size)
+        assertEquals(3, shelf(*ids, names = names + ("a" to "SHOW_DISC_4")).shape().size)
+        choices.clear(ids.toList())
+        assertEquals(listOf("Show[1, 2, 3]"), shelf(*ids, names = names).shape())
+        assertTrue(store.map.isEmpty())
+    }
+
+    @Test fun a5GroupByHand() {
+        val names = mapOf("a" to "Films/Alpha", "b" to "Films/Beta", "c" to "Films/Gamma")
+        choices.pair("b", 2, "a", 1)
+        assertEquals(listOf("Films[1, 2]", "Gamma"), shelf("a", "b", "c", names = names).shape())
+        val box = shelf("a", "b", "c", names = names).single().discs.first { it.isoKey == "a" }.box!!
+        choices.join("c", box.key, BoxStore.suggest(null, listOf(1, 2)))
+        assertEquals(listOf("Films[1, 2, 3]"), shelf("a", "b", "c", names = names).shape())
+        val renamed = names + ("a" to "Films/Omega")
+        assertEquals(listOf(3), shelf("a", "b", "c", names = renamed).flatMap { it.entries }.map { (it as ShelfEntry.Box).box.discs.size })
+        // un volume DBZ peut l'être à la main
+        choices.pair("DRAGONBALL_Z_21", 21, "DRAGONBALL_Z_18", 18)
+        assertEquals(listOf("Dragon Ball Z[18, 21]"), shelf("DRAGONBALL_Z_18", "DRAGONBALL_Z_21").shape())
+    }
+
+    @Test fun a5AddToAnAutomaticBoxAndNewDiscsStillJoin() {
+        val names = mapOf("a" to "S/SHOW_DISC_1", "b" to "S/SHOW_DISC_2", "x" to "S/Bonus", "n" to "S/SHOW_DISC_4")
+        val key = shelf("a", "b", "x", names = names).single().discs.first { it.box != null }.box!!.key
+        choices.join("x", key, 3)
+        assertEquals(1, shelf("a", "b", "x", names = names).shape().size)
+        val all = shelf("a", "b", "x", "n", names = names).single().entries.single() as ShelfEntry.Box
+        assertEquals(listOf("a", "b", "x", "n"), all.box.discs.map { it.isoKey })
+        choices.join("x", key, 1)
+        assertEquals("le choix de l'utilisateur garde son numéro", listOf("x", "b", "n"),
+            shelf("a", "b", "x", "n", names = names).single().entries.filterIsInstance<ShelfEntry.Box>().single().box.discs.map { it.isoKey })
+    }
+
+    @Test fun a5SuggestedNumberAndBadStoredValue() {
+        assertEquals(4, BoxStore.suggest(4, listOf(1, 2)))
+        assertEquals(3, BoxStore.suggest(2, listOf(1, 2)))
+        assertEquals(1, BoxStore.suggest(null, emptyList()))
+        for (bad in listOf("", "x", "2", "2;", ";k")) { store.put("box_disc|a", bad); assertNull(bad, choices.get("a")) }
+    }
+
+    // --- A2 : CD
+
+    private fun cd(folder: String, title: String = "Album", artist: String? = "Artiste", id: String = folder, extra: String = ""): CdDisc {
+        val dir = "CD/$folder"
+        val json = CdAlbum(id = id, artist = artist, title = title, tracks = listOf(CdAlbum.Track(1, "T", null, 1000, "01 - T.flac"))).toJson()
+        val l = FolderListing(listOf(DriveEntry("t$folder", "$dir/01 - T.flac", 1, null), DriveEntry("j$folder", "$dir/album.json", 1, null)))
+        return CdLibrary.disc(CdLibrary.folders(l).single(), if (extra.isEmpty()) json else json.trimEnd().dropLast(1) + ",$extra}")
+    }
+
+    private fun cds(vararg d: CdDisc) = CdShelf.arrange(d.toList(), store).also { e ->
+        assertEquals("A3 : chaque CD une fois", d.map { it.folder }.sorted(),
+            e.flatMap { if (it is CdEntry.Box) it.discs.map { x -> x.cd.folder } else listOf((it as CdEntry.One).cd.folder) }.sorted())
+    }.map { e -> if (e is CdEntry.Box) e.title + e.discs.map { it.number } else (e as CdEntry.One).cd.title }
+
+    @Test fun a2NumberFromTheFolderName() {
+        for ((name, n) in mapOf("A - B (Disque 2)" to 2, "A - B (CD 2)" to 2, "A - B Disc 2" to 2, "A - B [CD02]" to 2, "A - B (Disque 2) (a1b2c3d4)" to 2,
+            "A - B" to null, "A - B (a1b2c3d4)" to null, "CD inconnu 12345678" to null, "A - Abcd 2" to null, "A - B (Disque 0)" to null))
+            assertEquals(name, n, CdShelf.numberOf(name))
+    }
+
+    @Test fun a2CdBoxes() {
+        assertEquals(listOf("Album[1, 2]", "Autre"), cds(cd("A - B (Disque 2)"), cd("A - C", "Autre"), cd("A - B (Disque 1)")))
+        assertEquals("sans numéro : deux éditions", listOf("Album", "Album"), cds(cd("A - B"), cd("A - B (a1b2c3d4)")))
+        assertEquals("autre artiste", 2, cds(cd("A - B (Disque 1)"), cd("X - B (Disque 2)", artist = "X")).size)
+        assertEquals("titre et numéro ensemble", listOf("Album[1, 2]"), cds(cd("1", "Album (Disc 1)", extra = """"discNumber":1"""), cd("2", "ALBUM (disc 2)", extra = """"discNumber":2""")))
+        assertEquals("même numéro : séparés", 2, cds(cd("A - B (Disque 1)"), cd("A - B (CD 1)")).size)
+    }
+
+    @Test fun a2NumberOfAlbumJsonFirst() {
+        val d = cd("A - B (Disque 9)", extra = """"discNumber":2,"discCount":2,"discTitle":"Le concert"""")
+        assertEquals(2, d.discNumber); assertEquals("Le concert", d.discTitle)
+        assertEquals("Disque 2 · Le concert", BoxCd(2, d).label)
+        assertTrue(d.playable)
+        val old = cd("A - B")
+        assertNull(old.discNumber); assertNull(old.discTitle); assertTrue(old.playable)
+        for (bad in listOf("\"discNumber\":\"x\"", "\"discNumber\":null", "\"discNumber\":[1]", "\"discNumber\":0")) {
+            val b = cd("A - B", extra = bad)
+            assertNull(bad, b.discNumber); assertTrue(bad, b.playable)
+        }
+    }
+
+    @Test fun a2UnreadableCdStaysVisible() {
+        val f = CdLibrary.folders(FolderListing(listOf(DriveEntry("j", "CD/A - B (Disque 2)/album.json", 1, null)))).single()
+        val bad = CdLibrary.disc(f, null)
+        assertFalse(bad.readable)
+        assertEquals(2, cds(cd("A - B (Disque 1)"), bad).size)
+    }
+
+    @Test fun a5CdByHand() {
+        val s = BoxStore(store, BoxStore.CDS)
+        s.pair("two", 2, "one", 1)
+        assertEquals(listOf("Album[1, 2]"), cds(cd("A - B", id = "one"), cd("Renommé", "Autre", id = "two")))
+        s.separate(listOf("one", "two"))
+        assertEquals(2, cds(cd("A - B (Disque 1)", id = "one"), cd("A - B (Disque 2)", id = "two")).size)
+    }
+}
