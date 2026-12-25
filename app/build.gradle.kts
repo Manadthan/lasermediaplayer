@@ -162,6 +162,7 @@ dependencies {
     implementation(libs.androidx.media3.session)
     debugImplementation(libs.androidx.compose.ui.tooling)
     "plusImplementation"(project(":plus"))   // Plus (docs/dbz/SOCLE-PATCHES.md)
+    testImplementation("org.json:json:20250517")   // FEAT-067 : org.json d'Android est vide dans les tests JVM
     testImplementation("junit:junit:4.13.2")   // FEAT-002 : tests JVM du socle (docs/dbz/SOCLE-PATCHES.md)
 }
 

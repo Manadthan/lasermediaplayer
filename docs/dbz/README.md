@@ -58,6 +58,8 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     fois, `album.json` en dernier, reprise par piste) ; chaque fichier envoyé porte la propriété Drive `lmpCd` : un fichier
     sans elle (illustration posée par l'utilisateur) n'est jamais remplacé ni effacé. `CdFiles.isInCd` : les fichiers des CD
     ne sont jamais des médias de DVD, dans Plus comme dans Light. Lecture des secteurs : `NativeCd` (`plusdisc.c`).
+    FEAT-067 : dans un album de plusieurs disques (parution MusicBrainz), le dossier finit par ` (Disque 2)` et `album.json` porte en plus
+    `discNumber`, `discCount`, `discTitle` (facultatifs, `format` reste 1) ; rien n'est ajouté si le numéro n'est pas connu.
     Réglage « Dossier de copie des CD audio » (`UserPrefsStore.cdFolder`) : dossier « CD » ou celui qui le contient ; vide : bibliothèque.
   - `plus-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :plus-sync:test`, sans SDK Android). Ne pas modifier

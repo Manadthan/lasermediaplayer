@@ -1,12 +1,16 @@
 package io.github.manadthan.lmpplus.cd
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
  * FEAT-060 — `album.json`, écrit en dernier dans le dossier d'un CD copié : ce que la lecture (FEAT-061, LMP Light) a besoin
  * de savoir. Un dossier sans ce fichier est une copie inachevée. [id] : [CdToc.id].
+ * [discNumber], [discCount], [discTitle] (FEAT-067) : place dans un album de plusieurs disques ; absents du fichier sinon.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CdAlbum(
     val format: Int = 1,
@@ -14,6 +18,9 @@ data class CdAlbum(
     val artist: String? = null,
     val title: String? = null,
     val year: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val discNumber: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val discCount: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val discTitle: String? = null,
     val tracks: List<Track> = emptyList(),
 ) {
     /** [file] : nom du FLAC dans le même dossier ; [unreadable] : secteurs illisibles remplacés par du silence. */
@@ -46,11 +53,15 @@ data class CdNames(
     val artist: String? = null,
     val year: String? = null,
     val tracks: List<TrackName> = emptyList(),
+    /** Place du disque dans un album de [discCount] disques ; null : album simple ou inconnu, jamais deviné (FEAT-067). */
+    val discNumber: Int? = null,
+    val discCount: Int? = null,
+    val discTitle: String? = null,
 ) {
     @Serializable
     data class TrackName(val title: String? = null, val artist: String? = null)
 
-    /** Dossier du CD : `<Artiste> - <Album>`, ou `CD inconnu <identifiant court>` (S2). */
+    /** Dossier du CD : `<Artiste> - <Album>`, plus ` (Disque 2)` dans un album de plusieurs disques, ou `CD inconnu <identifiant court>` (S2). */
     fun folder(id: String): String {
         val t = title.clean()
         val a = artist.clean()
@@ -58,7 +69,7 @@ data class CdNames(
             t == null -> "CD inconnu ${shortId(id)}"
             a == null -> t
             else -> "$a - $t"
-        })
+        }, if (t != null && discNumber != null) " (Disque $discNumber)" else "")
     }
 
     /** `01 - <Titre>.flac` ; [index] : rang parmi les pistes audio, [number] : numéro sur le disque. */
@@ -84,9 +95,9 @@ object CdFiles {
      */
     fun isInCd(path: String): Boolean = IN_CD.containsMatchIn(path)
 
-    /** Nom accepté par Drive, Windows et Android. */
-    fun safe(name: String): String =
-        name.map { if (it < ' ' || it in "/\\:*?\"<>|") '_' else it }.joinToString("").take(MAX_NAME).trim(' ', '.').ifEmpty { "_" }
+    /** Nom accepté par Drive, Windows et Android ; [suffix] reste entier même si [name] est coupé. */
+    fun safe(name: String, suffix: String = ""): String =
+        name.map { if (it < ' ' || it in "/\\:*?\"<>|") '_' else it }.joinToString("").take(MAX_NAME - suffix.length).trim(' ', '.').ifEmpty { "_" } + suffix
 
     private const val MAX_NAME = 120
 }

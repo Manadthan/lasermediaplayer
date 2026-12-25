@@ -270,6 +270,52 @@ class CdCopyTest {
         assertEquals(setOf("Artiste - Album_ un", "Artiste - Album_ un (${CdNames.shortId(disc2.id)})"), children(cdRoot().id).map { it.name }.toSet())
     }
 
+    // --- FEAT-067 : numéro du disque ---------------------------------------------------------------------------------------
+
+    @Test fun `FEAT-067 A1 - disque d'un album de plusieurs, dossier et album json numerotes`() {
+        val c = copy(names.copy(discNumber = 2, discCount = 2, discTitle = "Live"))
+        val r = c.run(Cd(), c.plan())
+        assertEquals("Artiste - Album_ un (Disque 2)", albumFolder().name)
+        val json = String(files().getValue("album.json").bytes!!)
+        assertEquals(r.album, CdAlbum.fromJson(json))
+        assertEquals(listOf(1, "Album: un", 2, 2, "Live"), CdAlbum.fromJson(json).run { listOf(format, title, discNumber, discCount, discTitle) })
+        val long = names.copy(title = "x".repeat(200), discNumber = 12, discCount = 16).folder("id")
+        assertEquals(120, long.length)
+        assertTrue(long, long.endsWith("x (Disque 12)"))
+    }
+
+    @Test fun `FEAT-067 A1 - album simple ou disque inconnu, rien de plus qu'avant`() {
+        val c = copy(); c.run(Cd(), c.plan())
+        assertEquals("Artiste - Album_ un", albumFolder().name)
+        assertFalse("disc" in String(files().getValue("album.json").bytes!!))
+        assertEquals("CD inconnu abc", CdNames(discNumber = 2, discCount = 2).folder("abc"))
+    }
+
+    @Test fun `FEAT-067 A2 - CD copie avant la mise a jour reconnu, son dossier garde son nom`() {
+        val c = copy(); c.run(Cd(), c.plan())
+        val numbered = names.copy(discNumber = 2, discCount = 2)
+        val plan = copy(numbered).plan()
+        assertEquals(CloudCopy.Plan.AlreadyCopied("Artiste - Album_ un"), plan)
+        copy(numbered).run(Cd(), plan)                                       // « Recopier » demandé : même dossier, numéro ajouté
+        assertEquals("Artiste - Album_ un", albumFolder().name)
+        assertEquals(2, CdAlbum.fromJson(String(files().getValue("album.json").bytes!!)).discNumber)
+    }
+
+    @Test fun `FEAT-067 A2 - copie interrompue avant la mise a jour, reprise dans son dossier`() {
+        val c = copy()
+        drive.cutChunk = { drive.nodes.values.any { it.name.startsWith("01") } }
+        try { c.run(Cd(), c.plan()); fail("coupure non vue") } catch (e: DriveException) { }
+        drive.cutChunk = { false }
+        // état écrit par une version sans numéro : aucun des nouveaux champs
+        assertFalse("disc" in File(dir, "state").listFiles()!!.single().readText())
+        val again = copy(names.copy(discNumber = 2, discCount = 2))
+        val plan = again.plan()
+        assertTrue(plan is CloudCopy.Plan.Resume)
+        again.run(Cd(), plan)
+        assertEquals("Artiste - Album_ un", albumFolder().name)
+        assertNull(CdAlbum.fromJson(String(files().getValue("album.json").bytes!!)).discNumber)
+    }
+
     @Test fun `dossier des CD choisi - le dossier CD lui-meme ou celui qui le contient, jamais CD dans CD`() {
         val media = drive.folder("Media")
         fun at(folder: String) = CdCopy(DriveClient(DriveConfig(folder), token, drive.api, timeoutMs = 5_000), File(dir, "state"),
