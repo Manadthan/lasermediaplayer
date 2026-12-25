@@ -1,6 +1,6 @@
 /**
  * FEAT-070 — quelle image dessiner à chaque rafraîchissement, et combien ont été perdues. Logique pure : le temps vient
- * de l'appelant (horloge de l'écran à l'étape 1 ; horloge du son ensuite). Instants de l'épisode en 90 kHz.
+ * de l'appelant, c'est celui du son. Instants du FLAC en 90 kHz.
  */
 export interface Timed { pts: number; duration: number }
 export type State = "buffering" | "playing" | "paused" | "ended";
@@ -15,8 +15,6 @@ export class Presenter<F extends Timed> {
   complete = false;
   private queue: F[] = [];
   private onScreen = false;
-  private base = 0;
-  private since = 0;
   private release: (f: F) => void;
 
   constructor(position: number, release: (f: F) => void) { this.position = position; this.release = release; }
@@ -24,12 +22,8 @@ export class Presenter<F extends Timed> {
   get queued() { return this.queue.length; }
   push(f: F) { this.queue.push(f); }
 
-  /** Démarre (ou repart) à l'instant [now] ms, à la position courante. */
-  start(now: number) {
-    const f = this.queue[0];
-    if (f && !this.onScreen && f.pts > this.position) this.position = f.pts;
-    this.base = this.position; this.since = now; this.state = "playing";
-  }
+  /** Démarre ou repart à la position courante. */
+  start() { this.state = "playing"; }
   pause() { if (this.state !== "ended") this.state = "paused"; }
   buffer() { this.state = "buffering"; }
 
@@ -41,11 +35,14 @@ export class Presenter<F extends Timed> {
     return f;
   }
 
-  /** Rafraîchissement à [now] ms, écran de période [vsync] ms : l'image à dessiner, ou null si rien ne change. */
-  tick(now: number, vsync: number): F | null {
+  /**
+   * Rafraîchissement d'écran : [position] = ce qui s'entendra quand l'image dessinée maintenant sera visible, [slack] =
+   * demi-période de l'écran. Rend l'image à dessiner, ou null si rien ne change.
+   */
+  tick(position: number, slack: number): F | null {
     if (this.state !== "playing") return null;
-    this.position = Math.max(this.position, this.base + (now - this.since) * 90);
-    const target = this.position + vsync * 45;                       // au rafraîchissement le plus proche
+    this.position = Math.max(this.position, position);
+    const target = this.position + slack;
     while (this.queue.length > 1 && this.queue[1]!.pts <= target) {
       const old = this.queue.shift()!;
       if (!this.onScreen) this.lost++;

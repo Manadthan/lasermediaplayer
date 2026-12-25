@@ -28,36 +28,45 @@ export class Drive {
 
   get activeMs() { return this.busyMs + (this.active ? this.net.now() - this.busySince : 0); }
 
-  async listIsos(): Promise<IsoFile[]> {
+  listIsos() { return this.list(".iso"); }
+
+  /** VF d'un épisode de Dragon Ball Z par numéro, d'après le nom des fichiers (= `TrackRules` de Plus). */
+  async listSounds(): Promise<Map<number, IsoFile>> {
+    const out = new Map<number, IsoFile>();
+    for (const f of await this.list(".flac")) { const n = frenchEpisode(f.name); if (n && !out.has(n)) out.set(n, f); }
+    return out;
+  }
+
+  private async list(extension: string): Promise<IsoFile[]> {
     const out: IsoFile[] = [];
     let page = "";
     do {
       const q = new URLSearchParams({
-        q: "name contains '.iso' and trashed = false and mimeType != 'application/vnd.google-apps.folder'",
-        pageSize: "200", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size)",
+        q: `name contains '${extension}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+        pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size)",
       });
       if (page) q.set("pageToken", page);
       const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: { id: string; name: string; size?: string }[] };
-      for (const f of j.files) if (/\.iso$/i.test(f.name)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0) });
+      for (const f of j.files) if (f.name.toLowerCase().endsWith(extension)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0) });
       page = j.nextPageToken ?? "";
     } while (page);
     return out;
   }
 
-  source(file: { id: string; size: number }, signal?: AbortSignal): ByteSource {
+  source(file: { id: string; size: number }, signal?: AbortSignal, priority: "auto" | "high" = "auto"): ByteSource {
     const url = `${API}/${encodeURIComponent(file.id)}?alt=media`;
     return {
       size: file.size,
-      read: (position, length) => this.request(url, { from: position, length: Math.min(length, file.size - position) }, signal),
+      read: (position, length) => this.request(url, { from: position, length: Math.min(length, file.size - position) }, signal, priority),
     };
   }
 
   /** Une requête, avec nouveaux essais sur les pannes réseau et les erreurs passagères de Google. */
-  private async request(url: string, range?: { from: number; length: number }, signal?: AbortSignal): Promise<Uint8Array> {
+  private async request(url: string, range?: { from: number; length: number }, signal?: AbortSignal, priority: "auto" | "high" = "auto"): Promise<Uint8Array> {
     const t0 = this.net.now();
     for (let n = 1; ; n++) {
       try {
-        return await this.once(url, range, signal);
+        return await this.once(url, range, signal, priority);
       } catch (e) {
         if (signal?.aborted || !(e instanceof DriveError) || e.kind !== "network") throw e;
         const wait = Math.min(250 * 2 ** (n - 1), 4_000);
@@ -70,7 +79,7 @@ export class Drive {
     }
   }
 
-  private async once(url: string, range?: { from: number; length: number }, signal?: AbortSignal): Promise<Uint8Array> {
+  private async once(url: string, range?: { from: number; length: number }, signal?: AbortSignal, priority: "auto" | "high" = "auto"): Promise<Uint8Array> {
     const ctl = new AbortController(), stop = () => ctl.abort();
     signal?.throwIfAborted();
     signal?.addEventListener("abort", stop);
@@ -80,7 +89,7 @@ export class Drive {
     try {
       const headers: Record<string, string> = { Authorization: `Bearer ${this.token()}` };
       if (range) headers.Range = `bytes=${range.from}-${range.from + range.length - 1}`;
-      const r = await this.net.fetch(url, { headers, signal: ctl.signal, cache: "no-store" });
+      const r = await this.net.fetch(url, { headers, signal: ctl.signal, cache: "no-store", priority });
       clearTimeout(timer);
       phase = "lecture";
       timer = setTimeout(stop, BODY_MS);
@@ -99,6 +108,14 @@ export class Drive {
       if (--this.active === 0) this.busyMs += this.net.now() - this.busySince;
     }
   }
+}
+
+/** « DBZ_103_FR_….flac » → 103 ; null : autre série, film, ou piste japonaise. */
+export function frenchEpisode(name: string): number | null {
+  const n = Number(/^DBZ[ _-]*0*(\d{1,3})(?!\d)/i.exec(name)?.[1] ?? 0);
+  const words = new Set(name.toLowerCase().split(/[^a-z0-9]+/));
+  if (n < 1 || n > 291 || ["jp", "jap", "japanese", "japonais", "broadcast", "r2j", "movie", "film"].some((w) => words.has(w))) return null;
+  return ["fr", "vf", "french", "francais"].some((w) => words.has(w)) ? n : null;
 }
 
 function failure(status: number, body: string): DriveError {

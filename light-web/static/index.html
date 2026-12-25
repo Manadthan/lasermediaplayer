@@ -45,7 +45,7 @@
     <button id="share">Exporter le journal</button>
     <button id="wipe">Effacer le journal</button>
     <button id="forget">Changer d'ID client</button>
-    <p>Étape 1 : vidéo sans son. <a href="licenses.txt">Licences</a></p>
+    <p>Étape 2 : vidéo et VF. <a href="licenses.txt">Licences</a></p>
   </footer>
 </main>
 
@@ -55,7 +55,12 @@
   <div id="message" role="status" hidden><p></p><button class="primary"></button></div>
   <div id="controls">
     <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
-    <button id="toggle-stats">Mesures</button>
+    <div id="tools">
+      <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
+      <span id="trim" aria-label="Réglage du son">0 ms</span>
+      <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>
+      <button id="toggle-stats">Mesures</button>
+    </div>
     <div id="bar">
       <button id="minus" aria-label="Reculer de 10 secondes">−10 s</button>
       <button id="toggle" class="primary">Pause</button>

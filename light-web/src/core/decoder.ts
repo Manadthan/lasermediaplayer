@@ -2,13 +2,19 @@
 import create from "../../build/decoder.js";
 
 interface Wasm {
-  HEAPU8: Uint8Array;
+  HEAPU8: Uint8Array; HEAPF32: Float32Array;
   _web_open(): number; _web_input(n: number): number; _web_decode(n: number, pts: number): number; _web_drain(): number;
   _web_flush(): void; _web_width(): number; _web_height(): number; _web_pts(): number; _web_bt709(): number;
   _web_image(): number; _web_errors(): number;
+  _flac_input(): number; _flac_open(): number; _flac_feed(n: number): void; _flac_next(): number; _flac_first(): number;
+  _flac_data(channel: number): number; _flac_errors(): number;
 }
 /** Image décodée dans l'ordre d'affichage ; [data] : plans Y, U, V contigus, valable jusqu'au prochain appel. */
 export interface Decoded { width: number; height: number; pts: number; bt709: boolean; data: Uint8Array }
+
+/** Échantillons d'une trame FLAC, une table par voie ; [sample] : numéro du premier. */
+export interface SoundBlock { sample: number; channels: Float32Array<ArrayBuffer>[] }
+export const FLAC_INPUT = 1 << 20;
 
 export class Decoder {
   private w: Wasm;
@@ -28,6 +34,22 @@ export class Decoder {
   }
   drain(): Decoded | null { return this.w._web_drain() ? this.image() : null; }
   flush() { this.w._web_flush(); }
+
+  /** FLAC : [streaminfo] = 34 octets ; ensuite des octets du fichier, dans l'ordre, à partir de n'importe où. */
+  openFlac(streaminfo: Uint8Array) {
+    this.w.HEAPU8.set(streaminfo, this.w._flac_input());
+    if (!this.w._flac_open()) throw new Error("décodeur FLAC : ouverture impossible");
+  }
+  /** Trames complètes contenues dans la suite du fichier ; null : fin du fichier. */
+  *flac(data: Uint8Array | null, channels: number): Generator<SoundBlock> {
+    const w = this.w;
+    if (data) w.HEAPU8.set(data, w._flac_input());
+    w._flac_feed(data?.length ?? 0);
+    for (let n = w._flac_next(); n > 0; n = w._flac_next())
+      yield { sample: w._flac_first(), channels: Array.from({ length: Math.min(channels, 2) }, (_, c) => w.HEAPF32.slice(w._flac_data(c) >> 2, (w._flac_data(c) >> 2) + n)) };
+  }
+  get flacErrors() { return this.w._flac_errors(); }
+
   get errors() { return this.w._web_errors(); }
   get memory() { return this.w.HEAPU8.length; }
 

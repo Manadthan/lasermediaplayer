@@ -1,17 +1,21 @@
 /** FEAT-070 A1 / A2 — sur l'ISO de référence (LIGHT_ISO) : ép. 103 contre light-core (LIGHT_WEB_REFERENCE) et ffmpeg. */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { crc32 } from "node:zlib";
 import { SECTOR, type ByteSource } from "../src/core/bytes.ts";
+import catalog from "../build/offsets.json" with { type: "json" };
+import { Blocks, flacFrom, openFlac } from "../src/core/flac.ts";
+import { Skipper, TimeMap, type Steps } from "../src/core/timemap.ts";
 import { Demuxer, type Picture } from "../src/core/demux.ts";
 import { Disc } from "../src/core/disc.ts";
 import { Timeline } from "../src/core/timeline.ts";
 
 const iso = process.env.LIGHT_ISO ?? "", reference = process.env.LIGHT_WEB_REFERENCE ?? "";
+const flacPath = process.env.LIGHT_FLAC ?? "";
 const skip = existsSync(iso) && existsSync(reference) ? false : "ISO ou référence light-core absents";
 let source: ByteSource, close = async () => {}, timeline: Timeline;
 const cells: number[][] = [], frames: number[][] = [];
@@ -29,6 +33,14 @@ before(async () => {
   timeline = await Timeline.build(await d.cells(d.episodes[0]!), sector);
 });
 after(() => close());
+
+async function decoder() {
+  (globalThis as Record<string, unknown>).self ??= { location: { href: "file:///" } };
+  (globalThis as Record<string, unknown>).WorkerGlobalScope ??= class {};
+  const { Decoder } = await import("../src/core/decoder.ts");
+  const wasm = readFileSync(new URL("../build/decoder.wasm", import.meta.url));
+  return Decoder.open(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) as ArrayBuffer);
+}
 
 async function* demux(from: number): AsyncGenerator<Picture> {
   const out: Picture[] = [], d = new Demuxer(timeline, (p) => out.push(p));
@@ -58,6 +70,45 @@ test("A2 : cellules, instants, durées et octets des images = light-core", { ski
   console.log(`A2 : ${i} images identiques`);
 });
 
+test("A2 : instant dans le FLAC et images présentées = light-core", { skip }, () => {
+  const map = new TimeMap((catalog as unknown as Record<string, Steps>)["103"]!), skipper = new Skipper();
+  let worst = 0, hidden = 0;
+  for (const [pts, duration, , , , flacUs, shown] of [...frames].sort((a, b) => a[0]! - b[0]!) as [number, number, number, number, number, number, number][]) {
+    const t = map.toSound(pts);
+    worst = Math.max(worst, Math.abs(t / 90 - flacUs / 1000));
+    assert.equal(skipper.show(t, duration), shown === 1, `image à ${pts / 90} ms`);
+    if (!shown) hidden++;
+  }
+  assert.ok(worst <= 1, `écart max ${worst} ms`);
+  console.log(`A2 : ${frames.length} instants FLAC, écart max ${worst.toFixed(3)} ms, ${hidden} images non présentées`);
+});
+
+test("A3 : FLAC au fil de l'eau = outil flac, dès le début et après des sauts", { skip: flacPath && existsSync(flacPath) ? false : "FLAC absent" }, async () => {
+  const dec = await decoder(), f = await open(flacPath), size = (await f.stat()).size;
+  let bytes = 0;
+  const direct: ByteSource = { size, read: async (p, n) => { bytes += n; const b = new Uint8Array(n); await f.read(b, 0, n, p); return b; } };
+  let src = new Blocks(direct);
+  const raw = execFileSync("flac", ["-d", "-c", "-s", "--force-raw-format", "--endian=little", "--sign=signed", flacPath], { maxBuffer: 1 << 30 });
+  const info = await openFlac(src), want = new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2);
+  assert.equal(want.length, info.total * info.channels); assert.equal(info.channels, 1);
+  for (const from of [0, 1, 4096, 65 * 48_000 + 17, 754 * 48_000, 1111 * 48_000 + 1, info.total - 48_000, info.total - 5]) {
+    let at = from; bytes = 0; let first = 0; src = new Blocks(direct);
+    for await (const b of flacFrom(dec, src, info, from, new AbortController().signal)) {
+      first ||= bytes;
+      assert.equal(b.sample, at);
+      const c = b.channels[0]!;
+      for (let i = 0; i < c.length; i++) if (c[i]! * 32768 !== want[at + i]) assert.fail(`échantillon ${at + i}`);
+      at += c.length;
+      if (from && at > from + 20 * 48_000) break;
+    }
+    if (!from || from > info.total - 50_000) assert.equal(at, info.total);
+    assert.ok(first <= 1_000_000, `${first} octets lus avant le 1er échantillon`);
+    console.log(`A3 : depuis ${(from / 48_000).toFixed(2)} s, ${at - from} échantillons identiques, ${Math.round(first / 1024)} Ko demandés avant le premier`);
+  }
+  assert.equal(dec.flacErrors, 0);
+  await f.close();
+});
+
 test("A2 : sauts précis, images d'après le saut = mêmes instants", { skip }, async () => {
   const known = new Set(frames.map((f) => f[0]));
   for (const s of [65, 312.4, 754, 1111.1, timeline.duration / 90_000 - 5]) {
@@ -72,11 +123,7 @@ test("A2 : sauts précis, images d'après le saut = mêmes instants", { skip }, 
 });
 
 test("A1 : images du décodeur WebAssembly = ffmpeg, au bit près", { skip }, async () => {
-  (globalThis as Record<string, unknown>).self ??= { location: { href: "file:///" } };
-  (globalThis as Record<string, unknown>).WorkerGlobalScope ??= class {};
-  const { Decoder } = await import("../src/core/decoder.ts");
-  const wasm = readFileSync(new URL("../build/decoder.wasm", import.meta.url));
-  const dec = await Decoder.open(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) as ArrayBuffer);
+  const dec = await decoder();
   const ff = spawn("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "mpegvideo", "-i", "pipe:0", "-map", "0:v", "-fps_mode", "passthrough",
     "-f", "framehash", "-hash", "crc32", "pipe:1"], { stdio: ["pipe", "pipe", "inherit"] });
   let text = "";

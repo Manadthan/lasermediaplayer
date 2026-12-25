@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { authorizeUrl, parseReturn, SCOPE, clientIdIn } from "../src/core/auth.ts";
 import { volumeOf, firstEpisode, episodesIn } from "../src/core/disc.ts";
-import { Drive, DriveError } from "../src/core/drive.ts";
+import { frenchEpisode, Drive, DriveError } from "../src/core/drive.ts";
 import { Presenter } from "../src/core/presenter.ts";
-import { ReadAhead, WINDOW, CHUNK, PARALLEL } from "../src/core/readahead.ts";
+import { BEHIND, CHUNK, PARALLEL, Store, WINDOW } from "../src/core/store.ts";
+import { SoundClock } from "../src/core/soundclock.ts";
+import { SoundQueue } from "../src/core/soundqueue.ts";
+import { Skipper, TimeMap } from "../src/core/timemap.ts";
 import { Timeline } from "../src/core/timeline.ts";
 
 test("volumes Pony Canyon : étiquettes et numéros d'épisode de Light", () => {
@@ -52,29 +55,101 @@ test("Drive : panne passagère réessayée, plage courte refusée, erreurs nomm�
 });
 
 const cell = (first: number, n: number) => ({ first, last: first + n - 1, lastVobu: first, vobus: [first], times: [] as [number, number][] });
-test("lecture anticipée : ordre gardé, cellules disjointes, mémoire et parallélisme bornés", async () => {
+function store() {
   const t = new Timeline([
-    { cell: cell(100, 20_000), start: 0, duration: 1000, offset: 0, virtual: 0, sPtm: 0 },
-    { cell: cell(50_000, 3_000), start: 1000, duration: 1000, offset: 0, virtual: 20_000, sPtm: 0 },
+    { cell: cell(100, 60_000), start: 0, duration: 1000, offset: 0, virtual: 0, sPtm: 0 },
+    { cell: cell(90_000, 3_000), start: 1000, duration: 1000, offset: 0, virtual: 60_000, sPtm: 0 },
   ]);
-  let active = 0, peak = 0;
-  const r = new ReadAhead({
+  const seen = { active: 0, peak: 0, reads: 0, aborted: 0, failing: false }, never = new AbortController().signal;
+  const s = new Store((signal) => ({
     size: 1e12,
     read: async (p, n) => {
-      peak = Math.max(peak, ++active);
-      await new Promise((ok) => setTimeout(ok, (p / 2048) % 7));
-      active--;
-      const b = new Uint8Array(n); new DataView(b.buffer).setUint32(0, p / 2048); return b;
+      seen.reads++; seen.peak = Math.max(seen.peak, ++seen.active);
+      await new Promise((ok) => setTimeout(ok, 1 + (p / 2048) % 5));
+      seen.active--;
+      if (signal.aborted) { seen.aborted++; throw signal.reason; }
+      if (seen.failing) throw new Error("panne");
+      const b = new Uint8Array(n); for (let o = 0; o < n; o += 2048) new DataView(b.buffer).setUint32(o, p / 2048 + o / 2048); return b;
     },
-  }, t, 5);
-  let v = 5;
-  for (let c = await r.take(); c; c = await r.take()) {
+  }), t);
+  return { s, seen, never };
+}
+test("réserve : ordre gardé, cellules disjointes, mémoire et parallélisme bornés", async () => {
+  const { s, seen, never } = store();
+  let v = 0, i = 0;
+  s.aim(0);
+  for (let c = await s.take(i, never); c; c = await s.take(++i, never)) {
     assert.equal(c.virtual, v);
-    assert.equal(new DataView(c.data.buffer).getUint32(0), v < 20_000 ? 100 + v : 50_000 + v - 20_000);
-    assert.ok(r.held <= WINDOW + CHUNK);
+    assert.equal(new DataView(c.data.buffer).getUint32(0), v < 60_000 ? 100 + v : 90_000 + v - 60_000);
+    assert.ok(s.held <= WINDOW + BEHIND + 2 * CHUNK, `${s.held}`);
     v += c.data.length / 2048;
   }
-  assert.equal(v, 23_000); assert.ok(peak <= PARALLEL);
+  assert.equal(v, 63_000); assert.ok(seen.peak <= PARALLEL); assert.equal(seen.reads, s.chunks); assert.ok(s.complete);
+});
+test("réserve : un saut dans ce qui est déjà là ne relit rien ; loin, l'ancien est lâché ; une panne se rejoue", async () => {
+  const { s, seen, never } = store(), settle = async () => { while (seen.active) await new Promise((ok) => setTimeout(ok, 5)); };
+  s.aim(0); await settle();
+  const before = seen.reads;
+  assert.ok(s.has(40)); assert.equal(before, WINDOW / CHUNK);
+  const nav = await s.sector(100 + 40 * 256 + 7, never);                                     // repère du saut, dans la réserve
+  assert.equal(new DataView(nav.buffer, nav.byteOffset).getUint32(0), 100 + 40 * 256 + 7); assert.equal(seen.reads, before);
+  s.aim(40); assert.ok(s.ready >= 8 * CHUNK);
+  await settle(); s.aim(30); assert.ok(s.has(30), "retour en arrière");
+  s.aim(200); const taken = await s.take(200, never);                                        // loin : rien d'utile
+  assert.equal(taken!.virtual, 200 * 256); assert.ok(!s.has(30));
+  await settle(); s.clear(); seen.failing = true; s.aim(5);
+  await assert.rejects(s.take(5, never), /panne/);
+  seen.failing = false; s.aim(5); assert.equal((await s.take(5, never))!.virtual, 5 * 256);
+  const quit = new AbortController(), wait = s.take(230, quit.signal); quit.abort();
+  await assert.rejects(wait); s.clear(); await settle();
+});
+
+test("calage : paliers, inverse, images à ne pas montrer", () => {
+  const m = new TimeMap([[0, -30], [1000, -130], [2000, 70]]);
+  assert.equal(m.toSound(0), 0); assert.equal(m.toSound(500 * 90), 470 * 90); assert.equal(m.toSound(1000 * 90), 870 * 90); assert.equal(m.toSound(2000 * 90), 2070 * 90);
+  for (const ms of [40, 500, 1000, 1500, 2000, 9000]) assert.equal(m.toVideo(m.toSound(ms * 90)), ms * 90, `${ms}`);
+  assert.equal(m.toVideo(2000 * 90), 2000 * 90, "dans le trou : début du palier");
+  const s = new Skipper(), shown: number[] = [];
+  for (let i = 0; i < 60; i++) if (s.show(m.toSound(Math.round(i * P)), P)) shown.push(i);
+  assert.deepEqual([...Array(60).keys()].filter((i) => !shown.includes(i)), [1, 24, 25, 26]);   // −30 ms au début, −100 ms à 1 s
+  assert.equal(new TimeMap(null).toSound(1234), 1234);
+});
+
+test("file du son : place exacte, trou en silence, manque signalé, fin en silence", () => {
+  const q = new SoundQueue(), block = (sample: number, n: number) => ({ sample, channels: [Float32Array.from({ length: n }, (_, i) => sample + i)] });
+  const pull = (n: number) => { const o = [new Float32Array(n), new Float32Array(n)]; return { ok: q.fill(o), left: [...o[0]!], right: [...o[1]!] }; };
+  q.reset(100); q.push(block(100, 6)); q.push(block(106, 4)); q.push(block(112, 4));
+  assert.deepEqual(pull(4).left, [0, 0, 0, 0]); assert.equal(q.position, 100);                // pas encore lancée
+  q.playing = true;
+  assert.deepEqual(pull(8).right, [100, 101, 102, 103, 104, 105, 106, 107]);
+  assert.deepEqual(pull(8).left, [108, 109, 0, 0, 112, 113, 114, 115]);
+  const dry = pull(8); assert.equal(dry.ok, false); assert.equal(q.position, 116); assert.equal(q.playing, false);
+  q.complete = q.playing = true; assert.equal(pull(8).ok, true); assert.equal(q.position, 124);
+});
+
+test("horloge du son : lissée, retard du haut-parleur compté une fois, pause et réglage", () => {
+  // [told] : retard que le relevé contient déjà ; vrai retard 30 ms ; relevé à 1 ms près
+  for (const [told, latency] of [[30, 0.03], [30, 0], [0, 0.03]] as const) {
+    const c = new SoundClock(48_000, 0), noise = (n: number) => ((n * 7919) % 11) / 10 - 0.5;
+    c.set({ frame: 48_000, sample: 4_800, playing: true });
+    let worst = 0;
+    for (let k = 0; k < 600; k++) {
+      const now = 1_000 + k * 16.67, at = Math.floor((now / 1000) * 375) / 375;                // currentTime avance par blocs de 128
+      const p = c.position(now, { currentTime: at, contextTime: (now - told - 3) / 1000 + noise(k) / 1000, performanceTime: now - 3, latency });
+      if (k > 200) worst = Math.max(worst, Math.abs(p / 48 - (now - 1_000 - 30 + 100)));
+    }
+    assert.ok(worst < 4, `relevé ${told}, latence ${latency} : ${worst.toFixed(1)} ms`);
+  }
+  const c = new SoundClock(48_000, 480), o = { currentTime: 2, contextTime: 0, performanceTime: 0, latency: 0.02 };
+  assert.equal(c.position(5, o), 480);
+  c.set({ frame: 48_000, sample: 480, playing: true }); assert.ok(Math.abs(c.raw(5, o) - 480 - 0.98 * 48_000) < 1);
+  c.trim = 100; assert.ok(Math.abs(c.raw(5, o) - 480 - 0.88 * 48_000) < 1);
+  c.set({ frame: 99_000, sample: 9_000, playing: false }); assert.equal(c.position(6, o), 9_000);
+});
+
+test("VF d'après le nom du fichier", () => {
+  for (const [name, n] of [["DBZ_103_FR_dragon_box.flac", 103], ["DBZ 007 - VF.flac", 7], ["DBZ 103 - Fuji - R2J DVD video synced.flac", null], ["DBGT_01_FR.flac", null],
+    ["[X] DBZ - Movie 10 - French.flac", null], ["DBZ_292_FR.flac", null], ["DBZ_1034_FR.flac", null]] as const) assert.equal(frenchEpisode(name), n, name);
 });
 
 const P = 3753.75;
@@ -85,23 +160,23 @@ function presenter(n: number, from = 0) {
 }
 test("présentation : 24 i/s sur 60 Hz sans perte, puis fin", () => {
   const { p } = presenter(240);
-  p.complete = true; p.start(0);
+  p.complete = true; p.start();
   let ticks = 0;
-  for (; p.state === "playing"; ticks++) p.tick((ticks * 1000) / 60, 1000 / 60);
+  for (; p.state === "playing"; ticks++) p.tick(ticks * 1500, 750);
   assert.equal(p.shown, 240); assert.equal(p.lost, 0); assert.equal(p.state, "ended");
   assert.ok(Math.abs(ticks - 601) <= 2, `${ticks}`);
 });
 test("présentation : une image sautée est comptée, une file vide met en mémoire sans avancer", () => {
   const { p, freed } = presenter(10);
-  p.start(0);
-  assert.equal(p.tick(0, 16)?.pts, 0);
-  assert.equal(p.tick(130, 16)?.pts, Math.round(3 * P));
+  p.start();
+  assert.equal(p.tick(0, 720)?.pts, 0);
+  assert.equal(p.tick(130 * 90, 720)?.pts, Math.round(3 * P));
   assert.equal(p.lost, 2); assert.equal(freed.length, 3);
-  p.tick(5_000, 16);
-  p.tick(5_016, 16);
+  p.tick(5_000 * 90, 720);
+  p.tick(5_016 * 90, 720);
   assert.equal(p.state, "buffering"); assert.equal(p.rebuffers, 1);
   assert.equal(p.position, Math.round(9 * P) + P);
-  p.push({ pts: Math.round(10 * P), duration: P }); p.start(9_000);
+  p.push({ pts: Math.round(10 * P), duration: P }); p.start();
   assert.equal(p.position, Math.round(9 * P) + P);
 });
 

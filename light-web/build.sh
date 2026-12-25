@@ -5,9 +5,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 version="$(git rev-parse --short=7 HEAD 2>/dev/null || echo local)$(git diff --quiet HEAD -- . ../light 2>/dev/null || echo -modifié)"
 [ -d node_modules ] || npm ci --silent
 ./decoder/build.sh
+node offsets.mjs ../plus/src/main/assets/default_catalog.json build/offsets.json
 npm run --silent check
 rm -rf dist; mkdir dist
-npx esbuild src/main.ts src/worker.ts --bundle --minify --format=iife --target=safari17 --outdir=dist --log-level=warning \
+npx esbuild src/main.ts src/worker.ts src/audio.ts --bundle --minify --format=iife --target=safari17 --outdir=dist --log-level=warning \
   --loader:.frag=text --loader:.vert=text --define:VERSION="\"$version\"" --define:import.meta.url=self.location.href
 cp static/*.{css,png,webmanifest} build/decoder.wasm dist/
 sed "s/@VERSION@/$version/g" static/index.html > dist/index.html

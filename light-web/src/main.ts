@@ -1,11 +1,12 @@
-/** FEAT-070, étape 1 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo sans son, mesures. */
+/** FEAT-070, étape 2 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo calée sur la VF, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
-import type { Episode } from "./core/disc.ts";
 import type { IsoFile } from "./core/drive.ts";
 import { Presenter, summary } from "./core/presenter.ts";
+import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
 import { Renderer } from "./render.ts";
-import type { Frame, FromWorker, Progress, ToWorker } from "./protocol.ts";
+import { Sound } from "./sound.ts";
+import type { Frame, FromWorker, Playable, Progress, ToWorker } from "./protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const read = <T>(key: string): T | null => { try { return JSON.parse(localStorage.getItem(`lmp.${key}`) ?? "null") as T | null; } catch { return null; } };
@@ -13,9 +14,12 @@ const write = (key: string, v: unknown) => (v === null ? localStorage.removeItem
 const clock = (t: number) => { const s = Math.max(0, Math.floor(t / 90_000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const log = journal.log;
 
-/** Avance voulue avant de démarrer, puis après une coupure (secondes de vidéo). */
-const START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8;
-interface Saved { file: IsoFile; episode: Episode; position: number }
+/** Avance voulue avant de démarrer (réseau rapide, ou lent), puis après une coupure (s de vidéo) ; et pour le son. */
+const FAST_AHEAD = 1.5, START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8, SOUND_AHEAD = 0.5;
+/** Débit (Mbit/s) à partir duquel l'avance se remplit nettement plus vite qu'elle ne se vide. */
+const FAST = 14;
+/** [position] : instant de l'image (90 kHz), pas du FLAC. */
+interface Saved { file: IsoFile; episode: Playable; position: number }
 
 // ---------------------------------------------------------------- Accueil et connexion
 
@@ -67,6 +71,7 @@ function showFiles() {
   if (files.length && !list.childElementCount) list.textContent = "Aucun ISO ne porte ce nom.";
 }
 function open(f: IsoFile) {
+  sound.unlock();
   file = f;
   $("disc-name").textContent = "Lecture du disque…"; $("episodes").replaceChildren();
   notice(null); home();
@@ -94,14 +99,16 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "disc":
       $("disc-name").textContent = `Dragon Ball Z, Vol. ${m.volume}`;
       $("episodes").replaceChildren();
-      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}`, () => play(ep, 0));
-      if (autoplay) { const s = autoplay; autoplay = null; play(s.episode, s.position); }
+      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}${ep.sound ? "" : " · sans son, FLAC de la VF introuvable sur Drive"}`, () => play(ep, 0));
+      if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.number === s.episode.number); autoplay = null; if (ep) play(ep, s.position); }
       break;
     case "start":
       duration = m.duration; aspect = m.aspect;
-      log(`début du flux : position trouvée en ${Math.round(m.seekMs)} ms, ${m.seekReads} lectures de repère`);
+      log(`début du flux : ${m.detail}`);
       resize(); break;
     case "frame": decodeMs.push(m.decodeMs); presenter?.push(m.frame); break;
+    case "sound": sound.push(m.block); break;
+    case "sound-end": sound.finish(); break;
     case "progress": progress = m.progress; break;
     case "end": if (presenter) presenter.complete = true; break;
     case "error": failed(m.kind, m.message); break;
@@ -118,7 +125,7 @@ function failed(kind: string, message: string) {
     return;
   }
   const text = kind === "network" ? `Réseau perdu (${message}).` : message;
-  if (presenter && episode) { remember(); const at = presenter.position, ep = episode; halt(); tell(text, "Réessayer", () => play(ep, at)); }
+  if (presenter && episode) { remember(); const at = map.toVideo(presenter.position), ep = episode; halt(); tell(text, "Réessayer", () => play(ep, at)); }
   else { notice(text); file = null; home(); }
 }
 
@@ -126,7 +133,12 @@ function failed(kind: string, message: string) {
 
 let renderer: Renderer | null = null;
 let presenter: Presenter<Frame> | null = null;
-let episode: Episode | null = null;
+let episode: Playable | null = null;
+let map = new TimeMap(null);
+const sound = new Sound(log);
+sound.setTrim(read<number>("trim") ?? 0);
+sound.onError = (m) => failed("content", m);
+sound.onStarved = () => { if (presenter?.state === "playing") { presenter.rebuffers++; presenter.buffer(); } };
 let run = 0;
 let duration = 0, aspect = 4 / 3;
 let progress: Progress | null = null;
@@ -139,6 +151,8 @@ let lock: { release(): Promise<void> } | null = null;
 // Mesures : cumul de la lecture et fenêtre de 10 s
 let decodeMs: number[] = [];
 let intervals: number[] = [];
+let drift: number[] = [], drifts: number[] = [];       // image − son (ms, > 0 : image en avance)
+let reports = 0, heardAt = 0;
 let lastFrame = 0, vsync = 1000 / 60;
 let windowAt = 0, windowBytes = 0, windowActive = 0, windowShown = 0, windowLost = 0;
 let total = { shown: 0, lost: 0, rebuffers: 0 };
@@ -151,15 +165,16 @@ async function awake(on: boolean) {
   } catch (e) { log(`écran allumé non garanti : ${(e as Error).message}`); }
 }
 
-function play(ep: Episode, from: number) {
+function play(ep: Playable, from: number) {
+  sound.unlock();
   if (!connected()) { token = null; saved = file ? { file, episode: ep, position: from } : saved; write("saved", saved); notice("Ton accès Google a expiré."); closePlayer(); return; }
   try { renderer ??= new Renderer($<HTMLCanvasElement>("video")); } catch (e) { failed("content", (e as Error).message); return; }
   if (!episode) {
-    total = { shown: 0, lost: 0, rebuffers: 0 }; line = "";
-    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}`);
+    total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0;
+    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, ${ep.sound ? `VF, ${ep.sound.length} paliers` : "sans son"}`);
     write("playing", { episode: ep.number, since: Date.now() });
   }
-  episode = ep;
+  episode = ep; map = new TimeMap(ep.sound);
   $("home").hidden = true; $("player").hidden = false;
   begin(from);
   void awake(true);
@@ -170,8 +185,9 @@ function begin(from: number) {
   bank();
   run++; halted = false; wanted = true; asked = performance.now(); progress = null;
   presenter?.clear();
-  presenter = new Presenter<Frame>(from, recycle);
-  windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; intervals = [];
+  presenter = new Presenter<Frame>(map.toSound(from), recycle);
+  sound.reset(run, map.toSound(from));
+  windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; intervals = []; drift = [];
   tell(null);
   controls(true);
   send({ type: "play", run, episode: episode!, from });
@@ -185,15 +201,16 @@ function bank() {
 }
 function remember() {
   if (!presenter || !episode || !file) return;
-  saved = presenter.position > 10 * 90_000 && presenter.state !== "ended" ? { file, episode, position: Math.round(presenter.position) } : null;
+  saved = presenter.position > 10 * 90_000 && presenter.state !== "ended" ? { file, episode, position: Math.round(map.toVideo(presenter.position)) } : null;
   write("saved", saved);
 }
-function halt() { halted = true; send({ type: "stop" }); presenter?.pause(); void awake(false); }
+function halt() { halted = true; sound.pause(); send({ type: "stop" }); presenter?.pause(); void awake(false); }
 
 function closePlayer() {
   if (episode) {
     remember(); bank();
-    log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire`);
+    log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire${gaps(summary(drifts))}`);
+    sound.pause();
   }
   send({ type: "stop" });
   presenter?.clear(); presenter = null; episode = null; run++;
@@ -201,6 +218,8 @@ function closePlayer() {
   $("player").hidden = true;
   home();
 }
+/** Écarts image / son : médiane et p95 en valeur absolue. */
+const gaps = (d: { median: number; p95: number; max: number }) => (d.max ? `, écart image/son méd ${d.median.toFixed(1)} p95 ${d.p95.toFixed(1)} max ${d.max.toFixed(0)} ms` : "");
 const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).replace(".", ",") : "0"} %`;
 
 let action: (() => void) | null = null;
@@ -217,9 +236,10 @@ function resize() { if (presenter) renderer?.fit(innerWidth, innerHeight, aspect
 addEventListener("resize", resize);
 
 function jump(to: number) { if (presenter && !halted) { log(`saut vers ${clock(to)}`); begin(Math.min(Math.max(to, 0), Math.max(0, duration - 90_000))); } }
-function pause() { if (presenter && !halted && wanted) { wanted = false; presenter.pause(); remember(); journal.save(); controls(true); void awake(false); } }
+function pause() { if (presenter && !halted && wanted) { wanted = false; presenter.pause(); sound.pause(); remember(); journal.save(); controls(true); void awake(false); } }
 function toggle() {
   if (!presenter || halted) return;
+  sound.unlock();
   if (presenter.state === "ended") { begin(0); return; }
   if (wanted) { pause(); return; }
   wanted = true; asked = performance.now(); presenter.buffer(); void awake(true); controls(true);
@@ -232,6 +252,8 @@ function controls(show: boolean) {
   $("toggle").textContent = wanted ? "Pause" : "Lecture";
 }
 
+const fast = () => progress !== null && progress.activeMs > 0 && (progress.bytes * 8) / progress.activeMs / 1000 >= FAST;
+
 function frame(now: number) {
   requestAnimationFrame(frame);
   if (lastFrame && !document.hidden) intervals.push(now - lastFrame);
@@ -241,15 +263,24 @@ function frame(now: number) {
   if (p.state === "buffering" && !halted) {
     const still = p.still();
     if (still) renderer!.draw(still);
-    const enough = p.complete || (p.queued >= START_FRAMES && progress !== null && (progress.complete || progress.ahead >= (p.rebuffers ? REBUFFER_AHEAD : START_AHEAD)));
-    if (enough && p.queued) {
-      p.start(now); tell(null);
-      if (asked) { log(`démarrage en ${Math.round(now - asked)} ms à ${clock(p.position)}`); asked = 0; }
+    const enough = p.complete || (p.queued >= START_FRAMES && progress !== null && (progress.complete || progress.ahead >= (p.rebuffers ? REBUFFER_AHEAD : fast() ? FAST_AHEAD : START_AHEAD))) && sound.ahead(p.position) >= SOUND_AHEAD;
+    if (enough && p.queued && !sound.running) {
+      if (now - asked > 1_500) tell("iOS retient le son.", "Lancer le son", () => { asked = performance.now(); sound.unlock(); });
+    } else if (enough && p.queued) {
+      p.start(); sound.play(); tell(null);
+      if (asked) { log(`démarrage en ${Math.round(now - asked)} ms à ${clock(map.toVideo(p.position))}`); asked = 0; }
     } else tell(p.rebuffers ? "Mise en mémoire…" : "Chargement…");
   }
-  const f = p.tick(now, vsync);
-  if (f) renderer!.draw(f);
-  if (p.state === "buffering" && p.queued <= 1 && !halted && !asked) { asked = now; log(`mise en mémoire à ${clock(p.position)}`); }
+  // ce qui s'entendra quand l'image dessinée maintenant sera à l'écran, au rafraîchissement suivant
+  const t = performance.now(), later = sound.playing ? (now + vsync - t) * 90 : 0;
+  const f = p.tick(sound.position(t) + later, vsync * 45);
+  if (f) {
+    renderer!.draw(f);
+    if (sound.playing) drift.push((f.pts - sound.raw(t) - later) / 90);
+  }
+  if (p.state !== "playing" && sound.playing) sound.pause();
+  if (now - heardAt > 250) { heardAt = now; send({ type: "heard", run, sample: Math.round((p.position * 48) / 90) }); }
+  if (p.state === "buffering" && !halted && !asked) { asked = now; log(`mise en mémoire à ${clock(map.toVideo(p.position))}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`); }
   if (p.state === "ended" && wanted) { wanted = false; remember(); log("fin de l'épisode"); tell("Fin de l'épisode."); controls(true); void awake(false); }
   if (now - windowAt >= 10_000) report(now);
   if (wanted && now > hideAt && p.state === "playing" && !seeking) controls(false);
@@ -257,8 +288,9 @@ function frame(now: number) {
 }
 
 function show(p: Presenter<Frame>) {
-  $("time").textContent = clock(p.position); $("length").textContent = clock(duration);
-  if (!seeking && duration) $<HTMLInputElement>("seek").value = String((1000 * p.position) / duration);
+  const at = map.toVideo(p.position);
+  $("time").textContent = clock(at); $("length").textContent = clock(duration);
+  if (!seeking && duration) $<HTMLInputElement>("seek").value = String((1000 * at) / duration);
   const lost = total.lost + p.lost, all = lost + total.shown + p.shown;
   $("stats").textContent =
     `images perdues ${lost} / ${all} (${percent(lost, all)})\nen attente     ${p.queued} images, ${(progress?.ahead ?? 0).toFixed(1)} s reçues\n` +
@@ -271,17 +303,22 @@ function report(now: number) {
   if (i.median > 4) vsync = i.median;
   const bytes = (progress?.bytes ?? 0) - windowBytes, active = (progress?.activeMs ?? 0) - windowActive;
   const rate = active > 0 && bytes > 0 ? (bytes * 8) / active / 1000 : 0;
+  const abs = drift.map(Math.abs), sync = summary(abs), signed = summary(drift).median;
+  drifts.push(...abs);
   const long = intervals.filter((x) => x > 1.5 * i.median).length;
-  line = `décodage       ${d.median.toFixed(1)} ms (p95 ${d.p95.toFixed(1)}, max ${d.max.toFixed(0)})\n` +
+  line = `image / son    ${signed.toFixed(1)} ms (p95 ${sync.p95.toFixed(1)}, max ${sync.max.toFixed(0)}), réglage ${read<number>("trim") ?? 0}\n` +
+    `décodage       ${d.median.toFixed(1)} ms (p95 ${d.p95.toFixed(1)}, max ${d.max.toFixed(0)})\n` +
     `débit          ${rate.toFixed(0)} Mbit/s, ${progress?.retries ?? 0} nouveaux essais\n` +
     `écran          ${(1000 / (i.median || vsync)).toFixed(0)} Hz, ${long} retards, max ${i.max.toFixed(0)} ms\n` +
     `mémoire        ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo`;
   if (p.state === "playing")
-    log(`10 s à ${clock(p.position)} : affichées ${p.shown - windowShown}, perdues ${p.lost - windowLost}, décodage méd ${d.median.toFixed(2)} p95 ${d.p95.toFixed(2)} max ${d.max.toFixed(1)} ms, ` +
+    log(`10 s à ${clock(map.toVideo(p.position))} : affichées ${p.shown - windowShown}, perdues ${p.lost - windowLost}, décodage méd ${d.median.toFixed(2)} p95 ${d.p95.toFixed(2)} max ${d.max.toFixed(1)} ms, ` +
       `débit ${rate.toFixed(1)} Mbit/s, avance ${(progress?.ahead ?? 0).toFixed(1)} s, écran méd ${i.median.toFixed(2)} max ${i.max.toFixed(0)} ms, retards ${long}, ` +
-      `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}`);
+      `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}, trames FLAC illisibles ${progress?.soundErrors ?? 0}` +
+      `${gaps(sync)} signé ${signed.toFixed(1)}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`);
+  if (reports++ % 6 === 0) log(`horloge du son : ${sound.describe()}`);
   windowAt = now; windowBytes = progress?.bytes ?? 0; windowActive = progress?.activeMs ?? 0;
-  windowShown = p.shown; windowLost = p.lost; decodeMs = []; intervals = [];
+  windowShown = p.shown; windowLost = p.lost; decodeMs = []; intervals = []; drift = [];
   if (p.state === "playing") remember();
 }
 
@@ -290,21 +327,28 @@ function report(now: number) {
 $("signin").onclick = signIn;
 $("filter").oninput = showFiles;
 $("back").onclick = () => { file = null; notice(null); home(); if (!files.length) send({ type: "list" }); };
-$("resume-button").onclick = () => { if (saved) { autoplay = saved; open(saved.file); } };
+$("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = saved; open(saved.file); } };
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
 $("forget").onclick = () => { write("client", null); write("token", null); token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("toggle").onclick = toggle;
-$("minus").onclick = () => jump((presenter?.position ?? 0) - 900_000);
-$("plus").onclick = () => jump((presenter?.position ?? 0) + 900_000);
+$("minus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) - 900_000);
+$("plus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) + 900_000);
 $("toggle-stats").onclick = () => { $("stats").hidden = !$("stats").hidden; controls(true); };
+function trim(by: number) {
+  const ms = Math.min(400, Math.max(-400, (read<number>("trim") ?? 0) + by));
+  write("trim", ms); sound.setTrim(ms); log(`réglage du son : ${ms} ms`); $("trim").textContent = `${ms} ms`; controls(true);
+}
+$("sooner").onclick = () => trim(-10);
+$("later").onclick = () => trim(10);
+$("trim").textContent = `${read<number>("trim") ?? 0} ms`;
 $("seek").oninput = () => { seeking = true; hideAt = Infinity; };
 $("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("seek").value) / 1000) * duration); };
 $("player").onclick = (e) => { if (!(e.target as HTMLElement).closest("button, input, #bar")) controls($("controls").classList.contains("off")); };
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan");
-  if (document.hidden) { pause(); journal.save(); }
+  if (document.hidden) { pause(); sound.sleep(); journal.save(); }
   lastFrame = 0;
 });
 addEventListener("pagehide", () => { remember(); write("playing", null); journal.save(); });
