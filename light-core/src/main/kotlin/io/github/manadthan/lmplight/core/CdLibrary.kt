@@ -40,8 +40,12 @@ data class CdDisc(
 
 /** FEAT-061 S1, S2, S7, S9 — les CD copiés par FEAT-060 (`CD/<Artiste> - <Album>/`) dans la liste déjà lue du dossier. */
 object CdLibrary {
-    /** Un dossier sans `album.json` est une copie inachevée : ignoré. */
-    fun folders(listing: FolderListing): List<CdFolder> = listing.entries
+    /**
+     * Un dossier sans `album.json` est une copie inachevée : ignoré. [chosen] : [listing] est le dossier des CD choisi par
+     * l'utilisateur, soit « CD » lui-même (un sous-dossier par CD), soit un dossier qui contient « CD ».
+     */
+    fun folders(listing: FolderListing, chosen: Boolean = false): List<CdFolder> = listing.entries
+        .map { if (chosen) it.copy(path = CdFiles.ROOT + "/" + it.path) else it }
         .filter { CdFiles.isInCd(it.path) }
         .groupBy { it.path.substringBeforeLast('/') + "/" }
         .filterKeys { IS_ALBUM.containsMatchIn(it) }

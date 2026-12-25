@@ -54,6 +54,7 @@ internal enum class AdvancedRow(val category: AdvancedCategory, val label: Strin
     AUTO_BG_COPY(AdvancedCategory.LIBRARY, "Copier les DVD dans le cloud pendant la lecture"),
     BG_COPY_DESTINATION(AdvancedCategory.LIBRARY, "Destination de la copie en fond"),
     COPY_SUBFOLDER(AdvancedCategory.LIBRARY, "Sous-dossier de copie des DVD"),
+    CD_FOLDER(AdvancedCategory.LIBRARY, "Dossier de copie des CD audio"),
 
     ISO_CACHE_MAX(AdvancedCategory.STORAGE, "Taille max du cache ISO cloud"),
     ISO_CACHE_CLEAR(AdvancedCategory.STORAGE, "Vider le cache ISO cloud"),
