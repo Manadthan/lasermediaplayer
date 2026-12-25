@@ -87,6 +87,7 @@ async function filterDuringPlayback({ page, until, seconds, loud, wake, journal 
   assert.ok(levels.filter((x) => x === 0).length === 0, `son coupé : ${levels}`);
   assert.equal(await page.evaluate(() => localStorage.getItem("lmp.profile")), '"anime90s"');
   const j = await journal();
+  assert.ok(j.indexOf("filtres préparés") >= 0 && j.indexOf("filtres préparés") < j.indexOf("LECTURE"), "filtre préparé avant la lecture");
   assert.equal((j.match(/démarrage en/g) ?? []).length, 1); assert.ok(!/mise en mémoire à|refusé/.test(j), j);
   if (process.env.SHOT) { await wake(); await page.screenshot({ path: process.env.SHOT.replace(".png", "-anime.png") }); }
 }

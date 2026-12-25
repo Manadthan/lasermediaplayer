@@ -23,7 +23,7 @@ before(async () => {
 after(() => browser?.close());
 
 /** Dessine l'image du banc par le code de la page ; écarts avec la référence, sur 255. */
-async function compare(shot: string, how: "plain" | "resized" | "refused") {
+async function compare(shot: string, how: "plain" | "resized" | "refused" | "prepared") {
   const at = `${bench}/${shot}/anime90s`, info = JSON.parse(readFileSync(`${at}.json`, "utf8")) as { width: number; height: number; screen: [number, number]; vsPurist: { max: number; pctGt8: number } };
   const page = await browser.newPage();
   await page.addScriptTag({ content: bundle });
@@ -43,6 +43,7 @@ async function compare(shot: string, how: "plain" | "resized" | "refused") {
       return { max, pctGt8: +((over * 100) / (3 * w * h)).toFixed(2) };
     };
     const frame = { buffer: bytes(yuv).buffer, width: info.width, height: info.height, pts: 0, duration: 0, bt709: false };
+    if (how === "prepared") { r.prepare(); if (r.profile !== "puriste") throw new Error("profil changé par la préparation"); }
     r.fit(w, h, w / h);
     r.draw(frame); const purist = diff(read());
     r.setProfile("anime90s");                                                 // en pause : même image, sans la renvoyer
@@ -57,7 +58,7 @@ async function compare(shot: string, how: "plain" | "resized" | "refused") {
 
 test("A5 : Anime 90s de la page = banc de shaders, sur ses 3 images (≤ 2/255)", { skip, timeout: 120_000 }, async () => {
   assert.equal(shots.length, 3);
-  for (const r of await Promise.all(shots.map(async (s, i) => ({ s, ...(await compare(s, i ? "plain" : "resized")) })))) {
+  for (const r of await Promise.all(shots.map(async (s, i) => ({ s, ...(await compare(s, (["resized", "prepared", "plain"] as const)[i]!)) })))) {
     console.log(`${r.s} : écart max ${r.anime.max}/255 ; Puriste contre Anime 90s : ${r.purist.max}/255, ${r.purist.pctGt8} % des points à plus de 8`);
     assert.ok(r.anime.max <= 2, `${r.s} : ${r.anime.max}/255`);
     assert.ok(r.purist.pctGt8 > 1 && Math.abs(r.purist.pctGt8 - r.bench.pctGt8) < 0.1, "le filtre change l'image, autant que dans le banc");

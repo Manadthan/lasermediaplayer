@@ -101,6 +101,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       $("disc-name").textContent = `Dragon Ball Z, Vol. ${m.volume}`;
       $("episodes").replaceChildren();
       for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}${ep.sound ? "" : " · sans son, FLAC de la VF introuvable sur Drive"}`, () => play(ep, 0));
+      if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
       if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.number === s.episode.number); autoplay = null; if (ep) play(ep, s.position); }
       break;
     case "start":
@@ -227,7 +228,7 @@ const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).repl
 
 function screenRenderer() {
   const r = new Renderer($<HTMLCanvasElement>("video"));
-  r.onRefused = (reason) => { log(`ERREUR filtre Anime 90s refusé : ${reason}`); choose("puriste", false); caption("Anime 90s indisponible ici : image en Puriste."); };
+  r.onRefused = (reason) => { log(`ERREUR filtre Anime 90s refusé : ${reason}`); choose("puriste", false); (episode ? caption : notice)("Anime 90s indisponible ici : image en Puriste."); };
   r.setProfile(profile);
   return r;
 }

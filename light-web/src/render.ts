@@ -53,6 +53,19 @@ export class Renderer {
     this.redraw();
   }
 
+  /** Dessine une image noire par toutes les passes : la 1re compilation fige l'image ≈ 1 s sur iPhone, autant que ce soit avant la lecture. */
+  prepare() {
+    const profile = this.wanted, y = 720 * 480, buffer = new ArrayBuffer(y * 1.5);
+    new Uint8Array(buffer).fill(16, 0, y).fill(128, y);
+    let refused = false;
+    const tell = this.onRefused;
+    this.onRefused = (reason) => { refused = true; tell(reason); };
+    for (const p of ["puriste", "anime90s"] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: 0, duration: 0, bt709: false }); }
+    this.onRefused = tell;
+    this.setProfile(refused ? "puriste" : profile);
+    this.gl.flush();
+  }
+
   private build(fragment: string): Program {
     const gl = this.gl, program = gl.createProgram()!;
     for (const [type, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
