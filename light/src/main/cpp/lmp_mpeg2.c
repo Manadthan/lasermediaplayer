@@ -36,6 +36,8 @@ struct LmpMpeg2 {
     int prev_w, prev_h;                                          /* 0 : pas d'image précédente à comparer */
     uint8_t prev_bottom[VOTE_LINES][VOTE_COLS * VOTE_W];
     int prev_inside[VOTE_ROWS][VOTE_COLS];
+    uint8_t prev_top[VOTE_LINES][VOTE_COLS * VOTE_W];            /* FEAT-064 */
+    int prev_comb[VOTE_ROWS][VOTE_COLS];
 };
 
 static atomic_int open_count;
@@ -115,16 +117,39 @@ static void vote_line(int *sum, const uint8_t *bottom, const uint8_t *top0, cons
     }
 }
 
+/* FEAT-064 — peigne : ce que la ligne basse a de plus que le relief entre les deux lignes hautes qui l'entourent. */
+static void comb_line(int *sum, const uint8_t *bottom, const uint8_t *top0, const uint8_t *top1, int cols) {
+    int b, x;
+    for (b = 0; b < cols; b++) {
+        int s = 0;
+        for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) {
+            int d = abs(2 * bottom[x] - top0[x] - top1[x]) - abs((int) top0[x] - top1[x]);
+            s += d > 0 ? d : 0;
+        }
+        sum[b] += s;                                             /* double du peigne */
+    }
+}
+
+static void diff_line(int *sum, const uint8_t *a, const uint8_t *c, int cols) {
+    int b, x;
+    for (b = 0; b < cols; b++) {
+        int s = 0;
+        for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) s += abs((int) a[x] - c[x]);
+        sum[b] += s;
+    }
+}
+
 /* FEAT-045 S3 — où est le deuxième exemplaire du dessin de la trame basse précédente : dans son image ou dans celle-ci ?
  * Le détail vertical fixe pèse autant des deux côtés : un décor immobile ne vote pas. */
 static void vote(LmpMpeg2 *m) {
     const AVFrame *f = m->frame;
     int fh = f->height / 2, cols = (f->width - 2 * VOTE_EDGE) / VOTE_W, lines = (fh - 2 * VOTE_EDGE) / 2;
     int stride = f->linesize[0], r, b, i;
-    int across[VOTE_ROWS][VOTE_COLS];
+    int across[VOTE_ROWS][VOTE_COLS], change[VOTE_ROWS][VOTE_COLS];
     struct timespec t0, t1;
     m->info.inside = m->info.across = 0;
     m->info.detailed = -1;
+    m->info.moving = m->info.moving_inside = m->info.combed = 0;
     m->info.vote_ns = 0;
     if (cols > VOTE_COLS) cols = VOTE_COLS;
     if (lines > VOTE_LINES) lines = VOTE_LINES;
@@ -133,9 +158,11 @@ static void vote(LmpMpeg2 *m) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     if (m->prev_w == f->width && m->prev_h == f->height) {
         memset(across, 0, sizeof across);
+        memset(change, 0, sizeof change);
         for (i = 0; i < lines; i++) {
             const uint8_t *top = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i)) * stride + VOTE_EDGE;
             vote_line(across[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
+            diff_line(change[i / VOTE_H], m->prev_top[i], top, cols);
         }
         m->info.detailed = 0;
         for (r = 0; r < lines / VOTE_H; r++) for (b = 0; b < cols; b++) {
@@ -144,15 +171,22 @@ static void vote(LmpMpeg2 *m) {
             m->info.detailed++;
             if (10 * d > 3 * s) m->info.across++;
             else if (-10 * d > 3 * s) m->info.inside++;
+            if (change[r][b] <= 8 * VOTE_W * VOTE_H) continue;       /* bloc immobile : ne dit rien de l'entrelacement */
+            m->info.moving++;
+            if (-10 * d > 3 * s) m->info.moving_inside++;
+            if (m->prev_comb[r][b] > 2 * 4 * VOTE_W * VOTE_H) m->info.combed++;
         }
         /* image presque unie : quelques blocs ne décident pas pour toute l'image */
         if (m->info.detailed < cols * (lines / VOTE_H) / 14) m->info.detailed = cols * (lines / VOTE_H) / 14;
     }
     memset(m->prev_inside, 0, sizeof m->prev_inside);
+    memset(m->prev_comb, 0, sizeof m->prev_comb);
     for (i = 0; i < lines; i++) {
         const uint8_t *top = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i)) * stride + VOTE_EDGE;
         memcpy(m->prev_bottom[i], top + stride, (size_t) (cols * VOTE_W));
+        memcpy(m->prev_top[i], top, (size_t) (cols * VOTE_W));
         vote_line(m->prev_inside[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
+        comb_line(m->prev_comb[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
     }
     m->prev_w = f->width; m->prev_h = f->height;
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -249,6 +283,46 @@ int lmp_mpeg2_copy(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity, int ystrid
     copy_plane(dst + ylen, uvstride, f->data[1], f->linesize[1], cw, ch);
     copy_plane(dst + ylen + uvlen, uvstride, f->data[2], f->linesize[2], cw, ch);
     return 0;
+}
+
+#define EDGE_SKIP 16
+#define EDGE_STEP 16
+#define EDGE_BATCH 8
+#define EDGE_MAX 1024
+
+static void edges_of(const uint8_t *p, int n, int *count) {
+    int k, j;
+    for (k = 4; k < n - 5; k++) {
+        int g = abs((int) p[k + 1] - p[k]), lo, hi, w;
+        if (g <= 25 || g < abs((int) p[k] - p[k - 1]) || g < abs((int) p[k + 2] - p[k + 1])) continue;
+        lo = hi = p[k];
+        for (j = -3; j <= 4; j++) { if (p[k + j] < lo) lo = p[k + j]; if (p[k + j] > hi) hi = p[k + j]; }
+        w = 10 * (hi - lo) / g;
+        count[w < LMP_EDGE_BUCKETS ? w : LMP_EDGE_BUCKETS - 1]++;
+    }
+}
+
+int64_t lmp_mpeg2_edges(const LmpMpeg2 *m, int *vertical, int *horizontal) {
+    const AVFrame *f = m->frame;
+    uint8_t column[EDGE_BATCH][EDGE_MAX];
+    struct timespec t0, t1;
+    int x, y, b, w = f->width, h = f->height;
+    if (!m->ready || w > EDGE_MAX || h > EDGE_MAX || w <= 4 * EDGE_SKIP || h <= 4 * EDGE_SKIP) return -1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    /* huit colonnes relevées par passage : les lignes de l'image sont lues dans l'ordre */
+    for (x = EDGE_SKIP + EDGE_STEP / 2; x < w - EDGE_SKIP; x += EDGE_BATCH * EDGE_STEP) {
+        int cols = 0;
+        while (cols < EDGE_BATCH && x + cols * EDGE_STEP < w - EDGE_SKIP) cols++;
+        for (y = EDGE_SKIP; y < h - EDGE_SKIP; y++) {
+            const uint8_t *p = f->data[0] + (int64_t) y * f->linesize[0] + x;
+            for (b = 0; b < cols; b++) column[b][y - EDGE_SKIP] = p[b * EDGE_STEP];
+        }
+        for (b = 0; b < cols; b++) edges_of(column[b], h - 2 * EDGE_SKIP, vertical);
+    }
+    for (y = EDGE_SKIP + EDGE_STEP / 2; y < h - EDGE_SKIP; y += EDGE_STEP)
+        edges_of(f->data[0] + (int64_t) y * f->linesize[0] + EDGE_SKIP, w - 2 * EDGE_SKIP, horizontal);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return (t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec);
 }
 
 void lmp_mpeg2_flush(LmpMpeg2 *m) {

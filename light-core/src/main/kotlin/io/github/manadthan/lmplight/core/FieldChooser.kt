@@ -5,8 +5,10 @@ import java.util.Locale
 /**
  * FEAT-045 S3 — comparaison par blocs d'une image avec ses voisines (décodeur) : pour chaque bloc détaillé, la trame basse
  * ressemble-t-elle à la trame haute de la même image ([inside]) ou à celle de l'image suivante ([across]) ?
+ * FEAT-064 : blocs détaillés qui ont changé jusqu'à l'image suivante ([moving]), ceux dont la trame basse ressemble à la trame
+ * haute de la même image ([movingInside]), et ceux où les deux trames font un peigne ([combed]).
  */
-data class FieldVotes(val inside: Int, val across: Int, val detailed: Int)
+data class FieldVotes(val inside: Int, val across: Int, val detailed: Int, val moving: Int = 0, val movingInside: Int = 0, val combed: Int = 0)
 
 /**
  * FEAT-045 S3 / S4 — trame gardée pour chaque image entrelacée.
@@ -22,6 +24,10 @@ data class FieldVotes(val inside: Int, val across: Int, val detailed: Int)
  * Utilisable de plusieurs fils : [onDecoded] (décodeur, ordre d'affichage), [keepBottom] (rendu).
  */
 class FieldChooser {
+    /** FEAT-064 — images à afficher entières, d'après la même comparaison. */
+    val wholeFrames = WholeFrames()
+    /** FEAT-065 — finesse des contours, mesurée par le même décodeur. */
+    val softEdges = SoftEdges()
     private class Entry(val timeUs: Long) { var balance = 0.0; var activity = 0.0; var known = false }
     private val entries = ArrayList<Entry>()
     private var bottom = false
@@ -40,6 +46,7 @@ class FieldChooser {
      * n'est pas entrelacée, trame haute d'abord). [costMs] : durée du calcul.
      */
     @Synchronized fun onDecoded(timeUs: Long, previous: FieldVotes?, costMs: Double = 0.0) {
+        wholeFrames.onDecoded(timeUs, previous)
         val last = entries.lastOrNull()
         if (last != null && timeUs <= last.timeUs) clear()                       // retour en arrière sans [reset]
         if (previous != null) {
@@ -56,7 +63,7 @@ class FieldChooser {
     }
 
     /** Saut ou changement de piste (S5) : les images d'avant ne comptent plus ; l'image à l'écran garde sa trame. */
-    @Synchronized fun reset() = clear()
+    @Synchronized fun reset() { clear(); wholeFrames.reset() }
 
     private fun clear() { entries.clear(); bottom = false }
 
@@ -95,10 +102,11 @@ class FieldChooser {
 
     /** Ligne `Trame bilan` et remise à zéro ; null si aucune image entrelacée comparée ; `images=0` : comparées, mais trame jamais demandée. */
     @Synchronized fun take(): String? {
+        val whole = wholeFrames.take()
         val line = if (costMs.isEmpty()) null else String.format(Locale.ROOT,
             "Trame bilan images=%d basse=%d (%.1f %%) changements=%d avance_médiane=%d coût=%.2f ms choix=%s",
             shown, shownBottom, shownBottom * 100.0 / shown.coerceAtLeast(1), changes,
-            if (ahead.isEmpty()) 0 else ahead.sorted()[ahead.size / 2], medianCostMs(), if (disabled) "non" else "oui")
+            if (ahead.isEmpty()) 0 else ahead.sorted()[ahead.size / 2], medianCostMs(), if (disabled) "non" else "oui") + if (whole == 0) "" else " entières=$whole"
         shown = 0; shownBottom = 0; changes = 0; ahead.clear(); costMs.clear()
         return line
     }

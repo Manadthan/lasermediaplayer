@@ -9,6 +9,12 @@ precision mediump float;
 //   2. Debanding spatial stochastique (4 taps symétriques, préserve les traits)
 //   3. Netteté chrominance 4:2:0 guidée par la luminance (réduit le bavage R/B)
 //   4. Point noir, gain RVB, gamut SMPTE-C -> sRGB, gamma et saturation
+// FEAT-064 — 2e programme, même fichier compilé avec `#define WIDE` (images entrelacées) :
+//   contre le gros grain coloré, 1 à 3 deviennent un seul lissage large. Un point suit
+//   soit le chemin « aplat » (12 voisins), soit le chemin « contour » (netteté de la
+//   couleur) : 13 lectures par point, contre 17 à 19 pour le programme d'origine.
+// FEAT-065 — 3e programme, compilé avec `#define VERTICAL` (disques mous dans le sens vertical) : accentuation
+//   verticale de la luminance (4 lectures de plus), bornée aux lignes voisines -> pas de halo.
 // =============================================================================
 
 uniform sampler2D uTexture;
@@ -165,9 +171,74 @@ vec3 applyChromaSharpen(highp vec2 uv, vec3 col, highp vec2 px, float strength) 
     return ycbcrToRgb(vec3(yccC.x, finalChroma));
 }
 
+#ifdef WIDE
+const float LINE = 450.0;          // un voisin écarté de ≈ 12/255 en luminance est un trait, pas du grain
+const float COLOR = 0.03;          // la couleur compte peu : ce grain est surtout coloré
+const float CORNER = 1.5;
+const float FAR = 3.5;
+
+// 1 pour du grain (≈ 3/255), presque 0 pour un trait
+float alike(vec3 diff) {
+    float dl = dot(diff, LUMA);
+    float k = min((3.0 * dl * dl + COLOR * dot(diff, diff)) * LINE, 200.0);
+    return 1.0 / (1.0 + k * k);
+}
+
+vec3 near(highp vec2 offset) { return texture(uTexture, vTexCoord + offset * uTexelStep).rgb; }
+
+vec3 cleanWide(vec3 col) {
+    // Diagonales entre quatre pixels, croix à 2 pixels
+    vec3 nw = near(vec2(-1.5, -1.5)), ne = near(vec2(1.5, -1.5)), sw = near(vec2(-1.5, 1.5)), se = near(vec2(1.5, 1.5));
+    vec3 n = near(vec2(0.0, -2.0)), s = near(vec2(0.0, 2.0)), w = near(vec2(-2.0, 0.0)), e = near(vec2(2.0, 0.0));
+    float lnw = dot(nw, LUMA), lne = dot(ne, LUMA), lsw = dot(sw, LUMA), lse = dot(se, LUMA);
+    vec2 g = 0.25 * vec2(lne + lse - lnw - lsw + 2.0 * dot(e - w, LUMA), lsw + lse - lnw - lne + 2.0 * dot(s - n, LUMA));
+    float flatMask = 1.0 - smoothstep(0.065, 0.165, length(g));
+
+    vec3 clean = col;
+    if (flatMask > 0.0) {
+        vec4 sum = vec4(col, 1.0);
+        sum += vec4(n, 1.0) * alike(n - col) + vec4(s, 1.0) * alike(s - col) + vec4(w, 1.0) * alike(w - col) + vec4(e, 1.0) * alike(e - col);
+        sum += CORNER * (vec4(nw, 1.0) * alike(nw - col) + vec4(ne, 1.0) * alike(ne - col) + vec4(sw, 1.0) * alike(sw - col) + vec4(se, 1.0) * alike(se - col));
+        vec3 f0 = near(vec2(3.5, 1.5)), f1 = near(vec2(-1.5, 3.5)), f2 = near(vec2(-3.5, -1.5)), f3 = near(vec2(1.5, -3.5));
+        sum += FAR * (vec4(f0, 1.0) * alike(f0 - col) + vec4(f1, 1.0) * alike(f1 - col) + vec4(f2, 1.0) * alike(f2 - col) + vec4(f3, 1.0) * alike(f3 - col));
+        clean = mix(col, sum.rgb / sum.a, 0.95 * flatMask);
+    }
+    if (flatMask < 1.0) clean = mix(applyChromaSharpen(vTexCoord, clean, uTexelStep, uChromaSharpen), clean, flatMask);
+    return clean;
+}
+#endif
+
+#ifdef VERTICAL
+uniform float uVertical;           // 0.0 .. 1.7
+
+// [clean] : point déjà nettoyé. Écart au flou vertical des lignes -2 à +2 (sauf grain), ajouté à la luminance sans sortir
+// des valeurs de ces cinq lignes.
+vec3 sharpenVertical(float c, vec3 clean) {
+    float n1 = dot(texture(uTexture, vTexCoord - vec2(0.0, uTexelStep.y)).rgb, LUMA);
+    float s1 = dot(texture(uTexture, vTexCoord + vec2(0.0, uTexelStep.y)).rgb, LUMA);
+    float n2 = dot(texture(uTexture, vTexCoord - vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
+    float s2 = dot(texture(uTexture, vTexCoord + vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
+    float d = c - 0.25 * c - 0.1875 * (n1 + s1 + n2 + s2);
+    d *= smoothstep(0.006, 0.018, abs(d));
+    float l = dot(clean, LUMA);
+    float low = min(min(n1, s1), min(n2, s2));
+    float high = max(max(n1, s1), max(n2, s2));
+    float margin = 0.08 * (high - low) + 0.012;                  // le nettoyage adoucit aussi les lignes voisines
+    low = min(l, low + margin);
+    high = max(l, high - margin);
+    return clamp(clean + clamp(l + uVertical * d, low, high) - l, 0.0, 1.0);
+}
+#endif
+
 void main() {
     vec3 col = texture(uTexture, vTexCoord).rgb;
+#ifdef VERTICAL
+    float raw = dot(col, LUMA);
+#endif
 
+#ifdef WIDE
+    col = cleanWide(col);
+#else
     if (uDeblockStrength > 0.001) {
         col = applyDeblock(vTexCoord, col, uTexelStep, uDeblockStrength);
     }
@@ -178,6 +249,11 @@ void main() {
     if (uChromaSharpen > 0.001) {
         col = applyChromaSharpen(vTexCoord, col, uTexelStep, uChromaSharpen);
     }
+#endif
+
+#ifdef VERTICAL
+    col = sharpenVertical(raw, col);
+#endif
 
     if (uUseColor != 0) {
         col = clamp((col + uBlackLift) / max(1.0 + uBlackLift, 0.5), 0.0, 1.0);

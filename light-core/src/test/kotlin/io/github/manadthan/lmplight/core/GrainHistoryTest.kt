@@ -76,9 +76,16 @@ class GrainHistoryTest {
         assertEquals(GrainStep.START, x.step(true)); assertEquals(GrainStep.REUSE, x.step(true)); assertEquals(GrainStep.BLEND, x.show(2))
     }
 
-    @Test fun interlacedPicturesAreLeftAlone() {
+    /** FEAT-064 A6 — images désentrelacées débruitées elles aussi, sans rien emprunter quand la nature des images change. */
+    @Test fun interlacedPicturesAreBlendedAmongThemselves() {
         val x = started()
-        assertEquals(GrainStep.OFF, x.show(3, progressive = false)); assertEquals(GrainStep.OFF, x.step(true))
-        assertEquals(GrainStep.START, x.show(4))
+        assertEquals("progressif → entrelacé", GrainStep.START, x.show(3, progressive = false))
+        for (i in 4..6) assertEquals(GrainStep.BLEND, x.show(i, progressive = false))
+        assertEquals(GrainStep.REUSE, x.step(true))
+        assertEquals("entrelacé → progressif", GrainStep.START, x.show(7)); assertEquals(GrainStep.BLEND, x.show(8))
+        assertEquals("Grain bilan images=9 sans_précédente=3 entrelacées=4", x.take())
+        assertEquals(GrainStep.START, x.show(9, progressive = false)); x.onSeek()
+        assertEquals("saut", GrainStep.START, x.show(10, progressive = false))
+        assertEquals("changement de plan", GrainStep.START, x.show(11, p = other, progressive = false))
     }
 }

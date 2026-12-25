@@ -33,12 +33,12 @@ interface ByteSource : Closeable {
     override fun close() {}
 }
 
-/** Un ISO local. */
+/** Un ISO local ; plusieurs fils peuvent lire à la fois (position de lecture partagée : une lecture après l'autre). */
 class FileByteSource(file: File) : ByteSource {
     private val raf = RandomAccessFile(file, "r")
     override val size: Long = raf.length()
 
-    override fun read(position: Long, length: Int): ByteArray {
+    @Synchronized override fun read(position: Long, length: Int): ByteArray {
         val n = minOf(length.toLong(), size - position).coerceAtLeast(0).toInt()
         val out = ByteArray(n)
         raf.seek(position)

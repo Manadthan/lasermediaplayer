@@ -5,7 +5,9 @@ import io.github.manadthan.lmplight.core.DeinterlaceRule
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldVotes
 import io.github.manadthan.lmplight.core.FrameFlags
+import io.github.manadthan.lmplight.core.SoftEdges
 import io.github.manadthan.lmplight.core.VideoFrame
+import io.github.manadthan.lmplight.core.WholeFrames
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -24,7 +26,7 @@ class FieldChoiceTest {
     private val ffmpeg = System.getProperty("light.ffmpeg") ?: "ffmpeg"
     private val w = 720; private val h = 576
 
-    private class Choice(val bottom: Boolean, val crc: Long)
+    private class Choice(val bottom: Boolean, val crc: Long, val whole: Boolean, val sharp: Float)
 
     private fun choose(es: ByteArray): Pair<List<Choice>, String?> {
         val frames = Mpeg2Host.split(es)
@@ -36,14 +38,19 @@ class FieldChoiceTest {
         val source = ArrayList<VideoFrame>()                                     // image d'origine : drapeaux du parseur, comme l'appli
         fun show(i: Int) {
             val f = source[i]
-            val action = DeinterlaceRule.decide(FrameFlags(f.progressiveFrame, f.topFieldFirst, f.repeatFirstField)) { chooser.keepBottom(i * 40_000L) }
-            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i])
+            val action = DeinterlaceRule.decide(FrameFlags(f.progressiveFrame, f.topFieldFirst, f.repeatFirstField), { chooser.wholeFrames.whole(i * 40_000L) }) { chooser.keepBottom(i * 40_000L) }
+            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i], action == DeinterlaceAction.NONE, chooser.softEdges.run { onImage(action == DeinterlaceAction.NONE); strength })
         }
         Mpeg2Host(2).use { host ->
             fun take() {
                 source += frames[info[2].toInt()]
-                val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null
+                val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt(),
+                    info[12].toInt(), info[13].toInt(), info[14].toInt()) else null
                 chooser.onDecoded(crcs.size * 40_000L, v, info[11] / 1e6)
+                if (info[3] and Mpeg2Native.FLAG_INTERLACED == 0L || chooser.wholeFrames.proven) {
+                    val edges = IntArray(2 * SoftEdges.BUCKETS); val ns = Mpeg2Native.nativeEdges(host.handle, edges)
+                    check(ns >= 0); chooser.softEdges.onDecoded(edges, ns / 1e6)
+                }
                 check(Mpeg2Native.nativeCopy(host.handle, image, w, w / 2) == 0)
                 image.clear(); image.get(luma)
                 crcs += CRC32().apply { update(luma) }.value
@@ -57,6 +64,7 @@ class FieldChoiceTest {
             while (Mpeg2Native.nativeDrain(host.handle, info) == 1) take()
         }
         for (i in out.size until crcs.size) show(i)
+        chooser.softEdges.take()?.let { println("FEAT-065 $it") }
         return out to chooser.take()
     }
 
@@ -167,6 +175,45 @@ class FieldChoiceTest {
         assertTrue("$late pas irréguliers en 3 s, dès 1 s après la coupe", late <= 6)
     }
 
+    /** FEAT-064 A2 / S3 : aucune image de vrai entrelacé affichée entière, même après 12 s de faux entrelacé (nature du disque établie). */
+    @Test fun trueInterlacedIsNeverShownWhole() {
+        ready(); val s = scene(7); val part = WholeFrames.SETTLED + 50; val n = 4 * part
+        fun mixed(motion: (Int, Int, ByteArray) -> Unit) = { k: Int, y: Int, row: ByteArray ->
+            if (k / 2 / part % 2 == 0) motion(k / 2 * 2, y, row) else motion(k, y, row)
+        }
+        fun character(px: Int) = { k: Int, y: Int, row: ByteArray ->
+            copy(s, y, 0, row); if (y in 150..420) for (x in 0 until 180) row[250 + x] = s[y][Math.floorMod(x + k * px, 1440)] }
+        val cases = listOf<Pair<String, (Int, Int, ByteArray) -> Unit>>(
+            "travelling" to mixed { k, y, row -> copy(s, y, k * 3, row) },
+            "travelling lent" to mixed { k, y, row -> copy(s, y, k, row) },
+            "personnage" to mixed(character(3)),
+            "film converti" to { k, y, row -> copy(s, y, (if (k / 2 / part % 2 == 0) k / 2 else drawing(k)) * 6, row) },
+        )
+        val res = cases.parallelStream().map { (name, f) -> name to choose(encode(n, f)).first }.toList()
+        for ((name, c) in res) {
+            val real = c.indices.count { it / part % 2 == 1 && c[it].whole }; val fake = c.indices.count { it / part % 2 == 0 && c[it].whole }
+            println("FEAT-064 $name : entières $real/${2 * part} en vrai entrelacé, $fake/${2 * part} en faux")
+            Mpeg2Host.report("FEAT-064 $name", "vrai=$real faux=$fake sur ${2 * part}")
+            // film converti : les images dont les deux trames portent le même dessin n'ont pas de peigne
+            val combed = c.indices.count { it / part % 2 == 1 && c[it].whole && (name != "film converti" || drawing(2 * it) != drawing(2 * it + 1)) }
+            assertEquals("$name : images à peigne affichées entières", 0, combed)
+            assertTrue("$name : faux entrelacé affiché entier ($fake)", fake > part)
+        }
+    }
+
+    /** FEAT-065 A5 : noir 5 s, aplat 5 s, net 10 s, mou en hauteur 10 s, net 10 s, avec le vrai décodeur. */
+    @Test fun onlyTheVerticallySoftPartIsSharpened() {
+        ready(); val s = scene(8); val s2 = Array(h) { y -> ByteArray(1440) { x ->
+            var v = 0; for ((j, k) in SOFT.withIndex()) v += k * (s[(y + j - SOFT.size / 2).coerceIn(0, h - 1)][x].toInt() and 255); (v / SOFT.sum()).toByte() } }
+        val (c, _) = choose(encode(1000) { k, y, row -> val i = k / 2
+            if (i < 125) row.fill(16) else if (i < 250) row.fill(110) else copy(if (i in 500 until 750) s2 else s, y, i * 4, row) })
+        val on = c.indices.filter { c[it].sharp > 0 }
+        println("FEAT-065 film inventé : accentué de ${on.firstOrNull()} à ${on.lastOrNull()} (mou de 500 à 749), maximum ${c.maxOf { it.sharp }}")
+        assertTrue("rien hors du passage mou, à 3 s près : ${on.first()} à ${on.last()}", on.first() >= 500 && on.first() <= 575 && on.last() < 825)
+        assertEquals("pleine force", 1f, c.maxOf { it.sharp }, 1e-6f)
+        for ((a, b) in c.zipWithNext()) assertTrue("force progressive", abs(a.sharp - b.sharp) <= 0.0501f)
+    }
+
     /** A3 : trames choisies sur de vrais extraits, relues par `tools/field_cadence.py` du labo (`<extrait>.choix`). */
     @Test fun realClips() {
         val dir = System.getProperty("light.fieldclips")?.let(::File)?.takeIf { it.isDirectory }
@@ -177,7 +224,21 @@ class FieldChoiceTest {
                 .redirectError(File("/dev/null")).start()
             val (c, l) = choose(p.inputStream.readBytes())
             File(dir, v.name + ".choix").writeText(c.joinToString("\n") { "${it.crc} ${if (it.bottom) "B" else "H"}" } + "\n")
+            val whole = c.count { it.whole }; val after2s = c.drop(50); val first = c.indexOfFirst { it.whole }
+            println("FEAT-064 ${v.name} : entières $whole/${c.size}, 1re à $first, après 2 s ${after2s.count { it.whole }}/${after2s.size}")
+            val sharp = c.count { it.sharp > 0 }
+            println("FEAT-065 ${v.name} : accentuées $sharp/${c.size}, à pleine force ${c.count { it.sharp == 1f }}, 1re à ${c.indexOfFirst { it.sharp > 0 }}")
+            if (v.name.startsWith("kaisuite")) {                  // résumé (0 à 599), générique de début net (600 à 2635), épisode, d'un seul tenant
+                val titles = c.subList(600, 2636).count { it.sharp > 0 }
+                println("FEAT-065 ${v.name} : générique accentué sur $titles images")
+                assertTrue("${v.name} : ${after2s.count { it.whole }} entières", after2s.count { it.whole } >= 0.95 * after2s.size)
+                assertTrue("${v.name} : générique accentué sur $titles images", titles <= 100)
+                assertTrue("${v.name} : épisode accentué", c.drop(2636).count { it.sharp > 0 } > 300)
+            } else if (v.name.startsWith("kai")) assertTrue("${v.name} : disque mou reconnu", sharp > c.size / 2) else assertEquals("${v.name} : disque net", 0, sharp)
+            if (v.name.startsWith("seiya")) assertEquals("${v.name} : vrai entrelacé", 0, whole)
             println("FEAT-045 ${v.name} : $l")
         }
     }
+
+    private companion object { val SOFT = intArrayOf(1, 2, 3, 2, 1) }
 }

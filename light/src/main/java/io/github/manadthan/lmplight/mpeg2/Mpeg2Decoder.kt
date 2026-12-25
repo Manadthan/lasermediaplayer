@@ -9,6 +9,7 @@ import androidx.media3.decoder.VideoDecoderOutputBuffer
 import io.github.manadthan.lmplight.core.DecodeTimes
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldVotes
+import io.github.manadthan.lmplight.core.SoftEdges
 
 /** FEAT-030a2 — erreur du décodeur intégré (ouverture impossible, rendu Surface refusé). */
 @UnstableApi
@@ -53,6 +54,7 @@ class Mpeg2Decoder(
     @Volatile var outputMode: Int = C.VIDEO_OUTPUT_MODE_NONE
 
     init {
+        fields?.run { wholeFrames.forget(); softEdges.forget() }
         Mpeg2Native.status.error?.let { throw Mpeg2DecoderException(it) }
         val err = arrayOfNulls<String>(1)
         handle = Mpeg2Native.nativeOpen(threads, extradata, err)
@@ -81,7 +83,15 @@ class Mpeg2Decoder(
             val mode = outputMode
             outputBuffer.init(info[2], mode, null)
             fields?.onDecoded(info[2],
-                if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt()) else null, info[11] / 1e6)
+                if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt(),
+                    info[12].toInt(), info[13].toInt(), info[14].toInt()) else null, info[11] / 1e6)
+            fields?.run {                                 // FEAT-065 : image désentrelacée, jamais accentuée, donc pas mesurée
+                if (info[3] and Mpeg2Native.FLAG_INTERLACED == 0L || wholeFrames.proven) {
+                    val edges = IntArray(2 * SoftEdges.BUCKETS)
+                    val ns = Mpeg2Native.nativeEdges(handle, edges)
+                    softEdges.onDecoded(edges.takeIf { ns >= 0 }, ns / 1e6)
+                }
+            }
             if (skip?.invoke(info[2]) == true) {          // FEAT-030b : décodée (référence), pas présentée
                 outputBuffer.shouldBeSkipped = true
                 stats.times.record(System.nanoTime() - t0)

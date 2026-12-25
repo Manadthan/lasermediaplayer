@@ -96,9 +96,17 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   dit si l'image d'avant est comparable (saut, coupe, progressif : non). `yuv_motion.frag` fait une carte de mouvement par blocs de
   8 × 8, puis `yuv_render.frag` compilé avec `#define HISTORY` affiche les deux trames dans les zones fixes et reconstruit les zones
   mobiles depuis une seule. Shader ou texture refusé : une seule trame partout. Journal : `Trame bilan`, `Peigne bilan`.
-  Grain (FEAT-046), `Anime 90s`, images progressives : `grain_temporal.frag` mélange l'image à la précédente déjà débruitée là où rien
+  Grain (FEAT-046), `Anime 90s` : `grain_temporal.frag` mélange l'image à la précédente déjà débruitée là où rien
   ne bouge, avant les autres filtres ; deux textures `RGB10_A2`. `GrainHistory` (light-core) décide : départ, mélange, image
   redessinée. Shader ou texture refusé : sans débruitage temporel. Journal : `Grain bilan`.
+  Images entrelacées (FEAT-064) : même passe après le désentrelacement, puis lissage large des aplats : `anime90s_source.frag` compilé avec `#define WIDE`
+  (13 lectures par point ; un point suit le chemin « aplat » ou le chemin « contour », jamais les deux).
+- **Piqué vertical** (FEAT-065, `Anime 90s`) : `SoftEdges` (light-core) compare la largeur des contours dans les deux sens, mesurée par le décodeur
+  (`lmp_mpeg2_edges`). Disque mou en hauteur seulement (Dragon Ball Kai) : `anime90s_source.frag` compilé avec `#define VERTICAL`, force progressive,
+  bornée aux lignes voisines. Jamais sur une image désentrelacée, ni sur un générique déjà net (largeur verticale sous 2,4 px). Journal : `Piqué bilan`.
+- **Images entières** (FEAT-064, tous profils) : des disques sont marqués entrelacés alors que leurs deux trames viennent du même instant. `WholeFrames`
+  (light-core) le reconnaît d'après la comparaison de trames du décodeur (`lmp_mpeg2.c`) : 25 images en mouvement sans peigne pour commencer, une seule
+  image douteuse pour arrêter (5 en 25 images après 10 s de preuves), jamais une image douteuse ou pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.
   Affichage calé (FEAT-045b) : `VsyncScheduler` (light-core) vise le rafraîchissement le plus proche de l'heure du son ; le
   lecteur remet l'image ≈ 75 ms avant, `LightVideoView` la programme (`eglPresentationTimeANDROID`). `Affichage bilan` relit
   l'heure réelle d'affichage (`lmp_display.c`, `EGL_ANDROID_get_frame_timestamps`) et compte les images mal placées.

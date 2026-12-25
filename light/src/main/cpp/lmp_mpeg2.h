@@ -26,6 +26,9 @@ typedef struct {
     /* FEAT-045 S3 — image PRÉCÉDENTE (ordre d'affichage) : blocs dont la trame basse ressemble plus à la trame haute de la
      * même image (inside) ou à celle de cette image-ci (across), blocs détaillés ; detailed = -1 : pas de comparaison. */
     int inside, across, detailed;
+    /* FEAT-064 — même image précédente : blocs détaillés qui changent jusqu'à celle-ci, dont ceux qui votent inside, et ceux où
+     * ses deux trames font un peigne. */
+    int moving, moving_inside, combed;
     int64_t vote_ns;    /* durée de la comparaison */
 } LmpFrameInfo;
 
@@ -50,6 +53,11 @@ const LmpFrameInfo *lmp_mpeg2_info(const LmpMpeg2 *m);
 /* Copie l'image prête en plans Y, U, V contigus (pas des lignes : ystride, uvstride ; U et V : (h + 1) / 2 lignes).
  * 0 si copiée, -1 sinon. */
 int lmp_mpeg2_copy(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity, int ystride, int uvstride);
+
+/* FEAT-065 — largeur des contours de l'image prête (amplitude sur 8 points / pente maximale), en dixièmes de pixel, ajoutée aux
+ * tableaux : contours vus de haut en bas (vertical), puis de gauche à droite. Une colonne et une ligne sur seize. Durée en ns, -1 sans image. */
+#define LMP_EDGE_BUCKETS 60
+int64_t lmp_mpeg2_edges(const LmpMpeg2 *m, int *vertical, int *horizontal);
 
 /* Après un saut : oublie les images en cours (le flux reprend à un en-tête de séquence). */
 void lmp_mpeg2_flush(LmpMpeg2 *m);

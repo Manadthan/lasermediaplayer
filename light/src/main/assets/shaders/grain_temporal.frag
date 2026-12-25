@@ -3,7 +3,7 @@ precision highp float;
 
 // =============================================================================
 // grain_temporal.frag — FEAT-046 : débruitage temporel du profil « Anime 90s » de
-// LMP Light, à la définition du DVD, images progressives seulement.
+// LMP Light, à la définition du DVD ; image entrelacée : après désentrelacement (FEAT-064).
 // L'image est mélangée à la précédente déjà débruitée, là où rien ne bouge :
 //   - écart moyen des 3×3 pixels voisins : un objet peu contrasté mais étendu ;
 //   - écart du pixel lui-même : un trait d'encre fin, que la moyenne dilue.

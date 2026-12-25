@@ -59,7 +59,7 @@ class LightShadersParityTest {
         val up = findFile("light/src/main/assets/shaders/anime90s_upscale2x.frag").readText()
         assertTrue("anime90s_source.frag doit utiliser mediump", src.contains("precision mediump float;"))
         assertTrue("anime90s_upscale2x.frag doit utiliser mediump", up.contains("precision mediump float;"))
-        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "uChromaSharpen", "uGamutMatrix")) {
+        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "#ifdef WIDE", "#ifdef VERTICAL", "uVertical", "uChromaSharpen", "uGamutMatrix")) {
             assertTrue("uniform $u manquant dans anime90s_source.frag", src.contains(u))
         }
         for (u in listOf("uTexture", "uSourceSize")) {
