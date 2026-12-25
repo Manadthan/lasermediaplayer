@@ -100,6 +100,13 @@ class UserPrefsStore(context: Context) {
             prefs.edit().putString(KEY_COPY_SUBFOLDER, clean).apply()
         }
 
+    /** Dossier Google Drive des CD audio copiés (lien, identifiant ou chemin depuis « Mon Drive ») ; vide : celui de la bibliothèque. */
+    var cdFolder: String
+        get() = prefs.getString(KEY_CD_FOLDER, "") ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_CD_FOLDER, value.trim().trim('/')).apply()
+        }
+
     fun getUserOffsetMs(discKey: String, episode: Int, trackId: String): Long =
         prefs.getLong(offsetKey(discKey, episode, trackId), 0L)
 
@@ -122,6 +129,7 @@ class UserPrefsStore(context: Context) {
         private const val KEY_AUTO_BG_COPY = "auto_bg_copy"
         private const val KEY_DISC_INTROS = "disc_intros"
         private const val KEY_BG_COPY_DEST = "bg_copy_dest"
+        private const val KEY_CD_FOLDER = "cd_folder"
         private const val KEY_COPY_SUBFOLDER = "copy_subfolder"
     }
 }

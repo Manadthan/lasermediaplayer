@@ -16,6 +16,8 @@ import io.github.manadthan.lmpplus.storage.UserPrefsStore
 import io.github.manadthan.lmpplus.stream.CloudCopy
 import io.github.manadthan.lmpplus.stream.DecryptingSource
 import io.github.manadthan.lmpplus.stream.DiscGoneException
+import io.github.manadthan.lmpplus.stream.DriveClient
+import io.github.manadthan.lmpplus.stream.DriveConfig
 import io.github.manadthan.lmpplus.stream.DriveCopy
 import io.github.manadthan.lmpplus.stream.DriveDisc
 import io.github.manadthan.lmpplus.stream.DriveReadException
@@ -116,8 +118,10 @@ internal object DiscCopyHost {
 
     /** FEAT-060 — CD audio : titres et pochette que LMP a trouvés (MusicBrainz ou CD-Text), table des matières, dossier Drive. */
     private fun prepareCd(drive: String): DiscCopyFlow.Job {
-        val config = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
-        val client = CloudLibraryHost.driveWriterFor(config)
+        val library = CloudLibraryHost.drive() ?: throw IOException("Google Drive non configuré")
+        val own = UserPrefsStore(app).cdFolder
+        // client à part : celui de la bibliothèque reste en cache pour les DVD
+        val client = if (own.isBlank()) CloudLibraryHost.driveWriterFor(library) else DriveClient(DriveConfig(own), GoogleAccount.writer)
         client.folderId()
         // la recherche des titres lit parfois le disque : la laisser finir avant de réserver le lecteur
         val limit = System.nanoTime() + LOOKUP_WAIT_NS

@@ -58,6 +58,7 @@ d'une piste audio FLAC externe synchronisée pour les DVD Dragon Ball Z Pony Can
     fois, `album.json` en dernier, reprise par piste) ; chaque fichier envoyé porte la propriété Drive `lmpCd` : un fichier
     sans elle (illustration posée par l'utilisateur) n'est jamais remplacé ni effacé. `CdFiles.isInCd` : les fichiers des CD
     ne sont jamais des médias de DVD, dans Plus comme dans Light. Lecture des secteurs : `NativeCd` (`plusdisc.c`).
+    Réglage « Dossier de copie des CD audio » (`UserPrefsStore.cdFolder`) : dossier « CD » ou celui qui le contient ; vide : bibliothèque.
   - `plus-sync/` (M1) : Kotlin pur — `SyncPolicy` (FlacSync V2.1) et modèles du catalogue, copiés **à l'identique**
     de dbz-dvd-player v4.0.2, avec leurs tests (`./gradlew :plus-sync:test`, sans SDK Android). Ne pas modifier
     `SyncPolicy.kt` sans décision explicite : le laboratoire vérifie son empreinte.
@@ -113,7 +114,8 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   liste déjà lue, leurs images (`front` sinon `cover.jpg`, `back`, `disc` ou `disk`), la file de lecture, la reprise et les nouveaux
   essais ; `album.json` gardés dans `cache/cd/`. `light/CdMusic.kt` : un lecteur Media3 par processus, toutes les pistes dans une seule
   liste, 2 min d'avance ; `CdService.kt` : service de premier plan, notification et session média d'Android (sans `media3-session`) ;
-  `CdViews.kt` : page de l'album. Un épisode ou un menu DVD arrête la musique. Tests : `CdLibraryTest`, `CdFlacTest`.
+  `CdViews.kt` : page de l'album. Un épisode ou un menu DVD arrête la musique.
+  Réglage `LightSettings.cdFolder` (« CD » ou le dossier qui le contient) : les CD ne sont alors cherchés que là. Tests : `CdLibraryTest`, `CdFlacTest`.
 - Coffret des films (FEAT-047) : `light-core/MovieBox.kt` nomme aussi les titres DVD sur la page du disque, dans le lecteur et dans
   « Reprendre ». Les films sont les premiers titres, seuls à dépasser 35 min ; sinon les titres gardent « Titre n ».
 - **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;
