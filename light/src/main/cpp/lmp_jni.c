@@ -110,6 +110,16 @@ JNIEXPORT jint JNICALL FN(nativeCopy)(JNIEnv *env, jclass c, jlong h, jobject ds
     return lmp_mpeg2_copy(m, p, (*env)->GetDirectBufferCapacity(env, dst), ystride, uvstride);
 }
 
+JNIEXPORT jlong JNICALL FN(nativeEdges)(JNIEnv *env, jclass c, jlong h, jintArray edges) {
+    int v[2 * LMP_EDGE_BUCKETS] = {0};
+    jlong ns;
+    (void) c;
+    if (!h || !edges || (*env)->GetArrayLength(env, edges) < 2 * LMP_EDGE_BUCKETS) return -1;
+    ns = lmp_mpeg2_edges((LmpMpeg2 *) (intptr_t) h, v, v + LMP_EDGE_BUCKETS);
+    (*env)->SetIntArrayRegion(env, edges, 0, 2 * LMP_EDGE_BUCKETS, (const jint *) v);
+    return ns;
+}
+
 JNIEXPORT void JNICALL FN(nativeFlush)(JNIEnv *env, jclass c, jlong h) {
     (void) env; (void) c;
     if (h) lmp_mpeg2_flush((LmpMpeg2 *) (intptr_t) h);

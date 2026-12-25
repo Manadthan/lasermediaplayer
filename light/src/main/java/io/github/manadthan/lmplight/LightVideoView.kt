@@ -53,6 +53,7 @@ import javax.microedition.khronos.opengles.GL10
  * - journal `Rendu bilan` toutes les ~25 s (S6, lu par `./lab.sh rp6-report`) ; FEAT-044 : temps GPU par passe, images
  *   remplacées, et `Affichage bilan` (régularité d'affichage) ;
  * - FEAT-064 : images marquées entrelacées mais d'un seul instant affichées entières ([FieldChooser.wholeFrames]) ;
+ * - FEAT-065 : disque mou dans le sens vertical accentué dans ce sens en `Anime 90s` ([FieldChooser.softEdges]) ;
  * - FEAT-046 : grain des images progressives réduit dans le temps en `Anime 90s` ([GrainHistory]) ;
  * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
@@ -298,6 +299,7 @@ class LightVideoView(
         private var screenProg = 0
         private var animeSrcProg = 0
         private var animeWideProg = 0                                    // FEAT-064 : images entrelacées ; 0 = refusé, programme ordinaire
+        private var animeVerticalProg = 0                                // FEAT-065 : disque mou verticalement ; 0 = refusé, sans accentuation
         private var animeUpProg = 0
         private var lightOk = false
         private var animeOk = false
@@ -349,7 +351,9 @@ class LightVideoView(
             val sat = GLES30.glGetUniformLocation(p, "uSaturation")
             val useGamut = GLES30.glGetUniformLocation(p, "uUseGamut")
             val gamut = GLES30.glGetUniformLocation(p, "uGamutMatrix")
+            val vertical = GLES30.glGetUniformLocation(p, "uVertical")
         }
+        private var uAVertical: SourceUniforms? = null
         private var uASrc: SourceUniforms? = null
         private var uAWide: SourceUniforms? = null
 
@@ -418,6 +422,9 @@ class LightVideoView(
             animeWideProg = linkProgram(vert, withDefine(loadAsset("shaders/anime90s_source.frag"), "WIDE"))
             if (animeWideProg != 0) uAWide = SourceUniforms(animeWideProg)
             else LightLog.w("Grain : shader des images entrelacées refusé, lissage ordinaire")
+            animeVerticalProg = linkProgram(vert, withDefine(loadAsset("shaders/anime90s_source.frag"), "VERTICAL"))
+            if (animeVerticalProg != 0) uAVertical = SourceUniforms(animeVerticalProg)
+            else LightLog.w("Piqué : shader refusé, Anime 90s sans accentuation verticale")
             animeUpProg = linkProgram(vert, loadAsset("shaders/anime90s_upscale2x.frag"))
             animeOk = animeSrcProg != 0 && animeUpProg != 0 && screenProg != 0
             if (animeOk) {
@@ -508,6 +515,7 @@ class LightVideoView(
                 planes[0].position(0)
                 val follows = history.onFrame(buf.timeUs, action != DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
                 comparable = follows && combOk && ensureMotion(sw, sh)
+                fields?.softEdges?.onImage(eligible = action == DeinterlaceAction.NONE)
                 grain.onFrame(buf.timeUs, action == DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
             }
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
@@ -666,6 +674,7 @@ class LightVideoView(
                 governor.take(fieldCostMs = if (f?.enabled == true) f.medianCostMs() else 0.0)?.let { report ->
                     LightLog.i(report.line)
                     f?.take()?.let { LightLog.i(it) }
+                    f?.softEdges?.take()?.let { LightLog.i(it) }
                     takeComb()?.let { LightLog.i(it) }
                     grain.take()?.let { LightLog.i(it) }
                     if (report.fieldChoiceOff) f?.disable()
@@ -932,8 +941,10 @@ class LightVideoView(
 
         private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean) {
             val wide = interlaced && animeWideProg != 0
-            val u = (if (wide) uAWide else uASrc) ?: return
-            GLES30.glUseProgram(if (wide) animeWideProg else animeSrcProg)
+            val sharpen = if (interlaced || animeVerticalProg == 0) 0f else fields?.softEdges?.strength ?: 0f
+            val u = (if (wide) uAWide else if (sharpen > 0f) uAVertical else uASrc) ?: return
+            GLES30.glUseProgram(if (wide) animeWideProg else if (sharpen > 0f) animeVerticalProg else animeSrcProg)
+            if (sharpen > 0f) GLES30.glUniform1f(u.vertical, sharpen * Anime90sFilterParams.VERTICAL_SHARPEN)
             GLES30.glUniformMatrix4fv(u.mat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)

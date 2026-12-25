@@ -214,6 +214,8 @@ object Anime90sFilterParams {
     const val GRAIN_STRENGTH = 0.60f
     /** FEAT-064 — la même part pour une image désentrelacée : le grain des DVD PAL y gênait davantage. */
     const val GRAIN_STRENGTH_INTERLACED = 0.70f
+    /** FEAT-065 Q2 — accentuation verticale d'un disque mou dans ce seul sens (Dragon Ball Kai) ; 1,7 sur 5 lignes = 1,5 sur les 7 de l'essai. */
+    const val VERTICAL_SHARPEN = 1.7f
 }
 
 /**

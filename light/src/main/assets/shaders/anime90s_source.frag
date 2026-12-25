@@ -13,6 +13,8 @@ precision mediump float;
 //   contre le gros grain coloré, 1 à 3 deviennent un seul lissage large. Un point suit
 //   soit le chemin « aplat » (12 voisins), soit le chemin « contour » (netteté de la
 //   couleur) : 13 lectures par point, contre 17 à 19 pour le programme d'origine.
+// FEAT-065 — 3e programme, compilé avec `#define VERTICAL` (disques mous dans le sens vertical) : accentuation
+//   verticale de la luminance (4 lectures de plus), bornée aux lignes voisines -> pas de halo.
 // =============================================================================
 
 uniform sampler2D uTexture;
@@ -206,8 +208,33 @@ vec3 cleanWide(vec3 col) {
 }
 #endif
 
+#ifdef VERTICAL
+uniform float uVertical;           // 0.0 .. 1.7
+
+// [clean] : point déjà nettoyé. Écart au flou vertical des lignes -2 à +2 (sauf grain), ajouté à la luminance sans sortir
+// des valeurs de ces cinq lignes.
+vec3 sharpenVertical(float c, vec3 clean) {
+    float n1 = dot(texture(uTexture, vTexCoord - vec2(0.0, uTexelStep.y)).rgb, LUMA);
+    float s1 = dot(texture(uTexture, vTexCoord + vec2(0.0, uTexelStep.y)).rgb, LUMA);
+    float n2 = dot(texture(uTexture, vTexCoord - vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
+    float s2 = dot(texture(uTexture, vTexCoord + vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
+    float d = c - 0.25 * c - 0.1875 * (n1 + s1 + n2 + s2);
+    d *= smoothstep(0.006, 0.018, abs(d));
+    float l = dot(clean, LUMA);
+    float low = min(min(n1, s1), min(n2, s2));
+    float high = max(max(n1, s1), max(n2, s2));
+    float margin = 0.08 * (high - low) + 0.012;                  // le nettoyage adoucit aussi les lignes voisines
+    low = min(l, low + margin);
+    high = max(l, high - margin);
+    return clamp(clean + clamp(l + uVertical * d, low, high) - l, 0.0, 1.0);
+}
+#endif
+
 void main() {
     vec3 col = texture(uTexture, vTexCoord).rgb;
+#ifdef VERTICAL
+    float raw = dot(col, LUMA);
+#endif
 
 #ifdef WIDE
     col = cleanWide(col);
@@ -222,6 +249,10 @@ void main() {
     if (uChromaSharpen > 0.001) {
         col = applyChromaSharpen(vTexCoord, col, uTexelStep, uChromaSharpen);
     }
+#endif
+
+#ifdef VERTICAL
+    col = sharpenVertical(raw, col);
 #endif
 
     if (uUseColor != 0) {

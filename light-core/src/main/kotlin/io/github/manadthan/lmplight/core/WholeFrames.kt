@@ -32,6 +32,9 @@ class WholeFrames {
         lastDecodedUs = timeUs
     }
 
+    /** Dernier état connu, côté décodeur (l'image affichée est décidée par [whole]). */
+    val proven: Boolean @Synchronized get() = on
+
     /** Vrai : afficher l'image [timeUs] entière. Même réponse si la même image est redessinée. */
     @Synchronized fun whole(timeUs: Long): Boolean {
         if (timeUs == askedUs) return answer

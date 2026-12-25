@@ -5,6 +5,7 @@ import io.github.manadthan.lmplight.core.DeinterlaceRule
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldVotes
 import io.github.manadthan.lmplight.core.FrameFlags
+import io.github.manadthan.lmplight.core.SoftEdges
 import io.github.manadthan.lmplight.core.VideoFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,7 +25,7 @@ class FieldChoiceTest {
     private val ffmpeg = System.getProperty("light.ffmpeg") ?: "ffmpeg"
     private val w = 720; private val h = 576
 
-    private class Choice(val bottom: Boolean, val crc: Long, val whole: Boolean)
+    private class Choice(val bottom: Boolean, val crc: Long, val whole: Boolean, val sharp: Float)
 
     private fun choose(es: ByteArray): Pair<List<Choice>, String?> {
         val frames = Mpeg2Host.split(es)
@@ -37,7 +38,7 @@ class FieldChoiceTest {
         fun show(i: Int) {
             val f = source[i]
             val action = DeinterlaceRule.decide(FrameFlags(f.progressiveFrame, f.topFieldFirst, f.repeatFirstField), { chooser.wholeFrames.whole(i * 40_000L) }) { chooser.keepBottom(i * 40_000L) }
-            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i], action == DeinterlaceAction.NONE)
+            out += Choice(action == DeinterlaceAction.BOTTOM_FIELD, crcs[i], action == DeinterlaceAction.NONE, chooser.softEdges.run { onImage(action == DeinterlaceAction.NONE); strength })
         }
         Mpeg2Host(2).use { host ->
             fun take() {
@@ -45,6 +46,10 @@ class FieldChoiceTest {
                 val v = if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt(),
                     info[12].toInt(), info[13].toInt(), info[14].toInt()) else null
                 chooser.onDecoded(crcs.size * 40_000L, v, info[11] / 1e6)
+                if (info[3] and Mpeg2Native.FLAG_INTERLACED == 0L || chooser.wholeFrames.proven) {
+                    val edges = IntArray(2 * SoftEdges.BUCKETS); val ns = Mpeg2Native.nativeEdges(host.handle, edges)
+                    check(ns >= 0); chooser.softEdges.onDecoded(edges, ns / 1e6)
+                }
                 check(Mpeg2Native.nativeCopy(host.handle, image, w, w / 2) == 0)
                 image.clear(); image.get(luma)
                 crcs += CRC32().apply { update(luma) }.value
@@ -58,6 +63,7 @@ class FieldChoiceTest {
             while (Mpeg2Native.nativeDrain(host.handle, info) == 1) take()
         }
         for (i in out.size until crcs.size) show(i)
+        chooser.softEdges.take()?.let { println("FEAT-065 $it") }
         return out to chooser.take()
     }
 
@@ -194,6 +200,19 @@ class FieldChoiceTest {
         }
     }
 
+    /** FEAT-065 A5 : noir 5 s, aplat 5 s, net 10 s, mou en hauteur 10 s, net 10 s, avec le vrai décodeur. */
+    @Test fun onlyTheVerticallySoftPartIsSharpened() {
+        ready(); val s = scene(8); val s2 = Array(h) { y -> ByteArray(1440) { x ->
+            var v = 0; for ((j, k) in SOFT.withIndex()) v += k * (s[(y + j - SOFT.size / 2).coerceIn(0, h - 1)][x].toInt() and 255); (v / SOFT.sum()).toByte() } }
+        val (c, _) = choose(encode(1000) { k, y, row -> val i = k / 2
+            if (i < 125) row.fill(16) else if (i < 250) row.fill(110) else copy(if (i in 500 until 750) s2 else s, y, i * 4, row) })
+        val on = c.indices.filter { c[it].sharp > 0 }
+        println("FEAT-065 film inventé : accentué de ${on.firstOrNull()} à ${on.lastOrNull()} (mou de 500 à 749), maximum ${c.maxOf { it.sharp }}")
+        assertTrue("rien hors du passage mou, à 3 s près : ${on.first()} à ${on.last()}", on.first() >= 500 && on.first() <= 575 && on.last() < 825)
+        assertEquals("pleine force", 1f, c.maxOf { it.sharp }, 1e-6f)
+        for ((a, b) in c.zipWithNext()) assertTrue("force progressive", abs(a.sharp - b.sharp) <= 0.0501f)
+    }
+
     /** A3 : trames choisies sur de vrais extraits, relues par `tools/field_cadence.py` du labo (`<extrait>.choix`). */
     @Test fun realClips() {
         val dir = System.getProperty("light.fieldclips")?.let(::File)?.takeIf { it.isDirectory }
@@ -206,8 +225,13 @@ class FieldChoiceTest {
             File(dir, v.name + ".choix").writeText(c.joinToString("\n") { "${it.crc} ${if (it.bottom) "B" else "H"}" } + "\n")
             val whole = c.count { it.whole }; val after2s = c.drop(50); val first = c.indexOfFirst { it.whole }
             println("FEAT-064 ${v.name} : entières $whole/${c.size}, 1re à $first, après 2 s ${after2s.count { it.whole }}/${after2s.size}")
+            val sharp = c.count { it.sharp > 0 }
+            println("FEAT-065 ${v.name} : accentuées $sharp/${c.size}, à pleine force ${c.count { it.sharp == 1f }}, 1re à ${c.indexOfFirst { it.sharp > 0 }}")
+            if (v.name.startsWith("kai")) assertTrue("${v.name} : disque mou reconnu", sharp > c.size / 2) else assertEquals("${v.name} : disque net", 0, sharp)
             if (v.name.startsWith("seiya")) assertEquals("${v.name} : vrai entrelacé", 0, whole)
             println("FEAT-045 ${v.name} : $l")
         }
     }
+
+    private companion object { val SOFT = intArrayOf(1, 2, 3, 2, 1) }
 }

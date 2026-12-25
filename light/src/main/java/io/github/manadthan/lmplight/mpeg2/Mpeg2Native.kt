@@ -47,6 +47,8 @@ object Mpeg2Native {
     @JvmStatic external fun nativeDrain(handle: Long, info: LongArray?): Int
     /** Copie l'image prête en Y, U, V contigus dans le tampon direct [dst] ; 0 si copiée. */
     @JvmStatic external fun nativeCopy(handle: Long, dst: ByteBuffer, yStride: Int, uvStride: Int): Int
+    /** FEAT-065 : largeurs des contours de l'image prête, ajoutées à [edges] (verticale puis horizontale) ; durée en ns, -1 : pas de mesure. */
+    @JvmStatic external fun nativeEdges(handle: Long, edges: IntArray): Long
     @JvmStatic external fun nativeFlush(handle: Long)
     @JvmStatic external fun nativeClose(handle: Long)
     @JvmStatic external fun nativeRenderSurface(surface: Any, data: ByteBuffer, width: Int, height: Int, yStride: Int, uvStride: Int): Int

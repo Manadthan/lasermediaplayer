@@ -26,6 +26,8 @@ data class FieldVotes(val inside: Int, val across: Int, val detailed: Int, val m
 class FieldChooser {
     /** FEAT-064 — images à afficher entières, d'après la même comparaison. */
     val wholeFrames = WholeFrames()
+    /** FEAT-065 — finesse des contours, mesurée par le même décodeur. */
+    val softEdges = SoftEdges()
     private class Entry(val timeUs: Long) { var balance = 0.0; var activity = 0.0; var known = false }
     private val entries = ArrayList<Entry>()
     private var bottom = false
