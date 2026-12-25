@@ -28,7 +28,10 @@ import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import io.github.manadthan.lmplight.core.BoxSet
+import io.github.manadthan.lmplight.core.BoxState
 import io.github.manadthan.lmplight.core.CdDisc
+import io.github.manadthan.lmplight.core.CdEntry
 import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.DiscState
 import io.github.manadthan.lmplight.core.EpisodeBadges
@@ -40,7 +43,9 @@ import io.github.manadthan.lmplight.core.LightPalette
 import io.github.manadthan.lmplight.core.Series
 import io.github.manadthan.lmplight.core.SeriesDisc
 import io.github.manadthan.lmplight.core.SeriesShelf
+import io.github.manadthan.lmplight.core.ShelfEntry
 import io.github.manadthan.lmplight.core.VolumeProgress
+import io.github.manadthan.lmplight.core.entries
 import java.io.File
 import java.util.concurrent.Executor
 
@@ -48,6 +53,9 @@ import java.util.concurrent.Executor
 class HomeState {
     /** Série affichée seule (clé) ; null : « Toutes ». */
     var series: String? = null
+    /** FEAT-066 : page de coffret ouverte (série, coffret) par-dessus la vue en cours ; son défilement. */
+    var box: Pair<String, String>? = null
+    var boxScroll: Parcelable? = null
     var searching = false
     var query = ""
     var filter = LibraryFilter.ALL
@@ -73,7 +81,14 @@ class HomeData(
     val last: Map<String, LastPlayed>,
     /** FEAT-061 : CD copiés ; rangée « CD audio » s'il y en a. */
     var cds: List<CdDisc> = emptyList(),
+    /** FEAT-066 : cases de la rangée des CD (coffrets regroupés). */
+    private val arrangeCds: (List<CdDisc>) -> List<CdEntry> = { l -> l.map { CdEntry.One(it) } },
 ) {
+    val cdEntries: List<CdEntry> get() = arrangeCds(cds)
+    fun stateOf(disc: SeriesDisc) = DiscState.of(progressOf(disc.item), last[disc.isoKey])
+    fun box(at: Pair<String, String>): Pair<Series, BoxSet>? = series.firstOrNull { it.key == at.first }?.let { s ->
+        s.entries.firstNotNullOfOrNull { (it as? ShelfEntry.Box)?.box?.takeIf { b -> b.key == at.second } }?.let { s to it }
+    }
     fun progressOf(item: LibraryItem) = progress[item.iso.key] ?: VolumeProgress.UNKNOWN
     fun find(isoKey: String): Pair<Series, SeriesDisc>? =
         series.firstNotNullOfOrNull { s -> s.discs.firstOrNull { it.isoKey == isoKey }?.let { s to it } }
@@ -128,6 +143,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         fun toggleOffline()
         fun refresh()
         fun openCd(cd: CdDisc)
+        /** FEAT-066 : page d'un coffret de CD ; corriger un coffret (appui long). */
+        fun openCdBox(box: CdEntry.Box)
+        fun editBox(series: Series, box: BoxSet)
+        fun editCdBox(box: CdEntry.Box)
+        fun moveCd(cd: CdDisc)
         /** Pochette de [cd], tout de suite si elle est en mémoire ; null : aucune. */
         fun cdCover(cd: CdDisc, done: (Bitmap?) -> Unit)
     }
@@ -135,9 +155,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private sealed class Row {
         class Resume(val cards: List<LastPlayed>) : Row()
         class Shelf(val series: Series) : Row()
-        class Cds(val cds: List<CdDisc>) : Row()
+        class Cds(val cds: List<CdEntry>) : Row()
         class Title(val series: Series) : Row()
-        class Cell(val series: Series, val disc: SeriesDisc) : Row()
+        class Cell(val series: Series, val entry: ShelfEntry) : Row()
+        class BoxTitle(val series: Series, val box: BoxSet) : Row()
+        class BoxDisc(val series: Series, val disc: SeriesDisc) : Row()
         class Message(val text: String, val action: String?, val onClick: () -> Unit) : Row()
     }
 
@@ -190,6 +212,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     /** Retour Android ; faux : l'accueil est déjà sur « Toutes ». */
     fun back(): Boolean {
         when {
+            state.box != null -> closeBox()
             state.searching -> closeSearch()
             state.series != null && (data?.series?.size ?: 0) > 1 -> select(null)
             else -> return false
@@ -198,6 +221,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     }
 
     private fun select(key: String?) { save(); state.series = key; state.viewScroll = null; render() }
+
+    /** FEAT-066 S2 — page d'un coffret ; la vue d'où l'on vient garde sa position. */
+    private fun openBox(series: Series, box: BoxSet) { save(); state.box = series.key to box.key; state.boxScroll = null; render() }
+
+    private fun closeBox() { state.box = null; state.boxScroll = null; render() }
 
     private fun openSearch() { save(); state.searching = true; state.viewScroll = null; render() }
 
@@ -212,13 +240,13 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         requestFocus()
     }
 
-    private val onAll get() = !state.searching && state.series == null && (data?.series?.size ?: 0) > 1
+    private val onAll get() = state.box == null && !state.searching && state.series == null && (data?.series?.size ?: 0) > 1
 
     /** Garde les positions de défilement ; appelé avant de quitter l'accueil ou de changer de vue. */
     fun save() {
         if (rows.isEmpty()) return
         val pos = list.layoutManager?.onSaveInstanceState()
-        if (onAll) { state.allScroll = pos; state.order = order() } else state.viewScroll = pos
+        if (state.box != null) state.boxScroll = pos else if (onAll) { state.allScroll = pos; state.order = order() } else state.viewScroll = pos
         boundRows.forEach { it.save() }
         chips?.let { state.chipScroll = it.scrollX }
     }
@@ -228,9 +256,14 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     fun render() {
         val d = data
         if (d != null && state.series != null && d.series.none { it.key == state.series }) state.series = null
+        // coffret séparé, ou réduit à un disque : retour à la vue précédente
+        val box = state.box?.let { d?.box(it) }
+        if (d != null && box == null) state.box = null
         top.removeAllViews()
         chips = null
-        if (state.searching && d != null) searchHeader(d) else homeHeader(d)
+        if (box != null) top.addView(bar(icon(R.drawable.ic_hud_back, "Retour") { closeBox() },
+            label(box.first.name, 20f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(8), 0, 0, 0) }))
+        else if (state.searching && d != null) searchHeader(d) else homeHeader(d)
         val cols = columns()
         val side = dp(MARGIN - GAP / 2)
         val lm = GridLayoutManager(act, cols)
@@ -244,7 +277,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         if (onAll) {
             if (state.order != order()) { state.allScroll = null; state.rowScroll.clear() }
             state.allScroll?.let(lm::onRestoreInstanceState)
-        } else state.viewScroll?.let(lm::onRestoreInstanceState)
+        } else (if (state.box != null) state.boxScroll else state.viewScroll)?.let(lm::onRestoreInstanceState)
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -252,11 +285,12 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         val d = data
         rows = when {
             d == null -> emptyList()
+            state.box != null -> d.box(state.box!!)?.let { (s, b) -> listOf(Row.BoxTitle(s, b)) + b.discs.map { Row.BoxDisc(s, it) } }.orEmpty()
             state.searching -> {
                 val found = SeriesShelf.search(d.series, state.query, state.filter, { it.iso.key in d.pinned }, d::progressOf)
                 if (found.isEmpty()) listOf(Row.Message("Aucun disque ne correspond à la recherche ou au filtre.", "Tout afficher") {
                     state.query = ""; state.filter = LibraryFilter.ALL; render()
-                }) else found.map { (s, x) -> Row.Cell(s, x) }
+                }) else found.map { (s, x) -> Row.Cell(s, ShelfEntry.One(x)) }   // FEAT-066 S4 : les disques, pas les coffrets
             }
             d.series.isEmpty() -> listOf(
                 if (offlineOn) Row.Message("Aucun disque téléchargé hors-ligne.", null) {}
@@ -267,13 +301,13 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 val one = d.series.singleOrNull() ?: d.series.firstOrNull { it.key == state.series }
                 val resume = if (d.resume.isEmpty() || (one != null && d.series.size > 1)) emptyList() else listOf(Row.Resume(d.resume))
                 if (one == null) resume + d.series.map { Row.Shelf(it) } + cdRow(d)
-                else resume + Row.Title(one) + one.discs.map { Row.Cell(one, it) } + if (d.series.size == 1) cdRow(d) else emptyList()
+                else resume + Row.Title(one) + one.entries.map { Row.Cell(one, it) } + if (d.series.size == 1) cdRow(d) else emptyList()
             }
         }
         list.adapter!!.notifyDataSetChanged()
     }
 
-    private fun cdRow(d: HomeData): List<Row> = if (d.cds.isEmpty()) emptyList() else listOf(Row.Cds(d.cds))
+    private fun cdRow(d: HomeData): List<Row> = if (d.cds.isEmpty()) emptyList() else listOf(Row.Cds(d.cdEntries))
 
     // --- en-têtes ----------------------------------------------------------------------------------------------
 
@@ -388,6 +422,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             is Row.Resume, is Row.Shelf, is Row.Cds -> ROW
             is Row.Title -> TITLE
             is Row.Cell -> DISC
+            is Row.BoxTitle, is Row.BoxDisc -> BOX
             is Row.Message -> MESSAGE
         }
 
@@ -402,7 +437,9 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 is Row.Resume -> (h as RowHolder).let { toEdges(it); it.bindResume(r.cards) }
                 is Row.Cds -> (h as RowHolder).let { toEdges(it); it.bindCds(r.cds) }
                 is Row.Shelf -> (h as RowHolder).bindShelf(r.series)
-                is Row.Cell -> (h as DiscHolder).bind(r.series, r.disc, if (state.searching) r.series.name else null, 5)
+                is Row.Cell -> (h as DiscHolder).bind(r.series, r.entry, if (state.searching) r.series.name else null, 5)
+                is Row.BoxTitle -> bindBoxTitle(h.itemView as LinearLayout, r.series, r.box)
+                is Row.BoxDisc -> bindBoxDisc(h.itemView as LinearLayout, r.series, r.disc)
                 is Row.Title -> (h.itemView as LinearLayout).apply {
                     removeAllViews()
                     gravity = Gravity.CENTER_VERTICAL
@@ -434,6 +471,94 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         override fun onViewRecycled(h: RecyclerView.ViewHolder) {
             (h as? RowHolder)?.let { it.save(); boundRows -= it }
             (h as? DiscHolder)?.unbind()
+        }
+    }
+
+    /** FEAT-066 S2 — haut de la page d'un coffret : jaquette, nom, nombre de disques. */
+    private fun bindBoxTitle(v: LinearLayout, s: Series, box: BoxSet) = v.run {
+        removeAllViews()
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = null
+        setOnClickListener(null); isClickable = false
+        setOnLongClickListener(null); isLongClickable = false
+        contentDescription = null
+        setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(16))
+        val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        val placeholder = label(box.name, 18f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(8), dp(8), dp(8)) }
+        addView(FrameLayout(act).apply {
+            background = LightStyle.coverPlaceholderBg(act)
+            LightStyle.clipRounded(this, 12)
+            addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(placeholder, FrameLayout.LayoutParams(MATCH, MATCH))
+        }, LayoutParams(dp(140), dp(210)))
+        showCover(image, s, box.discs[0]) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+        addView(LinearLayout(act).apply {
+            orientation = VERTICAL
+            addView(label(box.name, 26f, bold = true))
+            addView(label(box.countLabel, 16f, secondary = true))
+            addView(LightStyle.button(act, "Séparer ou ranger") { cb.editBox(s, box) }.apply { minimumHeight = dp(48) },
+                LayoutParams(WRAP, WRAP).apply { topMargin = dp(16) })
+        }, LayoutParams(0, WRAP, 1f).apply { marginStart = dp(24) })
+    }
+
+    /** FEAT-066 S2 — un disque du coffret : numéro, contenu connu, état. */
+    private fun bindBoxDisc(v: LinearLayout, s: Series, disc: SeriesDisc) {
+        val d = data ?: return
+        val key = disc.isoKey
+        val st = d.stateOf(disc)
+        val pinned = key in d.pinned
+        val number = disc.box?.number ?: 0
+        val content = disc.films.ifEmpty { listOf(disc.detail) }.joinToString(" · ")
+        v.removeAllViews()
+        v.orientation = VERTICAL
+        v.setPadding(dp(GAP / 2), dp(5), dp(GAP / 2), dp(5))
+        val card = LinearLayout(act).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(80)
+            background = LightStyle.ripple(act, LightPalette.SURFACE, 12, strokeColor = LightPalette.BORDER)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            addView(numberPill(26f).apply { text = "$number" }, LayoutParams(dp(56), dp(56)))
+            addView(LinearLayout(act).apply {
+                orientation = VERTICAL
+                addView(label("Disque $number", 18f, bold = true))
+                addView(label(content, 15f, secondary = true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+                st.fraction?.let { f -> addView(ThinProgressBar(act).apply { progress = f }, LayoutParams(MATCH, dp(6)).apply { topMargin = dp(8) }) }
+            }, LayoutParams(0, WRAP, 1f).apply { marginStart = dp(16) })
+            fun mark(res: Int, tint: Int) = addView(ImageView(act).apply { setImageResource(res); setColorFilter(tint, PorterDuff.Mode.SRC_IN) },
+                LayoutParams(dp(24), dp(24)).apply { marginStart = dp(14) })
+            if (!pinned) EpisodeBadges.forVolume(false, d.downloading[key], d.partial[key])?.let { addView(LightStyle.badge(act, it), LayoutParams(WRAP, WRAP).apply { marginStart = dp(14) }) }
+            if (pinned) mark(R.drawable.ic_hud_offline, LightPalette.TEXT_PRIMARY)
+            if (st.seen) mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
+            contentDescription = (listOf("Disque $number", content) + stateWords(st, pinned)).joinToString(", ")
+            setOnClickListener { cb.openDisc(disc) }
+            setOnLongClickListener { cb.moveDisc(s, disc); true }
+        }
+        v.addView(card, LayoutParams(MATCH, WRAP))
+    }
+
+    private fun stateWords(st: DiscState, pinned: Boolean) =
+        listOfNotNull(if (st.seen) "vu" else null, if (st.fraction != null) "commencé" else null, if (pinned) "hors-ligne" else null)
+
+    /** FEAT-066 — pastille : numéro du disque, dessiné par l'appli. */
+    private fun numberPill(size: Float) = label("", size, bold = true).apply {
+        gravity = Gravity.CENTER
+        setTextColor(LightPalette.ACCENT_ON)
+        background = LightStyle.roundedBg(act, LightPalette.ACCENT, radiusDp = 10)
+    }
+
+    /** Deux cartes qui dépassent derrière une jaquette : un coffret. */
+    private inner class Stack(private val cover: View, w: Int, h: Int) : FrameLayout(act) {
+        private val backs = listOf(2, 1).map { i ->
+            View(act).apply {
+                background = LightStyle.roundedBg(act, if (i == 2) LightPalette.SURFACE else LightPalette.SURFACE_ELEVATED, radiusDp = 12, strokeColor = LightPalette.BORDER)
+            }.also { addView(it, FrameLayout.LayoutParams(MATCH, MATCH).apply { setMargins(dp(STEP * i), dp(STEP * (2 - i)), dp(STEP * (2 - i)), dp(STEP * i)) }) }
+        }
+        init { addView(cover, FrameLayout.LayoutParams(MATCH, MATCH)); layoutParams = LinearLayout.LayoutParams(dp(w), dp(h)); show(false) }
+        fun show(stacked: Boolean) {
+            backs.forEach { it.visibility = if (stacked) VISIBLE else GONE }
+            val m = if (stacked) dp(STEP * 2) else 0
+            (cover.layoutParams as FrameLayout.LayoutParams).let { if (it.topMargin != m) { it.setMargins(0, m, m, 0); cover.requestLayout() } }
         }
     }
 
@@ -487,17 +612,19 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             row.setRecycledViewPool(null)
             attach(RESUME_KEY, object : RecyclerView.Adapter<ResumeHolder>() {
                 override fun getItemCount() = cards.size
+                override fun getItemViewType(position: Int) = RESUME   // une rangée recyclée peut changer de sorte
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = ResumeHolder()
                 override fun onBindViewHolder(h: ResumeHolder, position: Int) = h.bind(cards[position])
             })
         }
 
-        fun bindCds(cds: List<CdDisc>) {
+        fun bindCds(cds: List<CdEntry>) {
             title.text = "CD audio"
             count.visibility = View.GONE
             row.setRecycledViewPool(null)
             attach(CD_KEY, object : RecyclerView.Adapter<CdHolder>() {
                 override fun getItemCount() = cds.size
+                override fun getItemViewType(position: Int) = CD
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = CdHolder()
                 override fun onBindViewHolder(h: CdHolder, position: Int) = h.bind(cds[position])
             })
@@ -511,11 +638,12 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             count.setOnClickListener { select(s.key) }
             row.setRecycledViewPool(pool)
             val lines = if (s.discs.any { it.films.isNotEmpty() }) 4 else 1
+            val cases = s.entries
             attach(s.key, object : RecyclerView.Adapter<DiscHolder>() {
-                override fun getItemCount() = s.discs.size
+                override fun getItemCount() = cases.size
                 override fun getItemViewType(position: Int) = DISC
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = DiscHolder(inGrid = false)
-                override fun onBindViewHolder(h: DiscHolder, position: Int) = h.bind(s, s.discs[position], null, lines)
+                override fun onBindViewHolder(h: DiscHolder, position: Int) = h.bind(s, cases[position], null, lines)
                 override fun onViewRecycled(h: DiscHolder) = h.unbind()
             })
         }
@@ -546,17 +674,20 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         private val seen = mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
         private val transfer = FrameLayout(act)
         private val bar = ThinProgressBar(act)
+        private val pill = numberPill(24f)
+        private val stack: Stack
         private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val detail = label("", 14f, secondary = true).apply { ellipsize = TextUtils.TruncateAt.END }
 
         init {
             val w = coverW
+            val cover: FrameLayout
             (itemView as LinearLayout).apply {
                 orientation = VERTICAL
                 background = LightStyle.ripple(act, Color.TRANSPARENT, 12)
                 setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(10))
                 layoutParams = RecyclerView.LayoutParams(if (inGrid) MATCH else dp(w + GAP), WRAP)
-                val cover = FrameLayout(act).apply {
+                cover = FrameLayout(act).apply {
                     background = LightStyle.coverPlaceholderBg(act)
                     LightStyle.clipRounded(this, 12)
                     addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -565,9 +696,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                     addView(offline, corner(Gravity.TOP or Gravity.START))
                     addView(seen, corner(Gravity.TOP or Gravity.END))
                     addView(transfer, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+                    addView(pill, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(8), 0, 0, dp(20)) })
                     addView(bar, FrameLayout.LayoutParams(MATCH, dp(6), Gravity.BOTTOM).apply { setMargins(dp(8), 0, dp(8), dp(8)) })
                 }
-                addView(cover, LayoutParams(dp(w), dp(w * 3 / 2)))
+                stack = Stack(cover, w, w * 3 / 2)
+                addView(stack)
                 addView(name, LayoutParams(dp(w), WRAP).apply { topMargin = dp(8) })
                 addView(detail, LayoutParams(dp(w), WRAP).apply { topMargin = dp(2) })
             }
@@ -580,17 +713,47 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             background = LightStyle.circleRipple(act, LightPalette.HUD_SCRIM)
         }
 
-        fun bind(series: Series, disc: SeriesDisc, seriesName: String?, detailLines: Int) {
+        fun bind(series: Series, entry: ShelfEntry, seriesName: String?, detailLines: Int) = when (entry) {
+            is ShelfEntry.One -> bind(series, entry.disc, seriesName, detailLines)
+            is ShelfEntry.Box -> bind(series, entry.box)
+        }
+
+        /** FEAT-066 S1 — un coffret : jaquette en pile, nom, nombre de disques, état de l'ensemble. */
+        private fun bind(series: Series, box: BoxSet) {
             val d = data ?: return
-            val key = disc.isoKey
-            val st = DiscState.of(d.progressOf(disc.item), d.last[key])
-            val pinned = key in d.pinned
-            showCover(image, series, disc) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
-            placeholder.text = disc.label
+            val st = BoxState.of(box.discs.map(d::stateOf), box.discs.map { it.isoKey in d.pinned })
+            stack.show(true)
+            pill.visibility = View.GONE
+            showCover(image, series, box.discs[0]) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+            placeholder.text = box.name
+            state(st.disc, st.offline)
+            transfer.removeAllViews()
+            name.text = box.name
+            detail.maxLines = 1
+            detail.text = box.countLabel
+            itemView.contentDescription = (listOf(series.name, "coffret ${box.name}", box.countLabel) + stateWords(st.disc, st.offline)).distinct().joinToString(", ")
+            itemView.setOnClickListener { openBox(series, box) }
+            itemView.setOnLongClickListener { cb.editBox(series, box); true }
+        }
+
+        private fun state(st: DiscState, pinned: Boolean) {
             offline.visibility = if (pinned) View.VISIBLE else View.GONE
             seen.visibility = if (st.seen) View.VISIBLE else View.GONE
             bar.visibility = if (st.fraction != null) View.VISIBLE else View.GONE
             bar.progress = st.fraction ?: 0f
+        }
+
+        private fun bind(series: Series, disc: SeriesDisc, seriesName: String?, detailLines: Int) {
+            val d = data ?: return
+            val key = disc.isoKey
+            val st = d.stateOf(disc)
+            stack.show(false)
+            pill.visibility = if (disc.box != null) View.VISIBLE else View.GONE
+            pill.text = disc.box?.number?.toString().orEmpty()
+            val pinned = key in d.pinned
+            showCover(image, series, disc) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+            placeholder.text = disc.label
+            state(st, pinned)
             transfer.removeAllViews()
             if (!pinned) EpisodeBadges.forVolume(false, d.downloading[key], d.partial[key])?.let { transfer.addView(LightStyle.badge(act, it)) }
             name.text = disc.label
@@ -614,6 +777,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         private val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         private val placeholder = label("", 18f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(12), dp(12), dp(12)); maxLines = 4 }
         private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        private val stack: Stack
         private val artist = label("", 14f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
 
         init {
@@ -623,27 +787,37 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 background = LightStyle.ripple(act, Color.TRANSPARENT, 12)
                 setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(10))
                 layoutParams = RecyclerView.LayoutParams(dp(w + GAP), WRAP)
-                addView(FrameLayout(act).apply {
+                stack = Stack(FrameLayout(act).apply {
                     background = LightStyle.coverPlaceholderBg(act)
                     LightStyle.clipRounded(this, 12)
                     addView(placeholder, FrameLayout.LayoutParams(MATCH, MATCH))
                     addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-                }, LayoutParams(dp(w), dp(w)))
+                }, w, w)
+                addView(stack)
                 addView(name, LayoutParams(dp(w), WRAP).apply { topMargin = dp(8) })
                 addView(artist, LayoutParams(dp(w), WRAP).apply { topMargin = dp(2) })
             }
         }
 
-        fun bind(cd: CdDisc) {
-            val who = if (cd.playable) cd.artist.orEmpty() else "Indisponible"
-            name.text = cd.title
+        fun bind(e: CdEntry) {
+            stack.show(e is CdEntry.Box)
+            when (e) {
+                is CdEntry.One -> bind(e.cd, e.cd.title, if (e.cd.playable) e.cd.artist.orEmpty() else "Indisponible", { cb.openCd(e.cd) }) { cb.moveCd(e.cd) }
+                is CdEntry.Box -> bind((e.discs.firstOrNull { it.cd.images[CdImage.FRONT] != null } ?: e.discs[0]).cd, e.title,
+                    listOfNotNull(e.artist, e.countLabel).joinToString(" · "), { cb.openCdBox(e) }) { cb.editCdBox(e) }
+            }
+        }
+
+        private fun bind(cd: CdDisc, title: String, who: String, open: () -> Unit, edit: () -> Unit) {
+            name.text = title
             artist.text = who
-            placeholder.text = cd.title
+            placeholder.text = title
             image.tag = cd.folder
             image.setImageBitmap(null)
             if (cd.images[CdImage.FRONT] != null) cb.cdCover(cd) { b -> if (b != null && image.tag == cd.folder) image.setImageBitmap(b) }
-            itemView.contentDescription = listOf("CD audio", cd.title, who).filter { it.isNotEmpty() }.joinToString(", ")
-            itemView.setOnClickListener { cb.openCd(cd) }
+            itemView.contentDescription = listOf("CD audio", title, who).filter { it.isNotEmpty() }.joinToString(", ")
+            itemView.setOnClickListener { open() }
+            itemView.setOnLongClickListener { edit(); true }
         }
     }
 
@@ -654,6 +828,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             background = LightStyle.coverPlaceholderBg(act)
             LightStyle.clipRounded(this, 8)
         }
+        private val pill = numberPill(18f)
         private val series = label("", 14f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val time = label("", 14f, secondary = true)
@@ -662,7 +837,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             gravity = Gravity.CENTER_VERTICAL
             background = LightStyle.ripple(act, LightPalette.SURFACE, 12, strokeColor = LightPalette.BORDER)
             setPadding(dp(10), dp(10), dp(14), dp(10))
-            addView(image, LayoutParams(dp(70), dp(105)))
+            addView(FrameLayout(act).apply {
+                addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+                addView(pill, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(4), 0, 0, dp(4)) })
+            }, LayoutParams(dp(70), dp(105)))
             addView(LinearLayout(act).apply {
                 orientation = VERTICAL
                 addView(series)
@@ -683,6 +861,8 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         fun bind(last: LastPlayed) {
             val (s, disc) = data?.find(last.isoKey) ?: return
             showCover(image, s, disc) {}
+            pill.visibility = if (disc.box != null) View.VISIBLE else View.GONE
+            pill.text = disc.box?.number?.toString().orEmpty()
             series.text = s.name
             name.text = "${disc.label} · ${last.title}"
             val known = last.durationMs > 0L
@@ -703,6 +883,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         const val TITLE = 2
         const val DISC = 3
         const val MESSAGE = 4
+        const val BOX = 5
+        const val RESUME = 6
+        const val CD = 7
+        /** Décalage des cartes d'une pile (dp). */
+        const val STEP = 7
         const val RESUME_KEY = "|reprendre"
         const val CD_KEY = "|cd"
     }

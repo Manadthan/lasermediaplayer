@@ -5,6 +5,10 @@ import io.github.manadthan.lmpplus.cd.CdFiles
 import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
 import io.github.manadthan.lmpplus.stream.DriveException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
 /** FEAT-061 — une piste d'un CD copié ; [file] null : absente du dossier (S7, sautée). */
@@ -33,6 +37,9 @@ data class CdDisc(
     val tracks: List<CdTrack>,
     /** Fichiers à essayer dans l'ordre, par image : `front` puis `cover.jpg` pour la pochette. */
     val images: Map<CdImage, List<CloudFile>>,
+    /** FEAT-066 : numéro dans un coffret, d'après `album.json` (FEAT-067) sinon la fin du nom du dossier ; titre propre du disque. */
+    val discNumber: Int? = null,
+    val discTitle: String? = null,
 ) {
     val durationMs: Long get() = tracks.sumOf { it.durationMs }
     val playable: Boolean get() = tracks.any { it.file != null }
@@ -72,8 +79,14 @@ object CdLibrary {
                     f.files[t.file]?.takeIf { it.size > 0 })
             },
             images = CdImage.entries.associateWith { images(f, it) }.filterValues { it.isNotEmpty() },
+            discNumber = field(json, "discNumber")?.toIntOrNull()?.takeIf { it > 0 } ?: CdShelf.numberOf(f.name),
+            discTitle = field(json, "discTitle").clean(),
         )
     }
+
+    /** Champ simple facultatif d'`album.json` (FEAT-067), absent des CD copiés avant. */
+    private fun field(json: String?, name: String): String? =
+        json?.let { runCatching { Json.parseToJsonElement(it).jsonObject[name]?.jsonPrimitive?.contentOrNull }.getOrNull() }
 
     private fun images(f: CdFolder, kind: CdImage): List<CloudFile> {
         val found = f.files.entries.filter { (name, file) ->

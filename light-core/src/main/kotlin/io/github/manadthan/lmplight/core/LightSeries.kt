@@ -8,7 +8,9 @@ enum class DiscNaming(val label: String) {
 }
 
 /** FEAT-047 — un disque rangé : son nom sous la jaquette ([label]) et la ligne secondaire ([detail]). */
-data class SeriesDisc(val item: LibraryItem, val label: String, val detail: String, val films: List<String> = emptyList()) {
+data class SeriesDisc(val item: LibraryItem, val label: String, val detail: String, val films: List<String> = emptyList(),
+    /** FEAT-066 : ce que dit son nom, et son coffret s'il en a un ([BoxShelf.mark]). */
+    val slot: DiscSlot? = null, val box: BoxPlace? = null) {
     val isoKey: String get() = item.iso.key
 }
 
@@ -259,7 +261,23 @@ object SeriesShelf {
                 text == file || text == p.name.pretty || p.name.tagged -> "DVD"
                 else -> file
             }
-            SeriesDisc(p.item, text, detail, p.box?.films.orEmpty())
+            SeriesDisc(p.item, text, detail, p.box?.films.orEmpty(), slotOf(p, own[i]))
+        }
+    }
+
+    /** FEAT-066 — place du disque d'après son nom ; [number] : son numéro dans la série. */
+    private fun slotOf(p: Placed, number: Int?): DiscSlot {
+        val n = p.name
+        val us = p.item.us
+        return when {
+            p.item.volume != null -> DiscSlot(p.group, DBZ_NAME, null, number, explicit = false, auto = false)
+            p.item.gt != null -> DiscSlot(p.group, GtBox.NAME, null, number, explicit = true)
+            us != null -> DiscSlot(p.group, UsBox.NAME, "Coffret ${us.box}", us.disc, explicit = true)
+            p.box != null -> DiscSlot(p.group, MovieBox.SERIES, null, number, explicit = true)
+            n.tagged -> DiscSlot(p.group, n.base, listOfNotNull(n.season?.let { "saison $it" }, n.volume?.takeIf { n.disc != null }?.let { "vol. $it" })
+                .joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { null }, n.disc ?: n.volume, explicit = n.disc != null)
+            p.numbered -> DiscSlot(p.group, n.prefix!!, null, number, explicit = false)
+            else -> DiscSlot(p.group, n.pretty, null, null, explicit = false, auto = false)
         }
     }
 
@@ -279,6 +297,7 @@ object SeriesShelf {
     /** S5 — disques dont essayer la jaquette, dans l'ordre : le disque, puis sa série (jamais dans « Autres DVD »). */
     fun coverCandidates(series: Series, disc: SeriesDisc): List<SeriesDisc> =
         if (series.isOther) listOf(disc) else listOf(disc) + series.discs.filter { it.isoKey != disc.isoKey }
+            .sortedBy { if (disc.box != null && it.box?.key == disc.box.key) 0 else 1 }   // FEAT-066 : son coffret d'abord
 
     /** S7 — disques de toutes les séries qui répondent à la recherche (série, nom, volume, épisode) et au filtre. */
     fun search(
