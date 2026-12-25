@@ -363,7 +363,8 @@ class MainActivity : Activity() {
         window.navigationBarColor = LightPalette.BG_DEEP
     }
 
-    private fun page(title: String, vararg header: View): LinearLayout {
+    /** Page titrée ; [back] : flèche « Retour » à gauche du titre (écran d'un disque), même effet que Retour d'Android. */
+    private fun page(title: String, vararg header: View, back: Boolean = false): LinearLayout {
         applyWindow(LightPalette.BG)
         home?.save(); home = null
         backRow = null
@@ -373,11 +374,20 @@ class MainActivity : Activity() {
             setBackgroundColor(LightPalette.BG)
             setPadding(dp(20), dp(14), dp(20), dp(14))
         }
-        col.addView(text(title, 24f, bold = true).apply {
+        val heading = text(title, 24f, bold = true).apply {
             setPadding(dp(2), dp(2), dp(2), dp(8))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-        })
+        }
+        if (back) {
+            heading.setPadding(dp(8), dp(2), dp(2), dp(2))
+            col.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(8))
+                addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_back, "Retour") { onBackPressed() })
+                addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            })
+        } else col.addView(heading)
         if (header.isNotEmpty()) {
             val row = LightStyle.scrollRow(this, header.toList(), gapDp = 8)
             col.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -804,7 +814,7 @@ class MainActivity : Activity() {
         screen = Screen.EPISODES
         val target = iso ?: return showLibrary()
         val pinned = offline.findPinned(target.key)
-        val col = page(target.name.substringAfterLast('/'))
+        val col = page(target.name.substringAfterLast('/'), back = true)
         val status = text(if (disc == null) (if (pinned != null) "Ouverture de l'ISO hors-ligne…" else "Ouverture de l'ISO (système de fichiers, IFO)…") else "Liste des pistes et sous-titres…", 16f)
         col.addView(status)
         val t0 = SystemClock.elapsedRealtime()
@@ -1019,7 +1029,7 @@ class MainActivity : Activity() {
 
     /** S2, S3, S5, S9 — page d'un CD. */
     private fun showCd(d: CdDisc) {
-        val col = page(d.title)
+        val col = page(d.title, back = true)
         screen = Screen.CD
         gen++
         val v = CdAlbumView(this, d, { cdResumes.get(d) },
@@ -1423,7 +1433,7 @@ class MainActivity : Activity() {
         col.addView(text("$name — ${shown.size} titre(s)", 17f))
         if (!showAll && all.size > shown.size) {
             col.addView(button("Afficher tous les titres (${all.size})") {
-                val c = page(iso?.name?.substringAfterLast('/') ?: d.label)
+                val c = page(iso?.name?.substringAfterLast('/') ?: d.label, back = true)
                 genericTitleList(iso?.let { withBackCover(c, d, it) } ?: c, d, showAll = true)
             })
         }
