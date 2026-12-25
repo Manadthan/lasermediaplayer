@@ -4,6 +4,9 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 /**
  * FEAT-060 — `album.json`, écrit en dernier dans le dossier d'un CD copié : ce que la lecture (FEAT-061, LMP Light) a besoin
@@ -42,7 +45,18 @@ data class CdAlbum(
         const val COVER = "cover.jpg"
         const val MAX_BYTES = 1L * 1024 * 1024
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
-        fun fromJson(s: String): CdAlbum = JSON.decodeFromString(serializer(), s)
+        /** Un numéro ou un titre de disque mal écrit est ignoré : l'album reste lisible (FEAT-067). */
+        fun fromJson(s: String): CdAlbum {
+            val o = JSON.parseToJsonElement(s)
+            val kept = if (o !is JsonObject) o else JsonObject(o.filter { (k, v) ->
+                when (k) {
+                    "discNumber", "discCount" -> (v as? JsonPrimitive)?.intOrNull != null
+                    "discTitle" -> v is JsonPrimitive
+                    else -> true
+                }
+            })
+            return JSON.decodeFromJsonElement(serializer(), kept)
+        }
     }
 }
 

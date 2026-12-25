@@ -291,6 +291,14 @@ class CdCopyTest {
         assertEquals("CD inconnu abc", CdNames(discNumber = 2, discCount = 2).folder("abc"))
     }
 
+    @Test fun `FEAT-067 - numero ou titre de disque mal ecrit ignore, l'album reste lisible`() {
+        val good = CdAlbum(id = "i", title = "T", discNumber = 2, discCount = 3, discTitle = "Live")
+        assertEquals(good, CdAlbum.fromJson(good.toJson()))
+        val bad = """{"id":"i","title":"T","discNumber":"x","discCount":{},"discTitle":[1]}"""
+        assertEquals(CdAlbum(id = "i", title = "T"), CdAlbum.fromJson(bad))
+        assertEquals(CdAlbum(id = "i"), CdAlbum.fromJson("""{"id":"i","discNumber":null,"discCount":null,"discTitle":null}"""))
+    }
+
     @Test fun `FEAT-067 A2 - CD copie avant la mise a jour reconnu, son dossier garde son nom`() {
         val c = copy(); c.run(Cd(), c.plan())
         val numbered = names.copy(discNumber = 2, discCount = 2)
