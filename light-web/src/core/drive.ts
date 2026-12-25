@@ -1,0 +1,111 @@
+/** FEAT-070 — Google Drive en lecture seule : liste des ISO et lecture par plages. */
+import type { ByteSource } from "./bytes.ts";
+
+export type DriveKind = "auth" | "quota" | "network" | "missing" | "other";
+export class DriveError extends Error {
+  readonly kind: DriveKind;
+  constructor(kind: DriveKind, message: string) { super(message); this.kind = kind; }
+}
+export interface IsoFile { id: string; name: string; size: number }
+export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
+
+const API = "https://www.googleapis.com/drive/v3/files";
+const QUOTA = /rateLimitExceeded|userRateLimitExceeded|downloadQuotaExceeded|quotaExceeded|dailyLimitExceeded/i;
+/** Attente des en-têtes, puis du corps ; durée totale des nouveaux essais (S7 de FEAT-030 : 30 s). */
+const HEADERS_MS = 6_000, BODY_MS = 20_000, GIVE_UP_MS = 30_000;
+
+export class Drive {
+  /** Octets reçus et temps passé avec au moins une lecture en cours : débit mesuré. */
+  bytes = 0;
+  retries = 0;
+  private busySince = 0;
+  private busyMs = 0;
+  private active = 0;
+  private token: () => string;
+  private net: Net;
+
+  constructor(token: () => string, net: Net) { this.token = token; this.net = net; }
+
+  get activeMs() { return this.busyMs + (this.active ? this.net.now() - this.busySince : 0); }
+
+  async listIsos(): Promise<IsoFile[]> {
+    const out: IsoFile[] = [];
+    let page = "";
+    do {
+      const q = new URLSearchParams({
+        q: "name contains '.iso' and trashed = false and mimeType != 'application/vnd.google-apps.folder'",
+        pageSize: "200", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size)",
+      });
+      if (page) q.set("pageToken", page);
+      const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: { id: string; name: string; size?: string }[] };
+      for (const f of j.files) if (/\.iso$/i.test(f.name)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0) });
+      page = j.nextPageToken ?? "";
+    } while (page);
+    return out;
+  }
+
+  source(file: { id: string; size: number }, signal?: AbortSignal): ByteSource {
+    const url = `${API}/${encodeURIComponent(file.id)}?alt=media`;
+    return {
+      size: file.size,
+      read: (position, length) => this.request(url, { from: position, length: Math.min(length, file.size - position) }, signal),
+    };
+  }
+
+  /** Une requête, avec nouveaux essais sur les pannes réseau et les erreurs passagères de Google. */
+  private async request(url: string, range?: { from: number; length: number }, signal?: AbortSignal): Promise<Uint8Array> {
+    const t0 = this.net.now();
+    for (let n = 1; ; n++) {
+      try {
+        return await this.once(url, range, signal);
+      } catch (e) {
+        if (signal?.aborted || !(e instanceof DriveError) || e.kind !== "network") throw e;
+        const wait = Math.min(250 * 2 ** (n - 1), 4_000);
+        if (this.net.now() - t0 + wait > GIVE_UP_MS) throw e;
+        this.retries++;
+        this.net.log(`réseau : essai ${n} raté (${e.message}), nouvel essai dans ${wait} ms`);
+        await this.net.sleep(wait);
+        signal?.throwIfAborted();
+      }
+    }
+  }
+
+  private async once(url: string, range?: { from: number; length: number }, signal?: AbortSignal): Promise<Uint8Array> {
+    const ctl = new AbortController(), stop = () => ctl.abort();
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort", stop);
+    let phase = "connexion";
+    let timer = setTimeout(stop, HEADERS_MS);
+    if (this.active++ === 0) this.busySince = this.net.now();
+    try {
+      const headers: Record<string, string> = { Authorization: `Bearer ${this.token()}` };
+      if (range) headers.Range = `bytes=${range.from}-${range.from + range.length - 1}`;
+      const r = await this.net.fetch(url, { headers, signal: ctl.signal, cache: "no-store" });
+      clearTimeout(timer);
+      phase = "lecture";
+      timer = setTimeout(stop, BODY_MS);
+      const body = new Uint8Array(await r.arrayBuffer());
+      if (!r.ok) throw failure(r.status, new TextDecoder().decode(body.subarray(0, 4096)));
+      if (range && (r.status !== 206 || body.length !== range.length)) throw new DriveError("network", `plage incomplète (${r.status}, ${body.length}/${range.length} octets)`);
+      this.bytes += body.length;
+      return body;
+    } catch (e) {
+      if (e instanceof DriveError) throw e;
+      signal?.throwIfAborted();
+      throw new DriveError("network", ctl.signal.aborted ? `${phase} trop longue` : `${phase} impossible`);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      if (--this.active === 0) this.busyMs += this.net.now() - this.busySince;
+    }
+  }
+}
+
+function failure(status: number, body: string): DriveError {
+  if (status === 401) return new DriveError("auth", "accès Google expiré");
+  if (status === 404) return new DriveError("missing", "fichier introuvable sur Drive");
+  if (QUOTA.test(body)) return new DriveError("quota", "limite de téléchargement de Google Drive atteinte pour ce fichier : réessayer plus tard");
+  if (status === 429 || status >= 500) return new DriveError("network", `erreur ${status} de Google`);
+  if (status === 403) return new DriveError("auth", "Google refuse l'accès (autorisation de lecture de Drive non accordée ?)");
+  return new DriveError("other", `erreur ${status} de Google`);
+}

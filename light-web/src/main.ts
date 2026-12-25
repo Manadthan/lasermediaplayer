@@ -1,0 +1,321 @@
+/** FEAT-070, étape 1 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo sans son, mesures. */
+import { authorizeUrl, parseReturn, validClientId, type Token } from "./core/auth.ts";
+import type { Episode } from "./core/disc.ts";
+import type { IsoFile } from "./core/drive.ts";
+import { Presenter, summary } from "./core/presenter.ts";
+import * as journal from "./journal.ts";
+import { Renderer } from "./render.ts";
+import type { Frame, FromWorker, Progress, ToWorker } from "./protocol.ts";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const read = <T>(key: string): T | null => { try { return JSON.parse(localStorage.getItem(`lmp.${key}`) ?? "null") as T | null; } catch { return null; } };
+const write = (key: string, v: unknown) => (v === null ? localStorage.removeItem(`lmp.${key}`) : localStorage.setItem(`lmp.${key}`, JSON.stringify(v)));
+const clock = (t: number) => { const s = Math.max(0, Math.floor(t / 90_000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+const log = journal.log;
+
+/** Avance voulue avant de démarrer, puis après une coupure (secondes de vidéo). */
+const START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8;
+interface Saved { file: IsoFile; episode: Episode; position: number }
+
+// ---------------------------------------------------------------- Accueil et connexion
+
+const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+let token = read<Token>("token");
+let files: IsoFile[] = [];
+let file: IsoFile | null = null;
+let saved = read<Saved>("saved");
+const connected = () => token !== null && token.expiresAt > Date.now() + 30_000;
+
+function notice(text: string | null) { $("notice").hidden = !text; $("notice").textContent = text ?? ""; }
+
+function signIn() {
+  const id = $<HTMLInputElement>("client").value.trim() || (read<string>("client") ?? "");
+  if (!validClientId(id)) { closePlayer(); notice("Cet ID client n'a pas la bonne forme : il finit par .apps.googleusercontent.com."); return; }
+  write("client", id);
+  const state = crypto.randomUUID();
+  write("state", state); write("playing", null);
+  log("Google : ouverture de la connexion");
+  journal.save();
+  location.assign(authorizeUrl(id, new URL(".", location.href).href.split(/[?#]/)[0]!, state));
+}
+
+function home() {
+  $("home").hidden = false;
+  $("connect").hidden = connected();
+  $("install").hidden = standalone;
+  $("forget").hidden = !read<string>("client");
+  $<HTMLInputElement>("client").value = read<string>("client") ?? "";
+  $("resume").hidden = !connected() || !saved;
+  if (saved) $("resume-button").textContent = `Reprendre l'épisode ${saved.episode.number} à ${clock(saved.position)}`;
+  $("isos").hidden = !connected() || file !== null;
+  $("disc").hidden = !connected() || file === null;
+}
+
+function item(list: HTMLElement, text: string, action: () => void) {
+  const b = document.createElement("button"), li = document.createElement("li");
+  b.textContent = text; b.onclick = action; li.append(b); list.append(li);
+}
+function showFiles() {
+  const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim().toLowerCase();
+  list.replaceChildren();
+  for (const f of files) if (f.name.toLowerCase().includes(q)) item(list, `${f.name} · ${(f.size / 1e9).toFixed(1).replace(".", ",")} Go`, () => open(f));
+  if (files.length && !list.childElementCount) list.textContent = "Aucun ISO ne porte ce nom.";
+}
+function open(f: IsoFile) {
+  file = f;
+  $("disc-name").textContent = "Lecture du disque…"; $("episodes").replaceChildren();
+  notice(null); home();
+  send({ type: "open", file: f });
+}
+
+// ---------------------------------------------------------------- Fil de lecture
+
+const worker = new Worker(`worker.js?v=${VERSION}`);
+const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
+const recycle = (f: Frame) => send({ type: "recycle", buffer: f.buffer }, [f.buffer]);
+let autoplay: Saved | null = null;
+
+worker.onerror = (e) => { log(`erreur du fil de lecture : ${e.message}`); notice("La page n'a pas pu démarrer sa partie lecture."); };
+worker.onmessage = (e: MessageEvent<FromWorker>) => {
+  const m = e.data;
+  if ("run" in m && m.run !== null && m.run !== run) { if (m.type === "frame") recycle(m.frame); return; }   // lecture déjà quittée
+  switch (m.type) {
+    case "ready": log("décodeur prêt"); break;
+    case "log": log(m.line); break;
+    case "isos":
+      files = m.files; log(`${files.length} ISO sur Drive`); showFiles();
+      notice(files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
+      break;
+    case "disc":
+      $("disc-name").textContent = `Dragon Ball Z, Vol. ${m.volume}`;
+      $("episodes").replaceChildren();
+      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}`, () => play(ep, 0));
+      if (autoplay) { const s = autoplay; autoplay = null; play(s.episode, s.position); }
+      break;
+    case "start":
+      duration = m.duration; aspect = m.aspect;
+      log(`début du flux : position trouvée en ${Math.round(m.seekMs)} ms, ${m.seekReads} lectures de repère`);
+      resize(); break;
+    case "frame": decodeMs.push(m.decodeMs); presenter?.push(m.frame); break;
+    case "progress": progress = m.progress; break;
+    case "end": if (presenter) presenter.complete = true; break;
+    case "error": failed(m.kind, m.message); break;
+  }
+};
+
+function failed(kind: string, message: string) {
+  log(`ERREUR ${kind} : ${message}`);
+  autoplay = null;
+  if (kind === "auth") {
+    token = null; write("token", null);
+    if (presenter) { remember(); halt(); tell("Ton accès Google a expiré.", "Se reconnecter", signIn); }
+    else { notice(`${message}. Reconnecte-toi.`); home(); }
+    return;
+  }
+  const text = kind === "network" ? `Réseau perdu (${message}).` : message;
+  if (presenter && episode) { remember(); const at = presenter.position, ep = episode; halt(); tell(text, "Réessayer", () => play(ep, at)); }
+  else { notice(text); file = null; home(); }
+}
+
+// ---------------------------------------------------------------- Lecteur
+
+let renderer: Renderer | null = null;
+let presenter: Presenter<Frame> | null = null;
+let episode: Episode | null = null;
+let run = 0;
+let duration = 0, aspect = 4 / 3;
+let progress: Progress | null = null;
+let wanted = true;                 // lecture demandée (false : pause)
+let halted = false;                // arrêt sur erreur : plus rien n'arrive
+let asked = 0;                     // instant du toucher, tant que l'image ne bouge pas encore
+let seeking = false;
+let lock: { release(): Promise<void> } | null = null;
+
+// Mesures : cumul de la lecture et fenêtre de 10 s
+let decodeMs: number[] = [];
+let intervals: number[] = [];
+let lastFrame = 0, vsync = 1000 / 60;
+let windowAt = 0, windowBytes = 0, windowActive = 0, windowShown = 0, windowLost = 0;
+let total = { shown: 0, lost: 0, rebuffers: 0 };
+let line = "";
+
+async function awake(on: boolean) {
+  try {
+    if (!on) { await lock?.release(); lock = null; return; }
+    lock = await navigator.wakeLock.request("screen");
+  } catch (e) { log(`écran allumé non garanti : ${(e as Error).message}`); }
+}
+
+function play(ep: Episode, from: number) {
+  if (!connected()) { token = null; saved = file ? { file, episode: ep, position: from } : saved; write("saved", saved); notice("Ton accès Google a expiré."); closePlayer(); return; }
+  try { renderer ??= new Renderer($<HTMLCanvasElement>("video")); } catch (e) { failed("content", (e as Error).message); return; }
+  if (!episode) {
+    total = { shown: 0, lost: 0, rebuffers: 0 }; line = "";
+    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}`);
+    write("playing", { episode: ep.number, since: Date.now() });
+  }
+  episode = ep;
+  $("home").hidden = true; $("player").hidden = false;
+  begin(from);
+  void awake(true);
+}
+
+/** (Re)lance le flux à la position [from] : début, saut, nouvel essai. */
+function begin(from: number) {
+  bank();
+  run++; halted = false; wanted = true; asked = performance.now(); progress = null;
+  presenter?.clear();
+  presenter = new Presenter<Frame>(from, recycle);
+  windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; intervals = [];
+  tell(null);
+  controls(true);
+  send({ type: "play", run, episode: episode!, from });
+}
+
+/** Ajoute les compteurs de la lecture en cours au total. */
+function bank() {
+  if (!presenter) return;
+  total.shown += presenter.shown; total.lost += presenter.lost; total.rebuffers += presenter.rebuffers;
+  presenter.shown = presenter.lost = presenter.rebuffers = 0;
+}
+function remember() {
+  if (!presenter || !episode || !file) return;
+  saved = presenter.position > 10 * 90_000 && presenter.state !== "ended" ? { file, episode, position: Math.round(presenter.position) } : null;
+  write("saved", saved);
+}
+function halt() { halted = true; send({ type: "stop" }); presenter?.pause(); void awake(false); }
+
+function closePlayer() {
+  if (episode) {
+    remember(); bank();
+    log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire`);
+  }
+  send({ type: "stop" });
+  presenter?.clear(); presenter = null; episode = null; run++;
+  write("playing", null); void awake(false); journal.save();
+  $("player").hidden = true;
+  home();
+}
+const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).replace(".", ",") : "0"} %`;
+
+let action: (() => void) | null = null;
+function tell(text: string | null, button?: string, onclick?: () => void) {
+  const box = $("message"), b = box.querySelector("button")!;
+  box.hidden = text === null;
+  box.querySelector("p")!.textContent = text ?? "";
+  b.hidden = !button; b.textContent = button ?? "";
+  action = onclick ?? null;
+}
+$("message").querySelector("button")!.onclick = () => action?.();
+
+function resize() { if (presenter) renderer?.fit(innerWidth, innerHeight, aspect); }
+addEventListener("resize", resize);
+
+function jump(to: number) { if (presenter && !halted) { log(`saut vers ${clock(to)}`); begin(Math.min(Math.max(to, 0), Math.max(0, duration - 90_000))); } }
+function pause() { if (presenter && !halted && wanted) { wanted = false; presenter.pause(); remember(); journal.save(); controls(true); void awake(false); } }
+function toggle() {
+  if (!presenter || halted) return;
+  if (presenter.state === "ended") { begin(0); return; }
+  if (wanted) { pause(); return; }
+  wanted = true; asked = performance.now(); presenter.buffer(); void awake(true); controls(true);
+}
+
+let hideAt = 0;
+function controls(show: boolean) {
+  $("controls").classList.toggle("off", !show);
+  hideAt = show ? performance.now() + 3_500 : Infinity;
+  $("toggle").textContent = wanted ? "Pause" : "Lecture";
+}
+
+function frame(now: number) {
+  requestAnimationFrame(frame);
+  if (lastFrame && !document.hidden) intervals.push(now - lastFrame);
+  lastFrame = now;
+  const p = presenter;
+  if (!p) return;
+  if (p.state === "buffering" && !halted) {
+    const still = p.still();
+    if (still) renderer!.draw(still);
+    const enough = p.complete || (p.queued >= START_FRAMES && progress !== null && (progress.complete || progress.ahead >= (p.rebuffers ? REBUFFER_AHEAD : START_AHEAD)));
+    if (enough && p.queued) {
+      p.start(now); tell(null);
+      if (asked) { log(`démarrage en ${Math.round(now - asked)} ms à ${clock(p.position)}`); asked = 0; }
+    } else tell(p.rebuffers ? "Mise en mémoire…" : "Chargement…");
+  }
+  const f = p.tick(now, vsync);
+  if (f) renderer!.draw(f);
+  if (p.state === "buffering" && p.queued <= 1 && !halted && !asked) { asked = now; log(`mise en mémoire à ${clock(p.position)}`); }
+  if (p.state === "ended" && wanted) { wanted = false; remember(); log("fin de l'épisode"); tell("Fin de l'épisode."); controls(true); void awake(false); }
+  if (now - windowAt >= 10_000) report(now);
+  if (wanted && now > hideAt && p.state === "playing" && !seeking) controls(false);
+  if (Math.floor(now / 250) !== Math.floor((now - vsync) / 250)) show(p);
+}
+
+function show(p: Presenter<Frame>) {
+  $("time").textContent = clock(p.position); $("length").textContent = clock(duration);
+  if (!seeking && duration) $<HTMLInputElement>("seek").value = String((1000 * p.position) / duration);
+  const lost = total.lost + p.lost, all = lost + total.shown + p.shown;
+  $("stats").textContent =
+    `images perdues ${lost} / ${all} (${percent(lost, all)})\nen attente     ${p.queued} images, ${(progress?.ahead ?? 0).toFixed(1)} s reçues\n` +
+    `coupures       ${total.rebuffers + p.rebuffers}\n${line}`;
+}
+
+/** Bilan des 10 dernières secondes, à l'écran et au journal. */
+function report(now: number) {
+  const p = presenter!, d = summary(decodeMs), i = summary(intervals);
+  if (i.median > 4) vsync = i.median;
+  const bytes = (progress?.bytes ?? 0) - windowBytes, active = (progress?.activeMs ?? 0) - windowActive;
+  const rate = active > 0 && bytes > 0 ? (bytes * 8) / active / 1000 : 0;
+  const long = intervals.filter((x) => x > 1.5 * i.median).length;
+  line = `décodage       ${d.median.toFixed(1)} ms (p95 ${d.p95.toFixed(1)}, max ${d.max.toFixed(0)})\n` +
+    `débit          ${rate.toFixed(0)} Mbit/s, ${progress?.retries ?? 0} nouveaux essais\n` +
+    `écran          ${(1000 / (i.median || vsync)).toFixed(0)} Hz, ${long} retards, max ${i.max.toFixed(0)} ms\n` +
+    `mémoire        ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo`;
+  if (p.state === "playing")
+    log(`10 s à ${clock(p.position)} : affichées ${p.shown - windowShown}, perdues ${p.lost - windowLost}, décodage méd ${d.median.toFixed(2)} p95 ${d.p95.toFixed(2)} max ${d.max.toFixed(1)} ms, ` +
+      `débit ${rate.toFixed(1)} Mbit/s, avance ${(progress?.ahead ?? 0).toFixed(1)} s, écran méd ${i.median.toFixed(2)} max ${i.max.toFixed(0)} ms, retards ${long}, ` +
+      `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}`);
+  windowAt = now; windowBytes = progress?.bytes ?? 0; windowActive = progress?.activeMs ?? 0;
+  windowShown = p.shown; windowLost = p.lost; decodeMs = []; intervals = [];
+  if (p.state === "playing") remember();
+}
+
+// ---------------------------------------------------------------- Boutons et cycle de vie
+
+$("signin").onclick = signIn;
+$("filter").oninput = showFiles;
+$("back").onclick = () => { file = null; notice(null); home(); if (!files.length) send({ type: "list" }); };
+$("resume-button").onclick = () => { if (saved) { autoplay = saved; open(saved.file); } };
+$("share").onclick = () => void journal.share();
+$("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
+$("forget").onclick = () => { write("client", null); write("token", null); token = null; file = null; home(); };
+$("quit").onclick = closePlayer;
+$("toggle").onclick = toggle;
+$("minus").onclick = () => jump((presenter?.position ?? 0) - 900_000);
+$("plus").onclick = () => jump((presenter?.position ?? 0) + 900_000);
+$("toggle-stats").onclick = () => { $("stats").hidden = !$("stats").hidden; controls(true); };
+$("seek").oninput = () => { seeking = true; hideAt = Infinity; };
+$("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("seek").value) / 1000) * duration); };
+$("player").onclick = (e) => { if (!(e.target as HTMLElement).closest("button, input, #bar")) controls($("controls").classList.contains("off")); };
+document.addEventListener("visibilitychange", () => {
+  log(document.hidden ? "page en arrière-plan" : "page au premier plan");
+  if (document.hidden) { pause(); journal.save(); }
+  lastFrame = 0;
+});
+addEventListener("pagehide", () => { remember(); write("playing", null); journal.save(); });
+$("video").addEventListener("webglcontextlost", () => { log("ERREUR contexte WebGL perdu"); renderer = null; failed("content", "Safari a retiré la mémoire de l'image : ferme la page puis rouvre-la."); });
+addEventListener("error", (e) => log(`ERREUR page : ${e.message}`));
+addEventListener("unhandledrejection", (e) => log(`ERREUR page : ${String((e.reason as Error)?.message ?? e.reason)}`));
+
+log(`--- page ouverte, version ${VERSION}, ${standalone ? "installée" : "dans Safari"}, écran ${screen.width}x${screen.height} @${devicePixelRatio}, ${navigator.userAgent}`);
+const crashed = read<{ episode: number; since: number }>("playing");
+if (crashed) { log(`RECHARGE pendant l'épisode ${crashed.episode}, ${Math.round((Date.now() - crashed.since) / 60_000)} min après son lancement`); write("playing", null); notice("La page a été rechargée pendant la lecture : c'est noté dans le journal."); }
+const back = parseReturn(location.hash, read<string>("state"), Date.now());
+if (back !== null) {
+  write("state", null); history.replaceState(null, "", location.pathname);
+  if (typeof back === "string") { notice(back); log(`Google : ${back}`); }
+  else { token = back; write("token", back); log(`Google : connecté pour ${Math.round((back.expiresAt - Date.now()) / 60_000)} min`); }
+}
+if (connected()) { send({ type: "token", token: token!.value }); send({ type: "list" }); }
+home();
+requestAnimationFrame(frame);

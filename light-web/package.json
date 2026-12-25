@@ -1,0 +1,11 @@
+{
+  "name": "lmp-light-web",
+  "private": true,
+  "type": "module",
+  "description": "FEAT-070 : page d'essai web de LMP Light (go / no-go Safari)",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --experimental-strip-types --no-warnings --test 'test/*.test.ts'"
+  },
+  "devDependencies": { "@types/node": "22.15.0", "esbuild": "0.28.2", "typescript": "5.9.3" }
+}

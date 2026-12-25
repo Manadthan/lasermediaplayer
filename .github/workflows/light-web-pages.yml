@@ -1,0 +1,46 @@
+# FEAT-070 : page d'essai web de LMP Light (light-web/). Construite et testée (logique seule, sans média), puis publiée
+# sur la branche gh-pages, servie par GitHub Pages (réglage du dépôt : « Deploy from a branch », gh-pages, /).
+name: LMP Light web
+
+on:
+  push:
+    branches: [ "dbz/main" ]
+    paths: [ "light-web/**", "light/src/main/cpp/lmp_mpeg2.*", "light/ffmpeg/build.sh", "light/src/main/assets/shaders/**", ".github/workflows/light-web-pages.yml" ]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: light-web-pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/emsdk
+            ~/.cache/lmplight-ffmpeg
+          key: light-web-${{ hashFiles('light-web/decoder/build.sh', 'light/ffmpeg/build.sh') }}
+      - name: Emscripten 7.0.5
+        run: |
+          [ -f ~/.cache/emsdk/emsdk_env.sh ] && exit 0
+          git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git ~/.cache/emsdk
+          cd ~/.cache/emsdk && ./emsdk install 7.0.5 && ./emsdk activate 7.0.5
+      - run: light-web/build.sh
+      - run: npm test
+        working-directory: light-web
+      - name: Publier sur gh-pages
+        run: |
+          cd light-web/dist
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "LMP Light web ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages

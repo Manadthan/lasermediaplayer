@@ -1,0 +1,20 @@
+# LMP Light web (FEAT-070) — page d'essai
+
+Go / no-go : LMP Light peut-elle tourner dans Safari ? Page statique, sans serveur : elle lit l'ISO sur Google Drive par
+plages, décode le MPEG-2 en WebAssembly et dessine en WebGL 2. **Étape 1 : vidéo sans son** (ni FLAC, ni `Anime 90s`).
+
+| Élément | Origine |
+|---|---|
+| `decoder/` | `light/src/main/cpp/lmp_mpeg2.c` et le FFmpeg épinglé de `light/ffmpeg/build.sh`, compilés par Emscripten 7.0.5 |
+| `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` |
+| `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build |
+| `src/worker.ts`, `src/main.ts` | fil de lecture (Drive, démuxage, décodage) ; page, horloge et mesures |
+
+```bash
+./build.sh                     # -> dist/ (emsdk 7.0.5 dans ~/.cache/emsdk ou $EMSDK)
+npm test                       # logique ; avec LIGHT_ISO, LIGHT_WEB_REFERENCE et Playwright : ISO réel et page
+```
+Depuis le labo : `./lab.sh build light-web`. La référence vient de `WebReferenceTest` (`light-core`).
+
+Publication : `.github/workflows/light-web-pages.yml` met `dist/` sur la branche `gh-pages` à chaque changement sur
+`dbz/main`. Jamais d'ID client Google, de jeton ni de nom de fichier personnel dans le dépôt : l'ID est saisi dans la page.
