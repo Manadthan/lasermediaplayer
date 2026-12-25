@@ -14,5 +14,5 @@ sed "s/@VERSION@/$version/g" static/index.html > dist/index.html
 { echo "LMP Light web : code source sur https://github.com/Manadthan/lasermediaplayer (light-web/), licence GPL (COPYING)."; echo
   cat build/FFmpeg-SOURCES.txt; echo; cat build/FFmpeg-COPYING.LGPLv2.1.txt; } > dist/licenses.txt
 touch dist/.nojekyll
-if grep -rqE '[0-9]{6,}-[a-z0-9]+\.apps|ya29\.|GOCSPX' dist; then echo "identifiant Google dans dist/" >&2; exit 1; fi
+if grep -rqE '[0-9]{6,}-[a-z0-9]+\.apps|ya29\.|GOCSPX-' dist; then echo "identifiant Google dans dist/" >&2; exit 1; fi
 du -sh dist; echo "version $version"

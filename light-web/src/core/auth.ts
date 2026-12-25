@@ -18,4 +18,5 @@ export function parseReturn(hash: string, expectedState: string | null, now: num
   return { value: q.get("access_token")!, expiresAt: now + Number(q.get("expires_in") ?? 3600) * 1000 };
 }
 
-export const validClientId = (s: string) => /^[\w-]+\.apps\.googleusercontent\.com$/.test(s);
+/** ID client retrouvé dans le texte collé : espaces, retours à la ligne, caractères invisibles, guillemets ou https:// en trop admis. */
+export const clientIdIn = (s: string) => /\d[\w-]*\.apps\.googleusercontent\.com/i.exec(s.replace(/[\s\u200b-\u200f\u2060\ufeff]/g, ""))?.[0].toLowerCase() ?? null;

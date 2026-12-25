@@ -1,5 +1,5 @@
 /** FEAT-070, étape 1 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo sans son, mesures. */
-import { authorizeUrl, parseReturn, validClientId, type Token } from "./core/auth.ts";
+import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import type { Episode } from "./core/disc.ts";
 import type { IsoFile } from "./core/drive.ts";
 import { Presenter, summary } from "./core/presenter.ts";
@@ -29,8 +29,13 @@ const connected = () => token !== null && token.expiresAt > Date.now() + 30_000;
 function notice(text: string | null) { $("notice").hidden = !text; $("notice").textContent = text ?? ""; }
 
 function signIn() {
-  const id = $<HTMLInputElement>("client").value.trim() || (read<string>("client") ?? "");
-  if (!validClientId(id)) { closePlayer(); notice("Cet ID client n'a pas la bonne forme : il finit par .apps.googleusercontent.com."); return; }
+  const typed = $<HTMLInputElement>("client").value.trim() || (read<string>("client") ?? ""), id = clientIdIn(typed);
+  if (!id) {
+    closePlayer();
+    notice(/GOCSPX/i.test(typed) ? "C'est le code secret du client, pas son ID. Copie la ligne « ID client », qui finit par .apps.googleusercontent.com."
+      : "Aucun ID client dans ce texte : il commence par des chiffres et finit par .apps.googleusercontent.com.");
+    return;
+  }
   write("client", id);
   const state = crypto.randomUUID();
   write("state", state); write("playing", null);

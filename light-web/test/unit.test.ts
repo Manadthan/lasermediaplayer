@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { authorizeUrl, parseReturn, SCOPE, validClientId } from "../src/core/auth.ts";
+import { authorizeUrl, parseReturn, SCOPE, clientIdIn } from "../src/core/auth.ts";
 import { volumeOf, firstEpisode, episodesIn } from "../src/core/disc.ts";
 import { Drive, DriveError } from "../src/core/drive.ts";
 import { Presenter } from "../src/core/presenter.ts";
@@ -24,7 +24,7 @@ test("connexion : adresse demandée, retour valide, refus, état inattendu", () 
   assert.match(parseReturn("#state=s1&access_token=T&scope=email", "s1", 0) as string, /pas été autorisée/);
   assert.match(parseReturn("#error=access_denied&state=s1", "s1", 0) as string, /annulée/);
   assert.equal(parseReturn("", "s1", 0), null);
-  assert.ok(validClientId("12-ab.apps.googleusercontent.com") && !validClientId("12-ab"));
+  assert.ok(clientIdIn("12-ab.apps.googleusercontent.com") && !clientIdIn("12-ab"));
 });
 
 /** Drive simulé : [answers] donne la réponse de chaque essai ; le temps avance avec les attentes. */
@@ -103,4 +103,10 @@ test("présentation : une image sautée est comptée, une file vide met en mémo
   assert.equal(p.position, Math.round(9 * P) + P);
   p.push({ pts: Math.round(10 * P), duration: P }); p.start(9_000);
   assert.equal(p.position, Math.round(9 * P) + P);
+});
+
+test("ID client : texte collé avec des restes accepté, code secret refusé", () => {
+  const id = "123-ab_c.apps.googleusercontent.com";
+  for (const t of [id, ` ${id}\n`, `https://${id}/`, `"${id}"`, `\u200b${id}`, "123-ab_c.apps.\ngoogleusercontent.com", `ID client : ${id}`, `ID client ${id}`]) assert.equal(clientIdIn(t), id, JSON.stringify(t));
+  for (const t of ["", "GOCSPX-abc", "123456789", "lmp-light-web"]) assert.equal(clientIdIn(t), null);
 });
