@@ -105,7 +105,7 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   bornée aux lignes voisines. Jamais sur une image désentrelacée, ni sur un générique déjà net (largeur verticale sous 2,4 px). Journal : `Piqué bilan`.
 - **Images entières** (FEAT-064, tous profils) : des disques sont marqués entrelacés alors que leurs deux trames viennent du même instant. `WholeFrames`
   (light-core) le reconnaît d'après la comparaison de trames du décodeur (`lmp_mpeg2.c`) : 25 images en mouvement sans peigne pour commencer, une seule
-  image douteuse pour arrêter, jamais une image pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.
+  image douteuse pour arrêter (5 en 25 images après 10 s de preuves), jamais une image douteuse ou pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.
   Affichage calé (FEAT-045b) : `VsyncScheduler` (light-core) vise le rafraîchissement le plus proche de l'heure du son ; le
   lecteur remet l'image ≈ 75 ms avant, `LightVideoView` la programme (`eglPresentationTimeANDROID`). `Affichage bilan` relit
   l'heure réelle d'affichage (`lmp_display.c`, `EGL_ANDROID_get_frame_timestamps`) et compte les images mal placées.
