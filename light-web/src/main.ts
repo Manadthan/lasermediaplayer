@@ -348,6 +348,7 @@ function controls(show: boolean) {
 
 const fast = () => progress !== null && progress.activeMs > 0 && (progress.bytes * 8) / progress.activeMs / 1000 >= FAST;
 
+let shownAt = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
   if (lastFrame && !document.hidden) intervals.push(now - lastFrame);
@@ -380,7 +381,7 @@ function frame(now: number) {
   if (p.state === "ended" && wanted) ended();
   if (now - windowAt >= 10_000) report(now);
   if (wanted && now > hideAt && p.state === "playing" && !seeking) controls(false);
-  if (Math.floor(now / 250) !== Math.floor((now - vsync) / 250)) show(p);
+  if (now - shownAt >= 250) { shownAt = now; show(p); }
 }
 
 function show(p: Presenter<Frame>) {
