@@ -45,7 +45,7 @@
     <button id="share">Exporter le journal</button>
     <button id="wipe">Effacer le journal</button>
     <button id="forget">Changer d'ID client</button>
-    <p>Étape 2 : vidéo et VF. <a href="licenses.txt">Licences</a></p>
+    <p>Étape 3 : vidéo, VF et filtre Anime 90s. <a href="licenses.txt">Licences</a></p>
   </footer>
 </main>
 
@@ -53,9 +53,11 @@
   <canvas id="video"></canvas>
   <pre id="stats"></pre>
   <div id="message" role="status" hidden><p></p><button class="primary"></button></div>
+  <div id="caption" role="status" hidden></div>
   <div id="controls">
     <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
     <div id="tools">
+      <button id="profile">Filtre : Puriste</button>
       <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
       <span id="trim" aria-label="Réglage du son">0 ms</span>
       <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>

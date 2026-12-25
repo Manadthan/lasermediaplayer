@@ -1,4 +1,4 @@
-/** FEAT-070 A4 (étape 1) — la page construite, dans Chromium, contre un faux Drive qui sert le vrai ISO. Ne prouve rien sur Safari. */
+/** FEAT-070 A4 et S4 — la page construite, dans Chromium, contre un faux Drive qui sert le vrai ISO. Ne prouve rien sur Safari. */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -73,7 +73,25 @@ async function session(net: { mbit: number; expired?: boolean; down?: boolean; m
   return { page, errors, outside, journal, seconds, until, wake, loud, logins: () => logins, close: () => context.close() };
 }
 
-test("lecture, saut, pause, accès expiré puis reprise", { skip, timeout: 120_000 }, async () => {
+/** S4 : le filtre change pendant la lecture, sans couper le son ni relancer la lecture, et l'image change vraiment. */
+async function filterDuringPlayback({ page, until, seconds, loud, wake, journal }: Awaited<ReturnType<typeof session>>) {
+  const caption = () => page.textContent("#profile") as Promise<string>, tap = () => page.evaluate(() => document.getElementById("profile")!.click());
+  assert.equal(await caption(), "Filtre : Puriste");
+  const from = await seconds(), levels: number[] = [];
+  for (const name of ["Anime 90s", "Puriste", "Anime 90s"]) {
+    await wake(); await tap();
+    assert.equal(await caption(), `Filtre : ${name}`);
+    for (let k = 0; k < 10; k++) { levels.push(await loud()); await page.waitForTimeout(100); }
+  }
+  await until("lecture filtrée", async () => (await seconds()) >= from + 3);
+  assert.ok(levels.filter((x) => x === 0).length === 0, `son coupé : ${levels}`);
+  assert.equal(await page.evaluate(() => localStorage.getItem("lmp.profile")), '"anime90s"');
+  const j = await journal();
+  assert.equal((j.match(/démarrage en/g) ?? []).length, 1); assert.ok(!/mise en mémoire à|refusé/.test(j), j);
+  if (process.env.SHOT) { await wake(); await page.screenshot({ path: process.env.SHOT.replace(".png", "-anime.png") }); }
+}
+
+test("lecture, filtre, saut, pause, accès expiré puis reprise", { skip, timeout: 120_000 }, async () => {
   const net = { mbit: 40, expired: false }, s = await session(net), { page } = s;
   await page.click("text=Épisode 103");
   await s.until("lecture", async () => (await s.seconds()) >= 6);
@@ -81,6 +99,7 @@ test("lecture, saut, pause, accès expiré puis reprise", { skip, timeout: 120_0
   const shot: Buffer = await page.screenshot(process.env.SHOT ? { path: process.env.SHOT } : {});
   assert.ok(shot.length > 100_000, `image à 0:06 presque unie (${shot.length} octets)`);
   assert.ok((await page.evaluate(() => { const c = document.getElementById("video") as HTMLCanvasElement; return Math.abs(c.width / c.height - 4 / 3); })) < 0.01);
+  await filterDuringPlayback(s);
   await s.wake(); await page.evaluate(() => { const e = document.getElementById("seek") as HTMLInputElement; e.value = "500"; e.oninput!(new Event("input")); e.onchange!(new Event("change")); });
   await s.until("saut à la moitié", async () => (await s.seconds()) > 700);
   await s.until("lecture après le saut", async () => (await page.isHidden("#message")));
@@ -98,9 +117,9 @@ test("lecture, saut, pause, accès expiré puis reprise", { skip, timeout: 120_0
   await s.until("reprise", async () => (await page.isHidden("#message")) && (await s.seconds()) >= stopped - 1);
   assert.ok(Math.abs((await s.seconds()) - stopped) <= 2); assert.equal(s.logins(), 2);
   const j = await s.journal();
-  assert.ok(!/JETON|Bearer|essai|123-abc/.test(j), "journal sans secret ni nom de fichier");
+  assert.ok(!/JETON|Bearer|DBZ essai|DBZ_103|123-abc/.test(j), "journal sans secret ni nom de fichier");
   assert.deepEqual(s.errors, []); assert.deepEqual(s.outside, []);
-  console.log(j.split("\n").filter((l) => /10 s à|démarrage|position trouvée/.test(l)).join("\n"));
+  console.log(j.split("\n").filter((l) => /10 s à|démarrage|position trouvée|filtre/.test(l)).join("\n"));
   await s.close();
 });
 

@@ -1,6 +1,7 @@
-/** FEAT-070, étape 2 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo calée sur la VF, mesures. */
+/** FEAT-070 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo calée sur la VF, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import type { IsoFile } from "./core/drive.ts";
+import { LABELS, type Profile } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
 import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
@@ -15,7 +16,7 @@ const clock = (t: number) => { const s = Math.max(0, Math.floor(t / 90_000)); re
 const log = journal.log;
 
 /** Avance voulue avant de démarrer (réseau rapide, ou lent), puis après une coupure (s de vidéo) ; et pour le son. */
-const FAST_AHEAD = 1.5, START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8, SOUND_AHEAD = 0.5;
+const FAST_AHEAD = 1.5, START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8, SOUND_AHEAD = 1;
 /** Débit (Mbit/s) à partir duquel l'avance se remplit nettement plus vite qu'elle ne se vide. */
 const FAST = 14;
 /** [position] : instant de l'image (90 kHz), pas du FLAC. */
@@ -132,6 +133,8 @@ function failed(kind: string, message: string) {
 // ---------------------------------------------------------------- Lecteur
 
 let renderer: Renderer | null = null;
+let profile: Profile = read<Profile>("profile") === "anime90s" ? "anime90s" : "puriste";
+let used = new Set<Profile>();     // filtres vus pendant l'épisode
 let presenter: Presenter<Frame> | null = null;
 let episode: Playable | null = null;
 let map = new TimeMap(null);
@@ -149,7 +152,7 @@ let seeking = false;
 let lock: { release(): Promise<void> } | null = null;
 
 // Mesures : cumul de la lecture et fenêtre de 10 s
-let decodeMs: number[] = [];
+let decodeMs: number[] = [], drawMs: number[] = [];
 let intervals: number[] = [];
 let drift: number[] = [], drifts: number[] = [];       // image − son (ms, > 0 : image en avance)
 let reports = 0, heardAt = 0;
@@ -168,10 +171,10 @@ async function awake(on: boolean) {
 function play(ep: Playable, from: number) {
   sound.unlock();
   if (!connected()) { token = null; saved = file ? { file, episode: ep, position: from } : saved; write("saved", saved); notice("Ton accès Google a expiré."); closePlayer(); return; }
-  try { renderer ??= new Renderer($<HTMLCanvasElement>("video")); } catch (e) { failed("content", (e as Error).message); return; }
+  try { renderer ??= screenRenderer(); } catch (e) { failed("content", (e as Error).message); return; }
   if (!episode) {
-    total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0;
-    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, ${ep.sound ? `VF, ${ep.sound.length} paliers` : "sans son"}`);
+    total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set([profile]);
+    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, ${ep.sound ? `VF, ${ep.sound.length} paliers` : "sans son"}, filtre ${LABELS[profile]}`);
     write("playing", { episode: ep.number, since: Date.now() });
   }
   episode = ep; map = new TimeMap(ep.sound);
@@ -187,7 +190,7 @@ function begin(from: number) {
   presenter?.clear();
   presenter = new Presenter<Frame>(map.toSound(from), recycle);
   sound.reset(run, map.toSound(from));
-  windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; intervals = []; drift = [];
+  windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; drawMs = []; intervals = []; drift = [];
   tell(null);
   controls(true);
   send({ type: "play", run, episode: episode!, from });
@@ -209,7 +212,7 @@ function halt() { halted = true; sound.pause(); send({ type: "stop" }); presente
 function closePlayer() {
   if (episode) {
     remember(); bank();
-    log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire${gaps(summary(drifts))}`);
+    log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
     sound.pause();
   }
   send({ type: "stop" });
@@ -221,6 +224,27 @@ function closePlayer() {
 /** Écarts image / son : médiane et p95 en valeur absolue. */
 const gaps = (d: { median: number; p95: number; max: number }) => (d.max ? `, écart image/son méd ${d.median.toFixed(1)} p95 ${d.p95.toFixed(1)} max ${d.max.toFixed(0)} ms` : "");
 const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).replace(".", ",") : "0"} %`;
+
+function screenRenderer() {
+  const r = new Renderer($<HTMLCanvasElement>("video"));
+  r.onRefused = (reason) => { log(`ERREUR filtre Anime 90s refusé : ${reason}`); choose("puriste", false); caption("Anime 90s indisponible ici : image en Puriste."); };
+  r.setProfile(profile);
+  return r;
+}
+/** Filtre d'image, sans toucher au son ; [keep] : choix gardé pour la prochaine fois. */
+function choose(p: Profile, keep: boolean) {
+  profile = p; used.add(p);
+  if (keep) write("profile", p);
+  $("profile").textContent = `Filtre : ${LABELS[p]}`;
+  log(`filtre ${LABELS[p]}`);
+  if (renderer && renderer.profile !== p) renderer.setProfile(p);
+}
+let captionTimer: ReturnType<typeof setTimeout> | undefined;
+/** Message bref, par-dessus la lecture. */
+function caption(text: string) {
+  $("caption").textContent = text; $("caption").hidden = false;
+  clearTimeout(captionTimer); captionTimer = setTimeout(() => { $("caption").hidden = true; }, 5_000);
+}
 
 let action: (() => void) | null = null;
 function tell(text: string | null, button?: string, onclick?: () => void) {
@@ -275,7 +299,9 @@ function frame(now: number) {
   const t = performance.now(), later = sound.playing ? (now + vsync - t) * 90 : 0;
   const f = p.tick(sound.position(t) + later, vsync * 45);
   if (f) {
+    const before = performance.now();
     renderer!.draw(f);
+    drawMs.push(performance.now() - before);
     if (sound.playing) drift.push((f.pts - sound.raw(t) - later) / 90);
   }
   if (p.state !== "playing" && sound.playing) sound.pause();
@@ -299,7 +325,7 @@ function show(p: Presenter<Frame>) {
 
 /** Bilan des 10 dernières secondes, à l'écran et au journal. */
 function report(now: number) {
-  const p = presenter!, d = summary(decodeMs), i = summary(intervals);
+  const p = presenter!, d = summary(decodeMs), i = summary(intervals), g = summary(drawMs);
   if (i.median > 4) vsync = i.median;
   const bytes = (progress?.bytes ?? 0) - windowBytes, active = (progress?.activeMs ?? 0) - windowActive;
   const rate = active > 0 && bytes > 0 ? (bytes * 8) / active / 1000 : 0;
@@ -308,17 +334,19 @@ function report(now: number) {
   const long = intervals.filter((x) => x > 1.5 * i.median).length;
   line = `image / son    ${signed.toFixed(1)} ms (p95 ${sync.p95.toFixed(1)}, max ${sync.max.toFixed(0)}), réglage ${read<number>("trim") ?? 0}\n` +
     `décodage       ${d.median.toFixed(1)} ms (p95 ${d.p95.toFixed(1)}, max ${d.max.toFixed(0)})\n` +
+    `filtre         ${LABELS[profile]}, dessin ${g.median.toFixed(1)} ms (p95 ${g.p95.toFixed(1)})\n` +
     `débit          ${rate.toFixed(0)} Mbit/s, ${progress?.retries ?? 0} nouveaux essais\n` +
     `écran          ${(1000 / (i.median || vsync)).toFixed(0)} Hz, ${long} retards, max ${i.max.toFixed(0)} ms\n` +
     `mémoire        ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo`;
   if (p.state === "playing")
     log(`10 s à ${clock(map.toVideo(p.position))} : affichées ${p.shown - windowShown}, perdues ${p.lost - windowLost}, décodage méd ${d.median.toFixed(2)} p95 ${d.p95.toFixed(2)} max ${d.max.toFixed(1)} ms, ` +
+      `filtre ${LABELS[profile]}, dessin méd ${g.median.toFixed(2)} p95 ${g.p95.toFixed(2)} max ${g.max.toFixed(1)} ms, ` +
       `débit ${rate.toFixed(1)} Mbit/s, avance ${(progress?.ahead ?? 0).toFixed(1)} s, écran méd ${i.median.toFixed(2)} max ${i.max.toFixed(0)} ms, retards ${long}, ` +
       `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}, trames FLAC illisibles ${progress?.soundErrors ?? 0}` +
       `${gaps(sync)} signé ${signed.toFixed(1)}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`);
   if (reports++ % 6 === 0) log(`horloge du son : ${sound.describe()}`);
   windowAt = now; windowBytes = progress?.bytes ?? 0; windowActive = progress?.activeMs ?? 0;
-  windowShown = p.shown; windowLost = p.lost; decodeMs = []; intervals = []; drift = [];
+  windowShown = p.shown; windowLost = p.lost; decodeMs = []; drawMs = []; intervals = []; drift = [];
   if (p.state === "playing") remember();
 }
 
@@ -340,6 +368,8 @@ function trim(by: number) {
   const ms = Math.min(400, Math.max(-400, (read<number>("trim") ?? 0) + by));
   write("trim", ms); sound.setTrim(ms); log(`réglage du son : ${ms} ms`); $("trim").textContent = `${ms} ms`; controls(true);
 }
+$("profile").onclick = () => { choose(profile === "puriste" ? "anime90s" : "puriste", true); controls(true); };
+$("profile").textContent = `Filtre : ${LABELS[profile]}`;
 $("sooner").onclick = () => trim(-10);
 $("later").onclick = () => trim(10);
 $("trim").textContent = `${read<number>("trim") ?? 0} ms`;
