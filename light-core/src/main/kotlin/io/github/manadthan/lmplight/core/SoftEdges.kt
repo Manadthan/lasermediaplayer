@@ -7,7 +7,8 @@ import java.util.Locale
  *
  * Le décodeur donne pour chaque image la largeur de ses contours (amplitude / pente maximale), dans les deux sens : [BUCKETS]
  * dixièmes de pixel chacun. Sur les [WINDOW] dernières images mesurées, l'écart entre les deux médianes vaut 0,6 à 1,6 px pour
- * Kai et au plus 0,4 px pour les autres disques. Comparer les deux sens évite de prendre une scène floue pour un disque mou.
+ * Kai et au plus 0,4 px pour les autres disques. Les génériques de Kai, images numériques nettes (2,2 px en hauteur, 1,6 en largeur),
+ * sont écartés par la largeur verticale elle-même ([ENTER_WIDTH], [LEAVE_WIDTH]). Comparer les deux sens évite de prendre une scène floue pour un disque mou.
  * Trop peu de contours (noir, aplat) : l'état ne change pas.
  *
  * Appels : [onDecoded] du décodeur ; [onImage] du rendu, une fois par image, puis [strength] autant de fois qu'elle est redessinée.
@@ -33,7 +34,7 @@ class SoftEdges {
         if (window.size > WINDOW) window.removeFirst().let { for (i in sum.indices) sum[i] -= it[i] }
         val v = median(0) ?: return; val h = median(BUCKETS) ?: return
         widths = v to h
-        soft = v - h > if (soft) LEAVE else ENTER
+        soft = if (soft) v - h > LEAVE && v > LEAVE_WIDTH else v - h > ENTER && v > ENTER_WIDTH
     }
 
     private fun median(from: Int): Double? {
@@ -75,9 +76,11 @@ class SoftEdges {
         const val RAMP = 20
         /** 3 s en PAL : une scène ne décide pas seule, une bascule se voit en 1,5 s. */
         const val WINDOW = 75
-        /** Contours nécessaires dans chaque sens (une image de dessin animé en donne 250 à 1 000). */
+        /** Contours nécessaires dans chaque sens (une image de dessin animé en donne 100 à 500). */
         const val MIN_EDGES = 400
         const val ENTER = 0.7
         const val LEAVE = 0.5
+        const val ENTER_WIDTH = 2.8
+        const val LEAVE_WIDTH = 2.4
     }
 }

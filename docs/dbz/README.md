@@ -102,7 +102,7 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   (13 lectures par point ; un point suit le chemin « aplat » ou le chemin « contour », jamais les deux).
 - **Piqué vertical** (FEAT-065, `Anime 90s`) : `SoftEdges` (light-core) compare la largeur des contours dans les deux sens, mesurée par le décodeur
   (`lmp_mpeg2_edges`). Disque mou en hauteur seulement (Dragon Ball Kai) : `anime90s_source.frag` compilé avec `#define VERTICAL`, force progressive,
-  bornée aux lignes voisines. Jamais sur une image désentrelacée. Journal : `Piqué bilan`.
+  bornée aux lignes voisines. Jamais sur une image désentrelacée, ni sur un générique déjà net (largeur verticale sous 2,4 px). Journal : `Piqué bilan`.
 - **Images entières** (FEAT-064, tous profils) : des disques sont marqués entrelacés alors que leurs deux trames viennent du même instant. `WholeFrames`
   (light-core) le reconnaît d'après la comparaison de trames du décodeur (`lmp_mpeg2.c`) : 25 images en mouvement sans peigne pour commencer, une seule
   image douteuse pour arrêter, jamais une image pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.

@@ -55,7 +55,7 @@ const LmpFrameInfo *lmp_mpeg2_info(const LmpMpeg2 *m);
 int lmp_mpeg2_copy(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity, int ystride, int uvstride);
 
 /* FEAT-065 — largeur des contours de l'image prête (amplitude sur 8 points / pente maximale), en dixièmes de pixel, ajoutée aux
- * tableaux : contours vus de haut en bas (vertical), puis de gauche à droite. Une colonne et une ligne sur huit. Durée en ns, -1 sans image. */
+ * tableaux : contours vus de haut en bas (vertical), puis de gauche à droite. Une colonne et une ligne sur seize. Durée en ns, -1 sans image. */
 #define LMP_EDGE_BUCKETS 60
 int64_t lmp_mpeg2_edges(const LmpMpeg2 *m, int *vertical, int *horizontal);
 

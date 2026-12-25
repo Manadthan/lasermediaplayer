@@ -38,6 +38,19 @@ class WholeFramesTest {
         }
     }
 
+    @Test fun fineDrawingIsNotAComb() {
+        val fine = FieldVotes(300, 0, 900, moving = 300, movingInside = 298, combed = 12)
+        assertTrue(WholeFrames().feed(200) { fine }.drop(WholeFrames.PROOF).all { it })
+    }
+
+    @Test fun loneDoubtOnASettledDiscOnlySkipsItsImage() {
+        val w = WholeFrames(); w.feed(WholeFrames.SETTLED + 10) { clean }
+        val r = w.feed(60) { if (it == 0) combed else still }
+        assertEquals("seule l'image douteuse", 59, r.count { it }); assertFalse(r[ahead - 1])
+        val s = w.feed(60) { if (it < WholeFrames.DOUBTS) combed else still }
+        assertFalse("vrai entrelacé : arrêt", s.drop(WholeFrames.DOUBTS).any { it })
+    }
+
     @Test fun convertedFilmNeverStarts() = assertFalse(WholeFrames().feed(1000) { if (it % 25 < 13) clean else combed }.any { it })
 
     @Test fun seekKeepsTheNatureButNotTheImages() {

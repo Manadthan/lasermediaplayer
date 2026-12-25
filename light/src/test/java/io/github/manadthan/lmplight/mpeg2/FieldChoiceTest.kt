@@ -7,6 +7,7 @@ import io.github.manadthan.lmplight.core.FieldVotes
 import io.github.manadthan.lmplight.core.FrameFlags
 import io.github.manadthan.lmplight.core.SoftEdges
 import io.github.manadthan.lmplight.core.VideoFrame
+import io.github.manadthan.lmplight.core.WholeFrames
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -174,9 +175,9 @@ class FieldChoiceTest {
         assertTrue("$late pas irréguliers en 3 s, dès 1 s après la coupe", late <= 6)
     }
 
-    /** FEAT-064 A2 / S3 : aucune image de vrai entrelacé affichée entière, même après 10 s de faux entrelacé. */
+    /** FEAT-064 A2 / S3 : aucune image de vrai entrelacé affichée entière, même après 12 s de faux entrelacé (nature du disque établie). */
     @Test fun trueInterlacedIsNeverShownWhole() {
-        ready(); val s = scene(7); val part = 250; val n = 4 * part
+        ready(); val s = scene(7); val part = WholeFrames.SETTLED + 50; val n = 4 * part
         fun mixed(motion: (Int, Int, ByteArray) -> Unit) = { k: Int, y: Int, row: ByteArray ->
             if (k / 2 / part % 2 == 0) motion(k / 2 * 2, y, row) else motion(k, y, row)
         }
@@ -227,7 +228,13 @@ class FieldChoiceTest {
             println("FEAT-064 ${v.name} : entières $whole/${c.size}, 1re à $first, après 2 s ${after2s.count { it.whole }}/${after2s.size}")
             val sharp = c.count { it.sharp > 0 }
             println("FEAT-065 ${v.name} : accentuées $sharp/${c.size}, à pleine force ${c.count { it.sharp == 1f }}, 1re à ${c.indexOfFirst { it.sharp > 0 }}")
-            if (v.name.startsWith("kai")) assertTrue("${v.name} : disque mou reconnu", sharp > c.size / 2) else assertEquals("${v.name} : disque net", 0, sharp)
+            if (v.name.startsWith("kaisuite")) {                  // résumé (0 à 599), générique de début net (600 à 2635), épisode, d'un seul tenant
+                val titles = c.subList(600, 2636).count { it.sharp > 0 }
+                println("FEAT-065 ${v.name} : générique accentué sur $titles images")
+                assertTrue("${v.name} : ${after2s.count { it.whole }} entières", after2s.count { it.whole } >= 0.95 * after2s.size)
+                assertTrue("${v.name} : générique accentué sur $titles images", titles <= 100)
+                assertTrue("${v.name} : épisode accentué", c.drop(2636).count { it.sharp > 0 } > 300)
+            } else if (v.name.startsWith("kai")) assertTrue("${v.name} : disque mou reconnu", sharp > c.size / 2) else assertEquals("${v.name} : disque net", 0, sharp)
             if (v.name.startsWith("seiya")) assertEquals("${v.name} : vrai entrelacé", 0, whole)
             println("FEAT-045 ${v.name} : $l")
         }

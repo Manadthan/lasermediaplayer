@@ -286,7 +286,8 @@ int lmp_mpeg2_copy(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity, int ystrid
 }
 
 #define EDGE_SKIP 16
-#define EDGE_STEP 8
+#define EDGE_STEP 16
+#define EDGE_BATCH 8
 #define EDGE_MAX 1024
 
 static void edges_of(const uint8_t *p, int n, int *count) {
@@ -303,15 +304,15 @@ static void edges_of(const uint8_t *p, int n, int *count) {
 
 int64_t lmp_mpeg2_edges(const LmpMpeg2 *m, int *vertical, int *horizontal) {
     const AVFrame *f = m->frame;
-    uint8_t column[EDGE_STEP][EDGE_MAX];
+    uint8_t column[EDGE_BATCH][EDGE_MAX];
     struct timespec t0, t1;
     int x, y, b, w = f->width, h = f->height;
     if (!m->ready || w > EDGE_MAX || h > EDGE_MAX || w <= 4 * EDGE_SKIP || h <= 4 * EDGE_SKIP) return -1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     /* huit colonnes relevées par passage : les lignes de l'image sont lues dans l'ordre */
-    for (x = EDGE_SKIP + EDGE_STEP / 2; x < w - EDGE_SKIP; x += EDGE_STEP * EDGE_STEP) {
+    for (x = EDGE_SKIP + EDGE_STEP / 2; x < w - EDGE_SKIP; x += EDGE_BATCH * EDGE_STEP) {
         int cols = 0;
-        while (cols < EDGE_STEP && x + cols * EDGE_STEP < w - EDGE_SKIP) cols++;
+        while (cols < EDGE_BATCH && x + cols * EDGE_STEP < w - EDGE_SKIP) cols++;
         for (y = EDGE_SKIP; y < h - EDGE_SKIP; y++) {
             const uint8_t *p = f->data[0] + (int64_t) y * f->linesize[0] + x;
             for (b = 0; b < cols; b++) column[b][y - EDGE_SKIP] = p[b * EDGE_STEP];

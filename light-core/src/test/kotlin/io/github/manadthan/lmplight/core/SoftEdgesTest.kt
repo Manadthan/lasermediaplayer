@@ -17,7 +17,13 @@ class SoftEdgesTest {
     }
 
     @Test fun sharpDiscOrBlurredSceneIsLeftAlone() {
-        for (e in listOf(edges(22, 21), edges(33, 32), edges(20, 30), edges(25, 21))) assertTrue(SoftEdges().play(300, e).all { it == 0f })
+        for (e in listOf(edges(22, 21), edges(33, 32), edges(20, 30), edges(25, 21), edges(24, 14))) assertTrue(SoftEdges().play(300, e).all { it == 0f })
+    }
+
+    @Test fun sharpTitlesOfASoftDiscAreLeftAlone() {
+        val s = SoftEdges(); s.play(100, edges(33, 21))
+        val r = s.play(300, edges(22, 16))
+        assertTrue("3,2 s au plus", r.drop(80).all { it == 0f }); assertEquals("retour de l'épisode", 1f, s.play(120, edges(33, 21)).last(), 1e-5f)
     }
 
     @Test fun stateHoldsBetweenTheThresholdsAndWithoutEdges() {
