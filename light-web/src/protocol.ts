@@ -1,23 +1,25 @@
 /** FEAT-070 — messages entre la page et le fil de lecture. */
 import type { DriveKind, IsoFile } from "./core/drive.ts";
-import type { SoundBlock } from "./core/decoder.ts";
+import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
 import type { Steps } from "./core/timemap.ts";
 
-/** Épisode du disque ; [sound] : paliers de sa VF, null si son FLAC n'est pas sur Drive. */
-export interface Playable extends Episode { sound: Steps | null }
+/** Pistes, avec les noms de Light : FLAC de la VF, son du DVD. */
+export type TrackId = "fr_vf" | "dvd";
+/** Épisode du disque ; [voice] : sa VF et ses paliers ; [dvd] : sous-flux AC-3 ; null : piste absente ou que la page ne lit pas. */
+export interface Playable extends Episode { voice: { file: IsoFile; steps: Steps } | null; dvd: number | null }
 
 export type ToWorker =
   | { type: "token"; token: string }
   | { type: "list" }
   | { type: "open"; file: IsoFile }
-  | { type: "play"; run: number; episode: Playable; from: number }                 // from : instant de l'image
+  | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image
   | { type: "heard"; run: number; sample: number }                                // le son en est là : décoder la suite
   | { type: "stop" }
   | { type: "recycle"; buffer: ArrayBuffer };
 
 /** [pts] : instant du FLAC où montrer l'image (90 kHz). */
-export interface Frame { buffer: ArrayBuffer; width: number; height: number; pts: number; duration: number; bt709: boolean }
+export interface Frame { buffer: ArrayBuffer; width: number; height: number; pts: number; duration: number; bt709: boolean; field: Field }
 export interface Progress {
   /** Avance reçue mais pas encore décodée, en secondes de vidéo ; tout est-il reçu ? */
   ahead: number; complete: boolean;
@@ -33,7 +35,7 @@ export type FromWorker =
   | { type: "frame"; run: number; frame: Frame; decodeMs: number }
   | { type: "progress"; run: number; progress: Progress }
   | { type: "end"; run: number }
-  | { type: "error"; run: number | null; kind: DriveKind | "content"; message: string }
+  | { type: "error"; run: number | null; kind: DriveKind | "content"; message: string; track?: TrackId }   // track : la piste en cause
   | { type: "log"; line: string };
 
 /** Vers le fil audio, et retour : l'échantillon [sample] tombe sur l'image de son [frame]. */

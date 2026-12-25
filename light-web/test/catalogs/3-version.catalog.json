@@ -1,0 +1,26 @@
+{
+ "schema_version": 2,
+ "discs": [
+  {
+   "volume_id": "NEUF",
+   "volume_number": 9,
+   "layout": "pony_canyon",
+   "episodes": [
+    {
+     "episode": 49,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 049 VF.flac",
+       "offset_ms": 90,
+       "segment_offsets": []
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,5 +1,6 @@
 /** FEAT-070 — Google Drive en lecture seule : liste des ISO et lecture par plages. */
 import type { ByteSource } from "./bytes.ts";
+import { isCatalog } from "./catalog.ts";
 
 export type DriveKind = "auth" | "quota" | "network" | "missing" | "other";
 export class DriveError extends Error {
@@ -30,11 +31,13 @@ export class Drive {
 
   listIsos() { return this.list(".iso"); }
 
-  /** VF d'un épisode de Dragon Ball Z par numéro, d'après le nom des fichiers (= `TrackRules` de Plus). */
-  async listSounds(): Promise<Map<number, IsoFile>> {
-    const out = new Map<number, IsoFile>();
-    for (const f of await this.list(".flac")) { const n = frenchEpisode(f.name); if (n && !out.has(n)) out.set(n, f); }
-    return out;
+  listFlacs() { return this.list(".flac"); }
+
+  /** Catalogues de Drive (`*.catalog.json`), lus ; un même fichier rangé deux fois n'est lu qu'une fois. */
+  async catalogs(): Promise<{ name: string; text: string }[]> {
+    const files = (await this.list("catalog.json")).filter((f, i, all) => isCatalog(f.name) && f.size > 0 && f.size < 4e6 &&
+      all.findIndex((x) => x.name === f.name && x.size === f.size) === i);
+    return Promise.all(files.map(async (f) => ({ name: f.name, text: new TextDecoder().decode(await this.source(f).read(0, f.size)) })));
   }
 
   private async list(extension: string): Promise<IsoFile[]> {
@@ -115,7 +118,7 @@ export function frenchEpisode(name: string): number | null {
   const n = Number(/^DBZ[ _-]*0*(\d{1,3})(?!\d)/i.exec(name)?.[1] ?? 0);
   const words = new Set(name.toLowerCase().split(/[^a-z0-9]+/));
   if (n < 1 || n > 291 || ["jp", "jap", "japanese", "japonais", "broadcast", "r2j", "movie", "film"].some((w) => words.has(w))) return null;
-  return ["fr", "vf", "french", "francais"].some((w) => words.has(w)) ? n : null;
+  return ["fr", "vf", "french", "francais"].some((w) => words.has(w)) || (words.has("dragon") && words.has("box")) ? n : null;
 }
 
 function failure(status: number, body: string): DriveError {

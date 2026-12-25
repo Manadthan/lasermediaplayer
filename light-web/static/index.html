@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="LMP Light web">
 <meta name="robots" content="noindex">
-<title>LMP Light web (essai)</title>
+<title>LMP Light web</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
@@ -17,11 +17,11 @@
 </head>
 <body>
 <main id="home">
-  <header><h1>LMP Light web</h1><p>Page d'essai · version @VERSION@</p></header>
+  <header><h1>LMP Light web</h1><p>Dragon Ball Z depuis ton Drive · version @VERSION@</p></header>
   <p id="notice" role="status" hidden></p>
 
   <section id="connect" hidden>
-    <p id="install" hidden>Pour l'essai, ajoute d'abord cette page à l'écran d'accueil (Partager › Sur l'écran d'accueil), puis ouvre-la depuis son icône.</p>
+    <p id="install" hidden>Ajoute d'abord cette page à l'écran d'accueil (Partager › Sur l'écran d'accueil), puis ouvre-la depuis son icône.</p>
     <label for="client">ID client Google (« Application Web »)</label>
     <input id="client" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="….apps.googleusercontent.com">
     <button id="signin" class="primary">Se connecter à Google</button>
@@ -30,38 +30,44 @@
   <section id="resume" hidden><button id="resume-button" class="primary"></button></section>
 
   <section id="isos" hidden>
-    <label for="filter">ISO de ton Drive</label>
+    <label for="filter">Volumes sur ton Drive</label>
     <input id="filter" type="search" placeholder="Filtrer par nom" autocomplete="off">
     <ul id="iso-list"></ul>
+    <details id="others" hidden><summary id="others-count"></summary><ul id="other-list"></ul></details>
   </section>
 
   <section id="disc" hidden>
-    <button id="back">‹ Tous les ISO</button>
+    <button id="back">‹ Tous les volumes</button>
     <h2 id="disc-name"></h2>
     <ul id="episodes"></ul>
+    <p>Les sous-titres ne sont pas encore lisibles ici.</p>
   </section>
 
   <footer>
     <button id="share">Exporter le journal</button>
     <button id="wipe">Effacer le journal</button>
     <button id="forget">Changer d'ID client</button>
-    <p>Étape 3 : vidéo, VF et filtre Anime 90s. <a href="licenses.txt">Licences</a></p>
+    <p><a href="licenses.txt">Licences</a></p>
   </footer>
 </main>
 
 <div id="player" hidden>
   <canvas id="video"></canvas>
   <pre id="stats"></pre>
-  <div id="message" role="status" hidden><p></p><button class="primary"></button></div>
+  <div id="message" role="status" hidden><p></p><div></div></div>
   <div id="caption" role="status" hidden></div>
   <div id="controls">
     <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
+    <span id="title"></span>
     <div id="tools">
+      <button id="track">Piste : VF</button>
       <button id="profile">Filtre : Puriste</button>
+      <button id="toggle-stats">Mesures</button>
+    </div>
+    <div id="shift">
       <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
       <span id="trim" aria-label="Réglage du son">0 ms</span>
       <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>
-      <button id="toggle-stats">Mesures</button>
     </div>
     <div id="bar">
       <button id="minus" aria-label="Reculer de 10 secondes">−10 s</button>

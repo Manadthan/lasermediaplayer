@@ -1,5 +1,6 @@
-/** FEAT-070 — page d'essai : connexion Google, choix de l'ISO et de l'épisode, vidéo calée sur la VF, filtre d'image, mesures. */
+/** FEAT-070, FEAT-071 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, enchaînement, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
+import { episodesIn, firstEpisode, shelf } from "./core/disc.ts";
 import type { IsoFile } from "./core/drive.ts";
 import { LABELS, type Profile } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
@@ -7,7 +8,7 @@ import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
 import { Renderer } from "./render.ts";
 import { Sound } from "./sound.ts";
-import type { Frame, FromWorker, Playable, Progress, ToWorker } from "./protocol.ts";
+import type { Frame, FromWorker, Playable, Progress, ToWorker, TrackId } from "./protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const read = <T>(key: string): T | null => { try { return JSON.parse(localStorage.getItem(`lmp.${key}`) ?? "null") as T | null; } catch { return null; } };
@@ -20,7 +21,10 @@ const FAST_AHEAD = 1.5, START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8, S
 /** Débit (Mbit/s) à partir duquel l'avance se remplit nettement plus vite qu'elle ne se vide. */
 const FAST = 14;
 /** [position] : instant de l'image (90 kHz), pas du FLAC. */
-interface Saved { file: IsoFile; episode: Playable; position: number }
+interface Saved { file: IsoFile; episode: Playable; position: number; track?: TrackId }
+const TRACKS: Record<TrackId, string> = { fr_vf: "VF", dvd: "Japonais (DVD)" };
+/** Attente avant l'épisode suivant (s), comme Light. */
+const COUNTDOWN = 5;
 
 // ---------------------------------------------------------------- Accueil et connexion
 
@@ -28,6 +32,7 @@ const standalone = matchMedia("(display-mode: standalone)").matches || (navigato
 let token = read<Token>("token");
 let files: IsoFile[] = [];
 let file: IsoFile | null = null;
+let episodes: Playable[] = [];     // du disque ouvert
 let saved = read<Saved>("saved");
 const connected = () => token !== null && token.expiresAt > Date.now() + 30_000;
 
@@ -68,8 +73,15 @@ function item(list: HTMLElement, text: string, action: () => void) {
 function showFiles() {
   const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim().toLowerCase();
   list.replaceChildren();
-  for (const f of files) if (f.name.toLowerCase().includes(q)) item(list, `${f.name} · ${(f.size / 1e9).toFixed(1).replace(".", ",")} Go`, () => open(f));
-  if (files.length && !list.childElementCount) list.textContent = "Aucun ISO ne porte ce nom.";
+  const { volumes, others } = shelf(files.filter((f) => f.name.toLowerCase().includes(q))), rest = $("other-list");
+  for (const { volume, file: f } of volumes) {
+    const first = firstEpisode(volume), twice = volumes.filter((v) => v.volume === volume).length > 1;
+    item(list, `Vol. ${volume} · épisodes ${first} à ${first + episodesIn(volume) - 1}${twice ? ` · ${f.name}` : ""}`, () => open(f));
+  }
+  rest.replaceChildren();
+  for (const f of others) { const li = document.createElement("li"); li.textContent = f.name; rest.append(li); }
+  $("others").hidden = !others.length; $("others-count").textContent = `Pas encore lisibles ici (${others.length})`;
+  if (files.length && !volumes.length) list.textContent = q ? "Aucun volume ne porte ce nom." : "Aucun volume de Dragon Ball Z reconnu à son nom.";
 }
 function open(f: IsoFile) {
   sound.unlock();
@@ -98,11 +110,12 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       notice(files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
       break;
     case "disc":
+      episodes = m.episodes;
       $("disc-name").textContent = `Dragon Ball Z, Vol. ${m.volume}`;
       $("episodes").replaceChildren();
-      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}${ep.sound ? "" : " · sans son, FLAC de la VF introuvable sur Drive"}`, () => play(ep, 0));
+      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}${tracksOf(ep).map((t) => ` · ${TRACKS[t]}`).join("") || " · aucun son lisible ici"}`, () => play(ep, 0));
       if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
-      if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.number === s.episode.number); autoplay = null; if (ep) play(ep, s.position); }
+      if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.number === s.episode.number); autoplay = null; if (ep) play(ep, s.position, s.track); }
       break;
     case "start":
       duration = m.duration; aspect = m.aspect;
@@ -113,21 +126,26 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "sound-end": sound.finish(); break;
     case "progress": progress = m.progress; break;
     case "end": if (presenter) presenter.complete = true; break;
-    case "error": failed(m.kind, m.message); break;
+    case "error": failed(m.kind, m.message, m.track); break;
   }
 };
 
-function failed(kind: string, message: string) {
-  log(`ERREUR ${kind} : ${message}`);
+function failed(kind: string, message: string, culprit?: TrackId) {
+  log(`ERREUR ${kind}${culprit ? `, piste ${TRACKS[culprit]}` : ""} : ${message}`);
   autoplay = null;
   if (kind === "auth") {
     token = null; write("token", null);
-    if (presenter) { remember(); halt(); tell("Ton accès Google a expiré.", "Se reconnecter", signIn); }
+    if (presenter) { remember(); halt(); expired(); }
     else { notice(`${message}. Reconnecte-toi.`); home(); }
     return;
   }
   const text = kind === "network" ? `Réseau perdu (${message}).` : message;
-  if (presenter && episode) { remember(); const at = map.toVideo(presenter.position), ep = episode; halt(); tell(text, "Réessayer", () => play(ep, at)); }
+  if (presenter && episode) { remember(); const at = map.toVideo(presenter.position), ep = episode; halt();
+    const other = culprit && tracksOf(ep).find((t) => t !== culprit);
+    // un fichier illisible le restera : l'autre piste d'abord
+    const retry: Choice = ["Réessayer", () => play(ep, at, track)], swap: Choice[] = other ? [[`Écouter : ${TRACKS[other]}`, () => play(ep, at, other)]] : [];
+    tell(text, ...(kind === "network" ? [retry, ...swap] : [...swap, retry]));
+  }
   else { notice(text); file = null; home(); }
 }
 
@@ -138,6 +156,7 @@ let profile: Profile = read<Profile>("profile") === "anime90s" ? "anime90s" : "p
 let used = new Set<Profile>();     // filtres vus pendant l'épisode
 let presenter: Presenter<Frame> | null = null;
 let episode: Playable | null = null;
+let track: TrackId = "fr_vf";
 let map = new TimeMap(null);
 const sound = new Sound(log);
 sound.setTrim(read<number>("trim") ?? 0);
@@ -169,16 +188,31 @@ async function awake(on: boolean) {
   } catch (e) { log(`écran allumé non garanti : ${(e as Error).message}`); }
 }
 
-function play(ep: Playable, from: number) {
+const tracksOf = (ep: Playable): TrackId[] => [...(ep.voice ? ["fr_vf" as const] : []), ...(ep.dvd !== null ? ["dvd" as const] : [])];
+/** Piste gardée d'un épisode à l'autre (= Light). */
+function prefer(t: TrackId) { write("track", t); }
+/** Accès Google expiré : la page garde l'endroit et la piste, « Reprendre » y revient. */
+function expired() { token = null; write("token", null); tell("Ton accès Google a expiré.", ["Se reconnecter", signIn]); }
+
+/** [on] : piste voulue, sinon la dernière choisie, sinon la VF ; une piste absente laisse la place à l'autre. */
+function play(ep: Playable, from: number, on: TrackId = read<TrackId>("track") ?? "fr_vf") {
   sound.unlock();
-  if (!connected()) { token = null; saved = file ? { file, episode: ep, position: from } : saved; write("saved", saved); notice("Ton accès Google a expiré."); closePlayer(); return; }
+  const has = tracksOf(ep);
+  if (!has.length) { closePlayer(); notice(`Épisode ${ep.number} : pas de VF sur ton Drive, et le son du DVD n'est pas dans un format que la page sait lire.`); return; }
+  const chosen = has.includes(on) ? on : has[0]!;
+  if (!connected()) {
+    if (file) { saved = { file, episode: ep, position: from, track: chosen }; write("saved", saved); }
+    if (!$("player").hidden) expired(); else { token = null; notice("Ton accès Google a expiré."); home(); }
+    return;
+  }
   try { renderer ??= screenRenderer(); } catch (e) { failed("content", (e as Error).message); return; }
   if (!episode) {
     total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set([profile]);
-    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, ${ep.sound ? `VF, ${ep.sound.length} paliers` : "sans son"}, filtre ${LABELS[profile]}`);
+    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, piste ${TRACKS[chosen]}${chosen === "fr_vf" ? `, ${ep.voice!.steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
     write("playing", { episode: ep.number, since: Date.now() });
   }
-  episode = ep; map = new TimeMap(ep.sound);
+  episode = ep; track = chosen; map = new TimeMap(chosen === "fr_vf" ? ep.voice!.steps : null);
+  $("track").textContent = `Piste : ${TRACKS[chosen]}`; $("title").textContent = `Épisode ${ep.number}`;
   $("home").hidden = true; $("player").hidden = false;
   begin(from);
   void awake(true);
@@ -194,7 +228,17 @@ function begin(from: number) {
   windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; drawMs = []; intervals = []; drift = [];
   tell(null);
   controls(true);
-  send({ type: "play", run, episode: episode!, from });
+  send({ type: "play", run, episode: episode!, track, from });
+}
+
+/** Autre piste, au même instant de l'image. */
+function switchTrack() {
+  if (!presenter || !episode || halted) return;
+  const other = tracksOf(episode).find((t) => t !== track);
+  if (!other) { caption(track === "dvd" ? "Pas de VF sur ton Drive pour cet épisode." : "Le son de ce DVD n'est pas lisible ici."); return; }
+  const at = map.toVideo(presenter.position);
+  log(`piste ${TRACKS[other]} à ${clock(at)}`);
+  prefer(other); play(episode, at, other);
 }
 
 /** Ajoute les compteurs de la lecture en cours au total. */
@@ -205,19 +249,23 @@ function bank() {
 }
 function remember() {
   if (!presenter || !episode || !file) return;
-  saved = presenter.position > 10 * 90_000 && presenter.state !== "ended" ? { file, episode, position: Math.round(map.toVideo(presenter.position)) } : null;
+  saved = presenter.position > 10 * 90_000 && presenter.state !== "ended" ? { file, episode, position: Math.round(map.toVideo(presenter.position)), track } : null;
   write("saved", saved);
 }
 function halt() { halted = true; sound.pause(); send({ type: "stop" }); presenter?.pause(); void awake(false); }
 
+/** Bilan de l'épisode qu'on quitte. */
+function finish() {
+  if (!episode) return;
+  remember(); bank();
+  log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
+  sound.pause(); presenter?.clear(); presenter = null; episode = null;
+}
 function closePlayer() {
-  if (episode) {
-    remember(); bank();
-    log(`BILAN épisode ${episode.number} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
-    sound.pause();
-  }
+  stopCountdown();
+  finish();
   send({ type: "stop" });
-  presenter?.clear(); presenter = null; episode = null; run++;
+  tell(null); run++;
   write("playing", null); void awake(false); journal.save();
   $("player").hidden = true;
   home();
@@ -247,15 +295,37 @@ function caption(text: string) {
   clearTimeout(captionTimer); captionTimer = setTimeout(() => { $("caption").hidden = true; }, 5_000);
 }
 
-let action: (() => void) | null = null;
-function tell(text: string | null, button?: string, onclick?: () => void) {
-  const box = $("message"), b = box.querySelector("button")!;
+type Choice = [label: string, action: () => void];
+let told = "";
+/** Message au centre, avec ses boutons ; appelé à chaque image pendant une attente : ne refait que ce qui change. */
+function tell(text: string | null, ...choices: Choice[]) {
+  const key = JSON.stringify([text, choices.map((c) => c[0])]), box = $("message");
+  if (key === told) return;
+  told = key;
   box.hidden = text === null;
   box.querySelector("p")!.textContent = text ?? "";
-  b.hidden = !button; b.textContent = button ?? "";
-  action = onclick ?? null;
+  box.querySelector("div")!.replaceChildren(...choices.map(([label, action], i) => {
+    const b = document.createElement("button");
+    b.textContent = label; b.onclick = action; if (!i) b.className = "primary";
+    return b;
+  }));
 }
-$("message").querySelector("button")!.onclick = () => action?.();
+
+let countdown: ReturnType<typeof setInterval> | undefined;
+function stopCountdown() { clearInterval(countdown); countdown = undefined; }
+/** Fin de l'épisode : le suivant du volume avec la même piste, sinon retour à la liste (= Light). */
+function ended() {
+  wanted = false; halted = true; remember(); log(`fin de l'épisode ${episode!.number}`); void awake(true);
+  const next = episodes.find((e) => e.number === episode!.number + 1), on = track;
+  if (!next) { closePlayer(); return; }
+  const at = performance.now() + COUNTDOWN * 1000;
+  const go = () => { stopCountdown(); log(`enchaînement : épisode ${next.number}`); finish(); play(next, 0, on); };
+  const step = () => {
+    const left = Math.ceil((at - performance.now()) / 1000);
+    if (left <= 0) go(); else tell(`Épisode ${next.number} dans ${left} s`, ["Lire maintenant", go], ["Annuler", () => { log("enchaînement annulé"); closePlayer(); }]);
+  };
+  controls(false); step(); countdown = setInterval(step, 250);
+}
 
 function resize() { if (presenter) renderer?.fit(innerWidth, innerHeight, aspect); }
 addEventListener("resize", resize);
@@ -265,7 +335,6 @@ function pause() { if (presenter && !halted && wanted) { wanted = false; present
 function toggle() {
   if (!presenter || halted) return;
   sound.unlock();
-  if (presenter.state === "ended") { begin(0); return; }
   if (wanted) { pause(); return; }
   wanted = true; asked = performance.now(); presenter.buffer(); void awake(true); controls(true);
 }
@@ -290,7 +359,7 @@ function frame(now: number) {
     if (still) renderer!.draw(still);
     const enough = p.complete || (p.queued >= START_FRAMES && progress !== null && (progress.complete || progress.ahead >= (p.rebuffers ? REBUFFER_AHEAD : fast() ? FAST_AHEAD : START_AHEAD))) && sound.ahead(p.position) >= SOUND_AHEAD;
     if (enough && p.queued && !sound.running) {
-      if (now - asked > 1_500) tell("iOS retient le son.", "Lancer le son", () => { asked = performance.now(); sound.unlock(); });
+      if (now - asked > 1_500) tell("iOS retient le son.", ["Lancer le son", () => { asked = performance.now(); sound.unlock(); }]);
     } else if (enough && p.queued) {
       p.start(); sound.play(); tell(null);
       if (asked) { log(`démarrage en ${Math.round(now - asked)} ms à ${clock(map.toVideo(p.position))}`); asked = 0; }
@@ -308,7 +377,7 @@ function frame(now: number) {
   if (p.state !== "playing" && sound.playing) sound.pause();
   if (now - heardAt > 250) { heardAt = now; send({ type: "heard", run, sample: Math.round((p.position * 48) / 90) }); }
   if (p.state === "buffering" && !halted && !asked) { asked = now; log(`mise en mémoire à ${clock(map.toVideo(p.position))}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`); }
-  if (p.state === "ended" && wanted) { wanted = false; remember(); log("fin de l'épisode"); tell("Fin de l'épisode."); controls(true); void awake(false); }
+  if (p.state === "ended" && wanted) ended();
   if (now - windowAt >= 10_000) report(now);
   if (wanted && now > hideAt && p.state === "playing" && !seeking) controls(false);
   if (Math.floor(now / 250) !== Math.floor((now - vsync) / 250)) show(p);
@@ -343,7 +412,7 @@ function report(now: number) {
     log(`10 s à ${clock(map.toVideo(p.position))} : affichées ${p.shown - windowShown}, perdues ${p.lost - windowLost}, décodage méd ${d.median.toFixed(2)} p95 ${d.p95.toFixed(2)} max ${d.max.toFixed(1)} ms, ` +
       `filtre ${LABELS[profile]}, dessin méd ${g.median.toFixed(2)} p95 ${g.p95.toFixed(2)} max ${g.max.toFixed(1)} ms, ` +
       `débit ${rate.toFixed(1)} Mbit/s, avance ${(progress?.ahead ?? 0).toFixed(1)} s, écran méd ${i.median.toFixed(2)} max ${i.max.toFixed(0)} ms, retards ${long}, ` +
-      `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}, trames FLAC illisibles ${progress?.soundErrors ?? 0}` +
+      `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}, trames de son illisibles ${progress?.soundErrors ?? 0}` +
       `${gaps(sync)} signé ${signed.toFixed(1)}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`);
   if (reports++ % 6 === 0) log(`horloge du son : ${sound.describe()}`);
   windowAt = now; windowBytes = progress?.bytes ?? 0; windowActive = progress?.activeMs ?? 0;
@@ -361,6 +430,7 @@ $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
 $("forget").onclick = () => { write("client", null); write("token", null); token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
+$("track").onclick = () => { switchTrack(); controls(true); };
 $("toggle").onclick = toggle;
 $("minus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) - 900_000);
 $("plus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) + 900_000);
@@ -379,7 +449,7 @@ $("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("
 $("player").onclick = (e) => { if (!(e.target as HTMLElement).closest("button, input, #bar")) controls($("controls").classList.contains("off")); };
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan");
-  if (document.hidden) { pause(); sound.sleep(); journal.save(); }
+  if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }
   lastFrame = 0;
 });
 addEventListener("pagehide", () => { remember(); write("playing", null); journal.save(); });

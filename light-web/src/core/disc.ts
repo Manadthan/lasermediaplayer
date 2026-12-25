@@ -2,6 +2,7 @@
  * FEAT-070 — ouverture d'un ISO de DVD : ISO 9660, VIDEO_TS.IFO, VTS_nn_0.IFO, épisodes Pony Canyon. Portage du strict
  * nécessaire de `Iso9660`, `Ifo`, `VtsIfo` et `LightDisc` (light-core) ; l'égalité est vérifiée par test/media.test.ts.
  */
+import { md5 } from "./md5.ts";
 import { ascii, be16, be32, DiscError, le32, SECTOR, u8, type ByteSource } from "./bytes.ts";
 
 /** Cellule à lire, en secteurs absolus de l'ISO (bornes incluses), avec de quoi sauter dedans. */
@@ -13,20 +14,31 @@ export interface Cell {
   times: [number, number][];
 }
 export interface Episode { number: number; title: number }
+/** Piste son écrite dans l'IFO ; [stream] : sous-flux AC-3 (0x80 à 0x87), null si la page ne sait pas la lire. */
+export interface DvdSound { stream: number | null; codec: string; lang: string }
 interface FsEntry { name: string; sector: number; length: number; dir: boolean }
 
 const HEAD = 512;
 const FIVE = [23, 24, 25];
 const VOLUMES = 49, FIRST_TITLE = 3;
+/** Titre « tout lire » des volumes Pony Canyon. */
+export const PLAY_ALL = 1;
 export const episodesIn = (v: number) => (v < 1 || v > VOLUMES ? 0 : FIVE.includes(v) ? 5 : 6);
 export const firstEpisode = (v: number) => (v - 1) * 6 + 1 - FIVE.filter((x) => x < v).length;
 
-/** N° de volume d'après l'étiquette (`DBZ_VOL_18`, `DRAGON_BALL_Z_18`), sans les disques Dragon Ball GT. */
+/** N° de volume d'après l'étiquette (`DBZ_VOL_18`, `DRAGON_BALL_Z_18`), sans les disques Dragon Ball GT ni Kai. */
 export function volumeOf(label: string): number | null {
-  if (!/(dbz|dragon[\s_]*ball)/i.test(label) || /(dbgt|ball[\s_]*gt)/i.test(label)) return null;
+  if (!/(dbz|dragon[\s_]*ball)/i.test(label) || /(dbgt|ball[\s_]*gt|(?<![a-z])kai(?![a-z]))/i.test(label)) return null;
   const m = /(?<!\d)(\d{1,2})(?!.*\d)/.exec(label.replace(/\.iso$/i, ""));
   const v = m ? Number(m[1]) : 0;
   return v >= 1 && v <= VOLUMES ? v : null;
+}
+
+/** Liste de l'accueil : volumes par numéro, puis ce que la page ne lit pas encore. */
+export function shelf<F extends { name: string }>(files: F[]): { volumes: { volume: number; file: F }[]; others: F[] } {
+  const volumes: { volume: number; file: F }[] = [], others: F[] = [];
+  for (const file of files) { const volume = volumeOf(file.name); if (volume) volumes.push({ volume, file }); else others.push(file); }
+  return { volumes: volumes.sort((a, b) => a.volume - b.volume), others };
 }
 
 export class Disc {
@@ -36,7 +48,8 @@ export class Disc {
   private source: ByteSource;
   private files: Map<string, FsEntry>;
   private titles: { set: number; title: number }[];
-  private vts = new Map<number, Vts>();
+  private vts = new Map<number, Promise<Vts>>();
+  private ifos = new Map<number, Promise<Uint8Array | null>>();
 
   private constructor(source: ByteSource, label: string, volume: number, files: Map<string, FsEntry>, titles: { set: number; title: number }[]) {
     this.source = source; this.label = label; this.volume = volume; this.files = files; this.titles = titles;
@@ -63,7 +76,7 @@ export class Disc {
     const titles = Array.from({ length: be16(b, tt) }, (_, i) => ({ set: u8(b, tt + 8 + i * 12 + 6), title: u8(b, tt + 8 + i * 12 + 7) }));
     const volume = volumeOf(label);
     if (volume === null || titles.length < FIRST_TITLE - 1 + episodesIn(volume))
-      throw new DiscError(`Disque « ${label} » : la page d'essai ne lit que les volumes Dragon Ball Z.`);
+      throw new DiscError(`Disque « ${label} » : la page ne lit pour l'instant que les volumes Dragon Ball Z.`);
     return new Disc(source, label, volume, files, titles);
   }
 
@@ -71,13 +84,42 @@ export class Disc {
   async cells(ep: Episode): Promise<Cell[]> {
     const t = this.titles[ep.title - 1];
     if (!t) throw new DiscError(`Titre ${ep.title} absent du DVD.`);
-    const nn = String(t.set).padStart(2, "0");
-    let v = this.vts.get(t.set);
-    const ifo = this.files.get(`VTS_${nn}_0.IFO`);
-    if (!ifo) throw new DiscError(`DVD illisible : VTS_${nn}_0.IFO absent.`);
-    if (!v) { v = parseVts(await this.source.read(ifo.sector * SECTOR, ifo.length)); this.vts.set(t.set, v); }
-    const base = this.files.get(`VTS_${nn}_1.VOB`)?.sector ?? ifo.sector + v.vobs;
-    return cellsOf(v, t.title, base);
+    const nn = String(t.set).padStart(2, "0"), v = await this.set(t.set);
+    return cellsOf(v, t.title, this.files.get(`VTS_${nn}_1.VOB`)?.sector ?? this.files.get(`VTS_${nn}_0.IFO`)!.sector + v.vobs);
+  }
+
+  /** Pistes son de l'épisode. */
+  async sounds(ep: Episode): Promise<DvdSound[]> { const t = this.titles[ep.title - 1]; return t ? (await this.set(t.set)).sounds : []; }
+
+  /** Identifiant du disque dans les catalogues (= `DvdIndexer.discId`) : MD5 des dix premiers IFO, en secteurs entiers. */
+  async id(): Promise<string> {
+    const all = await Promise.all(Array.from({ length: 10 }, (_, n) => this.ifo(n)));
+    return md5(all.filter((b) => b !== null));
+  }
+
+  private set(n: number): Promise<Vts> {
+    let v = this.vts.get(n);
+    if (!v) {
+      v = this.ifo(n).then((b) => { if (!b) throw new DiscError(`DVD illisible : VTS_${String(n).padStart(2, "0")}_0.IFO absent.`); return parseVts(b); });
+      this.vts.set(n, v); v.catch(() => this.vts.delete(n));
+    }
+    return v;
+  }
+  /** IFO du jeu [n] (0 : tout le disque), ou sa copie de secours ; gardé en mémoire. */
+  private ifo(n: number): Promise<Uint8Array | null> {
+    let b = this.ifos.get(n);
+    if (!b) {
+      const stem = n ? `VTS_${String(n).padStart(2, "0")}_0` : "VIDEO_TS", sign = n ? "DVDVIDEO-VTS" : "DVDVIDEO-VMG";
+      b = (async () => {
+        for (const e of [this.files.get(`${stem}.IFO`), this.files.get(`${stem}.BUP`)]) if (e?.length) {
+          const x = await this.source.read(e.sector * SECTOR, Math.ceil(e.length / SECTOR) * SECTOR);
+          if (ascii(x, 0, 12) === sign) return x;
+        }
+        return null;
+      })();
+      this.ifos.set(n, b); b.catch(() => this.ifos.delete(n));
+    }
+    return b;
   }
 }
 
@@ -98,7 +140,7 @@ function records(d: Uint8Array): FsEntry[] {
 
 interface RawCell { mode: number; type: number; first: number; lastVobu: number; last: number; ms: number }
 interface Pgc { cells: RawCell[]; programs: number[]; map: { step: number; sectors: number[] } | null }
-interface Vts { vobs: number; titles: { pgcn: number; pgn: number }[][]; pgcs: Pgc[]; pal: boolean; vobus: number[] }
+interface Vts { vobs: number; titles: { pgcn: number; pgn: number }[][]; pgcs: Pgc[]; pal: boolean; vobus: number[]; sounds: DvdSound[] }
 
 const bcd = (v: number) => ((v >> 4) & 15) * 10 + (v & 15);
 function duration(b: Uint8Array, o: number): number {
@@ -129,8 +171,18 @@ function parseVts(b: Uint8Array): Vts {
   });
   const ad = be32(b, 0xe4) * SECTOR;
   const vobus = ad && ad + 4 <= b.length ? Array.from({ length: Math.max(0, Math.floor((Math.min(be32(b, ad) + 1, b.length - ad) - 4) / 4)) }, (_, i) => be32(b, ad + 4 + i * 4)) : [];
-  return { vobs: be32(b, 0xc4), titles, pgcs, pal: ((be16(b, 0x200) >> 12) & 3) === 1, vobus };
+  return { vobs: be32(b, 0xc4), titles, pgcs, pal: ((be16(b, 0x200) >> 12) & 3) === 1, vobus, sounds: soundsOf(b) };
 }
+
+/** Table des pistes son (= `VtsIfo.audioTracks`). */
+function soundsOf(b: Uint8Array): DvdSound[] {
+  return Array.from({ length: Math.min(8, be16(b, 0x202)) }, (_, i) => {
+    const o = 0x204 + i * 8, kind = u8(b, o) >> 5, codec = ["AC-3", "?", "MPEG", "MPEG", "LPCM", "?", "DTS"][kind] ?? "?";
+    return { stream: kind === 0 ? 0x80 + i : null, codec, lang: ((u8(b, o) >> 2) & 3) === 1 ? ascii(b, o + 2, 2).toLowerCase() : "" };
+  });
+}
+/** Son d'origine : la piste japonaise, sinon la première (= `FilmAudio`). */
+export const original = (all: DvdSound[]): DvdSound | null => all.find((s) => s.lang === "ja") ?? all[0] ?? null;
 
 function cellsOf(v: Vts, title: number, base: number): Cell[] {
   const out: Cell[] = [];

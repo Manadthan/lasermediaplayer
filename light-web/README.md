@@ -1,15 +1,16 @@
-# LMP Light web (FEAT-070) — page d'essai
+# LMP Light web (FEAT-070, FEAT-071)
 
-Go / no-go : LMP Light peut-elle tourner dans Safari ? Page statique, sans serveur : elle lit l'ISO sur Google Drive par
-plages, décode le MPEG-2 en WebAssembly et dessine en WebGL 2. **Étape 3 : vidéo, VF en FLAC (le son
-donne l'heure), filtre `Puriste` ou `Anime 90s`** (sans la réduction du grain de Light).
+LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
+dessine en WebGL 2. Volumes Dragon Ball Z, VF en FLAC ou son japonais du DVD (le son donne l'heure), épisode suivant, filtre
+`Puriste` ou `Anime 90s`, images entrelacées comprises. **Pas encore** : sous-titres, autres disques, réduction du grain,
+choix de la meilleure trame (`HISTORY`, FEAT-045).
 
 | Élément | Origine |
 |---|---|
-| `decoder/` | `light/src/main/cpp/lmp_mpeg2.c` et le FFmpeg épinglé de `light/ffmpeg/build.sh`, compilés par Emscripten 7.0.5 |
-| `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` |
+| `decoder/` | `light/src/main/cpp/lmp_mpeg2.c`, `lmp_ac3.c` (son du DVD) et le FFmpeg épinglé de `light/ffmpeg/build.sh`, compilés par Emscripten 7.0.5 |
+| `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` et, pour les catalogues, `test/catalog.test.ts` (catalogues inventés de `test/catalogs/`) |
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
-| `offsets.mjs` | décalages de la VF tirés du catalogue de Plus, sans les noms de fichiers |
+| `offsets.mjs` | décalages de la VF tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
 | `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
 | `src/worker.ts`, `src/main.ts` | fil de lecture (Drive, démuxage, décodage) ; page, horloge et mesures |
 

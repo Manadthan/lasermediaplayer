@@ -30,6 +30,11 @@ EMSCRIPTEN_KEEPALIVE void web_flush(void) { lmp_mpeg2_flush(dec); }
 EMSCRIPTEN_KEEPALIVE int web_width(void) { return lmp_mpeg2_info(dec)->width; }
 EMSCRIPTEN_KEEPALIVE int web_height(void) { return lmp_mpeg2_info(dec)->height; }
 EMSCRIPTEN_KEEPALIVE double web_pts(void) { return (double) lmp_mpeg2_info(dec)->pts; }
+/* FEAT-071 — trame à garder (= DeinterlaceRule de light-core) : 0 image progressive, 1 trame haute, 2 trame basse. */
+EMSCRIPTEN_KEEPALIVE int web_field(void) {
+    const LmpFrameInfo *i = lmp_mpeg2_info(dec);
+    return !i->interlaced ? 0 : i->top_field_first ? 1 : 2;
+}
 EMSCRIPTEN_KEEPALIVE int web_bt709(void) { return lmp_mpeg2_info(dec)->bt709; }
 
 /* Image prête : plans Y, U, V contigus sans remplissage ; 0 en cas d'échec. */

@@ -42,7 +42,7 @@ async function compare(shot: string, how: "plain" | "resized" | "refused" | "pre
       }
       return { max, pctGt8: +((over * 100) / (3 * w * h)).toFixed(2) };
     };
-    const frame = { buffer: bytes(yuv).buffer, width: info.width, height: info.height, pts: 0, duration: 0, bt709: false };
+    const frame = { buffer: bytes(yuv).buffer, width: info.width, height: info.height, pts: 0, duration: 0, bt709: false, field: 0 };
     if (how === "prepared") { r.prepare(); if (r.profile !== "puriste") throw new Error("profil changé par la préparation"); }
     r.fit(w, h, w / h);
     r.draw(frame); const purist = diff(read());
@@ -64,6 +64,31 @@ test("A5 : Anime 90s de la page = banc de shaders, sur ses 3 images (≤ 2/255)"
     assert.ok(r.purist.pctGt8 > 1 && Math.abs(r.purist.pctGt8 - r.bench.pctGt8) < 0.1, "le filtre change l'image, autant que dans le banc");
     assert.deepEqual([r.errors, r.refused, r.profile], [[], [], "anime90s"]);
   }
+});
+
+test("FEAT-071 A5 : image entrelacée = banc de shaders, pour les deux trames et les deux filtres (≤ 2/255)", { skip, timeout: 120_000 }, async () => {
+  const at = `${bench}/${shots[0]}`, info = JSON.parse(readFileSync(`${at}/anime90s.json`, "utf8")), page = await browser.newPage();
+  await page.addScriptTag({ content: bundle });
+  const wanted = Object.fromEntries([1, 2].flatMap((f) => ["puriste", "anime90s"].map((p) => [`${f}-${p}`, readFileSync(`${at}/interlaced-${f}-${p}.rgba`, "base64")])));
+  const r = await page.evaluate(({ yuv, progressive, wanted, info }: any) => {
+    const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h] = info.screen;
+    const canvas = document.createElement("canvas"), r = new (globalThis as any).page.Renderer(canvas), refused: string[] = [], gl = canvas.getContext("webgl2")!;
+    r.onRefused = (m: string) => refused.push(m);
+    const read = () => { const a = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+    const frame = (s: string, field: number) => ({ buffer: bytes(s).buffer, width: info.width, height: info.height, pts: 0, duration: 0, bt709: false, field });
+    const off = (a: Uint8Array, b: Uint8Array, flip: boolean) => { let m = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w * 4; x++) if (x % 4 < 3) m = Math.max(m, Math.abs(a[(flip ? h - 1 - y : y) * w * 4 + x]! - b[y * w * 4 + x]!)); return m; };
+    r.fit(w, h, w / h);
+    r.draw(frame(progressive, 0)); const before = read();
+    const worst: Record<string, number> = {};
+    for (const k of Object.keys(wanted)) { r.setProfile(k.slice(2)); r.draw(frame(yuv, Number(k[0]))); worst[k] = off(read(), bytes(wanted[k]), true); }
+    r.setProfile("puriste"); r.draw(frame(yuv, 0)); const combed = off(read(), bytes(wanted["1-puriste"]), true);
+    r.draw(frame(progressive, 0));
+    return { worst, combed, same: off(read(), before, false), refused, error: gl.getError() };
+  }, { yuv: readFileSync(`${at}/interlaced.yuv`, "base64"), progressive: readFileSync(`${at}/anime90s.yuv`, "base64"), wanted, info });
+  await page.close();
+  console.log(`A5 entrelacé : écarts max ${JSON.stringify(r.worst)} sur 255 ; sans désentrelacement ${r.combed}`);
+  assert.ok(Object.values(r.worst).every((x) => (x as number) <= 2)); assert.ok(r.combed > 30, "l'image d'essai a bien un peigne");
+  assert.deepEqual([r.same, r.refused, r.error], [0, [], 0]);                                // une image progressive ne change pas
 });
 
 test("Anime 90s refusé par le navigateur : image en Puriste et raison donnée", { skip, timeout: 60_000 }, async () => {

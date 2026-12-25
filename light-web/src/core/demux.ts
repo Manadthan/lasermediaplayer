@@ -1,4 +1,5 @@
-/** FEAT-070 — secteurs de l'épisode → images MPEG-2 datées (= `VobDemuxer` et `Mpeg2EsParser` de light-core, vidéo seule). */
+/** FEAT-070 — secteurs de l'épisode → images MPEG-2 datées (= `VobDemuxer` et `Mpeg2EsParser` de light-core, vidéo, et AC-3 du DVD si demandé). */
+import { Ac3Parser, type Ac3Frame } from "./ac3.ts";
 import { be16, SECTOR, u8 } from "./bytes.ts";
 import { navPtm, startCode, type Timeline } from "./timeline.ts";
 
@@ -128,8 +129,14 @@ export class Demuxer {
   private timeline: Timeline;
   private es: EsParser;
   private waitNav = false;
+  private stream: number;
+  private sound: Ac3Parser | null;
 
-  constructor(timeline: Timeline, emit: (p: Picture) => void) { this.timeline = timeline; this.es = new EsParser(emit); }
+  /** [sound] : sous-flux AC-3 à rendre aussi. */
+  constructor(timeline: Timeline, emit: (p: Picture) => void, sound?: { stream: number; emit: (f: Ac3Frame) => void }) {
+    this.timeline = timeline; this.es = new EsParser(emit);
+    this.stream = sound?.stream ?? -1; this.sound = sound ? new Ac3Parser(sound.emit) : null;
+  }
 
   get sequence() { return this.es.sequence; }
 
@@ -148,13 +155,20 @@ export class Demuxer {
         const payload = o + 9 + b[o + 8]!;
         const pts = b[o + 7]! & 0x80 ? readPts(b, o + 9) + offset : -1;
         if (payload < next) this.es.feed(b, payload, next, pts, ci);
+      } else if (this.sound && b[o + 3] === 0xbd) {
+        // sous-flux, nombre de trames, puis rang (à partir de 1) de l'octet où commence la 1re, celle que date le paquet
+        const payload = o + 9 + b[o + 8]!, pts = b[o + 7]! & 0x80 ? readPts(b, o + 9) + offset : -1;
+        if (payload + 4 < next && b[payload] === this.stream) {
+          if (b[o + 6]! & 0x30) this.scrambled++;
+          this.sound.feed(b, payload + 4, next, pts, be16(b, payload + 2) - 1);
+        }
       }
       o = next;
     }
   }
 
   flush() { this.es.flush(); }
-  resync() { this.es.resync(); this.waitNav = true; }
+  resync() { this.es.resync(); this.sound?.reset(); this.waitNav = true; }
 }
 
 const readPts = (b: Uint8Array, o: number) =>

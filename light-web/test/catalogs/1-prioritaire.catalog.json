@@ -1,0 +1,111 @@
+{
+ "schema_version": 1,
+ "discs": [
+  {
+   "disc_id": "AA11",
+   "volume_id": "ESSAI_21",
+   "volume_number": 21,
+   "layout": "pony_canyon",
+   "episodes": [
+    {
+     "episode": 121,
+     "dvd_title": 1,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 121 VF.flac",
+       "offset_ms": 999,
+       "segment_offsets": []
+      }
+     ]
+    },
+    {
+     "episode": 121,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "jp_broadcast_tv",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 121 JP.flac",
+       "offset_ms": 5,
+       "segment_offsets": []
+      },
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "sous/dossier/ESSAI 121 VF.flac",
+       "offset_ms": -10,
+       "segment_offsets": [
+        {
+         "from_video_ms": 200000,
+         "offset_ms": -52
+        },
+        {
+         "from_video_ms": 100000,
+         "offset_ms": -40
+        },
+        {
+         "from_video_ms": 790456,
+         "offset_ms": -28
+        },
+        {
+         "from_video_ms": 790456,
+         "offset_ms": -77
+        },
+        {
+         "from_video_ms": 900000,
+         "offset_ms": 30
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "episode": 122,
+     "dvd_title": 4,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "absent.flac",
+       "offset_ms": -300,
+       "segment_offsets": []
+      }
+     ]
+    },
+    {
+     "episode": 123,
+     "dvd_title": 5,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 123 VF.flac",
+       "offset_ms": 12,
+       "segment_offsets": [
+        {
+         "from_video_ms": 0,
+         "offset_ms": -7
+        },
+        {
+         "from_video_ms": 0,
+         "offset_ms": -9
+        },
+        {
+         "from_video_ms": 50000,
+         "offset_ms": 3
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

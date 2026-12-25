@@ -4,15 +4,18 @@ import create from "../../build/decoder.js";
 interface Wasm {
   HEAPU8: Uint8Array; HEAPF32: Float32Array;
   _web_open(): number; _web_input(n: number): number; _web_decode(n: number, pts: number): number; _web_drain(): number;
-  _web_flush(): void; _web_width(): number; _web_height(): number; _web_pts(): number; _web_bt709(): number;
+  _web_flush(): void; _web_width(): number; _web_height(): number; _web_pts(): number; _web_bt709(): number; _web_field(): number;
   _web_image(): number; _web_errors(): number;
   _flac_input(): number; _flac_open(): number; _flac_feed(n: number): void; _flac_next(): number; _flac_first(): number;
   _flac_data(channel: number): number; _flac_errors(): number;
+  _ac3_input(): number; _ac3_reset(): number; _ac3_decode(n: number): number; _ac3_rate(): number; _ac3_channels(): number; _ac3_data(channel: number): number;
 }
+/** Trame à garder d'une image entrelacée : 0 aucune (image progressive), 1 haute, 2 basse. */
+export type Field = 0 | 1 | 2;
 /** Image décodée dans l'ordre d'affichage ; [data] : plans Y, U, V contigus, valable jusqu'au prochain appel. */
-export interface Decoded { width: number; height: number; pts: number; bt709: boolean; data: Uint8Array }
+export interface Decoded { width: number; height: number; pts: number; bt709: boolean; field: Field; data: Uint8Array }
 
-/** Échantillons d'une trame FLAC, une table par voie ; [sample] : numéro du premier. */
+/** Échantillons d'une trame FLAC ou AC-3, une table par voie ; [sample] : numéro du premier. */
 export interface SoundBlock { sample: number; channels: Float32Array<ArrayBuffer>[] }
 export const FLAC_INPUT = 1 << 20;
 
@@ -50,6 +53,16 @@ export class Decoder {
   }
   get flacErrors() { return this.w._flac_errors(); }
 
+  /** AC-3 : à appeler avant la 1re trame et après chaque saut. */
+  resetAc3() { if (!this.w._ac3_reset()) throw new Error("décodeur AC-3 : ouverture impossible"); }
+  /** Une trame entière ; null si elle est illisible. */
+  ac3(data: Uint8Array): { rate: number; channels: Float32Array<ArrayBuffer>[] } | null {
+    const w = this.w;
+    w.HEAPU8.set(data, w._ac3_input());
+    const n = w._ac3_decode(data.length);
+    return n > 0 ? { rate: w._ac3_rate(), channels: Array.from({ length: w._ac3_channels() }, (_, c) => w.HEAPF32.slice(w._ac3_data(c) >> 2, (w._ac3_data(c) >> 2) + n)) } : null;
+  }
+
   get errors() { return this.w._web_errors(); }
   get memory() { return this.w.HEAPU8.length; }
 
@@ -57,6 +70,6 @@ export class Decoder {
     const w = this.w, p = w._web_image(), width = w._web_width(), height = w._web_height();
     if (!p) return null;
     const c = (width + 1) >> 1;
-    return { width, height, pts: w._web_pts(), bt709: w._web_bt709() !== 0, data: w.HEAPU8.subarray(p, p + width * height + 2 * c * ((height + 1) >> 1)) };
+    return { width, height, pts: w._web_pts(), bt709: w._web_bt709() !== 0, field: w._web_field() as Field, data: w.HEAPU8.subarray(p, p + width * height + 2 * c * ((height + 1) >> 1)) };
   }
 }

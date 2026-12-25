@@ -1,0 +1,46 @@
+{
+ "schema_version": 1,
+ "discs": [
+  {
+   "volume_id": "NEUF_BIS",
+   "volume_number": 9,
+   "episodes": [
+    {
+     "episode": 49,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 049 VF.flac",
+       "offset_ms": 49,
+       "segment_offsets": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "volume_id": "SEPT",
+   "volume_number": 7,
+   "episodes": [
+    {
+     "episode": 37,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 037 VF.flac",
+       "offset_ms": 77,
+       "segment_offsets": []
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "layout": " Pony_Canyon "
+}

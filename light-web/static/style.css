@@ -16,7 +16,9 @@ footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line);
 #video { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
 #stats { position: absolute; margin: 0; top: calc(3.6rem + env(safe-area-inset-top)); left: calc(.5rem + env(safe-area-inset-left)); padding: .4rem .6rem; font: 12px/1.35 ui-monospace, monospace; background: #000a; border-radius: .4rem; pointer-events: none; }
 #message { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: 80%; padding: .8rem 1.2rem; text-align: center; background: #000c; border-radius: .8rem; }
-#message p { margin: .2rem 0; } #message button { margin-top: .6rem; }
+#message p { margin: .2rem 0; } #message button { margin: .6rem .3rem 0; }
+#title { margin-left: .6rem; text-shadow: 0 0 4px #000; }
+details { margin-top: 1.2rem; color: #a5a5aa; } details li { padding: .4rem 0; overflow-wrap: anywhere; } summary { min-height: 44px; line-height: 44px; } #disc p { color: #a5a5aa; font-size: .85rem; }
 #controls { position: absolute; inset: 0; padding: calc(.6rem + env(safe-area-inset-top)) calc(.8rem + env(safe-area-inset-right)) calc(.8rem + env(safe-area-inset-bottom)) calc(.8rem + env(safe-area-inset-left)); pointer-events: none; transition: opacity .2s; }
 #controls.off { opacity: 0; } #controls button, #controls input { pointer-events: auto; } #controls.off * { pointer-events: none; }
 #tools { float: right; max-width: calc(100% - 7rem); display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: .4rem; } #trim { min-width: 3.6rem; text-align: center; font-variant-numeric: tabular-nums; text-shadow: 0 0 4px #000; }
@@ -24,3 +26,5 @@ footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line);
 #caption { position: absolute; top: 25%; left: 50%; transform: translate(-50%, -50%); max-width: 80%; padding: .5rem 1rem; text-align: center; background: #000c; border-radius: .8rem; pointer-events: none; }
 #bar { position: absolute; left: calc(.8rem + env(safe-area-inset-left)); right: calc(.8rem + env(safe-area-inset-right)); bottom: calc(.6rem + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .5rem; background: #000a; border-radius: .8rem; }
 #seek { flex: 1 1 8rem; min-width: 6rem; height: 44px; accent-color: var(--accent); } #bar span { font-variant-numeric: tabular-nums; }
+#tools button, #shift button { padding: .5rem .7rem; font-size: .9rem; }
+#shift { clear: both; display: flex; justify-content: flex-end; align-items: center; gap: .5rem; padding-top: .5rem; }

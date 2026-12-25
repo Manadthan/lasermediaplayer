@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { Ac3Parser } from "../src/core/ac3.ts";
+import { md5 } from "../src/core/md5.ts";
 import { authorizeUrl, parseReturn, SCOPE, clientIdIn } from "../src/core/auth.ts";
-import { volumeOf, firstEpisode, episodesIn } from "../src/core/disc.ts";
+import { volumeOf, firstEpisode, episodesIn, shelf } from "../src/core/disc.ts";
 import { frenchEpisode, Drive, DriveError } from "../src/core/drive.ts";
 import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, screenMatrix, SIDE_COLUMNS } from "../src/core/image.ts";
 import { Presenter } from "../src/core/presenter.ts";
@@ -13,9 +16,36 @@ import { Skipper, TimeMap } from "../src/core/timemap.ts";
 import { Timeline } from "../src/core/timeline.ts";
 
 test("volumes Pony Canyon : étiquettes et numéros d'épisode de Light", () => {
-  assert.deepEqual(["DBZ_VOL_18", "DRAGON_BALL_Z_18", "Dragonball Z 7.iso", "DBGT_01", "SAINT_SEIYA_3", "DBZ_VOL_99"].map(volumeOf), [18, 18, 7, null, null, null]);
+  assert.deepEqual(["DBZ_VOL_18", "DRAGON_BALL_Z_18", "Dragonball Z 7.iso", "DBGT_01", "SAINT_SEIYA_3", "DBZ_VOL_99", "DBZ_KAI_C1D8.iso"].map(volumeOf), [18, 18, 7, null, null, null, null]);
   assert.deepEqual([1, 18, 23, 24, 26, 42, 49].map(firstEpisode), [1, 103, 133, 138, 148, 244, 286]);
   assert.deepEqual([0, 18, 24, 50].map(episodesIn), [0, 6, 5, 0]);
+});
+
+test("FEAT-071 A3 : accueil, volumes par numéro, le reste à part", () => {
+  const names = ["DBGT_04.iso", "Vol inconnu.iso", "DRAGONBALL_Z_42.iso", "DBZ_KAI_C1D2.iso", "DSSD10371.iso", "DBZ_VOL_7.iso", "Dragon Ball Z 18.iso", "DRAGON_BOX_S1_D1.iso", "DBZ_VOL_18.iso", "SAINT_SEIYA_VOL_3.iso"];
+  const s = shelf(names.map((name) => ({ name })));
+  assert.deepEqual(s.volumes.map((v) => [v.volume, v.file.name]), [[7, "DBZ_VOL_7.iso"], [18, "Dragon Ball Z 18.iso"], [18, "DBZ_VOL_18.iso"], [42, "DRAGONBALL_Z_42.iso"]]);
+  assert.deepEqual(s.others.map((f) => f.name), ["DBGT_04.iso", "Vol inconnu.iso", "DBZ_KAI_C1D2.iso", "DSSD10371.iso", "DRAGON_BOX_S1_D1.iso", "SAINT_SEIYA_VOL_3.iso"]);
+  assert.deepEqual(shelf([]), { volumes: [], others: [] });
+});
+
+test("FEAT-071 : MD5 = node:crypto, sur des tailles autour des blocs", () => {
+  for (const n of [0, 1, 55, 56, 63, 64, 65, 4096, 100_000]) {
+    const b = Uint8Array.from({ length: n }, (_, i) => (i * 31) ^ (i >> 7));
+    assert.equal(md5([b.subarray(0, n >> 1), b.subarray(n >> 1)]), createHash("md5").update(b).digest("hex"), `${n} octets`);
+  }
+});
+
+test("FEAT-071 : trames AC-3 coupées n'importe où, instants des paquets, reste d'avant un saut ignoré", () => {
+  const size = 4 * 192, frame = (k: number) => { const b = new Uint8Array(size).fill(k); b.set([0x0b, 0x77, 0, 0, 20]); return b; };
+  const flux = new Uint8Array(6 * size); for (let k = 0; k < 6; k++) flux.set(frame(k + 1), k * size);
+  const got: number[][] = [], p = new Ac3Parser((f) => got.push([f.data[9]!, f.data.length, f.pts]));
+  p.feed(flux, 100, 700, -1, -1);                                                        // milieu de trame, sans repère
+  p.feed(flux, 700, 2000, 9_000, 2 * size - 700);                                        // date la 3e trame
+  p.feed(flux, 2000, 6 * size, -1, -1);
+  assert.deepEqual(got, [[3, size, 9_000], [4, size, 11_880], [5, size, 14_760], [6, size, 17_640]]);
+  p.reset(); got.length = 0;
+  p.feed(flux, 0, size, 500, 0); assert.deepEqual(got, [[1, size, 500]]);
 });
 
 test("connexion : adresse demandée, retour valide, refus, état inattendu", () => {

@@ -5,6 +5,7 @@ import source from "../../light/src/main/assets/shaders/anime90s_source.frag";
 import upscale from "../../light/src/main/assets/shaders/anime90s_upscale2x.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
 import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, screenMatrix, type Profile } from "./core/image.ts";
+import type { Field } from "./core/decoder.ts";
 import type { Frame } from "./protocol.ts";
 
 // = LightVideoView : BT.601 et BT.709, plage limitée, par colonnes
@@ -21,11 +22,13 @@ export class Renderer {
   private canvas: HTMLCanvasElement;
   private planes: WebGLTexture[];
   private direct: Program;
-  private anime: { source: Program; upscale: Program; screen: Program } | null = null;
+  private anime: { source: Program; upscale: Program } | null = null;
+  private screen: Program | null = null;
   private targets: Target[] = [];
   private width = 0;
   private height = 0;
   private bt709 = false;
+  private field: Field = 0;
   private wanted: Profile = "puriste";
   /** Anime 90s refusé par le navigateur : la page reste en Puriste. */
   onRefused: (reason: string) => void = () => {};
@@ -60,7 +63,7 @@ export class Renderer {
     let refused = false;
     const tell = this.onRefused;
     this.onRefused = (reason) => { refused = true; tell(reason); };
-    for (const p of ["puriste", "anime90s"] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: 0, duration: 0, bt709: false }); }
+    for (const [p, field] of [["puriste", 0], ["puriste", 1], ["anime90s", 0], ["anime90s", 1]] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: 0, duration: 0, bt709: false, field }); }
     this.onRefused = tell;
     this.setProfile(refused ? "puriste" : profile);
     this.gl.flush();
@@ -92,11 +95,10 @@ export class Renderer {
     this.targets = [];
   }
 
-  /** Image convertie, image filtrée (définition du DVD), image 2×. */
-  private ensureTargets() {
+  /** Les [n] premières de : image convertie, image filtrée (définition du DVD), image 2×. */
+  private ensureTargets(n: number) {
     const gl = this.gl;
-    if (this.targets.length) return;
-    for (const k of [1, 1, 2]) {
+    for (const k of [1, 1, 2].slice(this.targets.length, n)) {
       const t = { texture: gl.createTexture()!, buffer: gl.createFramebuffer()!, width: k * this.width, height: k * this.height };
       this.targets.push(t);
       this.bind(0, t.texture);
@@ -117,7 +119,7 @@ export class Renderer {
       if (fresh) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth(); }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, data, o);
     });
-    this.width = f.width; this.height = f.height; this.bt709 = f.bt709;
+    this.width = f.width; this.height = f.height; this.bt709 = f.bt709; this.field = f.field;
     this.redraw();
   }
 
@@ -126,8 +128,8 @@ export class Renderer {
     if (!this.width) return;
     if (this.wanted === "anime90s") {
       try {
-        this.anime ??= { source: this.build(source), upscale: this.build(upscale), screen: this.build(screen) };
-        this.ensureTargets();
+        this.anime ??= { source: this.build(source), upscale: this.build(upscale) };
+        this.ensureTargets(3);
         this.drawAnime90s(this.anime);
         return;
       } catch (e) {
@@ -136,7 +138,16 @@ export class Renderer {
         this.onRefused((e as Error).message);
       }
     }
-    this.drawYuv(null, screenMatrix("puriste", this.width));
+    const matrix = screenMatrix("puriste", this.width);
+    if (!this.field) { this.drawYuv(null, matrix); return; }
+    // image entrelacée : reconstruite à la définition du DVD, puis agrandie (= `LightVideoView`)
+    this.ensureTargets(1);
+    this.drawYuv(this.targets[0]!, IDENTITY);
+    this.toScreen(this.targets[0]!, matrix);
+  }
+
+  private toScreen(from: Target, matrix: number[]) {
+    this.pass(this.screen ??= this.build(screen), null, matrix, (gl, at) => { this.bind(0, from.texture); gl.uniform1i(at("uTexture"), 0); });
   }
 
   private pass(p: Program, to: Target | null, matrix: number[], set: (gl: WebGL2RenderingContext, at: Program["at"]) => void) {
@@ -154,11 +165,11 @@ export class Renderer {
       ["uTexY", "uTexU", "uTexV"].forEach((name, i) => { this.bind(i, this.planes[i]!); gl.uniform1i(at(name), i); });
       gl.uniformMatrix3fv(at("uColorMatrix"), false, this.bt709 ? BT709 : BT601);
       gl.uniform2f(at("uSourceSize"), this.width, this.height);
-      gl.uniform1i(at("uDeinterlace"), 0);
+      gl.uniform1i(at("uDeinterlace"), this.field);
     });
   }
 
-  /** = `LightVideoView`, image progressive, sans la réduction du grain (hors périmètre de l'essai). */
+  /** = `LightVideoView`, sans la réduction du grain (hors périmètre de l'essai). */
   private drawAnime90s(p: NonNullable<Renderer["anime"]>) {
     const [rgb, clean, twice] = this.targets as [Target, Target, Target], w = this.width, h = this.height;
     this.drawYuv(rgb, IDENTITY);
@@ -178,7 +189,7 @@ export class Renderer {
     this.pass(p.upscale, twice, IDENTITY, (gl, at) => {
       this.bind(0, clean.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uSourceSize"), w, h);
     });
-    this.pass(p.screen, null, screenMatrix("anime90s", w), (gl, at) => { this.bind(0, twice.texture); gl.uniform1i(at("uTexture"), 0); });
+    this.toScreen(twice, screenMatrix("anime90s", w));
   }
 
   /** Plus grande image au rapport [aspect] dans la zone donnée (points CSS). */
