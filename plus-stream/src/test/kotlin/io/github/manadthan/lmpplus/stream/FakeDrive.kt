@@ -98,7 +98,7 @@ class FakeDrive(private val pageSize: Int = 2) : Closeable {
         }
         val n = nodes[id] ?: if (id == "root") Node("root", "Mon Drive", "", true, null) else return error(ex, 404, "notFound")
         if (q["alt"] != "media") {
-            return json(ex, """{"id":"${n.id}","mimeType":"${if (n.folder) DriveClient.FOLDER else "application/octet-stream"}"}""")
+            return json(ex, """{"id":"${n.id}","name":"${n.name}","mimeType":"${if (n.folder) DriveClient.FOLDER else "application/octet-stream"}"}""")
         }
         val bytes = n.bytes ?: return error(ex, 403, "fileNotDownloadable")
         val m = Regex("""bytes=(\d+)-(\d+)""").find(ex.requestHeaders.getFirst("Range") ?: "")

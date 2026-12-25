@@ -68,8 +68,7 @@ class CdCopy(
 
     /** Reprise, déjà copié, ou nouvelle copie ; ne crée rien sur Drive. */
     fun plan(): CloudCopy.Plan {
-        val root = client.findFolder(client.folderId(), CdFiles.ROOT)
-            ?: return fresh(null).also { stateFile.delete() }
+        val root = root() ?: return fresh(null).also { stateFile.delete() }
         val folders = client.folders(root)
         var st = state()
         if (st != null && folders.none { it.id == st!!.folderId }) { stateFile.delete(); st = null }
@@ -144,7 +143,7 @@ class CdCopy(
     // --- étapes ----------------------------------------------------------------------------------------------------
 
     private fun begin(plan: CloudCopy.Plan): State {
-        val root = client.findFolder(client.folderId(), CdFiles.ROOT) ?: client.createFolder(client.folderId(), CdFiles.ROOT)
+        val root = root() ?: client.createFolder(client.folderId(), CdFiles.ROOT)
         val folders = client.folders(root)
         val again = if (plan is CloudCopy.Plan.AlreadyCopied) folderOfDisc(folders) else null
         val name = again?.name ?: plan.key
@@ -246,6 +245,12 @@ class CdCopy(
         }.exceptionOrNull()
         // hors ligne : garder l'état, pour pouvoir effacer ces fichiers (« Recommencer ») ou reprendre
         if (failed == null || !NetworkRetry.isTransient(failed)) stateFile.delete()
+    }
+
+    /** Dossier des CD : celui du client s'il s'appelle déjà « CD », sinon son sous-dossier « CD » ; null : à créer. */
+    private fun root(): String? {
+        val id = client.folderId()
+        return id.takeIf { it != "root" && client.folderName(it) == CdFiles.ROOT } ?: client.findFolder(id, CdFiles.ROOT)
     }
 
     // --- dossiers et fichiers ----------------------------------------------------------------------------------------

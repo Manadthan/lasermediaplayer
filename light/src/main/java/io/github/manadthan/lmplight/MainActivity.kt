@@ -148,9 +148,9 @@ import java.util.concurrent.Executors
 @UnstableApi
 class MainActivity : Activity() {
     private enum class Screen { FOLDERS, LIBRARY, SERIES_EDIT, SETTINGS, EPISODES, EPISODE_MENU, DVD_MENU, PLAYER, DECODERS, CD }
-    /** Dossier choisi par l'écran des dossiers : celui des ISO, ou des FLAC ou des sous-titres (réglages). */
+    /** Dossier choisi par l'écran des dossiers : celui des ISO, ou des FLAC, des sous-titres ou des CD (réglages). */
     private enum class FolderTarget(val title: String) {
-        ISO("Dossier des ISO"), FLAC("Dossier des FLAC"), SUBTITLES("Dossier des sous-titres")
+        ISO("Dossier des ISO"), FLAC("Dossier des FLAC"), SUBTITLES("Dossier des sous-titres"), CD("Dossier des CD")
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -458,7 +458,7 @@ class MainActivity : Activity() {
             if (target == FolderTarget.ISO) browse += isoPath
             else {
                 browse += DriveFolder("root", "Mon Drive")
-                (if (target == FolderTarget.FLAC) settings.flacFolder else settings.subtitleFolder)?.let { if (it.id != "root") browse += it }
+                when (target) { FolderTarget.FLAC -> settings.flacFolder; FolderTarget.CD -> settings.cdFolder; else -> settings.subtitleFolder }?.let { if (it.id != "root") browse += it }
             }
         }
         if (!auth.connected) return showSignIn()
@@ -476,7 +476,11 @@ class MainActivity : Activity() {
                 LibraryMemory.clear()
                 LightLog.i("Dossier des ISO choisi (profondeur ${isoPath.size - 1})")
             } else {
-                if (target == FolderTarget.FLAC) settings.flacFolder = folder else settings.subtitleFolder = folder
+                when (target) {
+                    FolderTarget.FLAC -> settings.flacFolder = folder
+                    FolderTarget.CD -> chooseCdFolder(folder)
+                    else -> settings.subtitleFolder = folder
+                }
                 LightLog.i("${target.title} choisi (profondeur ${browse.size - 1})")
             }
             if (fromSettings) showSettings() else showLibrary()
@@ -491,7 +495,13 @@ class MainActivity : Activity() {
             LightLog.i("Dossier des sous-titres : celui des FLAC")
             showSettings()
         })
+        if (target == FolderTarget.CD) row.addView(button("Avec les ISO") {
+            chooseCdFolder(null)
+            LightLog.i("Dossier des CD : celui des ISO")
+            showSettings()
+        })
         col.addView(row)
+        if (target == FolderTarget.CD) col.addView(text("Choisir le dossier « CD », ou celui qui le contient.", 15f, secondary = true))
         val status = text("Chargement des sous-dossiers…", 16f)
         col.addView(status)
         background({ DriveBrowser(auth).folders(folder.id) }) { r ->
@@ -504,6 +514,11 @@ class MainActivity : Activity() {
                 error(col, DriveBrowser.message(e)) { showFolders(target, fromSettings, keepPath = true) }
             }
         }
+    }
+
+    private fun chooseCdFolder(folder: DriveFolder?) {
+        settings.cdFolder = folder
+        LibraryMemory.cds = emptyList(); LibraryMemory.cdLoad++
     }
 
     private fun showSignIn() {
@@ -617,7 +632,7 @@ class MainActivity : Activity() {
             h.show(homeData(listing.peek()?.isos.orEmpty(), pinnedList, onlyPinned = true))
             return
         }
-        if (reload) listing.expire()
+        if (reload) { listing.expire(); settings.cdFolder?.let { listingOf(it.id).expire() } }
         val t0 = SystemClock.elapsedRealtime()
         val status = text("", 15f, secondary = true)
         h.notices.addView(status)
@@ -979,11 +994,27 @@ class MainActivity : Activity() {
             connectAttempts = DriveBrowser.CONNECT_ATTEMPTS), File(cacheDir, "cd/" + isoFolderId().hashCode().toUInt().toString(16)), 16L shl 20)
     }
 
+    /** CD à montrer sur l'accueil : ceux de la liste des ISO [isos], ou ceux du dossier des CD s'il est choisi. */
+    private fun loadCds(isos: FolderListing) {
+        val folder = settings.cdFolder ?: return readCds(isos, chosen = false)
+        val own = listingOf(folder.id)
+        val known = own.peek()
+        if (known != null) readCds(known, chosen = true)
+        if (!own.stale()) return
+        refreshListing(own, {}) { r ->
+            if (settings.cdFolder?.id != folder.id) return@refreshListing
+            r.onSuccess { readCds(it, chosen = true) }.onFailure { e ->
+                LightLog.e("Dossier des CD : ${DriveBrowser.message(e)}")
+                if (screen == Screen.LIBRARY && !offlineOnly) home?.notices?.addView(text("CD audio : " + folderMessage(e, "des CD"), 15f, secondary = true))
+            }
+        }
+    }
+
     /**
      * S1 — CD de la liste [l] : ceux dont `album.json` est déjà sur la tablette tout de suite, puis tous (seuls les
      * `album.json` nouveaux ou modifiés sont lus sur Drive).
      */
-    private fun loadCds(l: FolderListing) {
+    private fun readCds(l: FolderListing, chosen: Boolean) {
         val turn = ++LibraryMemory.cdLoad
         val texts = cdTexts()
         fun publish(cds: List<CdDisc>) = main.post {
@@ -992,7 +1023,7 @@ class MainActivity : Activity() {
             home?.takeIf { !offlineOnly && auth.connected }?.showCds(cds)
         }
         Thread({
-            val folders = CdLibrary.folders(l)
+            val folders = CdLibrary.folders(l, chosen)
             fun cached(f: io.github.manadthan.lmplight.core.CdFolder) = texts.cached(f.json)?.let { runCatching { it.readText() }.getOrNull() }
             val known = folders.associateWith(::cached)
             publish(known.filterValues { it != null }.map { (f, t) -> CdLibrary.disc(f, t) })
@@ -2604,6 +2635,8 @@ class MainActivity : Activity() {
         body.addView(button("Changer le dossier des FLAC") { showFolders(FolderTarget.FLAC, fromSettings = true) })
         body.addView(text("Sous-titres : " + (settings.subtitleFolder?.name ?: "même dossier que les FLAC"), 17f))
         body.addView(button("Changer le dossier des sous-titres") { showFolders(FolderTarget.SUBTITLES, fromSettings = true) })
+        body.addView(text("CD audio : " + (settings.cdFolder?.name ?: "« CD » dans le dossier des ISO"), 17f))
+        body.addView(button("Changer le dossier des CD") { showFolders(FolderTarget.CD, fromSettings = true) })
         section("Compte Google")
         body.addView(button("Déconnecter Google") {
             CdMusic.stop(); auth.forget(); LibraryMemory.clear(); LightLog.i("Google : déconnecté"); showFolders(FolderTarget.ISO, fromSettings = false)
