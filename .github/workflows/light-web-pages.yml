@@ -5,7 +5,7 @@ name: LMP Light web
 on:
   push:
     branches: [ "dbz/main" ]
-    paths: [ "light-web/**", "light/src/main/cpp/lmp_mpeg2.*", "light/ffmpeg/build.sh", "light/src/main/assets/shaders/**", ".github/workflows/light-web-pages.yml" ]
+    paths: [ "light-web/**", "light/src/main/cpp/lmp_mpeg2.*", "light/ffmpeg/build.sh", "light/src/main/assets/shaders/**", "plus/src/main/assets/default_catalog.json", ".github/workflows/light-web-pages.yml" ]
 
 permissions:
   contents: write
