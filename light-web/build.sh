@@ -11,7 +11,7 @@ rm -rf dist; mkdir dist
 npx esbuild src/main.ts src/worker.ts src/audio.ts --bundle --minify --format=iife --target=safari17 --outdir=dist --log-level=warning \
   --loader:.frag=text --loader:.vert=text --define:VERSION="\"$version\"" --define:import.meta.url=self.location.href
 cp static/*.{css,png,webmanifest} build/decoder.wasm dist/
-for f in index.html sw.js; do sed "s/@VERSION@/$version/g" "static/$f" > "dist/$f"; done
+sed "s/@VERSION@/$version/g" static/index.html > dist/index.html
 { echo "LMP Light web : code source sur https://github.com/Manadthan/lasermediaplayer (light-web/), licence GPL (COPYING)."; echo
   cat build/FFmpeg-SOURCES.txt; echo; cat build/FFmpeg-COPYING.LGPLv2.1.txt; } > dist/licenses.txt
 touch dist/.nojekyll

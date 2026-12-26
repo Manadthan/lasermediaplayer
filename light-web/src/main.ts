@@ -10,7 +10,6 @@ import { forgetImages } from "./images.ts";
 import { ArrangeView } from "./arrangeview.ts";
 import { FolderView } from "./folderview.ts";
 import { SyncView } from "./syncview.ts";
-import { OfflineView } from "./offlineview.ts";
 import { localOf } from "./core/sync.ts";
 import { Choices, type Kept } from "./core/choices.ts";
 import { CdPlayer } from "./cdplayer.ts";
@@ -67,20 +66,7 @@ let saved = read<Saved>("saved");
 let unkept = false;
 /** Où j'en suis, par disque et par épisode. */
 const advance = new Advance({ read, write: (key, v) => { try { write(key, v); } catch { if (!unkept) { unkept = true; log("ERREUR avancement non gardé : mémoire de la page pleine"); (episode ? caption : notice)("L'avancement n'est plus gardé : la mémoire de la page est pleine."); } } } });
-let discId = "", filter: Filter | "kept" = "all", allTitles = false, discNow = { name: "", id: "", label: "" };
-/** Épisodes gardés sur l'appareil (FEAT-086). */
-const offline = new OfflineView({
-  element, send: (m) => send(m), log, notice, label: (e) => (e.kind === "title" ? labelEpisode(e) : `${labelEpisode(e)}${e.kind === "us" ? ` (${US_NAME})` : ""}`), connected: () => connected(),
-  changed: () => { if (offline.active) notice(null); if (!$("player").hidden) return; if (filter === "kept" && !offline.files().length) filter = "all"; if (file && episodes.length) showTitles(allTitles); else if (!file) showFiles(); home(); vigil(); },
-  retry: () => { offline.lost = false; notice("Lecture des dossiers…"); showFiles(); home(); list(); },
-});
-/** Disques à montrer : ceux de Drive, plus ceux qui ne sont plus qu'ici ; sans Drive, ceux d'ici seulement. */
-const stock = () => { const here = offline.files(); return offline.away ? here : [...library.files, ...here.filter((f) => !library.files.some((x) => x.id === f.id))]; };
-const fits = (id: string, f: Filter | "kept") => (f === "kept" ? offline.has(id) : advance.matches(id, f));
-/** Téléchargement en cours : écran allumé, sinon l'appareil endort la page. */
-function vigil() { if ($("player").hidden) void awake(offline.active && !document.hidden); }
-/** Pas de téléchargement pendant une lecture, ni page cachée : il attend. */
-function hold() { send({ type: "hold", on: !$("player").hidden || document.hidden }); }
+let discId = "", filter: Filter = "all", allTitles = false;
 /** « Épisode 5 », nom du film, « Titre 3 » ; un point de reprise d'avant FEAT-074 n'a que le n° d'épisode. */
 const labelEpisode = (e: Playable) => (e.kind === "title" ? e.name || `Titre ${e.title}` : `Épisode ${e.number}`);
 const logged = (e: Playable) => (e.kind === "title" ? `titre ${e.title}` : `épisode ${e.number}`);
@@ -111,7 +97,7 @@ function signIn() {
 
 /** « Reprendre » ; son ISO n'est plus sur Drive : rien à reprendre, mais tout reste gardé. */
 function offer() {
-  $("resume").hidden = (!connected() && !offline.away) || !saved || folders.opened || (offline.away ? !offline.held(saved.file, saved.episode) : library.files.length > 0 && !stock().some((f) => f.id === saved!.file.id));
+  $("resume").hidden = !connected() || !saved || folders.opened || (library.files.length > 0 && !library.files.some((f) => f.id === saved!.file.id));
   if (saved) $("resume-button").textContent = `${resumeText(saved)} ${clock(saved.position)}`;
 }
 function home() {
@@ -119,16 +105,15 @@ function home() {
   $("connect").hidden = connected();
   $("install").hidden = standalone;
   $("forget").hidden = !read<string>("client");
-  $<HTMLInputElement>("client").value ||= read<string>("client") ?? "";                // jamais par-dessus une saisie
+  $<HTMLInputElement>("client").value = read<string>("client") ?? "";
   offer();
-  const busy = (!connected() && !offline.away) || ranger.opened || folders.opened;
-  offline.show(); if ((!connected() && !offline.away) || ranger.opened || folders.opened || cds.opened) $("offline").hidden = true;
+  const busy = !connected() || ranger.opened || folders.opened;
   $("isos").hidden = busy || file !== null || cds.opened;
   $("disc").hidden = busy || file === null || cds.opened;
   $("album").hidden = busy || !cds.opened;
-  $("arrange").hidden = !ranger.opened || folders.opened;
+  $("arrange").hidden = !connected() || !ranger.opened || folders.opened;
   $("folders").hidden = !connected() || !folders.opened;
-  $("sharing").hidden = $("isos").hidden || !roots() || !connected(); sharing.show();
+  $("sharing").hidden = $("isos").hidden || !roots(); sharing.show();
   $("choose-folders").hidden = !connected() || folders.opened;
 }
 
@@ -164,7 +149,6 @@ function card(s: Series, { box, discs }: Entry, badge: boolean) {
   if (badge && d.box) face.append(element("b", "badge", String(d.box.number)));
   const state = sum(discs.map((x) => advance.of(x.file.id))), done = progressOf(state), last = !pile && state.resume ? advance.known(d.file.id)?.last : undefined;
   if (done) face.append(element("b", "done", done));
-  if (discs.some((x) => offline.has(x.file.id))) face.append(element("b", "here", "Hors ligne"));
   if (last) { const bar = element("i", "advance"); bar.style.width = `${Math.min(100, (100 * last.ms) / last.of)}%`; face.append(bar); }
   b.append(face, element("span", "label", label), element("span", "detail", detail));
   b.setAttribute("aria-label", `${pile ? "Coffret " : ""}${s.name}, ${label}, ${detail}${done ? `, ${state.seen === state.total ? "tout vu" : `${state.seen} vus sur ${state.total}`}` : ""}`);
@@ -178,20 +162,20 @@ function go(to: typeof place) {
 }
 /** L'accueil : rangées par série ; une série ou un coffret en grille ; ou ce que trouve la recherche. */
 function showFiles() {
-  const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim(), played = read<Record<string, number>>("played") ?? {}, files = stock(), grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
-  shelves = arrange(files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0, kept());
+  const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim(), played = read<Record<string, number>>("played") ?? {}, grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
+  shelves = arrange(library.files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0, kept());
   near.disconnect(); list.replaceChildren();
   const series = shelves.find((s) => s.key === place.series), boxed = place.box ? shelves.flatMap((s) => entries(s).filter((e) => e.box?.key === place.box).map((e) => ({ s, e })))[0] : undefined;
   if ((place.series && !series) || (place.box && !boxed)) { place = {}; return showFiles(); }              // disparus de Drive
   $("chips").replaceChildren(); $("chips").hidden = shelves.length < 2 || q !== "" || boxed !== undefined;
   for (const s of [null, ...shelves]) { const b = element("button", (s?.key ?? undefined) === place.series ? "on" : "", s?.name ?? "Toutes"); b.onclick = () => go(s ? { series: s.key } : {}); $("chips").append(b); }
-  $("filters").replaceChildren(); $("filters").hidden = boxed !== undefined || !files.length;
-  for (const f of [...Object.keys(FILTERS) as Filter[], ...(offline.files().length ? ["kept" as const] : [])]) {
-    const b = element("button", f === filter ? "on" : "", `${f === "kept" ? "Hors ligne" : FILTERS[f]} (${files.filter((x) => fits(x.id, f)).length})`);
+  $("filters").replaceChildren(); $("filters").hidden = boxed !== undefined || !library.files.length;
+  for (const f of Object.keys(FILTERS) as Filter[]) {
+    const b = element("button", f === filter ? "on" : "", `${FILTERS[f]} (${library.files.filter((x) => advance.matches(x.id, f)).length})`);
     b.ariaPressed = String(f === filter); b.onclick = () => { filter = f; showFiles(); }; $("filters").append(b);
   }
   if (q || (filter !== "all" && !boxed)) {
-    const found = (q ? search(shelves, q) : (series ? [series] : shelves).flatMap((s) => s.discs.map((disc) => ({ series: s, disc })))).filter((x) => fits(x.disc.file.id, filter));
+    const found = (q ? search(shelves, q) : (series ? [series] : shelves).flatMap((s) => s.discs.map((disc) => ({ series: s, disc })))).filter((x) => advance.matches(x.disc.file.id, filter));
     list.append(...(found.length ? [grid("grid", ...found.map(({ series: s, disc: d }) => card(s, { box: null, discs: [d] }, true)))] : [document.createTextNode("Aucun disque ne correspond.")]));
     if (!found.length && filter !== "all") { const b = element("button", "", "Voir tous les disques"); b.onclick = () => { filter = "all"; $<HTMLInputElement>("filter").value = ""; showFiles(); }; list.append(document.createElement("br"), b); }
   } else if (boxed) {
@@ -205,20 +189,20 @@ function showFiles() {
     list.append(h, grid(alone ? "grid" : "row", ...entries(s).map((e) => card(s, e, false))));
     if (alone && s.name !== OTHER) { const b = element("button", "", "Renommer ou ranger"); b.onclick = () => ranger.series(s); list.append(b); }
   }
-  if (!series && !boxed && filter === "all" && !offline.away) list.append(...cds.row(q));
+  if (!series && !boxed && filter === "all") list.append(...cds.row(q));
 }
 const enlarge = (f: IsoFile) => { $("viewer").replaceChildren(picture(f, LARGE)); $("viewer").classList.remove("zoom"); $("viewer").hidden = $("viewer-close").hidden = false; };
 // Rangement à la main : gardé sur l'appareil, rien n'est modifié sur Drive
 const kept = () => read<Kept>("order") ?? {};
 const ranger = new ArrangeView({
-  element, choices: (k = kept()) => new Choices(k, seriesKey), save: (c, what) => { write("order", c.kept); log(`rangement : ${what}`); }, preview: (k) => arrange(stock(), library.images, new Map(library.folders), () => 0, k),
+  element, choices: (k = kept()) => new Choices(k, seriesKey), save: (c, what) => { write("order", c.kept); log(`rangement : ${what}`); }, preview: (k) => arrange(library.files, library.images, new Map(library.folders), () => 0, k),
   shown: (open, to) => { if (!open && to !== undefined) place = to === null ? {} : { series: to }; if (!open) { cds.leave(); file = null; showFiles(); } home(); },
 });
 // CD audio : lus par la page elle-même, le fil de lecture peut dormir écran éteint
 const cdDrive = new Drive(() => token?.value ?? "", { fetch: (...a) => fetch(...a), now: () => performance.now(), log, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
 /** Avancement partagé avec les autres appareils, Light et Plus (FEAT-085). */
 const sharing = new SyncView({
-  element, read, write, log, folder: () => (connected() && !offline.away ? roots()?.dvd.id ?? null : null), granted: () => (connected() ? token!.write ?? null : null), signIn, playing: () => !$("player").hidden,
+  element, read, write, log, folder: () => (connected() ? roots()?.dvd.id ?? null : null), granted: () => (connected() ? token!.write ?? null : null), signIn, playing: () => !$("player").hidden,
   local: () => advance.all(),
   apply: (doc) => {
     if (!advance.replace(localOf(doc))) return;
@@ -247,7 +231,6 @@ function showTitles(all: boolean) {
     parts.push(...(tracks.length ? tracks : ["aucun son lisible ici"]), ...(langs.length ? [`ST ${langs.join(", ")}`] : []));
     const key = keyOf(ep), at = advance.point(discId, key), seen = advance.seen(discId, key);
     if (at) parts.push(`Reprise ${clock(at.ms * 90)}`); else if (seen) parts.push("Vu");
-    const here = offline.row(file!, ep, discNow); if (here.state) parts.push(here.state);
     const go = element("button", "go", parts.join(" · ")), more = element("button", "more", "⋯"), menu = element("div", "menu"), li = element("li", seen ? "seen" : "", "", go, more, menu); menu.hidden = true;
     go.onclick = () => play(ep, at ? at.ms * 90 : 0, at?.track);
     more.setAttribute("aria-label", `Autres actions : ${labelEpisode(ep)}`); more.onclick = () => { const was = menu.hidden; for (const m of document.querySelectorAll<HTMLElement>("#episodes .menu")) m.hidden = true; menu.hidden = !was; };
@@ -255,7 +238,6 @@ function showTitles(all: boolean) {
     act("Lire depuis le début", () => play(ep, 0));
     act(seen ? "Marquer comme non vu" : "Marquer comme vu", change(() => { advance.mark(discId, key, !seen); sharing.soon(); }));
     if (at) act("Effacer la reprise", change(() => { advance.clear(file!.id, key); if (saved?.file.id === file!.id && saved.episode.title === ep.title) { saved = null; write("saved", null); } sharing.soon(); }));
-    for (const [text, go] of here.acts) act(text, () => { menu.hidden = true; go(); });
     $("episodes").append(li);
   }
   $("all-titles").hidden = all || !episodes.some((ep) => ep.minor);
@@ -266,7 +248,7 @@ function open(f: IsoFile) {
   file = f;
   scrollTo(0, 0); $("disc-images").replaceChildren(); $("disc-name").textContent = "Lecture du disque…"; $("episodes").replaceChildren(); $("all-titles").hidden = true;
   notice(null); home();
-  send({ type: "open", file: f, kept: offline.away || (offline.has(f.id) && !library.files.some((x) => x.id === f.id)) });
+  send({ type: "open", file: f });
 }
 
 const folders = new FolderView({
@@ -293,10 +275,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
   switch (m.type) {
     case "ready": log("décodeur prêt"); break;
     case "log": log(m.line); break;
-    case "packs": offline.receive(m.packs, m.free); break;
-    case "unkept": notice(m.message); break;
     case "isos":
-      if (offline.lost) { offline.lost = false; showFiles(); home(); }
       if (!same(library, { files: m.files, images: m.images, folders: m.folders })) {      // sinon l'accueil déjà affiché ne bouge pas
         library = { files: m.files, images: m.images, folders: m.folders }; try { write("library", library); } catch { /* trop grande pour être gardée */ }
         showFiles(); offer();
@@ -306,8 +285,8 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "cds": if (cds.receive(m.cds) && !file && !cds.opened) showFiles(); break;
     case "image": pictured(m.id, m.side, m.blob); break;
     case "disc":
-      episodes = m.episodes; subsOf = 0; discId = m.id; discNow = { name: m.name, id: m.id, label: m.label }; showImages(m.id, m.label);
-      if (!m.kept || !advance.known(file!.id)) advance.learn(file!.id, m.id, keysOf(m.episodes));      // hors ligne : pas tout le disque
+      episodes = m.episodes; subsOf = 0; discId = m.id; showImages(m.id, m.label);
+      advance.learn(file!.id, m.id, keysOf(m.episodes));
       if (saved?.file.id === file!.id) { const old = saved, ep = m.episodes.find((x) => x.title === old.episode.title); if (ep && old.duration === undefined) advance.adopt(m.id, keyOf(ep), { ms: Math.round(old.position / 90), track: old.track ?? "" }); }      // gardé avant FEAT-078
       $("disc-name").textContent = m.name;
       showTitles(false);
@@ -335,7 +314,7 @@ function failed(kind: string, message: string, culprit?: TrackId) {
   if (kind === "auth") {
     token = null; write("token", null);
     if (presenter) { remember(); halt(); expired(); }
-    else { notice(`${message}. Reconnecte-toi.`); if (offline.away) { file = null; showFiles(); } home(); }
+    else { notice(`${message}. Reconnecte-toi.`); home(); }
     return;
   }
   const text = kind === "network" ? `Réseau perdu (${message}).` : message;
@@ -344,7 +323,7 @@ function failed(kind: string, message: string, culprit?: TrackId) {
     const retry: Choice = ["Réessayer", () => play(ep, at, track)], swap = culprit ? tracksOf(ep).filter((t) => t !== culprit).map((t): Choice => [`Écouter : ${labelOf(ep, t)}`, () => play(ep, at, t)]) : [];
     tell(culprit && isFlac(culprit) ? `${labelOf(ep, culprit)} : ${text}` : text, ...(kind === "network" ? [retry, ...swap] : [...swap, retry]));
   }
-  else { if (kind === "network") offline.lost = true; notice(offline.away ? null : text); file = null; if (offline.away) showFiles(); home(); }
+  else { notice(text); file = null; home(); }
 }
 
 // ---------------------------------------------------------------- Lecteur
@@ -372,7 +351,7 @@ let wanted = true;                 // lecture demandée (false : pause)
 let halted = false;                // arrêt sur erreur : plus rien n'arrive
 let asked = 0;                     // instant du toucher, tant que l'image ne bouge pas encore
 let seeking = false;
-let lock: { released: boolean; release(): Promise<void> } | null = null;
+let lock: { release(): Promise<void> } | null = null;
 
 // Mesures : cumul de la lecture et fenêtre de 10 s
 let decodeMs: number[] = [], drawMs: number[] = [];
@@ -387,7 +366,6 @@ let line = "";
 async function awake(on: boolean) {
   try {
     if (!on) { await lock?.release(); lock = null; return; }
-    if (lock && !lock.released) return;
     lock = await navigator.wakeLock.request("screen");
   } catch (e) { log(`écran allumé non garanti : ${(e as Error).message}`); }
 }
@@ -402,7 +380,7 @@ function play(ep: Playable, from: number, on?: string) {
   const chosen = pick(ep, on, read<string>("track") ?? "fr_vf");
   if (!chosen) { closePlayer(); notice(`${labelEpisode(ep)} : aucun FLAC sur ton Drive, et le son du DVD n'est pas dans un format que la page sait lire.`); return; }
   const flac = isFlac(chosen) ? ep.flacs[chosen]! : null;
-  if (!connected() && !offline.held(file, ep)) {
+  if (!connected()) {
     if (file) { saved = { file, episode: ep, position: from, track: chosen }; write("saved", saved); }
     if (!$("player").hidden) expired(); else { token = null; notice("Ton accès Google a expiré."); home(); }
     return;
@@ -418,7 +396,7 @@ function play(ep: Playable, from: number, on?: string) {
   if (episode !== ep) { duration = 0; starts = []; }
   episode = ep; track = chosen; map = new TimeMap(flac?.steps ?? null, flac?.film);
   $("track").textContent = `Piste : ${labelOf(ep, chosen)}`; $("title").textContent = labelEpisode(ep);
-  $("home").hidden = true; $("player").hidden = false; hold();
+  $("home").hidden = true; $("player").hidden = false;
   loadSubtitles(ep); announce(ep);
   begin(from);
   void awake(true);
@@ -583,7 +561,6 @@ function closePlayer() {
   $("player").hidden = true; pace(1); bolt(false); compare(null); $("skip").hidden = true; clearTimeout(tapTimer); tapTimer = undefined; $("tapped").hidden = true;
   if (file) showTitles(allTitles);
   home();
-  if (was) { hold(); vigil(); }
   if (was) sharing.now();
 }
 /** Écarts image / son : médiane et p95 en valeur absolue. */
@@ -814,7 +791,7 @@ $("back").onclick = () => { file = null; notice(null); showFiles(); home(); scro
 $("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = saved; open(saved.file); } };
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
-$("forget").onclick = () => { write("client", null); $<HTMLInputElement>("client").value = ""; write("token", null); write("library", null); write("roots", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
+$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); write("roots", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("track").onclick = () => press("track", trackPanel);
 $("chapters").onclick = () => press("chapters", chapterPanel);
@@ -847,10 +824,8 @@ $("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, in
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan"); if (!document.hidden) sharing.home();
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }
-  lastFrame = 0; hold(); vigil();
+  lastFrame = 0;
 });
-// le réseau part ou revient : l'accueil suit, une lecture en cours continue
-for (const e of ["online", "offline"]) addEventListener(e, () => { log(e === "online" ? "réseau revenu" : "réseau coupé"); offline.lost = false; if (!$("player").hidden || !offline.files().length) return; if (!file) showFiles(); home(); if (e === "online" && connected()) list(); });
 addEventListener("pagehide", () => { remember(); write("playing", null); journal.save(); });
 $("video").addEventListener("webglcontextlost", () => { log("ERREUR contexte WebGL perdu"); renderer = null; failed("content", "Safari a retiré la mémoire de l'image : ferme la page puis rouvre-la."); });
 addEventListener("error", (e) => log(`ERREUR page : ${e.message}`));
@@ -865,7 +840,6 @@ if (back !== null) {
   if (typeof back === "string") { notice(back); log(`Google : ${back}`); }
   else { token = back; write("token", back); log(`Google : connecté pour ${Math.round((back.expiresAt - Date.now()) / 60_000)} min`); }
 }
-if (connected()) { send({ type: "token", token: token!.value }); showFiles(); if (roots()) { if (navigator.onLine) { list(); sharing.home(); } } else { cds.clear(); folders.open(); } }
+if (connected()) { send({ type: "token", token: token!.value }); showFiles(); if (roots()) { list(); sharing.home(); } else { cds.clear(); folders.open(); } }
 home();
-navigator.serviceWorker?.register("sw.js").catch((e: Error) => log(`page non gardée pour le hors-ligne : ${e.message}`));
 requestAnimationFrame(frame);
