@@ -1,9 +1,10 @@
-/** FEAT-070, FEAT-071 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, enchaînement, filtre d'image, mesures. */
+/** FEAT-070 à FEAT-072 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, sous-titres, enchaînement, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import { episodesIn, firstEpisode, shelf } from "./core/disc.ts";
 import type { IsoFile } from "./core/drive.ts";
 import { LABELS, type Profile } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
+import { LANGS, textAt, type Cue, type Lang } from "./core/subtitles.ts";
 import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
 import { Renderer } from "./render.ts";
@@ -25,6 +26,10 @@ interface Saved { file: IsoFile; episode: Playable; position: number; track?: Tr
 const TRACKS: Record<TrackId, string> = { fr_vf: "VF", dvd: "Japonais (DVD)" };
 /** Attente avant l'épisode suivant (s), comme Light. */
 const COUNTDOWN = 5;
+
+/** Taille des sous-titres : hauteur d'une ligne, en part de la hauteur de l'image (= `SubtitleSize`) ; marge du bas et des côtés. */
+const SIZES = { small: ["Petite", 0.045], medium: ["Moyenne", 0.058], large: ["Grande", 0.075] } as const, MARGIN = 0.06;
+type Size = keyof typeof SIZES;
 
 // ---------------------------------------------------------------- Accueil et connexion
 
@@ -113,10 +118,12 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       episodes = m.episodes;
       $("disc-name").textContent = `Dragon Ball Z, Vol. ${m.volume}`;
       $("episodes").replaceChildren();
-      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}${tracksOf(ep).map((t) => ` · ${TRACKS[t]}`).join("") || " · aucun son lisible ici"}`, () => play(ep, 0));
+      for (const ep of m.episodes) item($("episodes"), `Épisode ${ep.number}${tracksOf(ep).map((t) => ` · ${TRACKS[t]}`).join("") || " · aucun son lisible ici"}${langsOf(ep).length ? ` · ST ${langsOf(ep).map(upper).join(" ")}` : ""}`, () => play(ep, 0));
+      $("disc-note").hidden = !m.episodes.some((ep) => ep.dvdSubtitles.length);
       if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
       if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.number === s.episode.number); autoplay = null; if (ep) play(ep, s.position, s.track); }
       break;
+    case "subtitles": received(m.episode, m.lang, m.cues); break;
     case "start":
       duration = m.duration; aspect = m.aspect;
       log(`début du flux : ${m.detail}`);
@@ -214,6 +221,7 @@ function play(ep: Playable, from: number, on: TrackId = read<TrackId>("track") ?
   episode = ep; track = chosen; map = new TimeMap(chosen === "fr_vf" ? ep.voice!.steps : null);
   $("track").textContent = `Piste : ${TRACKS[chosen]}`; $("title").textContent = `Épisode ${ep.number}`;
   $("home").hidden = true; $("player").hidden = false;
+  loadSubtitles(ep);
   begin(from);
   void awake(true);
 }
@@ -226,7 +234,7 @@ function begin(from: number) {
   presenter = new Presenter<Frame>(map.toSound(from), recycle);
   sound.reset(run, map.toSound(from));
   windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; drawMs = []; intervals = []; drift = [];
-  tell(null);
+  tell(null); shownAt = 0; imageAt = from; subtitle();
   controls(true);
   send({ type: "play", run, episode: episode!, track, from });
 }
@@ -239,6 +247,63 @@ function switchTrack() {
   const at = map.toVideo(presenter.position);
   log(`piste ${TRACKS[other]} à ${clock(at)}`);
   prefer(other); play(episode, at, other);
+}
+
+// Sous-titres : calés sur l'image montrée, quelle que soit la piste son
+let subs = new Map<Lang, Cue[] | null>(), subsOf = 0;            // répliques reçues (null : illisibles) et leur épisode
+let imageAt = 0;                                                 // milieu de l'image montrée (90 kHz) : une réplique change sur l'image la plus proche
+const upper = (l: string) => l.toUpperCase();
+const langsOf = (ep: Playable) => LANGS.filter((l) => ep.subtitles[l]);
+/** Langues encore proposées ; celle qui s'affiche : la dernière choisie, si l'épisode l'a. */
+const offered = () => (episode ? langsOf(episode).filter((l) => subs.get(l) !== null) : []);
+const chosenLang = () => offered().find((l) => l === read<Lang>("subtitles")) ?? null;
+
+function loadSubtitles(ep: Playable) {
+  if (subsOf !== ep.number) { subs = new Map(); subsOf = ep.number; send({ type: "subtitles", episode: ep.number, files: ep.subtitles }); }
+  $("panel").hidden = true; labelSubtitles();
+}
+function received(number: number, lang: Lang, cues: Cue[] | null) {
+  if (number !== subsOf || !episode) return;
+  const waited = chosenLang() === lang;
+  subs.set(lang, cues);
+  if (!cues && waited) caption(`Sous-titres ${upper(lang)} illisibles.`);
+  labelSubtitles(); if (!$("panel").hidden) panel();
+  subtitle();
+}
+function labelSubtitles() { const l = chosenLang(); $("subtitles").textContent = `ST : ${l ? upper(l) : "Aucun"}`; }
+/** Réplique de l'image montrée ; toujours du texte, jamais du HTML. */
+function subtitle() {
+  const box = $("subtitle"), l = chosenLang(), text = l && !countdown ? textAt(subs.get(l) ?? [], imageAt / 90) : "";
+  if (box.textContent !== text) box.textContent = text;
+}
+/** Taille et place : dans l'image, au-dessus de la barre quand elle est là. */
+function placeSubtitle() {
+  const image = $("video").getBoundingClientRect(), box = $("subtitle"), h = image.height;
+  const bar = $("controls").classList.contains("off") ? innerHeight : $("bar").getBoundingClientRect().top;
+  box.style.fontSize = `${h * SIZES[size()][1]}px`; box.style.width = `${image.width * (1 - 2 * MARGIN)}px`;
+  box.style.bottom = `${innerHeight - Math.min(image.bottom - h * MARGIN, bar - 6)}px`;
+}
+const size = (): Size => { const s = read<Size>("subtitle-size"); return s && s in SIZES ? s : "medium"; };
+/** Choix des sous-titres : langues trouvées, « Aucun », taille ; ceux du DVD sont dits, pas cachés. */
+function panel() {
+  const box = $("panel"), now = chosenLang(), langs = offered();
+  const row = (...items: [string, boolean, () => void][]) => {
+    const d = document.createElement("div");
+    for (const [label, on, action] of items) { const b = document.createElement("button"); b.textContent = label; b.onclick = action; b.ariaPressed = String(on); if (on) b.className = "primary"; d.append(b); }
+    box.append(d);
+  };
+  const say = (text: string) => { const p = document.createElement("p"); p.textContent = text; box.append(p); };
+  const pick = (l: Lang | null) => () => {
+    write("subtitles", l); log(`sous-titres ${l ? upper(l) : "aucun"}${l && !subs.has(l) ? " (fichier en cours de lecture)" : ""}`);
+    box.hidden = true; labelSubtitles(); subtitle(); controls(true);
+  };
+  box.replaceChildren();
+  if (langs.length) {
+    row(...langs.map((l): [string, boolean, () => void] => [upper(l), l === now, pick(l)]), ["Aucun", now === null, pick(null)]);
+    row(...(Object.keys(SIZES) as Size[]).map((s): [string, boolean, () => void] => [SIZES[s][0], s === size(), () => { write("subtitle-size", s); placeSubtitle(); panel(); }]));
+  } else say("Aucun sous-titre pour cet épisode.");
+  if (episode?.dvdSubtitles.length) say(`Sur le DVD : ${episode.dvdSubtitles.join(", ")} (pas encore lisible ici).`);
+  box.hidden = false;
 }
 
 /** Ajoute les compteurs de la lecture en cours au total. */
@@ -324,10 +389,10 @@ function ended() {
     const left = Math.ceil((at - performance.now()) / 1000);
     if (left <= 0) go(); else tell(`Épisode ${next.number} dans ${left} s`, ["Lire maintenant", go], ["Annuler", () => { log("enchaînement annulé"); closePlayer(); }]);
   };
-  controls(false); step(); countdown = setInterval(step, 250);
+  controls(false); step(); countdown = setInterval(step, 250); subtitle();
 }
 
-function resize() { if (presenter) renderer?.fit(innerWidth, innerHeight, aspect); }
+function resize() { if (presenter) { renderer?.fit(innerWidth, innerHeight, aspect); placeSubtitle(); } }
 addEventListener("resize", resize);
 
 function jump(to: number) { if (presenter && !halted) { log(`saut vers ${clock(to)}`); begin(Math.min(Math.max(to, 0), Math.max(0, duration - 90_000))); } }
@@ -342,7 +407,9 @@ function toggle() {
 let hideAt = 0;
 function controls(show: boolean) {
   $("controls").classList.toggle("off", !show);
-  hideAt = show ? performance.now() + 3_500 : Infinity;
+  if (!show) $("panel").hidden = true;
+  hideAt = show && $("panel").hidden ? performance.now() + 3_500 : Infinity;
+  if (presenter) placeSubtitle();
   $("toggle").textContent = wanted ? "Pause" : "Lecture";
 }
 
@@ -357,7 +424,7 @@ function frame(now: number) {
   if (!p) return;
   if (p.state === "buffering" && !halted) {
     const still = p.still();
-    if (still) renderer!.draw(still);
+    if (still) { renderer!.draw(still); imageAt = map.toVideo(still.pts) + still.duration / 2; subtitle(); }
     const enough = p.complete || (p.queued >= START_FRAMES && progress !== null && (progress.complete || progress.ahead >= (p.rebuffers ? REBUFFER_AHEAD : fast() ? FAST_AHEAD : START_AHEAD))) && sound.ahead(p.position) >= SOUND_AHEAD;
     if (enough && p.queued && !sound.running) {
       if (now - asked > 1_500) tell("iOS retient le son.", ["Lancer le son", () => { asked = performance.now(); sound.unlock(); }]);
@@ -373,6 +440,7 @@ function frame(now: number) {
     const before = performance.now();
     renderer!.draw(f);
     drawMs.push(performance.now() - before);
+    imageAt = map.toVideo(f.pts) + f.duration / 2; subtitle();
     if (sound.playing) drift.push((f.pts - sound.raw(t) - later) / 90);
   }
   if (p.state !== "playing" && sound.playing) sound.pause();
@@ -432,6 +500,7 @@ $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear()
 $("forget").onclick = () => { write("client", null); write("token", null); token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("track").onclick = () => { switchTrack(); controls(true); };
+$("subtitles").onclick = () => { if ($("panel").hidden) panel(); else $("panel").hidden = true; controls(true); };
 $("toggle").onclick = toggle;
 $("minus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) - 900_000);
 $("plus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) + 900_000);
@@ -447,7 +516,7 @@ $("later").onclick = () => trim(10);
 $("trim").textContent = `${read<number>("trim") ?? 0} ms`;
 $("seek").oninput = () => { seeking = true; hideAt = Infinity; };
 $("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("seek").value) / 1000) * duration); };
-$("player").onclick = (e) => { if (!(e.target as HTMLElement).closest("button, input, #bar")) controls($("controls").classList.contains("off")); };
+$("player").onclick = (e) => { if (!(e.target as HTMLElement).closest("button, input, #bar, #panel")) controls($("controls").classList.contains("off")); };
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan");
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }

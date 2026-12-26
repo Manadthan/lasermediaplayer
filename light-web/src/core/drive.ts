@@ -7,7 +7,8 @@ export class DriveError extends Error {
   readonly kind: DriveKind;
   constructor(kind: DriveKind, message: string) { super(message); this.kind = kind; }
 }
-export interface IsoFile { id: string; name: string; size: number }
+/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle. */
+export interface IsoFile { id: string; name: string; size: number; modified?: string }
 export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
 
 const API = "https://www.googleapis.com/drive/v3/files";
@@ -33,6 +34,8 @@ export class Drive {
 
   listFlacs() { return this.list(".flac"); }
 
+  async listSubtitles() { return (await Promise.all([this.list(".srt"), this.list(".vtt")])).flat(); }
+
   /** Catalogues de Drive (`*.catalog.json`), lus ; un même fichier rangé deux fois n'est lu qu'une fois. */
   async catalogs(): Promise<{ name: string; text: string }[]> {
     const files = (await this.list("catalog.json")).filter((f, i, all) => isCatalog(f.name) && f.size > 0 && f.size < 4e6 &&
@@ -46,11 +49,11 @@ export class Drive {
     do {
       const q = new URLSearchParams({
         q: `name contains '${extension}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
-        pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size)",
+        pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size,modifiedTime)",
       });
       if (page) q.set("pageToken", page);
-      const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: { id: string; name: string; size?: string }[] };
-      for (const f of j.files) if (f.name.toLowerCase().endsWith(extension)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0) });
+      const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: { id: string; name: string; size?: string; modifiedTime?: string }[] };
+      for (const f of j.files) if (f.name.toLowerCase().endsWith(extension)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime });
       page = j.nextPageToken ?? "";
     } while (page);
     return out;

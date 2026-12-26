@@ -91,6 +91,9 @@ export class Disc {
   /** Pistes son de l'épisode. */
   async sounds(ep: Episode): Promise<DvdSound[]> { const t = this.titles[ep.title - 1]; return t ? (await this.set(t.set)).sounds : []; }
 
+  /** Sous-titres que le DVD déclare pour l'épisode (« FR », « Piste 2 ») : la page ne sait pas encore les montrer. */
+  async subtitles(ep: Episode): Promise<string[]> { const t = this.titles[ep.title - 1]; return t ? (await this.set(t.set)).subtitles : []; }
+
   /** Identifiant du disque dans les catalogues (= `DvdIndexer.discId`) : MD5 des dix premiers IFO, en secteurs entiers. */
   async id(): Promise<string> {
     const all = await Promise.all(Array.from({ length: 10 }, (_, n) => this.ifo(n)));
@@ -140,7 +143,7 @@ function records(d: Uint8Array): FsEntry[] {
 
 interface RawCell { mode: number; type: number; first: number; lastVobu: number; last: number; ms: number }
 interface Pgc { cells: RawCell[]; programs: number[]; map: { step: number; sectors: number[] } | null }
-interface Vts { vobs: number; titles: { pgcn: number; pgn: number }[][]; pgcs: Pgc[]; pal: boolean; vobus: number[]; sounds: DvdSound[] }
+interface Vts { vobs: number; titles: { pgcn: number; pgn: number }[][]; pgcs: Pgc[]; pal: boolean; vobus: number[]; sounds: DvdSound[]; subtitles: string[] }
 
 const bcd = (v: number) => ((v >> 4) & 15) * 10 + (v & 15);
 function duration(b: Uint8Array, o: number): number {
@@ -171,7 +174,7 @@ function parseVts(b: Uint8Array): Vts {
   });
   const ad = be32(b, 0xe4) * SECTOR;
   const vobus = ad && ad + 4 <= b.length ? Array.from({ length: Math.max(0, Math.floor((Math.min(be32(b, ad) + 1, b.length - ad) - 4) / 4)) }, (_, i) => be32(b, ad + 4 + i * 4)) : [];
-  return { vobs: be32(b, 0xc4), titles, pgcs, pal: ((be16(b, 0x200) >> 12) & 3) === 1, vobus, sounds: soundsOf(b) };
+  return { vobs: be32(b, 0xc4), titles, pgcs, pal: ((be16(b, 0x200) >> 12) & 3) === 1, vobus, sounds: soundsOf(b), subtitles: declaredSubtitles(b) };
 }
 
 /** Table des pistes son (= `VtsIfo.audioTracks`). */
@@ -179,6 +182,14 @@ function soundsOf(b: Uint8Array): DvdSound[] {
   return Array.from({ length: Math.min(8, be16(b, 0x202)) }, (_, i) => {
     const o = 0x204 + i * 8, kind = u8(b, o) >> 5, codec = ["AC-3", "?", "MPEG", "MPEG", "LPCM", "?", "DTS"][kind] ?? "?";
     return { stream: kind === 0 ? 0x80 + i : null, codec, lang: ((u8(b, o) >> 2) & 3) === 1 ? ascii(b, o + 2, 2).toLowerCase() : "" };
+  });
+}
+/** Table des sous-titres de l'IFO (= `VtsIfo.spuTracks`). */
+export function declaredSubtitles(b: Uint8Array): string[] {
+  const n = b.length < 0x256 ? 0 : Math.min(32, be16(b, 0x254), Math.floor((b.length - 0x256) / 6));
+  return Array.from({ length: n }, (_, i) => {
+    const o = 0x256 + i * 6, lang = (u8(b, o) & 3) === 1 ? ascii(b, o + 2, 2) : "";
+    return /^[A-Za-z]{2}$/.test(lang) ? lang.toUpperCase() : `Piste ${i + 1}`;
   });
 }
 /** Son d'origine : la piste japonaise, sinon la première (= `FilmAudio`). */

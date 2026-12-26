@@ -10,6 +10,7 @@ import { Drive, DriveError, type IsoFile } from "./core/drive.ts";
 import { Blocks, flacFrom, openFlac, type FlacInfo } from "./core/flac.ts";
 import { Store } from "./core/store.ts";
 import { Timeline } from "./core/timeline.ts";
+import { LANGS, parse, subtitlesOf, type Lang } from "./core/subtitles.ts";
 import { Skipper, TimeMap } from "./core/timemap.ts";
 import type { FromWorker, Playable, ToWorker, TrackId } from "./protocol.ts";
 
@@ -25,8 +26,8 @@ const drive = new Drive(() => token, {
 });
 let file: IsoFile | null = null;
 let disc: Disc | null = null;
-/** FLAC et catalogues de Drive, lus au premier disque ouvert. */
-let library: { flacs: IsoFile[]; catalog: Catalog } | null = null;
+/** FLAC, sous-titres et catalogues de Drive, lus au premier disque ouvert. */
+let library: { flacs: IsoFile[]; subtitles: IsoFile[]; catalog: Catalog } | null = null;
 /** Ce qui reste d'un saut ou d'une piste à l'autre : l'épisode ouvert, sa réserve et sa VF. */
 interface Voice { blocks: Blocks; info: FlacInfo }
 interface Ready { title: number; timeline: Timeline; store: Store; voice: Voice | null; quit: AbortController }
@@ -79,13 +80,25 @@ function fail(run: number | null, e: unknown) {
 
 /** Catalogues de Drive d'abord, puis celui de Plus ; un Drive sans catalogue lisible ne bloque rien, un accès expiré si. */
 async function readLibrary() {
-  const [flacs, sources] = await Promise.all([drive.listFlacs(), drive.catalogs().catch((e) => {
+  const without = (what: string) => (e: unknown): never[] => {
     if (e instanceof DriveError && e.kind === "auth") throw e;
-    log(`catalogues de Drive illisibles : ${(e as Error).message}`); return [];
-  })]);
+    log(`${what} de Drive illisibles : ${(e as Error).message}`); return [];
+  };
+  const [flacs, subtitles, sources] = await Promise.all([drive.listFlacs(), drive.listSubtitles().catch(without("sous-titres")), drive.catalogs().catch(without("catalogues"))]);
   const catalog = merge([...sources, { name: "", text: JSON.stringify(plus), embedded: true }]);
   log(`catalogues : ${catalog.loaded} (${sources.length} de Drive), ${catalog.discs.length} disques${catalog.errors.map((e) => ` ; ${e}`).join("")}`);
-  return { flacs, catalog };
+  return { flacs, subtitles, catalog };
+}
+
+/** Répliques d'un fichier de Drive ; aucune : illisible. */
+async function readSubtitles(episode: number, lang: Lang, f: IsoFile) {
+  const name = `sous-titres ${lang.toUpperCase()} de l'épisode ${episode}`;
+  try {
+    if (f.size < 1 || f.size > 4e6) throw new Error(`${f.size} octets`);
+    const { cues, ignored, charset } = parse(await drive.source(f).read(0, f.size));
+    log(`${name} : ${cues.length} répliques (${charset})${ignored ? `, ${ignored} illisibles ignorées` : ""}`);
+    post({ type: "subtitles", episode, lang, cues: cues.length ? cues : null });
+  } catch (e) { log(`ERREUR ${name} : ${(e as Error).message}`); post({ type: "subtitles", episode, lang, cues: null }); }
 }
 
 let current: AbortController | null = null;
@@ -242,6 +255,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "recycle": pool.push(m.buffer); wake(); return;
     case "heard": heard = m; listening?.(); listening = null; return;
     case "stop": stop(); forget(); return;
+    case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.episode, l, f); } return;
     case "list":
       try { post({ type: "isos", files: await drive.listIsos() }); } catch (x) { fail(null, x); }
       return;
@@ -250,15 +264,18 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       try {
         const t = performance.now(), [d, lib] = await Promise.all([Disc.open(drive.source(m.file)), library ?? readLibrary()]);
         library = lib;
-        const [id, dvd] = await Promise.all([d.id(), Promise.all(d.episodes.map((e) => d.sounds(e).then(original)))]);
+        const [id, dvd, own] = await Promise.all([d.id(), Promise.all(d.episodes.map((e) => d.sounds(e).then(original))), Promise.all(d.episodes.map((e) => d.subtitles(e)))]);
         if (file !== m.file) return;
         disc = d;
         log(`disque ${d.label} ouvert en ${Math.round(performance.now() - t)} ms`);
         const found = d.episodes.map((e) => voiceOf(lib.catalog, { id, label: d.label, volume: d.volume }, e.number, lib.flacs));
-        const episodes = d.episodes.map((e, i): Playable => ({ ...e, voice: found[i]?.rate === 1 ? { file: found[i].file, steps: found[i].steps } : null, dvd: dvd[i]?.stream ?? null }));
+        const episodes = d.episodes.map((e, i): Playable => ({ ...e, voice: found[i]?.rate === 1 ? { file: found[i].file, steps: found[i].steps } : null, dvd: dvd[i]?.stream ?? null,
+          subtitles: subtitlesOf(e.number, lib.subtitles), dvdSubtitles: own[i]! }));
         const odd = found.filter((v) => v && v.rate !== 1).length;
         log(`VF : ${episodes.filter((e) => e.voice).length} FLAC sur ${episodes.length}, ${found.filter((v) => v?.catalog).length} calés par un catalogue${odd ? `, ${odd} à un rythme non pris en charge` : ""} ; ` +
           `son du DVD : ${[...new Set(dvd.map((s) => (s ? `${s.lang || "?"} ${s.codec}` : "aucun")))].join(", ")}`);
+        log(`sous-titres : ${LANGS.map((l) => `${l.toUpperCase()} pour ${episodes.filter((e) => e.subtitles[l]).length}`).join(", ")} épisodes sur ${episodes.length} ; ` +
+          `déclarés par le DVD : ${[...new Set(own.flat())].join(", ") || "aucun"}`);
         post({ type: "disc", label: d.label, volume: d.volume, episodes });
       } catch (x) { if (file === m.file) fail(null, x); }
       return;

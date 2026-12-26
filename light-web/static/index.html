@@ -40,7 +40,7 @@
     <button id="back">‹ Tous les volumes</button>
     <h2 id="disc-name"></h2>
     <ul id="episodes"></ul>
-    <p>Les sous-titres ne sont pas encore lisibles ici.</p>
+    <p id="disc-note" hidden>Ce DVD a aussi ses propres sous-titres, pas encore lisibles ici.</p>
   </section>
 
   <footer>
@@ -53,6 +53,7 @@
 
 <div id="player" hidden>
   <canvas id="video"></canvas>
+  <div id="subtitle"></div>
   <pre id="stats"></pre>
   <div id="message" role="status" hidden><p></p><div></div></div>
   <div id="caption" role="status" hidden></div>
@@ -61,14 +62,16 @@
     <span id="title"></span>
     <div id="tools">
       <button id="track">Piste : VF</button>
+      <button id="subtitles" aria-label="Sous-titres">ST : Aucun</button>
       <button id="profile">Filtre : Puriste</button>
-      <button id="toggle-stats">Mesures</button>
     </div>
     <div id="shift">
       <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
       <span id="trim" aria-label="Réglage du son">0 ms</span>
       <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>
+      <button id="toggle-stats">Mesures</button>
     </div>
+    <div id="panel" hidden></div>
     <div id="bar">
       <button id="minus" aria-label="Reculer de 10 secondes">−10 s</button>
       <button id="toggle" class="primary">Pause</button>

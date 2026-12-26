@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
+import { TimeMap } from "../src/core/timemap.ts";
 import { after, before, test, afterEach } from "node:test";
 
 const iso = process.env.LIGHT_ISO ?? "", flac = process.env.LIGHT_FLAC ?? "", dist = new URL("../dist/", import.meta.url);
@@ -11,8 +12,14 @@ let chromium: any;
 try { chromium = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url)("playwright").chromium; } catch { /* absent */ }
 const skip = !existsSync(iso) || !existsSync(flac) ? "ISO ou FLAC absent" : !existsSync(new URL("index.html", dist)) ? "page non construite" : !chromium ? "Playwright absent" : false;
 const TYPES: Record<string, string> = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm", png: "image/png", webmanifest: "application/manifest+json", txt: "text/plain" };
+const STEPS: [number, number][] = [[0, -50], [60_000, -80], [600_000, 120], [1_000_000, -40]];
 /** Catalogue d'essai rangé sur Drive : une VF calée de l'épisode 104. */
-const CATALOG = JSON.stringify({ schema_version: 1, discs: [{ volume_id: "DBZ_VOL_18", episodes: [{ episode: 104, dvd_title: 4, external_audio_tracks: [{ id: "fr_vf", label: "x", lang: "fr", audio_file: "DBZ_104_FR_essai.flac", offset_ms: -50, segment_offsets: [{ from_video_ms: 60000, offset_ms: -80 }] }] }] }] });
+const CATALOG = JSON.stringify({ schema_version: 1, discs: [{ volume_id: "DBZ_VOL_18", episodes: [{ episode: 104, dvd_title: 4, external_audio_tracks: [{ id: "fr_vf", label: "x", lang: "fr", audio_file: "DBZ_104_FR_essai.flac", offset_ms: -50, segment_offsets: STEPS.slice(1).map(([from_video_ms, offset_ms]) => ({ from_video_ms, offset_ms })) }] }] }] });
+/** Sous-titres inventés : une réplique par période de 2 s, de 0,3 à 1,3 s. */
+const SUBS = ["DBZ_103_FR.srt", "DBZ_103_EN.srt", "DBZ_103_JA.srt", "DBZ_104_FR.srt", "DBZ_104_EN.srt"];
+const said = (ms: number, what: string) => (ms % 2000 >= 300 && ms % 2000 < 1300 ? `${what} n° ${Math.floor(ms / 2000)}` : "");
+const stamp = (ms: number) => `00:${String(Math.floor(ms / 60_000)).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;
+const srt = (name: string) => Array.from({ length: 740 }, (_, k) => `${k + 1}\n${stamp(k * 2000 + 300)} --> ${stamp(k * 2000 + 1300)}\n${said(k * 2000 + 300, name.includes("JA") ? "a < b &lt;b&gt;" : name.slice(4, 10))}\n`).join("\n");
 let server: Server, browser: any, file: FileHandle, voice: FileHandle, size = 0, voiceSize = 0, base = "";
 
 before(async () => {
@@ -31,12 +38,12 @@ before(async () => {
 after(async () => { await browser?.close(); server?.close(); await file?.close(); await voice?.close(); });
 
 /** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
-async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean }) {
+async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean }) {
   const context = await browser.newContext({ viewport: { width: 844, height: 390 } }), page = await context.newPage();
   const errors: string[] = [], outside: string[] = [], names: Record<string, [string, number][]> = {
     ".iso": [["DBGT_01 essai.iso", 5e9], ["DRAGONBALL_Z_42.iso", 5e9], ["DBZ_VOL_18.iso", size]], ".flac": net.mute ? [] : [["DBZ_103_FR_essai.flac", voiceSize], ["DBZ_104_FR_essai.flac", voiceSize]],
-    "catalog.json": [["ESSAI.catalog.json", CATALOG.length]],
-  }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c" };
+    "catalog.json": [["ESSAI.catalog.json", CATALOG.length]], ".srt": SUBS.map((n) => [n, Buffer.byteLength(srt(n))]), ".vtt": [],
+  }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c", ".srt": "t" };
   const files = (q: string) => { const k = Object.keys(names).find((x) => q.includes(`'${x}'`))!; return names[k]!.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, size: String(n) })); };
   let logins = 0, line = Promise.resolve();
   // écoute ce qui part vers le haut-parleur, sans rien changer
@@ -45,6 +52,18 @@ async function session(net: { mbit: number; expired?: boolean; down?: boolean; m
     (AudioNode.prototype as { connect: unknown }).connect = function (this: AudioNode, ...a: unknown[]) {
       if (a[0] === this.context.destination) { const n = this.context.createAnalyser(); (globalThis as Record<string, unknown>).ear = n; connect.call(this, n); }
       return connect.apply(this, a);
+    };
+  });
+  // relève chaque image envoyée à WebGL (son instant, tel que le fil de lecture l'a donné) et le texte montré avec elle
+  if (net.probe) await page.addInitScript(() => {
+    const g = globalThis as any, of = new WeakMap<ArrayBuffer, number>(), W = Worker, gl = WebGL2RenderingContext.prototype as any, up = gl.texSubImage2D;
+    g.images = [];
+    g.Worker = class extends W { constructor(u: string) { super(u); this.addEventListener("message", (e) => { if (e.data.type === "frame") of.set(e.data.frame.buffer, e.data.frame.pts); }); } };
+    let last = NaN;
+    gl.texSubImage2D = function (...a: any[]) {
+      const pts = of.get(a.at(-2)?.buffer);
+      if (pts !== undefined && pts !== last) { last = pts; queueMicrotask(() => g.images.push([pts, document.getElementById("subtitle")!.textContent, document.getElementById("track")!.textContent])); }
+      return up.apply(this, a);
     };
   });
   page.on("pageerror", (e: Error) => errors.push(e.message));
@@ -61,9 +80,15 @@ async function session(net: { mbit: number; expired?: boolean; down?: boolean; m
     if (net.expired || !/^Bearer JETON/.test(route.request().headers().authorization ?? "")) return route.fulfill({ status: 401, headers: h, body: "{}" });
     if (u.searchParams.get("alt") !== "media") return route.fulfill({ status: 200, headers: h, json: { files: files(u.searchParams.get("q")!) } });
     if (u.pathname.endsWith("/c1")) return route.fulfill({ status: 206, headers: h, body: CATALOG });
+    if (/\/t\d$/.test(u.pathname)) {
+      if (net.slowSubs) await new Promise((ok) => setTimeout(ok, 5_000));
+      const name = SUBS[Number(u.pathname.at(-1)) - 1]!;
+      return route.fulfill({ status: 206, headers: h, body: net.badSubs && name.includes("104_EN") ? "x".repeat(Buffer.byteLength(srt(name))) : srt(name) }).catch(() => {});
+    }
     const [, a, b] = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range)!, n = Number(b) - Number(a) + 1, body = Buffer.alloc(n);
     const flac = /\/s\d$/.test(u.pathname);
     if (!net.garbage && !(net.broken && flac)) await (flac ? voice : file).read(body, 0, n, Number(a));
+    if (net.dvdSubs) for (let o = body.indexOf("DVDVIDEO-VTS"); o >= 0; o = body.indexOf("DVDVIDEO-VTS", o + 1)) if (o + 0x262 <= n) Buffer.from([0, 2, 1, 0, 0x66, 0x72, 0, 0, 1, 0, 0x65, 0x6e, 0, 0]).copy(body, o + 0x254);
     const mine = line.then(() => new Promise<void>((ok) => setTimeout(ok, (n * 8) / net.mbit / 1000)));   // une seule ligne partagée
     line = mine; await mine; await new Promise((ok) => setTimeout(ok, 80));
     return route.fulfill({ status: 206, headers: h, body }).catch(() => {});
@@ -257,4 +282,106 @@ test("FEAT-071 : sans VF, japonais direct ; VF illisible, le japonais est propos
   await b.page.click("text=Écouter : Japonais (DVD)"); await b.heard("japonais après la panne");
   assert.deepEqual([...m.errors, ...b.errors], []);
   await b.close();
+});
+
+test("FEAT-072 A3 : sous-titres calés sur l'image, en VF à 4 paliers puis en japonais, avant et après 3 sauts", { skip, timeout: 150_000 }, async () => {
+  const s = await session({ mbit: 60, probe: true }), { page } = s, map = new TimeMap(STEPS);
+  await page.click("text=/Épisode 104 .* ST FR EN$/"); await s.heard("104");
+  assert.equal(await page.textContent("#subtitles"), "ST : Aucun"); assert.equal(await page.textContent("#subtitle"), "");
+  await s.tap("subtitles"); await page.click("#panel >> text=FR");
+  assert.equal(await page.textContent("#subtitles"), "ST : FR"); assert.ok(await page.isHidden("#panel"));
+  for (const track of ["Piste : VF", "Piste : Japonais (DVD)"]) {
+    if (track !== "Piste : VF") { await s.tap("track"); await s.heard("japonais"); }
+    assert.equal(await page.textContent("#track"), track);
+    for (const to of [0, 39, 404, 674]) {                                              // le palier suivant tombe 2 s après chaque saut
+      await s.slide(to); await s.until("saut", async () => Math.abs((await s.seconds()) - to * 1.48) < 4 && (await page.isHidden("#message")));
+      await page.waitForTimeout(6_500);
+    }
+  }
+  const images = await page.evaluate(() => (globalThis as any).images) as [number, string, string][];
+  let starts = 0, ends = 0, worst = 0, wrong = 0, seen = 0, before: { at: number; text: string } | null = null;
+  const first = images.findIndex(([, t]) => t !== "");
+  for (const [pts, text, track] of images.slice(first)) {
+    const at = (track === "Piste : VF" ? map.toVideo(pts) : pts) / 90;
+    seen++; if (text !== said(at, "104_FR") && text !== said(at + 25, "104_FR")) wrong++;
+    if (before && at > before.at && at - before.at < 90 && text !== before.text) {      // une réplique commence ou finit
+      const edge = Math.floor((at + 100) / 2000) * 2000 + (text ? 300 : 1300);
+      worst = Math.max(worst, Math.abs(at - edge)); if (text) starts++; else ends++;
+    }
+    before = { at, text };
+  }
+  console.log(`A3 : ${seen} images, ${wrong} avec un autre texte que celui de leur instant ; ${starts} débuts, ${ends} fins, écart max ${worst.toFixed(1)} ms`);
+  assert.equal(wrong, 0); assert.ok(starts >= 10 && ends >= 10); assert.ok(worst <= 42);
+  assert.deepEqual(s.errors, []);
+  await s.close();
+});
+
+test("FEAT-072 A4 : choix gardé, taille, place, fichier illisible, sous-titres du DVD", { skip, timeout: 150_000 }, async () => {
+  const s = await session({ mbit: 60, badSubs: true, dvdSubs: true }), { page } = s;
+  const box = () => page.evaluate(() => { const r = (id: string) => document.getElementById(id)!.getBoundingClientRect(), t = r("subtitle"), v = r("video"), b = r("bar"); return { top: t.top, bottom: t.bottom, left: t.left, right: t.right, image: [v.top, v.bottom, v.left, v.right, v.height], bar: b.top, off: document.getElementById("controls")!.classList.contains("off"), font: parseFloat(getComputedStyle(document.getElementById("subtitle")!).fontSize) }; }) as Promise<any>;
+  const shown = async () => s.until("réplique", async () => (await page.textContent("#subtitle")) !== "");
+  const pick = async (l: string) => { if (await page.isHidden("#panel")) await s.tap("subtitles"); await page.click(`#panel >> text="${l}"`); };
+  await page.waitForSelector("#episodes button");
+  const labels = await page.locator("#episodes button").allTextContents();
+  assert.deepEqual([labels[0], labels[2]], ["Épisode 103 · VF · Japonais (DVD) · ST FR EN JA", "Épisode 105 · Japonais (DVD)"]);
+  assert.ok(await page.isVisible("#disc-note"));
+  await page.click("text=/Épisode 103/"); await s.heard("103");
+  // en pause sur une réplique : le choix s'affiche tout de suite, comme du texte
+  await s.until("4 s", async () => (await s.seconds()) >= 4);
+  await pick("JA"); await shown(); assert.match(await page.textContent("#subtitle"), /^a < b &lt;b&gt; n° \d+$/); assert.equal(await page.locator("#subtitle *").count(), 0);
+  await s.tap("toggle"); const held = await page.textContent("#subtitle"); await page.waitForTimeout(700); assert.equal(await page.textContent("#subtitle"), held, "pause");
+  await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /FR.*EN.*JA.*Aucun.*Petite.*Moyenne.*Grande.*Sur le DVD : FR, EN \(pas encore lisible ici\)/);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-panneau.png") });
+  const quick = await page.evaluate(() => { const t = performance.now(), b = [...document.querySelectorAll("#panel button")].find((x) => x.textContent === "FR") as HTMLElement; b.click(); return [document.getElementById("subtitle")!.textContent, performance.now() - t]; }) as [string, number];
+  assert.match(quick[0], /^103_FR n° \d+$/); assert.ok(quick[1] <= 500);
+  for (const [label, part] of [["Petite", 0.045], ["Grande", 0.075], ["Moyenne", 0.058]] as const) { await pick(label); const b = await box(); assert.ok(Math.abs(b.font - part * b.image[4]) < 0.5, `${label} ${b.font}`); }
+  await s.tap("subtitles");                                                             // referme le panneau
+  let b = await box(); assert.ok(!b.off && b.bottom <= b.bar && b.top > b.image[0], "au-dessus de la barre");
+  await s.tap("toggle"); await s.until("barre cachée", async () => (await box()).off); await shown();
+  b = await box(); assert.ok(b.bottom <= b.image[1] && b.bottom > b.bar && b.left >= b.image[2] && b.right <= b.image[3], "dans l'image");
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-st.png") });
+  await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(200); await shown();
+  b = await box(); assert.ok(b.bottom <= b.image[1] && b.top >= b.image[0] && b.right <= b.image[3], "à la verticale");
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-st-v.png") });
+  await page.setViewportSize({ width: 844, height: 390 });
+  // épisode suivant, seul ; anglais illisible pour le 104, préférence gardée
+  await pick("EN"); await s.slide(998);
+  await s.until("carte", async () => /Épisode 104 dans/.test(await page.textContent("#message")), 30_000); assert.equal(await page.textContent("#subtitle"), "");
+  await page.click("text=Lire maintenant");
+  await s.until("illisible dit", async () => (await page.textContent("#caption")) === "Sous-titres EN illisibles."); await s.heard("104");
+  assert.equal(await page.textContent("#subtitles"), "ST : Aucun");
+  await s.tap("subtitles"); assert.deepEqual(await page.locator("#panel div:first-child button").allTextContents(), ["FR", "Aucun"]); await s.tap("subtitles");
+  await s.tap("quit"); await page.click("text=/Épisode 105/"); await s.heard("105");     // aucun sous-titre
+  await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^Aucun sous-titre pour cet épisode\./);
+  await s.tap("quit"); await page.click("text=/Épisode 103/"); await s.heard("103"); assert.equal(await page.textContent("#subtitles"), "ST : EN");
+  await s.slide(300); await s.until("saut", async () => (await s.seconds()) > 430); await s.heard("après le saut"); await shown();
+  await page.reload(); await page.click("text=/Reprendre l'épisode 103 à/"); await s.heard("reprise"); await shown();
+  assert.match(await page.textContent("#subtitle"), /^103_EN/);
+  await pick("Aucun"); assert.equal(await page.textContent("#subtitle"), "");
+  const j = await s.journal();
+  assert.match(j, /sous-titres : FR pour 2, EN pour 2, JA pour 1 épisodes sur 6 ; déclarés par le DVD : FR, EN/); assert.ok(!/DBZ_10|n° \d/.test(j), "ni nom ni texte au journal");
+  assert.deepEqual(s.errors, []); assert.deepEqual(s.outside, []);
+  await s.close();
+});
+
+test("FEAT-072 A5 : sous-titres affichés, 3 × 25 s sans image perdue ; fichiers lents, démarrage inchangé", { skip, timeout: 200_000 }, async () => {
+  const starts: number[][] = [];
+  for (const slowSubs of [false, true]) {
+    const s = await session({ mbit: 40, slowSubs }), { page } = s;
+    await page.evaluate(() => localStorage.setItem("lmp.subtitles", '"fr"'));
+    for (let k = 0; k < 5; k++) { await page.click("text=/Épisode 103/"); await s.heard("103"); await s.tap("quit"); }
+    starts.push([...(await s.journal()).matchAll(/démarrage en (\d+) ms/g)].map((m) => Number(m[1])).sort((a, b) => a - b));
+    if (!slowSubs) {
+      for (let k = 0; k < 3; k++) {
+        await page.click("text=/Épisode 103/"); await s.heard("103"); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000);
+        assert.equal(await page.textContent("#subtitles"), "ST : FR"); await s.tap("quit");
+      }
+      const runs = [...(await s.journal()).matchAll(/BILAN.*?(\d+) perdues.*méd ([\d.]+)/g)].slice(-3).map((m) => [Number(m[1]), Number(m[2])]);
+      console.log(`A5 : images perdues et écart médian par passage ${JSON.stringify(runs)}`);
+      assert.equal(runs.length, 3); assert.ok(runs.every(([lost, med]) => lost === 0 && med! <= 15));
+    }
+    assert.deepEqual(s.errors, []); await s.close();
+  }
+  console.log(`A5 : démarrages ${starts[0]} ms ; fichiers lents ${starts[1]} ms`);
+  assert.ok(starts[1]![2]! - starts[0]![2]! <= 300);
 });

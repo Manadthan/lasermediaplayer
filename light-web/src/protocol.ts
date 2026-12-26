@@ -2,18 +2,22 @@
 import type { DriveKind, IsoFile } from "./core/drive.ts";
 import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
+import type { Cue, Lang } from "./core/subtitles.ts";
 import type { Steps } from "./core/timemap.ts";
 
 /** Pistes, avec les noms de Light : FLAC de la VF, son du DVD. */
 export type TrackId = "fr_vf" | "dvd";
-/** Épisode du disque ; [voice] : sa VF et ses paliers ; [dvd] : sous-flux AC-3 ; null : piste absente ou que la page ne lit pas. */
-export interface Playable extends Episode { voice: { file: IsoFile; steps: Steps } | null; dvd: number | null }
+/**
+ * Épisode du disque ; [voice] : sa VF et ses paliers ; [dvd] : sous-flux AC-3 ; null : piste absente ou que la page ne lit pas.
+ * [subtitles] : SRT de Drive ; [dvdSubtitles] : ceux que le DVD déclare. */
+export interface Playable extends Episode { voice: { file: IsoFile; steps: Steps } | null; dvd: number | null; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: string[] }
 
 export type ToWorker =
   | { type: "token"; token: string }
   | { type: "list" }
   | { type: "open"; file: IsoFile }
   | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image
+  | { type: "subtitles"; episode: number; files: Partial<Record<Lang, IsoFile>> }
   | { type: "heard"; run: number; sample: number }                                // le son en est là : décoder la suite
   | { type: "stop" }
   | { type: "recycle"; buffer: ArrayBuffer };
@@ -29,6 +33,7 @@ export type FromWorker =
   | { type: "ready" }
   | { type: "isos"; files: IsoFile[] }
   | { type: "disc"; label: string; volume: number; episodes: Playable[] }
+  | { type: "subtitles"; episode: number; lang: Lang; cues: Cue[] | null }           // null : illisible
   | { type: "start"; run: number; duration: number; aspect: number; detail: string }
   | { type: "sound"; run: number; block: SoundBlock }
   | { type: "sound-end"; run: number }

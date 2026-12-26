@@ -1,14 +1,14 @@
-# LMP Light web (FEAT-070, FEAT-071)
+# LMP Light web (FEAT-070 à FEAT-072)
 
 LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
-dessine en WebGL 2. Volumes Dragon Ball Z, VF en FLAC ou son japonais du DVD (le son donne l'heure), épisode suivant, filtre
-`Puriste` ou `Anime 90s`, images entrelacées comprises. **Pas encore** : sous-titres, autres disques, réduction du grain,
+dessine en WebGL 2. Volumes Dragon Ball Z, VF en FLAC ou son japonais du DVD (le son donne l'heure), sous-titres SRT, épisode suivant, filtre
+`Puriste` ou `Anime 90s`, images entrelacées comprises. **Pas encore** : sous-titres du DVD, autres disques, réduction du grain,
 choix de la meilleure trame (`HISTORY`, FEAT-045).
 
 | Élément | Origine |
 |---|---|
 | `decoder/` | `light/src/main/cpp/lmp_mpeg2.c`, `lmp_ac3.c` (son du DVD) et le FFmpeg épinglé de `light/ffmpeg/build.sh`, compilés par Emscripten 7.0.5 |
-| `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` et, pour les catalogues, `test/catalog.test.ts` (catalogues inventés de `test/catalogs/`) |
+| `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` et, pour les catalogues, `test/catalog.test.ts` (catalogues inventés de `test/catalogs/`) et `test/subtitles.test.ts` (sous-titres inventés de `test/subtitles/`) |
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
 | `offsets.mjs` | décalages de la VF tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
 | `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |

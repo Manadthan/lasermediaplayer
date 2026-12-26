@@ -1,6 +1,7 @@
 package io.github.manadthan.lmplight.core
 
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
+import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.FileByteSource
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -9,8 +10,8 @@ import java.io.File
 /**
  * FEAT-070 A2 — référence pour les tests de `light-web/` : cellules et images de l'ép. 103 vues par light-core, avec leur
  * instant dans le FLAC de la VF (µs) et « 1 » si l'image est présentée.
- * FEAT-071 A1 : aussi l'identifiant du disque et l'instant des paquets du son du DVD ; A4 : VF des catalogues d'essai. Écrit
- * seulement si `LIGHT_WEB_REFERENCE` (fichier de sortie) est défini et que l'ISO est fourni (`-Plight.iso`).
+ * FEAT-071 A1 : aussi l'identifiant du disque et l'instant des paquets du son du DVD ; A4 : VF des catalogues d'essai.
+ * FEAT-072 A1, A2 : sous-titres d'essai. Écrit seulement si `LIGHT_WEB_REFERENCE` (fichier de sortie) est défini et que l'ISO est fourni (`-Plight.iso`).
  */
 class WebReferenceTest {
     @Test fun export() {
@@ -65,5 +66,23 @@ class WebReferenceTest {
                 .firstOrNull { it.id == "fr_vf" }
             "$q\t" + (vf?.let { "${it.file.name}\t${if (it.fromCatalog) 1 else 0}\t" + it.timeMap().segments.joinToString(" ") { (a, b) -> "$a:$b" } } ?: "aucune")
         })
+    }
+
+    /** FEAT-072 A1, A2 — `light-web/test/subtitles/` : répliques de chaque fichier, puis fichier retenu par épisode et par langue. */
+    @Test fun exportSubtitles() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("export non demandé", out != null)
+        val dir = File("../light-web/test/subtitles")
+        File("$out.subtitles").bufferedWriter().use { w ->
+            for (f in dir.listFiles()!!.filter { it.extension in EpisodeSubtitles.READABLE }.sortedBy { it.name }) {
+                val p = SrtParser.parse(f.readBytes())
+                w.write("${f.name}\t${p.charset}\t${p.ignored}\n")
+                p.cues.forEach { w.write("${it.startMs}\t${it.endMs}\t${it.text.replace("\n", "|")}\n") }
+                val track = SubtitleTrack("", p.cues)
+                w.write((0L..25_000L step 250).joinToString(" ", "à\t", "\n") { "${track.textAt(it)?.length ?: 0}" })
+            }
+            val files = File(dir, "names.txt").readLines().filter { it.isNotEmpty() }.map { CloudFile(it, it, 1, null) }
+            for (e in 1..291) EpisodeSubtitles.forEpisode(e, files).forEach { (lang, f) -> w.write("$e\t$lang\t${f.path}\n") }
+        }
     }
 }
