@@ -98,6 +98,13 @@ function store() {
   }), t);
   return { s, seen, never };
 }
+test("réserve : la suite a échoué, la page n'attend plus une avance qui ne viendra pas", async () => {
+  const { s, seen, never } = store();
+  s.aim(0); assert.equal(s.complete, false); await s.take(0, never); seen.failing = true;
+  for (const t = Date.now(); !s.complete; await new Promise((ok) => setTimeout(ok, 5))) assert.ok(Date.now() - t < 2_000, "panne jamais vue");
+  let i = 1; await assert.rejects(async () => { for (;; i++) await s.take(i, never); }, /panne/);
+  seen.failing = false; s.aim(i); assert.equal(s.complete, false, "nouvel essai"); await s.take(i, never);
+});
 test("réserve : ordre gardé, cellules disjointes, mémoire et parallélisme bornés", async () => {
   const { s, seen, never } = store();
   let v = 0, i = 0;

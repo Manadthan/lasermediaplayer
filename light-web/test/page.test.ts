@@ -75,6 +75,14 @@ test("réseau trop lent : mise en mémoire puis reprise seule ; panne : message 
   await s.close();
 });
 
+test("coupure avec moins de 3 s en réserve : jouées, puis panne annoncée", { skip, timeout: 120_000 }, async () => {
+  for (const mbit of [6, 9]) {                                       // réserve courte : quelques morceaux seulement devant la lecture
+    const net: { mbit: number; down?: boolean } = { mbit }, s = await session(net), { page } = s;
+    await page.click("text=Épisode 103"); await s.until("début", async () => /début du flux/.test(await s.journal()), 40_000);
+    net.down = true; await s.until("panne annoncée", async () => /Réseau perdu/.test(await page.textContent("#message")), 50_000);
+    net.down = false; net.mbit = 40; await page.click("text=Réessayer"); await s.until("reprise", async () => (await page.isHidden("#message")) && (await s.seconds()) >= 2, 30_000); assert.deepEqual(s.errors, []); await s.close();
+  }
+});
 test("synchro sur 25 s : écart image/son, sauts dans la réserve sans relecture", { skip, timeout: 120_000 }, async () => {
   const s = await session({ mbit: 25 }), { page } = s;
   await page.click("text=Épisode 103");

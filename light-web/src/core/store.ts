@@ -40,7 +40,8 @@ export class Store {
   get held() { let n = 0; for (const e of this.entries.values()) n += e.size; return n; }
   /** Octets reçus d'affilée à partir du prochain morceau à décoder. */
   get ready() { let n = 0; for (let i = this.from; this.has(i); i++) n += this.entries.get(i)!.size; return n; }
-  get complete() { let i = this.from; while (this.has(i)) i++; return i >= this.plan.length; }
+  /** Rien de plus n'arrivera seul : tout est là, ou la suite a échoué (la lecture annonce la panne en y arrivant). */
+  get complete() { let i = this.from; while (this.has(i)) i++; return i >= this.plan.length || this.entries.get(i)?.failed === true; }
 
   private bytes(i: number) { return this.plan[i]!.count * SECTOR; }
 
