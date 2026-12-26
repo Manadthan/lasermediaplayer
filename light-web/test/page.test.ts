@@ -108,10 +108,10 @@ test("fichier qui n'est pas un DVD : message clair", { skip, timeout: 30_000 }, 
 test("FEAT-071 : accueil rangé ; piste changée dans les deux sens, au même endroit, et gardée", { skip, timeout: 120_000 }, async () => {
   const s = await session({ mbit: 40 }), { page } = s;
   await page.click("#back");
-  assert.deepEqual(await page.locator("#iso-list button").allTextContents(), ["Vol. 18 · épisodes 103 à 108", "Vol. 42 · épisodes 244 à 249", "Disque 1 · épisodes 1 à 6"]);
+  assert.deepEqual(await page.locator("#iso-list .card").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label"))), ["Dragon Ball Z, Vol. 18, ép. 103-108", "Dragon Ball Z, Vol. 42, ép. 244-249", "Dragon Ball GT, Disque 1, ép. 1-6"]);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-accueil.png") });
   
-  await page.click("text=/Vol. 18/");
+  await page.click('[aria-label*="Vol. 18"]');
   await page.click("text=Épisode 103 · VF · Japonais (DVD)");
   await s.heard("VF"); await s.slide(400); await s.until("saut", async () => (await s.seconds()) > 500); await s.heard("VF après le saut");
   for (const name of ["Japonais (DVD)", "VF", "Japonais (DVD)"]) {
@@ -179,7 +179,7 @@ test("FEAT-071 : sans VF, japonais direct ; VF illisible, le japonais est propos
 
 test("FEAT-072 A3 : sous-titres calés sur l'image, en VF à 4 paliers puis en japonais, avant et après 3 sauts", { skip, timeout: 150_000 }, async () => {
   const s = await session({ mbit: 60, probe: true }), { page } = s, map = new TimeMap(STEPS);
-  await page.click("text=/Épisode 104 .* ST FR EN$/"); await s.heard("104");
+  await page.click("text=/Épisode 104 .* ST FR, EN$/"); await s.heard("104");
   assert.equal(await page.textContent("#subtitles"), "ST : Aucun"); assert.equal(await page.textContent("#subtitle"), "");
   await s.tap("subtitles"); await page.click("#panel >> text=FR");
   assert.equal(await page.textContent("#subtitles"), "ST : FR"); assert.ok(await page.isHidden("#panel"));
@@ -216,14 +216,13 @@ test("FEAT-072 A4 : choix gardé, taille, place, fichier illisible, sous-titres 
   const pick = async (l: string) => { if (await page.isHidden("#panel")) await s.tap("subtitles"); await page.click(`#panel >> text="${l}"`); };
   await page.waitForSelector("#episodes button");
   const labels = await page.locator("#episodes button").allTextContents();
-  assert.deepEqual([labels[0], labels[2]], ["Épisode 103 · VF · Japonais (DVD) · ST FR EN JA", "Épisode 105 · Japonais (DVD)"]);
-  assert.ok(await page.isVisible("#disc-note"));
+  assert.deepEqual([labels[0], labels[2]], ["Épisode 103 · VF · Japonais (DVD) · ST FR, EN, JA, FR (DVD), EN (DVD)", "Épisode 105 · Japonais (DVD) · ST FR (DVD), EN (DVD)"]);
   await page.click("text=/Épisode 103/"); await s.heard("103");
   // en pause sur une réplique : le choix s'affiche tout de suite, comme du texte
   await s.until("4 s", async () => (await s.seconds()) >= 4);
   await pick("JA"); await shown(); assert.match(await page.textContent("#subtitle"), /^a < b &lt;b&gt; n° \d+$/); assert.equal(await page.locator("#subtitle *").count(), 0);
   await s.tap("toggle"); const held = await page.textContent("#subtitle"); await page.waitForTimeout(700); assert.equal(await page.textContent("#subtitle"), held, "pause");
-  await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /FR.*EN.*JA.*Aucun.*Petite.*Moyenne.*Grande.*Sur le DVD : FR, EN \(pas encore lisible ici\)/);
+  await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^FREN.*JAFR \(DVD\)EN \(DVD\)Aucun.*Petite.*Moyenne.*Grande$/);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-panneau.png") });
   const quick = await page.evaluate(() => { const t = performance.now(), b = [...document.querySelectorAll("#panel button")].find((x) => x.textContent === "FR") as HTMLElement; b.click(); return [document.getElementById("subtitle")!.textContent, performance.now() - t]; }) as [string, number];
   assert.match(quick[0], /^103_FR n° \d+$/); assert.ok(quick[1] <= 500);
@@ -242,10 +241,10 @@ test("FEAT-072 A4 : choix gardé, taille, place, fichier illisible, sous-titres 
   await s.until("carte", async () => /Épisode 104 dans/.test(await page.textContent("#message")), 30_000); assert.equal(await page.textContent("#subtitle"), "");
   await page.click("text=Lire maintenant");
   await s.until("illisible dit", async () => (await page.textContent("#caption")) === "Sous-titres EN illisibles."); await s.heard("104");
-  assert.equal(await page.textContent("#subtitles"), "ST : Aucun");
-  await s.tap("subtitles"); assert.deepEqual(await page.locator("#panel div:first-child button").allTextContents(), ["FR", "Aucun"]); await s.tap("subtitles");
-  await s.tap("quit"); await page.click("text=/Épisode 105/"); await s.heard("105");     // aucun sous-titre
-  await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^Aucun sous-titre pour cet épisode\./);
+  assert.equal(await page.textContent("#subtitles"), "ST : EN (DVD)");                   // le DVD le remplace
+  await s.tap("subtitles"); assert.deepEqual(await page.locator("#panel div:first-child button").allTextContents(), ["FR", "FR (DVD)", "EN (DVD)", "Aucun"]); await s.tap("subtitles");
+  await s.tap("quit"); await page.click("text=/Épisode 105/"); await s.heard("105");     // aucun fichier
+  await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^FR \(DVD\)EN \(DVD\)Aucun$/);
   await s.tap("quit"); await page.click("text=/Épisode 103/"); await s.heard("103"); assert.equal(await page.textContent("#subtitles"), "ST : EN");
   await s.slide(300); await s.until("saut", async () => (await s.seconds()) > 430); await s.heard("après le saut"); await shown();
   await page.reload(); await page.click("text=/Reprendre l'épisode 103 à/"); await s.heard("reprise"); await shown();
@@ -281,7 +280,7 @@ test("FEAT-072 A5 : sous-titres affichés, 3 × 25 s sans image perdue ; fichier
 
 test("FEAT-073 A3 : VF, JP TV et DVD, au même endroit, chacun avec son vrai son, sous-titres calés", { skip, timeout: 170_000 }, async () => {
   const s = await session({ mbit: 25, jp: true, probe: true }), { page } = s, all = ["VF", "JP TV", "Japonais (DVD)"];
-  assert.equal(await page.locator("#episodes button").first().textContent(), "Épisode 103 · VF · JP TV · Japonais (DVD) · ST FR EN JA");
+  assert.equal(await page.locator("#episodes button").first().textContent(), "Épisode 103 · VF · JP TV · Japonais (DVD) · ST FR, EN, JA");
   await page.evaluate(() => localStorage.setItem("lmp.subtitles", '"fr"'));
   await page.click("text=/Épisode 103/"); await s.heard("VF");
   await s.tap("track"); assert.deepEqual(await page.locator("#panel button").allTextContents(), all);

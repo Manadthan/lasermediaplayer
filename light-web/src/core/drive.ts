@@ -8,8 +8,9 @@ export class DriveError extends Error {
   readonly kind: DriveKind;
   constructor(kind: DriveKind, message: string) { super(message); this.kind = kind; }
 }
-/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle. */
-export interface IsoFile { id: string; name: string; size: number; modified?: string }
+/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle ; [folder] : son dossier ; [md5] : son contenu. */
+export interface IsoFile { id: string; name: string; size: number; modified?: string; folder?: string; md5?: string }
+interface Row { id: string; name: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string }
 export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
 
 const API = "https://www.googleapis.com/drive/v3/files";
@@ -44,17 +45,22 @@ export class Drive {
     return Promise.all(files.map(async (f) => ({ name: f.name, text: new TextDecoder().decode(await this.source(f).read(0, f.size)) })));
   }
 
-  private async list(extension: string): Promise<IsoFile[]> {
+  /** Images des seuls dossiers où il y a des ISO : les autres photos du Drive ne sont jamais listées. */
+  async listImages(folders: string[]) { return (await Promise.all(folders.map((f) => this.query(`'${f.replace(/[\\']/g, "")}' in parents and mimeType contains 'image/'`, () => true)))).flat(); }
+  async folderName(id: string): Promise<string> { return (JSON.parse(new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?fields=name`))) as { name: string }).name; }
+
+  private list(extension: string) { return this.query(`name contains '${extension}'`, (name) => name.toLowerCase().endsWith(extension)); }
+  private async query(what: string, keep: (name: string) => boolean): Promise<IsoFile[]> {
     const out: IsoFile[] = [];
     let page = "";
     do {
       const q = new URLSearchParams({
-        q: `name contains '${extension}' and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
-        pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size,modifiedTime)",
+        q: `${what} and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+        pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size,modifiedTime,parents,md5Checksum)",
       });
       if (page) q.set("pageToken", page);
-      const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: { id: string; name: string; size?: string; modifiedTime?: string }[] };
-      for (const f of j.files) if (f.name.toLowerCase().endsWith(extension)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime });
+      const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: Row[] };
+      for (const f of j.files) if (keep(f.name)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime, folder: f.parents?.[0], md5: f.md5Checksum });
       page = j.nextPageToken ?? "";
     } while (page);
     return out;

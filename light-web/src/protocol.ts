@@ -3,18 +3,20 @@ import type { DriveKind, FlacId, IsoFile } from "./core/drive.ts";
 import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
 import type { Cue, Lang } from "./core/subtitles.ts";
-import type { Sound, TrackId } from "./core/tracks.ts";
+import type { SpuPacket } from "./core/spu.ts";
+import type { DvdSubtitle, Sound, TrackId } from "./core/tracks.ts";
 import type { Steps } from "./core/timemap.ts";
 
 /**
- * Épisode ou titre du disque ; [flacs] : ses pistes FLAC et leurs paliers ; [sounds] : celles du DVD ; [aspect] : largeur / hauteur de l'image.
- * [subtitles] : SRT de Drive ; [dvdSubtitles] : ceux que le DVD déclare. */
-export interface Playable extends Episode { flacs: Partial<Record<FlacId, { file: IsoFile; steps: Steps }>>; sounds: Sound[]; aspect: number; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: string[] }
+ * Épisode ou titre du disque ; [flacs] : ses pistes FLAC et leurs paliers ([film] : la VF se tait là où elle manque) ; [sounds] : celles du DVD ; [aspect] : largeur / hauteur de l'image.
+ * [subtitles] : SRT de Drive ; [dvdSubtitles] : ceux du DVD, leur [palette], et le nombre de [lines] de son image. */
+export interface Playable extends Episode { flacs: Partial<Record<FlacId, { file: IsoFile; steps: Steps; film?: boolean }>>; sounds: Sound[]; aspect: number; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: DvdSubtitle[]; palette: number[]; lines: number }
 
 export type ToWorker =
   | { type: "token"; token: string }
   | { type: "list" }
   | { type: "open"; file: IsoFile }
+  | { type: "image"; file: IsoFile; side: number }
   | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image
   | { type: "subtitles"; title: number; files: Partial<Record<Lang, IsoFile>> }
   | { type: "heard"; run: number; sample: number }                                // le son en est là : décoder la suite
@@ -30,12 +32,14 @@ export interface Progress {
 }
 export type FromWorker =
   | { type: "ready" }
-  | { type: "isos"; files: IsoFile[] }
-  | { type: "disc"; name: string; episodes: Playable[] }
+  | { type: "isos"; files: IsoFile[]; images: IsoFile[]; folders: [id: string, name: string][] }
+  | { type: "image"; id: string; side: number; blob: Blob | null }
+  | { type: "disc"; name: string; id: string; label: string; episodes: Playable[] }
   | { type: "subtitles"; title: number; lang: Lang; cues: Cue[] | null }           // null : illisible
   | { type: "start"; run: number; duration: number; aspect: number; detail: string }
   | { type: "sound"; run: number; block: SoundBlock }
   | { type: "sound-end"; run: number }
+  | { type: "spu"; run: number; packet: SpuPacket }
   | { type: "frame"; run: number; frame: Frame; decodeMs: number }
   | { type: "progress"; run: number; progress: Progress }
   | { type: "end"; run: number }

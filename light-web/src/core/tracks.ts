@@ -1,5 +1,6 @@
 /** FEAT-074 — pistes son d'un épisode ou d'un titre : noms, et celle qui se lance (= `FilmAudio.start` de light-core, plus la langue choisie en dernier). */
 import type { FlacId } from "./drive.ts";
+import { LANGS, type Lang } from "./subtitles.ts";
 
 /** FLAC de Drive, ou son du DVD par son sous-flux AC-3. */
 export type TrackId = FlacId | `dvd:${number}`;
@@ -37,4 +38,28 @@ export function choose(e: Tracked, ...wanted: (string | null | undefined)[]): Tr
     if (lang && own) return idOf(own);
   }
   return has[0] ?? null;
+}
+
+/** Sous-titres du DVD ; [stream] : sous-flux 0x20 à 0x3f. */
+export interface DvdSubtitle { stream: number; lang: string; label: string }
+/** « FR (DVD) » (= `DvdSpuTrack.label`), numéroté si la langue y est plusieurs fois. */
+export function nameSubtitles(all: { stream: number; lang: string }[]): DvdSubtitle[] {
+  return all.map(({ stream, lang }, i) => {
+    const same = all.filter((s) => s.lang === lang), name = lang ? lang.toUpperCase() : `Piste ${i + 1}`;
+    return { stream, lang, label: `${name} (DVD)${lang && same.length > 1 ? ` ${same.indexOf(all[i]!) + 1}` : ""}` };
+  });
+}
+/** Sous-titres choisis : un fichier de Drive par sa langue, ou une piste du DVD par son rang. */
+export type SubId = Lang | number;
+/** Choix gardé : « fr » (fichier d'abord, sinon le DVD) ou « dvd:fr:2 » (2e piste du DVD de cette langue d'abord, sinon le fichier). */
+export function subPreference(own: DvdSubtitle[], id: SubId): string {
+  if (typeof id !== "number") return id;
+  const { lang } = own[id]!, same = own.filter((s) => s.lang === lang);
+  return `dvd:${lang}:${same.indexOf(own[id]!) + 1}`;
+}
+export function chooseSubtitles(files: Lang[], own: DvdSubtitle[], wanted: string | null): SubId | null {
+  if (!wanted) return null;
+  const [, dvd, rank] = /^dvd:(.*):(\d+)$/.exec(wanted) ?? [], lang = dvd ?? wanted, same = own.filter((s) => s.lang === lang);
+  const file = LANGS.find((l) => l === lang && files.includes(l)) ?? null, track = same.length ? own.indexOf(same[Number(rank ?? 1) - 1] ?? same[0]!) : null;
+  return dvd === undefined ? file ?? track : track ?? file;
 }

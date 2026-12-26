@@ -9,7 +9,7 @@ import type { Ac3Frame } from "../src/core/ac3.ts";
 import { SECTOR, type ByteSource } from "../src/core/bytes.ts";
 import { merge, voiceOf } from "../src/core/catalog.ts";
 import { Demuxer, type Picture } from "../src/core/demux.ts";
-import { Disc, shelf, type Episode } from "../src/core/disc.ts";
+import { Disc, type Episode } from "../src/core/disc.ts";
 import { LANGS, subtitlesOf } from "../src/core/subtitles.ts";
 import { Timeline } from "../src/core/timeline.ts";
 import { choose, labelOf, nameSounds, preference, tracksOf } from "../src/core/tracks.ts";
@@ -45,7 +45,11 @@ test("FEAT-074 A1 : genre, épisodes, titres, sons, cellules des disques = light
       assert.equal(sounds.length, t[5] ? t[5].split(" ").length : 0); assert.equal(subtitles.length, t[6] ? t[6].split(" ").length : 0); assert.ok(Math.abs(aspect - Number(t[3])) < 1e-6);
     }
     if (name === "DBGT_11") { odd.push("GT 11"); assert.deepEqual(d.episodes.map((e) => [e.kind, e.number, e.title]), [60, 61, 62, 63, 64].map((n, i) => ["gt", n, 3 + i])); return; }
-    if (us === "true") { odd.push(name); assert.equal(d.episodes[0]!.kind, "title"); return; }             // partie suivante
+    if (us === "true") {
+      assert.deepEqual(d.episodes.map((e) => [e.kind, e.number, e.title, e.part!.title]), episodes.map((e) => ["us", Number(e[0]), 1000 + Number(e[0]), Number(e[1])]), name);
+      for (const [i, e] of d.episodes.entries()) { assert.equal((await d.cells(e)).map((c) => `${c.first}:${c.lastVobu}:${c.last}`).join(" "), episodes[i]![3], `${name} épisode ${e.number}`); assert.ok(e.ms > 24 * 60_000 && e.ms < 25 * 60_000); }
+      return;
+    }
     if (episodes.length) {
       assert.equal(d.episodes[0]!.kind, volume !== "null" ? "dbz" : "gt");
       assert.deepEqual(d.episodes.map((e) => [e.number, e.title, e.name]), episodes.map((e) => [Number(e[0]), Number(e[1]), e[2] ?? ""]), name);
@@ -72,18 +76,6 @@ test("FEAT-074 S8 : titres qui s'enchaînent", { skip }, async () => {
   assert.equal(await chain("DBZ_KAI_C1D1"), "6>7 7>8 8>9 9>10 10>11");                    // pas « tout lire » vers l'épisode 1
   assert.equal(await chain("SPIN_CITY_SEASON_1_DISC_1"), "1>3 3>5 5>7 7>9 9>11");          // T12 rejoue T11
   assert.equal(await chain("DSSD10371"), "1>2 2>3"); assert.equal(await chain("DBGT_SP"), "");
-});
-
-test("FEAT-074 A2 : accueil rangé d'après les noms", () => {
-  const names = ["DBGT_10.iso", "DBGT_2.iso", "Vol inconnu.iso", "DRAGONBALL_Z_42.iso", "DBZ_KAI_C1D10.iso", "DBZ_KAI_C1D2.iso", "DBZKAI_03.iso", "DSSD10374.iso", "DSTD-10371.iso", "DBZ_VOL_7.iso", "Dragon Ball Z 18.iso",
-    "DRAGON_BOX_S1_D1.iso", "DBZ_VOL_18.iso", "SERIE_VOL_3.iso", "DBGT_SP.iso", "Dragon Ball GT disque 12.iso", "SERIE_SEASON_1_DISC_1.iso"];
-  assert.deepEqual(shelf(names.map((name) => ({ name }))).map((g) => [g.name, ...g.discs.map((d) => (d.playable ? "" : "× ") + d.label)]), [
-    ["Dragon Ball Z", "Vol. 7 · épisodes 37 à 42", "Vol. 18 · épisodes 103 à 108 · DBZ_VOL_18.iso", "Vol. 18 · épisodes 103 à 108 · Dragon Ball Z 18.iso", "Vol. 42 · épisodes 244 à 249"],
-    ["Dragon Ball GT", "Disque 2 · épisodes 7 à 12", "Disque 10 · épisodes 55 à 59", "Disque 12 · bonus", "DBGT SP"],
-    ["Dragon Ball, les films", "Disque 1 · La Légende de Shenron · Le Château du démon · L'Aventure mystique", "Disque 4 · Cent mille guerriers de métal · L'Offensive des cyborgs"],
-    ["Autres DVD", "DBZ KAI C1D2", "DBZ KAI C1D10", "DBZKAI 03", "SERIE SEASON 1 DISC 1", "SERIE VOL 3", "Vol inconnu"],
-    ["Dragon Box US", "× DRAGON BOX S1 D1"]]);
-  assert.deepEqual(shelf([]), []);
 });
 
 test("FEAT-074 A3 : FLAC et sous-titres de GT et des titres = light-core, jamais une VF non recalée", { skip: skipNames }, () => {
@@ -130,7 +122,7 @@ test("FEAT-074 A4 : images = ffmpeg, sons = ffmpeg, instants = light-core, au d�
   assert.ok(passages.length >= 8);
   const dec = await decoder();
   for (const p of passages) await withDisc(p.name, async (d, source) => {
-    const t = await Timeline.build(await d.cells(p), (s) => source.read(s * SECTOR, SECTOR)), where = `${p.name} titre ${p.title} depuis ${p.from}`, { sounds } = await d.tracks(p);
+    const e = d.episodes.find((x) => x.title === p.title)!, t = await Timeline.build(await d.cells(e), (s) => source.read(s * SECTOR, SECTOR)), where = `${p.name} titre ${p.title} depuis ${p.from}`, { sounds } = await d.tracks(e);
     assert.equal(t.duration, p.duration);
     const streams = sounds.map((s) => s.stream!), voices = streams.map((): Ac3Frame[] => []), pictures: Picture[] = [];
     for (const [k, stream] of streams.entries()) {

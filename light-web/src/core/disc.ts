@@ -4,6 +4,7 @@
  */
 import { md5 } from "./md5.ts";
 import { FILMS_NAME, filmDisc, filmProblem, FIRST_TITLE, GT_BONUS, GT_NAME, gtDisc, gtEpisodes, gtProblem, gtTitle, isGt, isKai, type TitleInfo } from "./series.ts";
+import { isComplete, isLong, US_KEY, US_NAME, usDisc, usLayout, type Part, type UsTitle } from "./us.ts";
 import { ascii, be16, be32, DiscError, le32, SECTOR, u8, type ByteSource } from "./bytes.ts";
 
 /** Cellule à lire, en secteurs absolus de l'ISO (bornes incluses), avec de quoi sauter dedans. */
@@ -15,12 +16,14 @@ export interface Cell {
   times: [number, number][];
 }
 /**
- * Épisode ou titre à lire ; [title] : son n° sur le DVD, unique sur le disque. [number] : n° d'épisode, ou de titre si [kind] est « title ».
+ * Épisode ou titre à lire ; [title] : son n° sur le DVD, unique sur le disque ; un épisode de la Dragon Box US est une [part] d'un titre, et a une clé à lui. [number] : n° d'épisode, ou de titre si [kind] est « title ».
  * [name] : titre de l'épisode ou du film ; [ms] : durée de l'IFO (0 : non lue) ; [minor] : court, ou jumeau d'un autre ; [next] : titre à enchaîner.
  */
-export interface Episode { kind: "dbz" | "gt" | "title"; number: number; title: number; name: string; ms: number; minor: boolean; next: number | null }
+export interface Episode { kind: "dbz" | "gt" | "us" | "title"; number: number; title: number; name: string; ms: number; minor: boolean; next: number | null; part?: Part }
+/** Sous-titres dessinés du DVD : sous-flux, langue. */
+export interface DvdSpu { stream: number; lang: string }
 /** Ce que l'IFO dit d'un titre. */
-export interface Title extends TitleInfo { sounds: DvdSound[]; subtitles: string[]; wide: boolean; pal: boolean }
+export interface Title extends TitleInfo { sounds: DvdSound[]; subtitles: DvdSpu[]; wide: boolean; pal: boolean }
 /** Piste son écrite dans l'IFO ; [stream] : sous-flux AC-3 (0x80 à 0x87), null si la page ne sait pas la lire. */
 export interface DvdSound { stream: number | null; codec: string; lang: string }
 interface FsEntry { name: string; sector: number; length: number; dir: boolean }
@@ -43,33 +46,8 @@ export function volumeOf(label: string): number | null {
   return v >= 1 && v <= VOLUMES ? v : null;
 }
 
-/** Un ISO de l'accueil ; [playable] : la page sait le lire. */
-export interface Shelved<F> { file: F; label: string; playable: boolean }
-export interface Shelf<F> { name: string; discs: Shelved<F>[] }
-export const US_NAME = "Dragon Box US";
 /** Nom d'un ISO, à montrer. */
 export const pretty = (name: string) => name.replace(/\.iso$/i, "").replace(/_/g, " ").trim();
-/** Accueil : disques rangés par groupe d'après leur seul nom, dans l'ordre. */
-export function shelf<F extends { name: string }>(files: F[]): Shelf<F>[] {
-  const groups = [DBZ_NAME, GT_NAME, FILMS_NAME, "Autres DVD", US_NAME].map((name) => ({ name, discs: [] as (Shelved<F> & { order: number })[] }));
-  for (const file of files) {
-    const base = file.name.replace(/\.iso$/i, ""), volume = volumeOf(base), gt = gtDisc(base), film = filmDisc(base);
-    const put = (k: number, order: number, label: string, playable = true) => groups[k]!.discs.push({ file, label, playable, order });
-    if (volume) put(0, volume, `Vol. ${volume} · épisodes ${firstEpisode(volume)} à ${firstEpisode(volume) + episodesIn(volume) - 1}`);
-    else if (gt) { const e = gtEpisodes(gt); put(1, gt, `Disque ${gt} · ${e ? `épisodes ${e[0]} à ${e[1]}` : "bonus"}`); }
-    else if (film) put(2, film.number, `Disque ${film.number} · ${film.films.join(" · ")}`);
-    else if (US_DISC.test(base)) put(4, 0, pretty(base), false);
-    else put(isGt(base) ? 1 : 3, 99, pretty(base));
-  }
-  for (const g of groups) {
-    g.discs.sort((a, b) => a.order - b.order || natural(a.label, b.label) || natural(a.file.name, b.file.name));
-    const twice = new Set(g.discs.map((d) => d.label).filter((l, i, all) => all.indexOf(l) !== i));
-    for (const d of g.discs) if (twice.has(d.label)) d.label += ` · ${d.file.name}`;
-  }
-  return groups.filter((g) => g.discs.length).map((g) => ({ name: g.name, discs: g.discs.map(({ file, label, playable }) => ({ file, label, playable })) }));
-}
-const natural = new Intl.Collator("fr", { numeric: true }).compare;
-const US_DISC = /(?<![a-z0-9])dragon[\s_.-]*box[\s_.-]*s0*[1-7][\s_.-]*d0*[1-6](?!\d)/i;
 const DBZ_NAME = "Dragon Ball Z";
 
 export class Disc {
@@ -79,7 +57,7 @@ export class Disc {
   /** « Dragon Ball Z, Vol. 18 », « Dragon Ball GT, disque 1 », sinon le nom du fichier. */
   name = "";
   episodes: Episode[] = [];
-  /** Pourquoi un disque GT ou de films s'ouvre en simple liste de titres. */
+  /** Pourquoi un disque GT, US ou de films s'ouvre en simple liste de titres. */
   problem: string | null = null;
   private source: ByteSource;
   private files: Map<string, FsEntry>;
@@ -98,7 +76,7 @@ export class Disc {
   /** Ce que contient le disque, d'après son étiquette puis le nom de l'ISO (= `LightDisc`). */
   private async arrange(isoName: string) {
     if (this.volume) { this.name = `${DBZ_NAME}, Vol. ${this.volume}`; this.episodes = this.list("dbz", firstEpisode(this.volume), episodesIn(this.volume)); return; }
-    const all = await this.allTitles(), gt = gtDisc(this.label) ?? gtDisc(isoName), box = gt ? null : filmDisc(this.label) ?? filmDisc(isoName);
+    const all = await this.allTitles(), gt = gtDisc(this.label) ?? gtDisc(isoName), us = gt ? null : usDisc(this.label) ?? usDisc(isoName), box = gt || us ? null : filmDisc(this.label) ?? filmDisc(isoName);
     this.name = pretty(isoName) || pretty(this.label);
     if (gt) {
       if (gt === GT_BONUS) this.name = `${GT_NAME}, bonus`;
@@ -109,6 +87,18 @@ export class Disc {
         return;
       }
     }
+    let decoys = new Set<number>();
+    if (us) {
+      const titles = await this.chapters(), parts = usLayout(us, titles);
+      if (typeof parts !== "string") {
+        const at = titles.find((t) => t.title === parts[0]!.title)!.chapters;
+        this.name = `${US_NAME}, coffret ${us.box}, disque ${us.disc}`;
+        this.episodes = parts.map((part, i): Episode => ({ kind: "us", number: us.first + i, title: US_KEY + us.first + i, name: "", ms: at.slice(part.first - 1, part.last).flat().slice(part.skip).reduce((a, c) => a + c.ms, 0), minor: false, next: i + 1 < parts.length ? US_KEY + us.first + i + 1 : null, part }));
+        return;
+      }
+      this.problem = parts;
+      if (titles.some(isComplete)) decoys = new Set(titles.filter((t) => isLong(t) && !isComplete(t)).map((t) => t.title));
+    }
     if (box && !(this.problem = filmProblem(box.films, all))) this.name = `${FILMS_NAME}, disque ${box.number}`;
     const known: { ms: number; key: string }[] = [], firsts = new Map<number, string[]>();
     for (const t of all) {
@@ -116,7 +106,7 @@ export class Disc {
       firsts.set(t.title, key.split(" "));
       const twin = known.some((k) => k.key === key && Math.abs(k.ms - t.ms) <= 1000);
       known.push({ ms: t.ms, key });
-      this.episodes.push({ kind: "title", number: t.title, title: t.title, name: (box && !this.problem && box.films[t.title - 1]) || "", ms: t.ms, minor: twin || t.ms < SHOWN_MS, next: null });
+      this.episodes.push({ kind: "title", number: t.title, title: t.title, name: (box && !this.problem && box.films[t.title - 1]) || "", ms: t.ms, minor: twin || decoys.has(t.title) || t.ms < SHOWN_MS, next: null });
     }
     if (this.episodes.every((e) => e.minor)) for (const e of this.episodes) e.minor = false;
     // enchaînés : deux titres longs qui se suivent dans la liste, sauf si le 2e est déjà dans le 1er (« tout lire »)
@@ -132,6 +122,14 @@ export class Disc {
         const ms = [...new Set(ptts.map((p) => p.pgcn))].reduce((a, n) => a + (v.pgcs[n - 1]?.ms ?? 0), 0);
         return { title: i + 1, chapters: ptts.length, ms, sounds: v.sounds, subtitles: v.subtitles, wide: v.wide, pal: v.pal };
       } catch (e) { if (e instanceof DiscError) return null; throw e; }
+    }));
+    return all.filter((t) => t !== null);
+  }
+  /** Cellules de chaque chapitre de chaque titre lisible. */
+  private async chapters(): Promise<UsTitle[]> {
+    const all = await Promise.all(this.titles.map(async ({ set, title }, i): Promise<UsTitle | null> => {
+      try { const v = await this.set(set); return { title: i + 1, chapters: (v.titles[title - 1] ?? []).map((_, c) => refsOf(v, title, c + 1, c + 1).map(({ pgc, cell }) => v.pgcs[pgc - 1]!.cells[cell - 1]!)) }; }
+      catch (e) { if (e instanceof DiscError) return null; throw e; }
     }));
     return all.filter((t) => t !== null);
   }
@@ -168,19 +166,21 @@ export class Disc {
   }
 
   /** Cellules de l'épisode, dans l'ordre de lecture. */
-  async cells(ep: { title: number }): Promise<Cell[]> {
-    const t = this.titles[ep.title - 1];
+  async cells(ep: Pick<Episode, "title" | "part">): Promise<Cell[]> {
+    const t = this.titles[(ep.part?.title ?? ep.title) - 1];
     if (!t) throw new DiscError(`Titre ${ep.title} absent du DVD.`);
     const nn = String(t.set).padStart(2, "0"), v = await this.set(t.set);
-    return cellsOf(v, t.title, this.files.get(`VTS_${nn}_1.VOB`)?.sector ?? this.files.get(`VTS_${nn}_0.IFO`)!.sector + v.vobs);
+    return cellsOf(v, t.title, ep.part, this.files.get(`VTS_${nn}_1.VOB`)?.sector ?? this.files.get(`VTS_${nn}_0.IFO`)!.sector + v.vobs);
   }
 
-  /** Pistes son de l'épisode, sous-titres que le DVD déclare (« FR », « Piste 2 »), format d'image. */
-  async tracks(ep: { title: number }): Promise<{ sounds: DvdSound[]; subtitles: string[]; aspect: number }> {
-    const t = this.titles[ep.title - 1];
-    if (!t) return { sounds: [], subtitles: [], aspect: 4 / 3 };
-    const { sounds, subtitles, wide } = await this.set(t.set);
-    return { sounds, subtitles, aspect: wide ? 16 / 9 : 4 / 3 };
+  /** Pistes son de l'épisode, sous-titres que le DVD déclare et leur [palette], format d'image, [lines] lignes. */
+  async tracks(ep: Pick<Episode, "title" | "part">): Promise<{ sounds: DvdSound[]; subtitles: DvdSpu[]; palette: number[]; lines: number; aspect: number }> {
+    const t = this.titles[(ep.part?.title ?? ep.title) - 1];
+    if (!t) return { sounds: [], subtitles: [], palette: [], lines: 480, aspect: 4 / 3 };
+    const v = await this.set(t.set), { sounds, wide, pal } = v, pgc = v.pgcs[(v.titles[t.title - 1]?.[0]?.pgcn ?? 1) - 1];
+    // sous-flux du titre lui-même : Light prend ceux du 1er PGC du jeu, faux pour les épisodes de Kai
+    const subtitles = v.subtitles.map((s, i) => ({ ...s, stream: pgc?.streams[i] ?? s.stream }));
+    return { sounds, subtitles, palette: pgc?.palette ?? [], lines: pal ? 576 : 480, aspect: wide ? 16 / 9 : 4 / 3 };
   }
 
   /** Identifiant du disque dans les catalogues (= `DvdIndexer.discId`) : MD5 des dix premiers IFO, en secteurs entiers. */
@@ -231,8 +231,8 @@ function records(d: Uint8Array): FsEntry[] {
 }
 
 interface RawCell { mode: number; type: number; first: number; lastVobu: number; last: number; ms: number }
-interface Pgc { ms: number; cells: RawCell[]; programs: number[]; map: { step: number; sectors: number[] } | null }
-interface Vts { vobs: number; titles: { pgcn: number; pgn: number }[][]; pgcs: Pgc[]; pal: boolean; wide: boolean; vobus: number[]; sounds: DvdSound[]; subtitles: string[] }
+interface Pgc { ms: number; cells: RawCell[]; programs: number[]; map: { step: number; sectors: number[] } | null; streams: number[]; palette: number[] }
+interface Vts { vobs: number; titles: { pgcn: number; pgn: number }[][]; pgcs: Pgc[]; pal: boolean; wide: boolean; vobus: number[]; sounds: DvdSound[]; subtitles: DvdSpu[] }
 
 const bcd = (v: number) => ((v >> 4) & 15) * 10 + (v & 15);
 function duration(b: Uint8Array, o: number): number {
@@ -251,6 +251,7 @@ function parseVts(b: Uint8Array): Vts {
     return Array.from({ length: Math.floor((end - o) / 4) }, (_, c) => ({ pgcn: be16(b, ptt + o + c * 4), pgn: be16(b, ptt + o + c * 4 + 2) }));
   });
   const tm = be32(b, 0xd4) * SECTOR, tmCount = tm ? be16(b, tm) : 0;
+  const pal = ((be16(b, 0x200) >> 12) & 3) === 1, wide = ((be16(b, 0x200) >> 10) & 3) === 3;
   const pgcs = Array.from({ length: be16(b, pgcit) }, (_, i): Pgc => {
     const p = pgcit + be32(b, pgcit + 8 + i * 8 + 4), cellsAt = p + be16(b, p + 0xe8), prog = p + be16(b, p + 0xe6);
     const cells = Array.from({ length: u8(b, p + 3) }, (_, c): RawCell => {
@@ -259,11 +260,14 @@ function parseVts(b: Uint8Array): Vts {
     });
     const t = i < tmCount ? tm + be32(b, tm + 8 + i * 4) : 0;
     const map = t && u8(b, t) ? { step: u8(b, t), sectors: Array.from({ length: be16(b, t + 2) }, (_, k) => be32(b, t + 4 + k * 4) % 0x80000000) } : null;
-    return { ms: duration(b, p + 4), cells, programs: Array.from({ length: u8(b, p + 2) }, (_, k) => u8(b, prog + k)), map };
+    return { ms: duration(b, p + 4), cells, programs: Array.from({ length: u8(b, p + 2) }, (_, k) => u8(b, prog + k)), map,
+      // sous-flux de chaque piste de sous-titres, pour une image 16:9 ou 4:3 ; palette de 16 couleurs
+      streams: Array.from({ length: 32 }, (_, s) => { const v = p + 0x9c <= b.length ? be32(b, p + 0x1c + s * 4) : 0; return 0x20 + (v < 2 ** 31 ? s : (v >> (wide ? 16 : 24)) & 31); }),
+      palette: Array.from({ length: 16 }, (_, c) => (p + 0xe4 <= b.length ? be32(b, p + 0xa4 + c * 4) : 0)) };
   });
   const ad = be32(b, 0xe4) * SECTOR;
   const vobus = ad && ad + 4 <= b.length ? Array.from({ length: Math.max(0, Math.floor((Math.min(be32(b, ad) + 1, b.length - ad) - 4) / 4)) }, (_, i) => be32(b, ad + 4 + i * 4)) : [];
-  return { vobs: be32(b, 0xc4), titles, pgcs, pal: ((be16(b, 0x200) >> 12) & 3) === 1, wide: ((be16(b, 0x200) >> 10) & 3) === 3, vobus, sounds: soundsOf(b), subtitles: declaredSubtitles(b) };
+  return { vobs: be32(b, 0xc4), titles, pgcs, pal, wide, vobus, sounds: soundsOf(b), subtitles: declaredSubtitles(b) };
 }
 
 /** Table des pistes son (= `VtsIfo.audioTracks`). */
@@ -274,20 +278,20 @@ function soundsOf(b: Uint8Array): DvdSound[] {
   });
 }
 /** Table des sous-titres de l'IFO (= `VtsIfo.spuTracks`). */
-export function declaredSubtitles(b: Uint8Array): string[] {
+export function declaredSubtitles(b: Uint8Array): DvdSpu[] {
   const n = b.length < 0x256 ? 0 : Math.min(32, be16(b, 0x254), Math.floor((b.length - 0x256) / 6));
   return Array.from({ length: n }, (_, i) => {
-    const o = 0x256 + i * 6, lang = (u8(b, o) & 3) === 1 ? ascii(b, o + 2, 2) : "";
-    return /^[A-Za-z]{2}$/.test(lang) ? lang.toUpperCase() : `Piste ${i + 1}`;
+    const o = 0x256 + i * 6, lang = (u8(b, o) & 3) === 1 ? ascii(b, o + 2, 2).toLowerCase() : "";
+    return { stream: 0x20 + i, lang: /^[a-z]{2}$/.test(lang) ? lang : "" };
   });
 }
 /** Son d'origine : la piste japonaise, sinon la première. */
 export const original = (all: DvdSound[]): DvdSound | null => all.find((s) => s.lang === "ja") ?? all[0] ?? null;
 
-/** Cellules lues pour un titre : l'angle 1, sans doublon consécutif. */
-function refsOf(v: Vts, title: number): { pgc: number; cell: number }[] {
+/** Cellules lues pour les chapitres [first] à [last] d'un titre : l'angle 1, sans doublon consécutif. */
+function refsOf(v: Vts, title: number, first = 1, last = Infinity): { pgc: number; cell: number }[] {
   const out: { pgc: number; cell: number }[] = [];
-  for (const p of v.titles[title - 1] ?? []) {
+  for (const p of (v.titles[title - 1] ?? []).slice(first - 1, last)) {
     const pgc = v.pgcs[p.pgcn - 1], from = pgc?.programs[p.pgn - 1];
     if (!pgc || from === undefined) throw new DiscError(`DVD illisible : programme ${p.pgcn} absent.`);
     const to = p.pgn < pgc.programs.length ? pgc.programs[p.pgn]! - 1 : pgc.cells.length;
@@ -299,8 +303,8 @@ function refsOf(v: Vts, title: number): { pgc: number; cell: number }[] {
   }
   return out;
 }
-function cellsOf(v: Vts, title: number, base: number): Cell[] {
-  const out = refsOf(v, title).map(({ pgc: n, cell }): Cell => {
+function cellsOf(v: Vts, title: number, part: Part | undefined, base: number): Cell[] {
+  const out = refsOf(v, title, part?.first, part?.last).slice(part?.skip ?? 0).map(({ pgc: n, cell }): Cell => {
     const pgc = v.pgcs[n - 1]!, raw = pgc.cells[cell - 1]!;
     const start = pgc.cells.slice(0, cell - 1).filter((x) => !(x.type === 1 && x.mode !== 1)).reduce((a, x) => a + x.ms, 0);
     const times: [number, number][] = [];

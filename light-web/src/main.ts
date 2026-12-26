@@ -1,6 +1,10 @@
 /** FEAT-070 à FEAT-073 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, sous-titres, enchaînement, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
-import { pretty, shelf } from "./core/disc.ts";
+import { pretty } from "./core/disc.ts";
+import { arrange, boxImage, coverIn, entries, KINDS, search, type Entry, type ImageKind, type Series } from "./core/library.ts";
+import { US_NAME } from "./core/us.ts";
+import { SpuTrack, type SpuImage } from "./core/spu.ts";
+import { forgetImages } from "./images.ts";
 import type { IsoFile } from "./core/drive.ts";
 import { LABELS, type Profile } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
@@ -9,7 +13,7 @@ import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
 import { Renderer } from "./render.ts";
 import { Sound } from "./sound.ts";
-import { choose as pick, isFlac, labelOf, preference, tracksOf, type TrackId } from "./core/tracks.ts";
+import { chooseSubtitles, subPreference, type SubId, choose as pick, isFlac, labelOf, preference, tracksOf, type TrackId } from "./core/tracks.ts";
 import type { Frame, FromWorker, Playable, Progress, ToWorker } from "./protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -35,7 +39,13 @@ type Size = keyof typeof SIZES;
 
 const standalone = matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
 let token = read<Token>("token");
-let files: IsoFile[] = [];
+/** Dernière liste de Drive, montrée tout de suite à l'ouverture. */
+interface Library { files: IsoFile[]; images: IsoFile[]; folders: [string, string][] }
+let library = read<Library>("library") ?? { files: [], images: [], folders: [] };
+const same = (a: Library, b: Library) => JSON.stringify([a.files, a.images, a.folders]) === JSON.stringify([b.files, b.images, b.folders]);
+let shelves: Series[] = [];
+/** Ce que montre l'accueil : tout, une série, ou les disques d'un coffret. */
+let place: { series?: string; box?: string } = {}, scrolled = 0;
 let file: IsoFile | null = null;
 let episodes: Playable[] = [];     // du disque ouvert
 let saved = read<Saved>("saved");
@@ -43,6 +53,7 @@ let saved = read<Saved>("saved");
 const labelEpisode = (e: Playable) => (e.kind === "title" ? e.name || `Titre ${e.title}` : `Épisode ${e.number}`);
 const logged = (e: Playable) => (e.kind === "title" ? `titre ${e.title}` : `épisode ${e.number}`);
 function resumeText({ episode: e, file: f }: Saved) {
+  if (e.kind === "us") return `Reprendre l'épisode ${e.number} de la ${US_NAME} à`;
   if (e.kind === "gt") return `Reprendre l'épisode ${e.number} de Dragon Ball GT à`;
   return e.kind === "title" ? `Reprendre ${e.name ? `« ${e.name} »` : `${pretty(f.name)}, titre ${e.title},`} à` : `Reprendre l'épisode ${e.number} à`;
 }
@@ -82,19 +93,72 @@ function item(list: HTMLElement, text: string, action: () => void) {
   const b = document.createElement("button"), li = document.createElement("li");
   b.textContent = text; b.onclick = action; li.append(b); list.append(li);
 }
+
+/** Images reçues, ou demandées (null) ; [SMALL] : côté d'une vignette, [LARGE] : en plein écran (pixels). */
+const SMALL = 480, LARGE = 2400, pictures = new Map<string, string | null>(), waiting = new Map<string, HTMLImageElement[]>();
+const near = new IntersectionObserver((all) => { for (const e of all) if (e.isIntersecting) { near.unobserve(e.target); (e.target as HTMLElement).dispatchEvent(new Event("near")); } }, { rootMargin: "300px" });
+function picture(f: IsoFile, side: number): HTMLImageElement {
+  const img = document.createElement("img"), key = `${f.id} ${side}`; img.alt = "";
+  const put = () => {
+    const url = pictures.get(key);
+    if (url) { img.src = url; return; }
+    waiting.set(key, [...(waiting.get(key) ?? []), img]);
+    if (url === undefined) { pictures.set(key, null); send({ type: "image", file: f, side }); }
+  };
+  if (pictures.get(key)) put(); else { img.addEventListener("near", put, { once: true }); near.observe(img); }
+  return img;
+}
+function pictured(id: string, side: number, blob: Blob | null) {
+  const key = `${id} ${side}`;
+  if (!blob) { pictures.delete(key); waiting.delete(key); return; }                 // illisible : la case garde son nom, un autre affichage réessaiera
+  const url = URL.createObjectURL(blob); pictures.set(key, url);
+  for (const img of waiting.get(key) ?? []) img.src = url;
+  waiting.delete(key);
+}
+
+function element(tag: string, name: string, text = "", ...inside: Node[]) { const e = document.createElement(tag); e.className = name; if (text) e.textContent = text; e.append(...inside); return e; }
+/** Case d'un disque ou d'un coffret ; [badge] : n° du disque dans son coffret. */
+function card(s: Series, { box, discs }: Entry, badge: boolean) {
+  const d = discs[0]!, pile = box !== null, label = pile ? box.name : d.label, detail = pile ? `${discs.length} disques` : d.detail, b = element("button", "card") as HTMLButtonElement;
+  const image = pile ? discs.map((x) => x.cover).find(Boolean) ?? coverIn(s, d) : coverIn(s, d), face = element("span", pile ? "cover pile" : "cover", "", element("span", "name", label));
+  if (image) face.append(picture(image, SMALL));
+  if (badge && d.box) face.append(element("b", "badge", String(d.box.number)));
+  b.append(face, element("span", "label", label), element("span", "detail", detail));
+  b.setAttribute("aria-label", `${pile ? "Coffret " : ""}${s.name}, ${label}, ${detail}`);
+  b.onclick = () => { if (pile) go({ ...place, box: box.key }); else open(d.file); };
+  return b;
+}
+function go(to: typeof place) {
+  if (!place.series && !place.box) scrolled = scrollY;
+  place = to; $<HTMLInputElement>("filter").value = ""; showFiles();
+  scrollTo(0, to.series || to.box ? 0 : scrolled);
+}
+/** L'accueil : rangées par série ; une série ou un coffret en grille ; ou ce que trouve la recherche. */
 function showFiles() {
-  const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim().toLowerCase(), rest = $("other-list");
-  list.replaceChildren(); rest.replaceChildren();
-  let others = 0;
-  for (const { name, discs } of shelf(files.filter((f) => `${f.name} ${pretty(f.name)}`.toLowerCase().includes(q)))) {
-    const h = document.createElement("h2"), ul = document.createElement("ul");
-    h.textContent = name;
-    for (const { file: f, label, playable } of discs)
-      if (playable) item(ul, label, () => open(f)); else { const li = document.createElement("li"); li.textContent = label; rest.append(li); others++; }
-    if (ul.childElementCount) list.append(h, ul);
+  const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim(), played = read<Record<string, number>>("played") ?? {}, grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
+  shelves = arrange(library.files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0);
+  near.disconnect(); list.replaceChildren();
+  const series = shelves.find((s) => s.key === place.series), boxed = place.box ? shelves.flatMap((s) => entries(s).filter((e) => e.box?.key === place.box).map((e) => ({ s, e })))[0] : undefined;
+  if ((place.series && !series) || (place.box && !boxed)) { place = {}; return showFiles(); }              // disparus de Drive
+  $("chips").replaceChildren(); $("chips").hidden = shelves.length < 2 || q !== "" || boxed !== undefined;
+  for (const s of [null, ...shelves]) { const b = element("button", (s?.key ?? undefined) === place.series ? "on" : "", s?.name ?? "Toutes"); b.onclick = () => go(s ? { series: s.key } : {}); $("chips").append(b); }
+  if (q) {
+    const found = search(shelves, q);
+    list.append(...(found.length ? [grid("grid", ...found.map(({ series: s, disc: d }) => card(s, { box: null, discs: [d] }, true)))] : [document.createTextNode("Aucun disque ne correspond.")]));
+  } else if (boxed) {
+    const b = element("button", "up", series ? `‹ ${series.name}` : "‹ Accueil"); b.onclick = () => go(series ? { series: series.key } : {});
+    const { s, e } = boxed, title = e.box!.name === s.name ? s.name : `${s.name} · ${e.box!.name}`;
+    list.append(b, element("h2", "", title), grid("grid", ...e.discs.map((d) => card(s, { box: null, discs: [d] }, true))));
+  } else for (const s of series ? [series] : shelves) {
+    const alone = series !== undefined || shelves.length === 1, h = element("div", "head", "", element("h2", "", s.name)), n = `${s.discs.length} disque${s.discs.length > 1 ? "s" : ""}`;
+    if (alone) h.append(element("span", "count", n)); else { const b = element("button", "count", `${n} ›`); b.setAttribute("aria-label", `${s.name} : voir les ${n}`); b.onclick = () => go({ series: s.key }); h.append(b); }
+    list.append(h, grid(alone ? "grid" : "row", ...entries(s).map((e) => card(s, e, false))));
   }
-  $("others").hidden = !others; $("others-count").textContent = `Pas encore lisibles ici (${others})`;
-  if (files.length && !list.childElementCount) list.textContent = "Aucun disque ne porte ce nom.";
+}
+/** Jaquette, dos de la boîte et image du disque ouvert ; un toucher les montre en grand. */
+function showImages(id: string, label: string) {
+  const f = file!, d = shelves.flatMap((s) => s.discs).find((x) => x.file.id === f.id), all: [string, IsoFile | null][] = [["Jaquette", d?.cover ?? null], ...(Object.keys(KINDS) as ImageKind[]).map((k): [string, IsoFile | null] => [KINDS[k][0], boxImage(library.images, f, label, id, k)])];
+  $("disc-images").replaceChildren(...all.flatMap(([name, i]) => { if (!i) return []; const b = element("button", "", "", picture(i, SMALL)); b.setAttribute("aria-label", `${name} en grand`); b.onclick = () => { $("viewer").replaceChildren(picture(i, LARGE)); $("viewer").classList.remove("zoom"); $("viewer").hidden = $("viewer-close").hidden = false; }; return [b]; }));
 }
 /** Épisodes ou titres du disque ouvert ; [all] : les courts et les jumeaux aussi. */
 function showTitles(all: boolean) {
@@ -102,16 +166,17 @@ function showTitles(all: boolean) {
   for (const ep of episodes) if (all || !ep.minor) {
     const parts = [labelEpisode(ep) + (ep.kind === "gt" ? ` — ${ep.name}` : "")];
     if (ep.kind === "title") parts.push(ep.ms < 60_000 ? `${Math.round(ep.ms / 1000)} s` : `${Math.round(ep.ms / 60_000)} min`);
-    const tracks = tracksOf(ep).map((t) => labelOf(ep, t)), langs = langsOf(ep).map(upper);
-    parts.push(...(tracks.length ? tracks : ["aucun son lisible ici"]), ...(langs.length ? [`ST ${langs.join(" ")}`] : []));
+    const tracks = tracksOf(ep).map((t) => labelOf(ep, t)), langs = [...langsOf(ep).map(upper), ...ep.dvdSubtitles.map((s) => s.label)];
+    parts.push(...(tracks.length ? tracks : ["aucun son lisible ici"]), ...(langs.length ? [`ST ${langs.join(", ")}`] : []));
     item($("episodes"), parts.join(" · "), () => play(ep, 0));
   }
   $("all-titles").hidden = all || !episodes.some((ep) => ep.minor);
 }
 function open(f: IsoFile) {
   sound.unlock();
+  if (!file && !place.series && !place.box) scrolled = scrollY;
   file = f;
-  $("disc-name").textContent = "Lecture du disque…"; $("episodes").replaceChildren(); $("all-titles").hidden = $("disc-note").hidden = true;
+  scrollTo(0, 0); $("disc-images").replaceChildren(); $("disc-name").textContent = "Lecture du disque…"; $("episodes").replaceChildren(); $("all-titles").hidden = true;
   notice(null); home();
   send({ type: "open", file: f });
 }
@@ -131,14 +196,17 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "ready": log("décodeur prêt"); break;
     case "log": log(m.line); break;
     case "isos":
-      files = m.files; log(`${files.length} ISO sur Drive`); showFiles();
-      notice(files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
+      if (!same(library, { files: m.files, images: m.images, folders: m.folders })) {      // sinon l'accueil déjà affiché ne bouge pas
+        library = { files: m.files, images: m.images, folders: m.folders }; try { write("library", library); } catch { /* trop grande pour être gardée */ }
+        showFiles();
+      }
+      notice(m.files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
       break;
+    case "image": pictured(m.id, m.side, m.blob); break;
     case "disc":
-      episodes = m.episodes; subsOf = 0;
+      episodes = m.episodes; subsOf = 0; showImages(m.id, m.label);
       $("disc-name").textContent = m.name;
       showTitles(false);
-      $("disc-note").hidden = !m.episodes.some((ep) => ep.dvdSubtitles.length);
       if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
       if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.title === s.episode.title); autoplay = null; if (ep) play(ep, s.position, s.track); }
       break;
@@ -147,6 +215,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       duration = m.duration; aspect = m.aspect;
       log(`début du flux : ${m.detail}`);
       resize(); break;
+    case "spu": drawn.add(m.packet); break;
     case "frame": decodeMs.push(m.decodeMs); presenter?.push(m.frame); break;
     case "sound": sound.push(m.block); break;
     case "sound-end": sound.finish(); break;
@@ -221,7 +290,7 @@ function play(ep: Playable, from: number, on?: string) {
   sound.unlock();
   const chosen = pick(ep, on, read<string>("track") ?? "fr_vf");
   if (!chosen) { closePlayer(); notice(`${labelEpisode(ep)} : aucun FLAC sur ton Drive, et le son du DVD n'est pas dans un format que la page sait lire.`); return; }
-  const steps = isFlac(chosen) ? ep.flacs[chosen]!.steps : null;
+  const flac = isFlac(chosen) ? ep.flacs[chosen]! : null;
   if (!connected()) {
     if (file) { saved = { file, episode: ep, position: from, track: chosen }; write("saved", saved); }
     if (!$("player").hidden) expired(); else { token = null; notice("Ton accès Google a expiré."); home(); }
@@ -230,10 +299,11 @@ function play(ep: Playable, from: number, on?: string) {
   try { renderer ??= screenRenderer(); } catch (e) { failed("content", (e as Error).message); return; }
   if (!episode) {
     total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set([profile]);
-    log(`LECTURE ${logged(ep)} depuis ${clock(from)}, piste ${labelOf(ep, chosen)}${steps ? `, ${steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
+    log(`LECTURE ${logged(ep)} depuis ${clock(from)}, piste ${labelOf(ep, chosen)}${flac ? `, ${flac.steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
     write("playing", { episode: logged(ep), since: Date.now() });
+    if (file) write("played", { ...read<Record<string, number>>("played"), [file.id]: Date.now() });
   }
-  episode = ep; track = chosen; map = new TimeMap(steps);
+  episode = ep; track = chosen; map = new TimeMap(flac?.steps ?? null, flac?.film);
   $("track").textContent = `Piste : ${labelOf(ep, chosen)}`; $("title").textContent = labelEpisode(ep);
   $("home").hidden = true; $("player").hidden = false;
   loadSubtitles(ep);
@@ -245,7 +315,7 @@ function play(ep: Playable, from: number, on?: string) {
 function begin(from: number) {
   bank();
   run++; halted = false; wanted = true; asked = performance.now(); progress = null;
-  presenter?.clear();
+  presenter?.clear(); drawn.clear();
   presenter = new Presenter<Frame>(map.toSound(from), recycle);
   sound.reset(run, map.toSound(from));
   windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; drawMs = []; intervals = []; drift = [];
@@ -259,7 +329,8 @@ function switchTrack(other: TrackId) {
   if (!presenter || !episode || halted) return;
   const at = map.toVideo(presenter.position);
   log(`piste ${labelOf(episode, other)} à ${clock(at)}`);
-  write("track", preference(episode, other)); play(episode, at, other);
+  if (!Object.values(episode.flacs).some((f) => f.film)) write("track", preference(episode, other));     // film : choix gardé pour lui seul, comme Light
+  play(episode, at, other);
 }
 
 // Sous-titres : calés sur l'image montrée, quelle que soit la piste son
@@ -267,9 +338,13 @@ let subs = new Map<Lang, Cue[] | null>(), subsOf = 0;            // répliques r
 let imageAt = 0;                                                 // milieu de l'image montrée (90 kHz) : une réplique change sur l'image la plus proche
 const upper = (l: string) => l.toUpperCase();
 const langsOf = (ep: Playable) => LANGS.filter((l) => ep.subtitles[l]);
-/** Langues encore proposées ; celle qui s'affiche : la dernière choisie, si l'épisode l'a. */
+/** Fichiers encore proposés ; ce qui s'affiche, fichier ou piste du DVD : le dernier choix, si l'épisode l'a. Jamais les deux. */
 const offered = () => (episode ? langsOf(episode).filter((l) => subs.get(l) !== null) : []);
-const chosenLang = () => offered().find((l) => l === read<Lang>("subtitles")) ?? null;
+const chosenSub = (): SubId | null => (episode ? chooseSubtitles(offered(), episode.dvdSubtitles, read<string>("subtitles")) : null);
+const nameSub = (id: SubId) => (typeof id === "number" ? episode!.dvdSubtitles[id]!.label : upper(id));
+/** Sous-titres dessinés du DVD, reçus avec l'image. */
+const drawn = new SpuTrack();
+let painted: SpuImage | null = null;
 
 function loadSubtitles(ep: Playable) {
   if (subsOf !== ep.title) { subs = new Map(); subsOf = ep.title; send({ type: "subtitles", title: ep.title, files: ep.subtitles }); }
@@ -277,17 +352,28 @@ function loadSubtitles(ep: Playable) {
 }
 function received(title: number, lang: Lang, cues: Cue[] | null) {
   if (title !== subsOf || !episode) return;
-  const waited = chosenLang() === lang;
+  const waited = chosenSub() === lang;
   subs.set(lang, cues);
   if (!cues && waited) caption(`Sous-titres ${upper(lang)} illisibles.`);
   labelSubtitles(); if (opened() === "subtitles") panel();
   subtitle();
 }
-function labelSubtitles() { const l = chosenLang(); $("subtitles").textContent = `ST : ${l ? upper(l) : "Aucun"}`; }
+function labelSubtitles() { const l = chosenSub(); $("subtitles").textContent = `ST : ${l === null ? "Aucun" : nameSub(l)}`; }
 /** Réplique de l'image montrée ; toujours du texte, jamais du HTML. */
 function subtitle() {
-  const box = $("subtitle"), l = chosenLang(), text = l && !countdown ? textAt(subs.get(l) ?? [], imageAt / 90) : "";
+  const box = $("subtitle"), l = countdown ? null : chosenSub(), text = typeof l === "string" ? textAt(subs.get(l) ?? [], imageAt / 90) : "";
   if (box.textContent !== text) box.textContent = text;
+  paint(typeof l === "number" ? drawn.at(episode!.dvdSubtitles[l]!.stream, imageAt, episode!.palette) : null);
+}
+/** Dessin du DVD, à sa place sur l'image, comme le disque l'a prévu. */
+function paint(image: SpuImage | null) {
+  if (image === painted) return;
+  painted = image;
+  const c = $<HTMLCanvasElement>("dvd-subtitle"), g = c.getContext("2d")!;
+  c.hidden = image === null;
+  if (!image) return;
+  c.width = 720; c.height = episode!.lines;                                             // efface aussi
+  g.putImageData(new ImageData(image.pixels as Uint8ClampedArray<ArrayBuffer>, image.width, image.height), image.x, image.y);
 }
 /** Taille et place : dans l'image, au-dessus de la barre quand elle est là. */
 function placeSubtitle() {
@@ -295,6 +381,7 @@ function placeSubtitle() {
   const bar = $("controls").classList.contains("off") ? innerHeight : $("bar").getBoundingClientRect().top;
   box.style.fontSize = `${h * SIZES[size()][1]}px`; box.style.width = `${image.width * (1 - 2 * MARGIN)}px`;
   box.style.bottom = `${innerHeight - Math.min(image.bottom - h * MARGIN, bar - 6)}px`;
+  Object.assign($("dvd-subtitle").style, { left: `${image.left}px`, top: `${image.top}px`, width: `${image.width}px`, height: `${h}px` });
 }
 const size = (): Size => { const s = read<Size>("subtitle-size"); return s && s in SIZES ? s : "medium"; };
 
@@ -317,19 +404,17 @@ function trackPanel() {
   if (mute.length) say(`Sur le DVD : ${mute.map((s) => s.label).join(", ")} (pas lisible ici).`);
   else if (all.length < 2) say(ep.kind === "title" ? "Pas d'autre piste pour ce titre." : "Pas d'autre piste pour cet épisode.");
 }
-/** Choix des sous-titres : langues trouvées, « Aucun », taille ; ceux du DVD sont dits, pas cachés. */
+/** Choix des sous-titres : fichiers de Drive avec leur taille, puis pistes du DVD, « Aucun ». */
 function panel() {
-  const now = chosenLang(), langs = offered();
-  const pick = (l: Lang | null) => () => {
-    write("subtitles", l); log(`sous-titres ${l ? upper(l) : "aucun"}${l && !subs.has(l) ? " (fichier en cours de lecture)" : ""}`);
+  const now = chosenSub(), files = offered(), own = episode?.dvdSubtitles ?? [];
+  const pick = (l: SubId | null) => () => {
+    write("subtitles", l === null ? null : subPreference(own, l)); log(`sous-titres ${l === null ? "aucun" : nameSub(l)}${typeof l === "string" && !subs.has(l) ? " (fichier en cours de lecture)" : ""}`);
     $("panel").hidden = true; labelSubtitles(); subtitle(); controls(true);
   };
   unfold("subtitles");
-  if (langs.length) {
-    row(...langs.map((l): Item => [upper(l), l === now, pick(l)]), ["Aucun", now === null, pick(null)]);
-    row(...(Object.keys(SIZES) as Size[]).map((s): Item => [SIZES[s][0], s === size(), () => { write("subtitle-size", s); placeSubtitle(); panel(); }]));
-  } else say(episode?.kind === "title" ? "Aucun sous-titre pour ce titre." : "Aucun sous-titre pour cet épisode.");
-  if (episode?.dvdSubtitles.length) say(`Sur le DVD : ${episode.dvdSubtitles.join(", ")} (pas encore lisible ici).`);
+  if (files.length || own.length) row(...[...files, ...own.keys()].map((l): Item => [nameSub(l), l === now, pick(l)]), ["Aucun", now === null, pick(null)]);
+  else say(episode?.kind === "title" ? "Aucun sous-titre pour ce titre." : "Aucun sous-titre pour cet épisode.");
+  if (files.length) row(...(Object.keys(SIZES) as Size[]).map((s): Item => [SIZES[s][0], s === size(), () => { write("subtitle-size", s); placeSubtitle(); panel(); }]));
 }
 
 /** Ajoute les compteurs de la lecture en cours au total. */
@@ -519,12 +604,14 @@ function report(now: number) {
 
 $("signin").onclick = signIn;
 $("filter").oninput = showFiles;
+$("viewer").onclick = () => { const v = $("viewer"); v.classList.toggle("zoom"); v.scrollTo((v.scrollWidth - v.clientWidth) / 2, 0); };
+$("viewer-close").onclick = () => { $("viewer").hidden = $("viewer-close").hidden = true; $("viewer").replaceChildren(); };
 $("all-titles").onclick = () => showTitles(true);
-$("back").onclick = () => { file = null; notice(null); home(); if (!files.length) send({ type: "list" }); };
+$("back").onclick = () => { file = null; notice(null); showFiles(); home(); scrollTo(0, place.series || place.box ? 0 : scrolled); if (!library.files.length) send({ type: "list" }); };
 $("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = saved; open(saved.file); } };
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
-$("forget").onclick = () => { write("client", null); write("token", null); token = null; file = null; home(); };
+$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("track").onclick = () => { if (opened() !== "track" && episode && !halted) trackPanel(); else $("panel").hidden = true; controls(true); };
 $("subtitles").onclick = () => { if (opened() !== "subtitles") panel(); else $("panel").hidden = true; controls(true); };
@@ -563,6 +650,6 @@ if (back !== null) {
   if (typeof back === "string") { notice(back); log(`Google : ${back}`); }
   else { token = back; write("token", back); log(`Google : connecté pour ${Math.round((back.expiresAt - Date.now()) / 60_000)} min`); }
 }
-if (connected()) { send({ type: "token", token: token!.value }); send({ type: "list" }); }
+if (connected()) { send({ type: "token", token: token!.value }); showFiles(); send({ type: "list" }); }
 home();
 requestAnimationFrame(frame);

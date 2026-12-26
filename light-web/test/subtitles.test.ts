@@ -32,5 +32,5 @@ test("S7 : sous-titres déclarés par l'IFO", () => {
   const b = new Uint8Array(0x400);
   assert.deepEqual(declaredSubtitles(b), []); assert.deepEqual(declaredSubtitles(b.subarray(0, 0x200)), []);
   b[0x255] = 3; b.set([1, 0, 0x66, 0x72], 0x256); b.set([0, 0, 0x65, 0x6e], 0x25c); b.set([1, 0, 0x65, 0x6e], 0x262);
-  assert.deepEqual(declaredSubtitles(b), ["FR", "Piste 2", "EN"]);
+  assert.deepEqual(declaredSubtitles(b), [{ stream: 32, lang: "fr" }, { stream: 33, lang: "" }, { stream: 34, lang: "en" }]);
 });

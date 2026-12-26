@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self'; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -30,18 +30,17 @@
   <section id="resume" hidden><button id="resume-button" class="primary"></button></section>
 
   <section id="isos" hidden>
-    <label for="filter">Disques sur ton Drive</label>
-    <input id="filter" type="search" placeholder="Filtrer par nom" autocomplete="off">
+    <input id="filter" type="search" aria-label="Chercher un disque" placeholder="Série, film, volume ou n° d'épisode" autocomplete="off">
+    <div id="chips" hidden></div>
     <div id="iso-list"></div>
-    <details id="others" hidden><summary id="others-count"></summary><ul id="other-list"></ul></details>
   </section>
 
   <section id="disc" hidden>
     <button id="back">‹ Tous les disques</button>
     <h2 id="disc-name"></h2>
+    <div id="disc-images"></div>
     <ul id="episodes"></ul>
     <button id="all-titles" hidden>Afficher tous les titres</button>
-    <p id="disc-note" hidden>Ce DVD a aussi ses propres sous-titres, pas encore lisibles ici.</p>
   </section>
 
   <footer>
@@ -52,8 +51,12 @@
   </footer>
 </main>
 
+<div id="viewer" hidden></div>
+<button id="viewer-close" hidden aria-label="Fermer l'image">Fermer</button>
+
 <div id="player" hidden>
   <canvas id="video"></canvas>
+  <canvas id="dvd-subtitle" hidden></canvas>
   <div id="subtitle"></div>
   <pre id="stats"></pre>
   <div id="message" role="status" hidden><p></p><div></div></div>

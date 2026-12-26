@@ -85,7 +85,7 @@ function forTitle(iso: string, title: number, files: IsoFile[]): Found {
 }
 /** Sous-titres d'un épisode ou d'un titre du disque [iso] (= `EpisodeSubtitles.forRef`) ; GT accepte les deux formes, l'épisode d'abord. */
 export function subtitlesOf(e: Pick<Episode, "kind" | "number" | "title">, iso: string, files: IsoFile[]): Found {
-  if (e.kind === "dbz") return byLanguage(files.filter(({ name }) => numbered(name, e.number) && !TITLE_FILE.test(name) && !ownedByGt(name)), langOf);
+  if (e.kind === "dbz" || e.kind === "us") return byLanguage(files.filter(({ name }) => numbered(name, e.number) && !TITLE_FILE.test(name) && !ownedByGt(name)), langOf);
   const titled = forTitle(iso, e.title, files);
   return e.kind === "title" ? titled : { ...titled, ...byLanguage(files.filter((f) => ownedByGt(f.name) && gtEpisodeOf(f.name) === e.number), langOf) };
 }

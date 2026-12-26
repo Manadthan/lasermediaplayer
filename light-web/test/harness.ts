@@ -51,7 +51,7 @@ before(async () => {
 after(async () => { await browser?.close(); server?.close(); await file?.close(); await voice?.close(); await japan?.close(); await stereo?.close(); if (made) rmSync(made, { recursive: true }); });
 
 /** Fichier du faux Drive : [path] sur le disque, ou [body]. */
-export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean }
+export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string }
 /** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
 export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; library?: Fake[]; first?: string | null; seen?: string[] }) {
   const context = await browser.newContext({ viewport: { width: 844, height: 390 } }), page = await context.newPage();
@@ -61,7 +61,9 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     "catalog.json": [["ESSAI.catalog.json", CATALOG.length]], ".srt": SUBS.map((n) => [n, Buffer.byteLength(srt(n))]), ".vtt": [],
   }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c", ".srt": "t" };
   const files = (q: string) => {
-    if (net.library) return net.library.flatMap((f, i) => (q.includes(`'${/(catalog\.json|\.\w+)$/i.exec(f.name)?.[0].toLowerCase()}'`) ? [{ id: `x${i}`, name: f.name, size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))) }] : [])); const k = Object.keys(names).find((x) => q.includes(`'${x}'`))!; return names[k]!.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, size: String(n) })); };
+    const inside = /^'(.*)' in parents and mimeType contains 'image\/'/.exec(q)?.[1];
+    if (inside !== undefined) return (net.library ?? []).flatMap((f, i) => (/\.(jpe?g|png)$/i.test(f.name) && (f.folder ?? "ROOT") === inside ? [{ id: `x${i}`, name: f.name, size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))), parents: [inside], md5Checksum: f.md5 }] : []));
+    if (net.library) return net.library.flatMap((f, i) => (q.includes(`'${/(catalog\.json|\.\w+)$/i.exec(f.name)?.[0].toLowerCase()}'`) ? [{ id: `x${i}`, name: f.name, parents: [f.folder ?? "ROOT"], size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))) }] : [])); const k = Object.keys(names).find((x) => q.includes(`'${x}'`))!; return names[k]!.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, size: String(n) })); };
   let logins = 0, line = Promise.resolve();
   // écoute ce qui part vers le haut-parleur, sans rien changer
   await page.addInitScript(() => {
@@ -97,6 +99,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     if (u.hostname !== "www.googleapis.com") { outside.push(u.href); return route.abort(); }
     if (net.down) return route.abort();
     if (net.expired || !/^Bearer JETON/.test(route.request().headers().authorization ?? "")) return route.fulfill({ status: 401, headers: h, body: "{}" });
+    if (u.searchParams.get("fields") === "name") return route.fulfill({ status: 200, headers: h, json: { name: decodeURIComponent(u.pathname.split("/").at(-1)!) } });
     if (u.searchParams.get("alt") !== "media") return route.fulfill({ status: 200, headers: h, json: { files: files(u.searchParams.get("q")!) } });
     if (u.pathname.endsWith("/c1")) return route.fulfill({ status: 206, headers: h, body: CATALOG });
     if (/\/t\d$/.test(u.pathname)) {
@@ -120,7 +123,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   await page.goto(base);
   await page.fill("#client", "123-abc.apps.googleusercontent.com");
   await page.click("#signin");
-  if (net.first !== null) await page.click(net.first ?? "text=/Vol. 18 · épisodes 103 à 108/");
+  if (net.first !== null) await page.click(net.first ?? '#iso-list button[aria-label*="Vol. 18"]');
   const journal = () => page.evaluate(() => { dispatchEvent(new Event("pagehide")); return localStorage.getItem("lmp.journal") ?? ""; }) as Promise<string>;
   const seconds = async () => { const [m, s] = (await page.textContent("#time")).split(":").map(Number); return m * 60 + s; };
   const until = async (what: string, ok: () => Promise<boolean>, ms = 20_000) => { for (const t = Date.now(); !(await ok()); await page.waitForTimeout(100)) assert.ok(Date.now() - t < ms, `${what}\n${await journal()}`); };
