@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self'; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LMP Light web">
+<meta name="robots" content="noindex">
+<title>LMP Light web</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css?v=dccb6a9">
+</head>
+<body>
+<main id="home">
+  <header><h1>LMP Light web</h1><p>Dragon Ball Z depuis ton Drive · version dccb6a9</p></header>
+  <p id="notice" role="status" hidden></p>
+
+  <section id="connect" hidden>
+    <p id="install" hidden>Ajoute d'abord cette page à l'écran d'accueil (Partager › Sur l'écran d'accueil), puis ouvre-la depuis son icône.</p>
+    <label for="client">ID client Google (« Application Web »)</label>
+    <input id="client" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="….apps.googleusercontent.com">
+    <button id="signin" class="primary">Se connecter à Google</button>
+  </section>
+
+  <section id="resume" hidden><button id="resume-button" class="primary"></button></section>
+
+  <section id="isos" hidden>
+    <label for="filter">Volumes sur ton Drive</label>
+    <input id="filter" type="search" placeholder="Filtrer par nom" autocomplete="off">
+    <ul id="iso-list"></ul>
+    <details id="others" hidden><summary id="others-count"></summary><ul id="other-list"></ul></details>
+  </section>
+
+  <section id="disc" hidden>
+    <button id="back">‹ Tous les volumes</button>
+    <h2 id="disc-name"></h2>
+    <ul id="episodes"></ul>
+    <p id="disc-note" hidden>Ce DVD a aussi ses propres sous-titres, pas encore lisibles ici.</p>
+  </section>
+
+  <footer>
+    <button id="share">Exporter le journal</button>
+    <button id="wipe">Effacer le journal</button>
+    <button id="forget">Changer d'ID client</button>
+    <p><a href="licenses.txt">Licences</a></p>
+  </footer>
+</main>
+
+<div id="player" hidden>
+  <canvas id="video"></canvas>
+  <div id="subtitle"></div>
+  <pre id="stats"></pre>
+  <div id="message" role="status" hidden><p></p><div></div></div>
+  <div id="caption" role="status" hidden></div>
+  <div id="controls">
+    <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
+    <span id="title"></span>
+    <div id="tools">
+      <button id="track">Piste : VF</button>
+      <button id="subtitles" aria-label="Sous-titres">ST : Aucun</button>
+      <button id="profile">Filtre : Puriste</button>
+    </div>
+    <div id="shift">
+      <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
+      <span id="trim" aria-label="Réglage du son">0 ms</span>
+      <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>
+      <button id="toggle-stats">Mesures</button>
+    </div>
+    <div id="panel" hidden></div>
+    <div id="bar">
+      <button id="minus" aria-label="Reculer de 10 secondes">−10 s</button>
+      <button id="toggle" class="primary">Pause</button>
+      <button id="plus" aria-label="Avancer de 10 secondes">+10 s</button>
+      <span id="time">0:00</span>
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+      <span id="length">0:00</span>
+    </div>
+  </div>
+</div>
+<script src="main.js?v=dccb6a9"></script>
+</body>
+</html>
