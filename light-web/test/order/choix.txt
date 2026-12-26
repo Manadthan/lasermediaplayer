@@ -37,3 +37,12 @@ move	mairie city/Bonus.iso	Collection
 move	Ma Collection/DBZ_VOL_18.iso	Dragon Ball Z
 reset	collection
 rename	dragon ball z	Z	AUTO
+L	isoles.txt
+rename	chevaliers collector	Chevaliers	AUTO
+move	CHEVALIERS_DE_BRONZE_HADES_VOL_1.iso	Hadès
+reset	chevaliers
+move	ISO/Mélange/DBZ_VOL_19.iso	Dragon Ball Z
+rename	coffrets z	Coffrets	DISC
+move	DRAGON_BOX_S1_D5.iso	À part
+reset	coffrets
+move	DRAGON_BOX_S1_D5.iso	-

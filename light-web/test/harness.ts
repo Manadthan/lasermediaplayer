@@ -53,20 +53,25 @@ after(async () => { await browser?.close(); server?.close(); await file?.close()
 /** Fichier du faux Drive : [path] sur le disque, ou [body]. */
 export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string }
 /** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
-export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; library?: Fake[]; first?: string | null; seen?: string[] }) {
+export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; library?: Fake[]; first?: string | null; seen?: string[]; /** Faux : dossiers à choisir. */ roots?: false; asked?: string[] }) {
   const context = await browser.newContext({ viewport: { width: 844, height: 390 } }), page = await context.newPage();
   const errors: string[] = [], outside: string[] = [], names: Record<string, [string, number][]> = {
     ".iso": [["DBGT_01 essai.iso", 5e9], ["DRAGONBALL_Z_42.iso", 5e9], ["DBZ_VOL_18.iso", size]], ".flac": [...(net.mute ? [] : [["DBZ_103_FR_essai.flac", voiceSize], ["DBZ_104_FR_essai.flac", voiceSize]]),
       ...(net.jp ? [["DBZ 103 - Fuji - R2J essai.flac", japanSize], ["DBZ 104 - Tokai - R2J essai.flac", stereoSize], ["DB103 - R2J essai.flac", 5], ["DBGT 105 - R2J essai.flac", 5]] : [])] as [string, number][],
     "catalog.json": [["ESSAI.catalog.json", CATALOG.length]], ".srt": SUBS.map((n) => [n, Buffer.byteLength(srt(n))]), ".vtt": [],
   }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c", ".srt": "t" };
+  // dossiers (FEAT-084) : l'id est le chemin ; « ROOT » est le dossier des DVD, à côté d'« AILLEURS » dans Mon Drive ; un nom seul est dans « ROOT »
+  const place = (f?: string) => (!f || f === "ROOT" ? "ROOT" : f.startsWith("ROOT/") || f.startsWith("AILLEURS") ? f : `ROOT/${f}`), folders = new Set(["ROOT", "AILLEURS"]), D = "application/vnd.google-apps.folder";
+  for (const f of net.library ?? []) { const all = place(f.folder).split("/"); all.forEach((_, i) => folders.add(all.slice(0, i + 1).join("/"))); }
+  const above = (id: string) => (id.includes("/") ? id.slice(0, id.lastIndexOf("/")) : "root"), called = (id: string) => (id === "root" ? "Mon Drive" : id === "ROOT" ? "DVD" : id.split("/").at(-1)!);
+  const all = net.library ? net.library.map((f, i) => ({ id: `x${i}`, name: f.name, folder: place(f.folder), size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))), md5Checksum: f.md5 }))
+    : Object.entries(names).flatMap(([k, list]) => list.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, folder: "ROOT", size: String(n), md5Checksum: undefined })));
   const files = (q: string) => {
-    // CD (FEAT-081) : contenu d'un dossier, et `album.json` partout
-    const folder = /^'([^']*)' in parents and trashed/.exec(q)?.[1], row = (f: Fake, i: number) => ({ id: `x${i}`, name: f.name, parents: [f.folder ?? "ROOT"], size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))) });
-    if (folder !== undefined || q.includes("'album.json'")) return (net.library ?? []).flatMap((f, i) => ((folder === undefined ? f.name === "album.json" : f.folder === folder) ? [row(f, i)] : []));
-    const inside = /^'(.*)' in parents and mimeType contains 'image\/'/.exec(q)?.[1];
-    if (inside !== undefined) return (net.library ?? []).flatMap((f, i) => (/\.(jpe?g|png)$/i.test(f.name) && (f.folder ?? "ROOT") === inside ? [{ id: `x${i}`, name: f.name, size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))), parents: [inside], md5Checksum: f.md5 }] : []));
-    if (net.library) return net.library.flatMap((f, i) => (q.includes(`'${/(catalog\.json|\.\w+)$/i.exec(f.name)?.[0].toLowerCase()}'`) ? [{ id: `x${i}`, name: f.name, parents: [f.folder ?? "ROOT"], size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))) }] : [])); const k = Object.keys(names).find((x) => q.includes(`'${x}'`))!; return names[k]!.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, size: String(n) })); };
+    net.asked?.push(q); const within = [...q.matchAll(/'([^']*)' in parents/g)].map((m) => m[1]!), named = /^name = '([^']*)'/.exec(q)?.[1];
+    if (!within.length && named === undefined) { errors.push(`tout le Drive demandé : ${q}`); return []; }
+    const dirs = [...folders].filter((f) => (named === undefined ? within.includes(above(f)) : called(f) === named)).map((f) => ({ id: f, name: called(f), mimeType: D, parents: [above(f)] }));
+    return q.includes(`mimeType = '${D}'`) ? dirs : [...dirs, ...all.filter((f) => within.includes(f.folder)).map(({ folder, ...f }) => ({ ...f, parents: [folder], mimeType: /\.(jpe?g|png)$/i.test(f.name) ? "image/jpeg" : "application/octet-stream" }))];
+  };
   let logins = 0, line = Promise.resolve();
   // écoute ce qui part vers le haut-parleur, sans rien changer
   await page.addInitScript(() => {
@@ -103,8 +108,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     if (u.hostname !== "www.googleapis.com") { outside.push(u.href); return route.abort(); }
     if (net.down) return route.abort();
     if (net.expired || !/^Bearer JETON/.test(route.request().headers().authorization ?? "")) return route.fulfill({ status: 401, headers: h, body: "{}" });
-    if (u.searchParams.get("fields") === "name,parents") { const id = decodeURIComponent(u.pathname.split("/").at(-1)!); return route.fulfill({ status: 200, headers: h, json: { name: id.split("/").at(-1), parents: id.includes("/") ? [id.slice(0, id.lastIndexOf("/"))] : [] } }); }
-    if (u.searchParams.get("fields") === "name") return route.fulfill({ status: 200, headers: h, json: { name: decodeURIComponent(u.pathname.split("/").at(-1)!) } });
+    if (u.searchParams.get("fields") === "name") return route.fulfill({ status: 200, headers: h, json: { name: called(decodeURIComponent(u.pathname.split("/").at(-1)!)) } });
     if (u.searchParams.get("alt") !== "media") return route.fulfill({ status: 200, headers: h, json: { files: files(u.searchParams.get("q")!) } });
     if (u.pathname.endsWith("/c1")) return route.fulfill({ status: 206, headers: h, body: CATALOG });
     if (/\/t\d$/.test(u.pathname)) {
@@ -125,6 +129,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     line = mine; await mine; await new Promise((ok) => setTimeout(ok, 80));
     return route.fulfill({ status: 206, headers: h, body }).catch(() => {});
   });
+  if (net.roots !== false) await page.addInitScript((cd: boolean) => { if (!localStorage.getItem("lmp.roots")) localStorage.setItem("lmp.roots", JSON.stringify({ dvd: { id: "ROOT", name: "DVD", path: "DVD" }, cd: cd ? { id: "ROOT/CD", name: "CD", path: "DVD › CD" } : null })); }, folders.has("ROOT/CD"));
   await page.goto(base);
   await page.fill("#client", "123-abc.apps.googleusercontent.com");
   await page.click("#signin");

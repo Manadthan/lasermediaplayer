@@ -14,9 +14,13 @@ import type { Steps } from "./core/timemap.ts";
  * [subtitles] : SRT de Drive ; [dvdSubtitles] : ceux du DVD, leur [palette], et le nombre de [lines] de son image. */
 export interface Playable extends Episode { flacs: Partial<Record<FlacId, { file: IsoFile; steps: Steps; film?: boolean }>>; sounds: Sound[]; aspect: number; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: DvdSubtitle[]; palette: number[]; lines: number }
 
+/** Dossiers de Drive choisis (FEAT-084) ; [path] : où il est, pour l'afficher. */
+export interface Root { id: string; name: string; path: string }
+export interface Roots { dvd: Root; cd: Root | null }
+
 export type ToWorker =
   | { type: "token"; token: string }
-  | { type: "list" }
+  | { type: "list"; roots: Roots }
   | { type: "open"; file: IsoFile }
   | { type: "image"; file: IsoFile; side: number }
   | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image

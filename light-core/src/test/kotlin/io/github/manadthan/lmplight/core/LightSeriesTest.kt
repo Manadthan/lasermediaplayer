@@ -51,8 +51,35 @@ class LightSeriesTest {
     @Test fun a1PriorityChoiceThenFolderThenName() {
         val isos = listOf(iso("Coffret/MAIRIE_CITY_DISC_1", "a"), iso("Coffret/Bonus", "b"), iso("MAIRIE_CITY_DISC_2", "c"))
         SeriesStore(store).move("b", "À revoir")
-        assertEquals(mapOf("À revoir" to listOf("Bonus"), "Coffret" to listOf("Disque 1"), "Mairie City" to listOf("Disque 2")),
-            arrange(isos).shape())
+        assertEquals("FEAT-084 : le disque isolé rejoint le dossier de sa série",
+            mapOf("À revoir" to listOf("Bonus"), "Coffret" to listOf("Disque 1", "Disque 2")), arrange(isos).shape())
+    }
+
+    // --- FEAT-084 : un disque copié à côté des dossiers de série
+
+    @Test fun f084LoneDiscJoinsItsSeriesFolder() {
+        val s = arrange("CHEVALIERS_DE_BRONZE_SANCTUAIRE_VOL_7", "CHEVALIERS_DE_BRONZE_HADES_VOL_1", "DRAGON_BOX_S1_D5",
+            "ISO/Collector/CHEVALIERS_DE_BRONZE_SANCTUAIRE_VOL_1", "ISO/Collector/Bonus", "ISO/Coffrets Z/DRAGON_BOX_S1_D1").shape()
+        assertEquals(setOf("Collector", "Coffrets Z"), s.keys)
+        assertEquals(listOf("Coffret 1, disque 1", "Coffret 1, disque 5"), s.getValue("Coffrets Z"))
+    }
+
+    @Test fun f084NotWhenAmbiguousMixedOrChosen() {
+        // deux dossiers possibles ; dossier où tout est mélangé
+        assertEquals(setOf("GT", "Autre GT", "Dragon Ball GT"), arrange("DBGT_03", "GT/DBGT_01", "Autre GT/DBGT_02").map { it.name }.toSet())
+        assertEquals(setOf("Mélange", "Dragon Ball Z"), arrange("DRAGONBALL_Z_18", "Mélange/DBZ_VOL_19", "Mélange/MAIRIE_CITY_DISC_1").map { it.name }.toSet())
+        // rangé à la main, ou série automatique renommée : le choix gagne
+        SeriesStore(store).move("MAIRIE_CITY_DISC_2", "À part")
+        assertEquals(setOf("Coffret", "À part"), arrange("MAIRIE_CITY_DISC_2", "Coffret/MAIRIE_CITY_DISC_1").map { it.name }.toSet())
+        store.map.clear()
+        SeriesStore(store).run { rename(arrange("MAIRIE_CITY_DISC_2").single(), "Mairie", DiscNaming.AUTO) }
+        store.map.keys.removeAll { it.startsWith("series_disc|") }
+        assertEquals(setOf("Coffret", "Mairie"), arrange("MAIRIE_CITY_DISC_2", "Coffret/MAIRIE_CITY_DISC_1").map { it.name }.toSet())
+    }
+
+    @Test fun f084RenamedFolderKeepsNewDiscs() {
+        SeriesStore(store).rename(arrange("Coffret/MAIRIE_CITY_DISC_1").single(), "Mairie", DiscNaming.AUTO)
+        assertEquals(mapOf("Mairie" to listOf("Disque 1", "Disque 2")), arrange("MAIRIE_CITY_DISC_2", "Coffret/MAIRIE_CITY_DISC_1").shape())
     }
 
     @Test fun a1PlainFolderNamesAreNotSeries() {

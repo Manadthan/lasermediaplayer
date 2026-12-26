@@ -8,6 +8,7 @@ import { FILTERS, keyOf, keysOf, Progress as Advance, seenAt, sum, type Filter, 
 import { SpuTrack, type SpuImage } from "./core/spu.ts";
 import { forgetImages } from "./images.ts";
 import { ArrangeView } from "./arrangeview.ts";
+import { FolderView } from "./folderview.ts";
 import { Choices, type Kept } from "./core/choices.ts";
 import { CdPlayer } from "./cdplayer.ts";
 import { CdView } from "./cdview.ts";
@@ -21,7 +22,7 @@ import * as journal from "./journal.ts";
 import { Renderer } from "./render.ts";
 import { Sound } from "./sound.ts";
 import { chooseSubtitles, subPreference, type SubId, choose as pick, isFlac, labelOf, preference, tracksOf, type TrackId } from "./core/tracks.ts";
-import type { Frame, FromWorker, Playable, Progress, ToWorker } from "./protocol.ts";
+import type { Frame, FromWorker, Playable, Progress, Roots, ToWorker } from "./protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const read = <T>(key: string): T | null => { try { return JSON.parse(localStorage.getItem(`lmp.${key}`) ?? "null") as T | null; } catch { return null; } };
@@ -49,6 +50,10 @@ let token = read<Token>("token");
 /** Dernière liste de Drive, montrée tout de suite à l'ouverture. */
 interface Library { files: IsoFile[]; images: IsoFile[]; folders: [string, string][] }
 let library = read<Library>("library") ?? { files: [], images: [], folders: [] };
+/** Dossiers choisis (FEAT-084) ; sans eux, la liste gardée d'avant venait de tout le Drive : oubliée. */
+const roots = () => read<Roots>("roots");
+if (!roots()) library = { files: [], images: [], folders: [] };
+const list = () => { const r = roots(); if (r) send({ type: "list", roots: r }); };
 const same = (a: Library, b: Library) => JSON.stringify([a.files, a.images, a.folders]) === JSON.stringify([b.files, b.images, b.folders]);
 let shelves: Series[] = [];
 /** Ce que montre l'accueil : tout, une série, ou les disques d'un coffret. */
@@ -90,7 +95,7 @@ function signIn() {
 
 /** « Reprendre » ; son ISO n'est plus sur Drive : rien à reprendre, mais tout reste gardé. */
 function offer() {
-  $("resume").hidden = !connected() || !saved || (library.files.length > 0 && !library.files.some((f) => f.id === saved!.file.id));
+  $("resume").hidden = !connected() || !saved || folders.opened || (library.files.length > 0 && !library.files.some((f) => f.id === saved!.file.id));
   if (saved) $("resume-button").textContent = `${resumeText(saved)} ${clock(saved.position)}`;
 }
 function home() {
@@ -100,10 +105,13 @@ function home() {
   $("forget").hidden = !read<string>("client");
   $<HTMLInputElement>("client").value = read<string>("client") ?? "";
   offer();
-  $("isos").hidden = !connected() || file !== null || cds.opened || ranger.opened;
-  $("disc").hidden = !connected() || file === null || cds.opened || ranger.opened;
-  $("album").hidden = !connected() || !cds.opened || ranger.opened;
-  $("arrange").hidden = !connected() || !ranger.opened;
+  const busy = !connected() || ranger.opened || folders.opened;
+  $("isos").hidden = busy || file !== null || cds.opened;
+  $("disc").hidden = busy || file === null || cds.opened;
+  $("album").hidden = busy || !cds.opened;
+  $("arrange").hidden = !connected() || !ranger.opened || folders.opened;
+  $("folders").hidden = !connected() || !folders.opened;
+  $("choose-folders").hidden = !connected() || folders.opened;
 }
 
 /** Images reçues, ou demandées (null) ; [SMALL] : côté d'une vignette, [LARGE] : en plein écran (pixels). */
@@ -229,6 +237,16 @@ function open(f: IsoFile) {
   send({ type: "open", file: f });
 }
 
+const folders = new FolderView({
+  element, roots, log, shown: () => home(),
+  expired: () => { token = null; write("token", null); notice("Ton accès Google a expiré. Reconnecte-toi."); home(); },
+  save: (r) => {
+    log(`dossiers choisis : DVD${r.cd ? " et CD" : ""}`); write("roots", r); write("library", null); library = { files: [], images: [], folders: [] }; if (!r.cd) cds.clear();
+    file = null; place = {}; showFiles(); home(); notice("Lecture des dossiers…"); scrollTo(0, 0); list();
+  },
+}, cdDrive);
+$("choose-folders").onclick = () => { notice(null); folders.open(); };
+
 // ---------------------------------------------------------------- Fil de lecture
 
 const worker = new Worker(`worker.js?v=${VERSION}`);
@@ -248,7 +266,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
         library = { files: m.files, images: m.images, folders: m.folders }; try { write("library", library); } catch { /* trop grande pour être gardée */ }
         showFiles(); offer();
       }
-      notice(m.files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
+      notice(m.files.length ? null : "Aucun fichier .iso dans le dossier des DVD.");
       break;
     case "cds": if (cds.receive(m.cds) && !file && !cds.opened) showFiles(); break;
     case "image": pictured(m.id, m.side, m.blob); break;
@@ -753,11 +771,11 @@ $("viewer").onclick = () => { const v = $("viewer"); v.classList.toggle("zoom");
 $("viewer-close").onclick = () => { $("viewer").hidden = $("viewer-close").hidden = true; $("viewer").replaceChildren(); };
 $("all-titles").onclick = () => showTitles(true);
 $("arrange-disc").onclick = () => { const s = shelves.find((x) => x.discs.some((d) => d.file.id === file?.id)), d = s?.discs.find((x) => x.file.id === file?.id); if (s && d) ranger.disc(shelves, s, d); };
-$("back").onclick = () => { file = null; notice(null); showFiles(); home(); scrollTo(0, place.series || place.box ? 0 : scrolled); if (!library.files.length) send({ type: "list" }); };
+$("back").onclick = () => { file = null; notice(null); showFiles(); home(); scrollTo(0, place.series || place.box ? 0 : scrolled); if (!library.files.length) list(); };
 $("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = saved; open(saved.file); } };
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
-$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
+$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); write("roots", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("track").onclick = () => press("track", trackPanel);
 $("chapters").onclick = () => press("chapters", chapterPanel);
@@ -806,6 +824,6 @@ if (back !== null) {
   if (typeof back === "string") { notice(back); log(`Google : ${back}`); }
   else { token = back; write("token", back); log(`Google : connecté pour ${Math.round((back.expiresAt - Date.now()) / 60_000)} min`); }
 }
-if (connected()) { send({ type: "token", token: token!.value }); showFiles(); send({ type: "list" }); }
+if (connected()) { send({ type: "token", token: token!.value }); showFiles(); if (roots()) list(); else { cds.clear(); folders.open(); } }
 home();
 requestAnimationFrame(frame);

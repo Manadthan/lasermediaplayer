@@ -10,7 +10,7 @@ import { SpuAssembler } from "./core/spu.ts";
 import { filmOf, merge, usVoice, voiceOf, type Catalog } from "./core/catalog.ts";
 import { cdOf } from "./core/cd.ts";
 import { Disc } from "./core/disc.ts";
-import { Drive, DriveError, type FlacId, type IsoFile } from "./core/drive.ts";
+import { Drive, DriveError, type FlacId, type IsoFile, type Tree } from "./core/drive.ts";
 import { Blocks, flacFrom, openFlac, type FlacInfo } from "./core/flac.ts";
 import { Store } from "./core/store.ts";
 import { Timeline } from "./core/timeline.ts";
@@ -18,7 +18,7 @@ import { LANGS, parse, subtitlesOf, type Lang } from "./core/subtitles.ts";
 import { withSilences } from "./core/silence.ts";
 import { Skipper, TimeMap } from "./core/timemap.ts";
 import { FLACS, nameSounds, nameSubtitles, streamOf, isFlac, type TrackId } from "./core/tracks.ts";
-import type { FromWorker, Playable, ToWorker } from "./protocol.ts";
+import type { FromWorker, Playable, Roots, ToWorker } from "./protocol.ts";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 const log = (line: string) => post({ type: "log", line });
@@ -91,7 +91,9 @@ async function readLibrary() {
     if (e instanceof DriveError && e.kind === "auth") throw e;
     log(`${what} de Drive illisibles : ${(e as Error).message}`); return [];
   };
-  const [flacs, subtitles, sources] = await Promise.all([drive.listFlacs(), drive.listSubtitles().catch(without("sous-titres")), drive.catalogs().catch(without("catalogues"))]);
+  if (!roots) throw new DriveError("missing", "Choisis d'abord le dossier des DVD.");
+  const { files } = await tree(), named = (...ends: string[]) => files.filter((f) => ends.some((e) => f.name.toLowerCase().endsWith(e)));
+  const flacs = named(".flac"), subtitles = named(".srt", ".vtt"), sources = await drive.catalogs(files).catch(without("catalogues"));
   const catalog = merge([...sources, { name: "", text: JSON.stringify(plus), embedded: true }]);
   log(`catalogues : ${catalog.loaded} (${sources.length} de Drive), ${catalog.discs.length} disques${catalog.errors.map((e) => ` ; ${e}`).join("")}`);
   return { flacs, subtitles, catalog };
@@ -113,15 +115,27 @@ let current: AbortController | null = null;
 let reading = false;
 const images = new Images(drive, () => reading, (f, side, blob) => post({ type: "image", id: f.id, side, blob }), log);
 
-/** ISO du Drive, puis images et noms des seuls dossiers où il y en a ; le dossier qui en a le plus sert de racine, il ne nomme pas de série. */
-async function readShelf() {
-  const isos = await drive.listIsos(), count = new Map<string, number>();
-  for (const f of isos) if (f.folder) count.set(f.folder, (count.get(f.folder) ?? 0) + 1);
-  const all = [...count].sort((a, b) => b[1] - a[1]).map(([id]) => id), lost = (what: string) => (e: unknown): never[] => { if (e instanceof DriveError && e.kind === "auth") throw e; log(`${what} illisibles : ${(e as Error).message}`); return []; };
-  const [pictures, folders] = await Promise.all([drive.listImages(all).catch(lost("images de Drive")), Promise.all(all.slice(1).map(async (id): Promise<[string, string]> => [id, await drive.folderName(id)])).catch(lost("noms des dossiers"))]);
-  log(`${isos.length} ISO dans ${all.length} dossier(s), ${pictures.length} images`);
-  post({ type: "isos", files: isos, images: pictures, folders });
-  const cds = (await drive.listCds().catch((e) => { lost("CD audio")(e); return null; }))?.map((f) => cdOf(f, f.json));
+/** Dossiers choisis, et ce qu'il y a dans celui des DVD : lu une fois, puis à chaque « list ». */
+let roots: Roots | null = null, dvds: Promise<Tree> | null = null;
+function tree(): Promise<Tree> {
+  if (dvds) return dvds;
+  const mine = drive.walk(roots!.dvd.id, roots!.cd?.id).catch((e: unknown) => {
+    if (dvds === mine) dvds = null;
+    throw e instanceof DriveError && e.kind === "missing" ? new DriveError("missing", "Le dossier des DVD n'est plus sur Drive : choisis-le de nouveau avec « Dossiers des DVD et des CD », en bas de l'accueil.") : e;
+  });
+  return (dvds = mine);
+}
+/** ISO du dossier des DVD, images des seuls dossiers où il y en a, puis CD ; le dossier choisi ne nomme pas de série. */
+async function readShelf(asked: Roots) {
+  roots = asked; dvds = null; library = null;
+  const t = performance.now(), all = await tree(), isos = all.files.filter((f) => f.name.toLowerCase().endsWith(".iso")), used = new Set(isos.map((f) => f.folder ?? ""));
+  if (roots !== asked) return;                                       // d'autres dossiers choisis entre-temps
+  const pictures = all.files.filter((f) => f.picture && used.has(f.folder ?? ""));
+  log(`${isos.length} ISO dans ${used.size} dossier(s), ${pictures.length} images ; ${all.folders.size + 1} dossiers lus en ${Math.round(performance.now() - t)} ms${all.full ? " ; ERREUR trop de dossiers, liste coupée" : ""}`);
+  post({ type: "isos", files: isos, images: pictures, folders: [...all.folders].filter(([id]) => used.has(id)) });
+  const lost = (e: unknown) => { if (e instanceof DriveError && e.kind === "auth") throw e; log(`CD audio illisibles : ${(e as Error).message}`); return null; };
+  const cds = asked.cd ? (await drive.walk(asked.cd.id).then((t) => drive.cds(t)).catch(lost))?.map((f) => cdOf(f, f.json)) : [];
+  if (roots !== asked) return;
   if (cds) { log(`${cds.length} CD audio`); post({ type: "cds", cds }); }
   if (pictures.length && cds) await images.tidy([...pictures, ...cds.flatMap((d) => Object.values(d.images).flat())]).catch(() => {});
 }
@@ -291,14 +305,14 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "stop": stop(); forget(); return;
     case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.title, l, f); } return;
     case "list":
-      try { await readShelf(); } catch (x) { fail(null, x); }
+      try { await readShelf(m.roots); } catch (x) { fail(null, x); }
       return;
     case "image": images.ask(m.file, m.side); return;
     case "open":
       stop(); forget(); disc = null; natureOf = null; file = m.file;
       try {
-        const t = performance.now(), [d, lib] = await Promise.all([Disc.open(drive.source(m.file), m.file.name), library ?? readLibrary()]);
-        library = lib;
+        const t = performance.now(), from = roots, [d, lib] = await Promise.all([Disc.open(drive.source(m.file), m.file.name), library ?? readLibrary()]);
+        if (from === roots) library = lib;
         const [id, tracks] = await Promise.all([d.id(), Promise.all(d.episodes.map((e) => d.tracks(e)))]);
         if (file !== m.file) return;
         disc = d;

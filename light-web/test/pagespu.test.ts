@@ -28,10 +28,12 @@ async function drawn(name: string, pick: (e: Episode) => boolean, part: number, 
 type Session = Awaited<ReturnType<typeof session>>;
 /** Dessin à l'écran : points visibles, place par rapport à l'image. */
 const picture = (s: Session) => s.page.evaluate(() => {
-  const c = document.getElementById("dvd-subtitle") as HTMLCanvasElement, r = (id: string) => { const b = document.getElementById(id)!.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(); };
+  const c = document.getElementById("dvd-subtitle") as HTMLCanvasElement, r = (id: string) => { const b = document.getElementById(id)!.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
   if (c.hidden) return null;
+  // FEAT-080 S4 : en SMPTE l'image perd 6 colonnes de chaque côté (708 sur 720) ; le dessin déborde d'autant, pour rester sur les mêmes points
+  const placed = () => { const [x, y, w, h] = r("video"), [l, t, ww, hh] = r("dvd-subtitle"), side = localStorage.getItem("lmp.smpte") === "false" ? 0 : (w! * 6) / 708; return Math.abs(l! - (x! - side)) < 0.1 && Math.abs(ww! - (w! + 2 * side)) < 0.1 && Math.abs(t! - y!) < 0.1 && Math.abs(hh! - h!) < 0.1; };
   const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data; let dots = 0; for (let i = 3; i < d.length; i += 4) if (d[i]) dots++;
-  return { dots, size: `${c.width}x${c.height}`, same: r("dvd-subtitle") === r("video") };
+  return { dots, size: `${c.width}x${c.height}`, same: placed() };
 }) as Promise<{ dots: number; size: string; same: boolean } | null>;
 /** Suit l'écran pendant [ms] : instant affiché (à la seconde) et points du dessin, à chaque changement. */
 const follow = (s: Session, ms: number) => s.page.evaluate((ms: number) => new Promise((done) => {
@@ -68,7 +70,7 @@ test("FEAT-077 A5, A6 : Dragon Box US, 7 épisodes, sons et sous-titres du DVD, 
 
 test("FEAT-077 A5 : Kai en 16:9 PAL, sous-titres français avec le japonais", { skip, timeout: 120_000 }, async () => {
   const want = await drawn(KAI, (e) => e.title === 6, 0.5, 20_000), s = await session({ mbit: 40, library: [disc(KAI)], first: null }), { page } = s;
-  await page.waitForSelector("#iso-list .card"); await page.evaluate(() => { localStorage.setItem("lmp.subtitles", '"fr"'); localStorage.setItem("lmp.track", '"dvd:ja"'); });
+  await page.waitForSelector("#iso-list .card"); await page.evaluate(() => { localStorage.setItem("lmp.subtitles", '"fr"'); localStorage.setItem("lmp.track", '"dvd:ja"'); localStorage.setItem("lmp.smpte", "false"); }); await page.reload(); await page.waitForSelector("#iso-list .card");
   await page.click('[aria-label^="DBZ Kai"]'); await page.waitForSelector("#episodes .go"); await s.start(/^Titre 6/); await s.heard("titre 6"); assert.equal(await page.textContent("#subtitles"), "ST : FR (DVD)");
   await s.slide((1000 * (want.first + 1)) / want.duration); await s.until("saut", async () => (await s.seconds()) > want.first - 3); await s.heard("milieu");
   check(await follow(s, 25_000), want.cues, "Kai"); await s.until("un dessin", async () => (await picture(s)) !== null, 30_000); const p = (await picture(s))!; assert.equal(p.size, "720x576"); assert.ok(p.same);

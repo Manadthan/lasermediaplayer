@@ -1,4 +1,4 @@
-/** FEAT-070 — Google Drive en lecture seule : liste des ISO et lecture par plages. */
+/** FEAT-070 — Google Drive en lecture seule : dossiers choisis et lecture par plages. */
 import type { ByteSource } from "./bytes.ts";
 import { isCatalog } from "./catalog.ts";
 import { gtEpisodeOf, ownedByGt } from "./series.ts";
@@ -8,12 +8,18 @@ export class DriveError extends Error {
   readonly kind: DriveKind;
   constructor(kind: DriveKind, message: string) { super(message); this.kind = kind; }
 }
-/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle ; [folder] : son dossier ; [md5] : son contenu. */
-export interface IsoFile { id: string; name: string; size: number; modified?: string; folder?: string; md5?: string }
-interface Row { id: string; name: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string }
+/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle ; [folder] : son dossier ; [md5] : son contenu ; [picture] : une image. */
+export interface IsoFile { id: string; name: string; size: number; modified?: string; folder?: string; md5?: string; picture?: true }
+export interface Folder { id: string; name: string }
+/** Contenu d'un dossier choisi ; [folders] : nom de chaque sous-dossier, sans [root] ; [full] : trop de dossiers, liste coupée. */
+export interface Tree { root: string; files: IsoFile[]; folders: Map<string, string>; full: boolean }
+interface Row { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string }
 export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
 
 const API = "https://www.googleapis.com/drive/v3/files";
+const FOLDER = "application/vnd.google-apps.folder", MAX_FOLDERS = 500, MAX_DEPTH = 8, BATCH = 20;
+const inside = (id: string) => `'${id.replace(/[\\']/g, "")}' in parents`;
+const fileOf = (f: Row): IsoFile => ({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime, folder: f.parents?.[0], md5: f.md5Checksum, ...(f.mimeType?.startsWith("image/") ? { picture: true as const } : {}) });
 const QUOTA = /rateLimitExceeded|userRateLimitExceeded|downloadQuotaExceeded|quotaExceeded|dailyLimitExceeded/i;
 /** Attente des en-têtes, puis du corps ; durée totale des nouveaux essais (S7 de FEAT-030 : 30 s). */
 const HEADERS_MS = 6_000, BODY_MS = 20_000, GIVE_UP_MS = 30_000;
@@ -32,49 +38,60 @@ export class Drive {
 
   get activeMs() { return this.busyMs + (this.active ? this.net.now() - this.busySince : 0); }
 
-  listIsos() { return this.list(".iso"); }
+  /**
+   * Fichiers de [root] et de ses sous-dossiers (FEAT-084), niveau par niveau, dans l'ordre des noms ; rien d'autre du Drive n'est demandé.
+   * [skip] : sous-dossier laissé de côté. Mêmes bornes que Light (`DriveClient.MAX_FOLDERS`, `MAX_DEPTH`).
+   */
+  async walk(root: string, skip: string | null = null): Promise<Tree> {
+    const files: IsoFile[] = [], folders = new Map<string, string>(), seen = new Set([root]);
+    let level = [root], full = false;
+    for (let depth = 0; level.length; depth++) {
+      const groups = Array.from({ length: Math.ceil(level.length / BATCH) }, (_, k) => level.slice(k * BATCH, (k + 1) * BATCH));
+      const rows = (await Promise.all(groups.map((g) => this.query(`(${g.map(inside).join(" or ")})`)))).flat(), next: string[] = [];
+      for (const f of rows) {
+        if (f.mimeType !== FOLDER) { files.push(fileOf(f)); continue; }
+        if (f.id === skip || seen.has(f.id)) continue;
+        if (seen.size >= MAX_FOLDERS || depth >= MAX_DEPTH) { full = true; continue; }
+        seen.add(f.id); folders.set(f.id, f.name); next.push(f.id);
+      }
+      level = next;
+    }
+    const key = new Map(files.map((f) => [f, f.name.toLowerCase()]));
+    return { root, files: files.sort((a, b) => (key.get(a)! < key.get(b)! ? -1 : key.get(a)! > key.get(b)! ? 1 : 0)), folders, full };
+  }
 
-  listFlacs() { return this.list(".flac"); }
+  /** Pour choisir : sous-dossiers de [parent] (« root » : Mon Drive), ou dossiers nommés [name], avec le nom de leur parent. */
+  async subfolders(parent: string): Promise<Folder[]> { return (await this.query(`${inside(parent)} and mimeType = '${FOLDER}'`)).map((f) => ({ id: f.id, name: f.name })); }
+  async foldersNamed(name: string): Promise<(Folder & { parent: string })[]> {
+    const found = (await this.query(`name = '${name}' and mimeType = '${FOLDER}' and 'me' in owners`)).filter((f) => f.name === name).slice(0, 5);
+    return Promise.all(found.map(async (f) => ({ id: f.id, name: f.name, parent: f.parents?.[0] ? await this.folderName(f.parents[0]) : "" })));
+  }
+  private async folderName(id: string): Promise<string> { return (JSON.parse(new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?fields=name`))) as { name: string }).name; }
 
-  async listSubtitles() { return (await Promise.all([this.list(".srt"), this.list(".vtt")])).flat(); }
-
-  /** Catalogues de Drive (`*.catalog.json`), lus ; un même fichier rangé deux fois n'est lu qu'une fois. */
-  async catalogs(): Promise<{ name: string; text: string }[]> {
-    const files = (await this.list("catalog.json")).filter((f, i, all) => isCatalog(f.name) && f.size > 0 && f.size < 4e6 &&
-      all.findIndex((x) => x.name === f.name && x.size === f.size) === i);
+  /** Catalogues (`*.catalog.json`) lus ; un même fichier rangé deux fois n'est lu qu'une fois. */
+  async catalogs(all: IsoFile[]): Promise<{ name: string; text: string }[]> {
+    const files = all.filter((f, i) => isCatalog(f.name) && f.size > 0 && f.size < 4e6 && all.findIndex((x) => x.name === f.name && x.size === f.size) === i);
     return Promise.all(files.map(async (f) => ({ name: f.name, text: new TextDecoder().decode(await this.source(f).read(0, f.size)) })));
   }
 
-  /** Images des seuls dossiers où il y a des ISO : les autres photos du Drive ne sont jamais listées. */
-  async listImages(folders: string[]) { return (await Promise.all(folders.map((f) => this.query(`'${f.replace(/[\\']/g, "")}' in parents and mimeType contains 'image/'`, () => true)))).flat(); }
-  async folderName(id: string): Promise<string> { return (JSON.parse(new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?fields=name`))) as { name: string }).name; }
-
-  /** Dossiers des CD copiés (`CD/<dossier>/album.json`), avec leurs fichiers et le texte d'`album.json` (null : illisible). */
-  async listCds(): Promise<{ id: string; name: string; files: IsoFile[]; json: string | null }[]> {
-    const albums = (await this.list("album.json")).filter((f) => f.name === "album.json" && f.folder), parents = new Map<string, Promise<string>>();
-    const about = async (id: string) => JSON.parse(new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?fields=name,parents`))) as { name: string; parents?: string[] };
-    const parentName = (id: string) => { let p = parents.get(id); if (!p) parents.set(id, (p = about(id).then((x) => x.name))); return p; };
-    const found = await Promise.all(albums.map(async (f) => {
-      const folder = await about(f.folder!);
-      if (!folder.parents?.[0] || (await parentName(folder.parents[0])) !== "CD") return [];
-      const files = await this.query(`'${f.folder!.replace(/[\\']/g, "")}' in parents`, () => true);
-      const json = f.size > 0 && f.size <= 1024 * 1024 ? await this.source(f).read(0, f.size).then((b) => new TextDecoder().decode(b), (e: unknown) => { if (e instanceof DriveError && e.kind === "auth") throw e; return null; }) : null;
-      return [{ id: f.folder!, name: folder.name, files, json }];
-    }));
-    return found.flat().sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1));
+  /** CD copiés : dossiers de [tree] où il y a un `album.json`, avec leurs fichiers et son texte (null : illisible). */
+  async cds(tree: Tree): Promise<{ id: string; name: string; files: IsoFile[]; json: string | null }[]> {
+    const albums = tree.files.filter((f) => f.name === "album.json" && f.folder && tree.folders.has(f.folder));
+    const found = await Promise.all(albums.map(async (f) => ({
+      id: f.folder!, name: tree.folders.get(f.folder!)!, files: tree.files.filter((x) => x.folder === f.folder),
+      json: f.size > 0 && f.size <= 1024 * 1024 ? await this.source(f).read(0, f.size).then((b) => new TextDecoder().decode(b), (e: unknown) => { if (e instanceof DriveError && e.kind === "auth") throw e; return null; }) : null,
+    })));
+    return found.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1));
   }
-  private list(extension: string) { return this.query(`name contains '${extension}'`, (name) => name.toLowerCase().endsWith(extension)); }
-  private async query(what: string, keep: (name: string) => boolean): Promise<IsoFile[]> {
-    const out: IsoFile[] = [];
+
+  private async query(what: string): Promise<Row[]> {
+    const out: Row[] = [];
     let page = "";
     do {
-      const q = new URLSearchParams({
-        q: `${what} and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
-        pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,size,modifiedTime,parents,md5Checksum)",
-      });
+      const q = new URLSearchParams({ q: `${what} and trashed = false`, pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,md5Checksum)" });
       if (page) q.set("pageToken", page);
       const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: Row[] };
-      for (const f of j.files) if (keep(f.name)) out.push({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime, folder: f.parents?.[0], md5: f.md5Checksum });
+      out.push(...j.files);
       page = j.nextPageToken ?? "";
     } while (page);
     return out;
@@ -149,7 +166,7 @@ function trackOf(name: string): FlacId | null {
     : has(JAPAN) ? "jp_broadcast_tv" : has(FRANCE) || (words.has("dragon") && words.has("box")) ? "fr_vf" : has(CHANNELS) ? "jp_broadcast_tv" : null;
 }
 /**
- * Série, épisode et piste d'un FLAC d'après son nom. null : autre série (Drive entier, sans dossier : « DBZ » ou « DBGT » est exigé),
+ * Série, épisode et piste d'un FLAC d'après son nom. null : autre série (son dossier ne dit rien : « DBZ » ou « DBGT » est exigé),
  * film ou inconnu.
  */
 export function flacOf(name: string): { episode: number; id: FlacId; gt: boolean } | null {

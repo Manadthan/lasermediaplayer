@@ -141,7 +141,7 @@ class SeriesStore(private val store: KeyValueStore) {
 
 /**
  * FEAT-047 §3 — rangement des ISO par série, sans réseau ni ouverture d'ISO. Première règle qui s'applique : choix de
- * l'utilisateur, sous-dossier Drive, volume DBZ ou coffret des films ([MovieBox]), nom sans sa fin « SEASON / DISC / VOL n », préfixe commun numéroté,
+ * l'utilisateur, sous-dossier Drive, dossier de sa famille (FEAT-084), volume DBZ ou coffret des films ([MovieBox]), nom sans sa fin « SEASON / DISC / VOL n », préfixe commun numéroté,
  * sinon « Autres DVD ».
  */
 object SeriesShelf {
@@ -165,8 +165,10 @@ object SeriesShelf {
     /** Clé de la série automatique (règles 2 à 5) ; null : « Autres DVD », si aucun autre nom n'a le même préfixe. */
     internal fun autoKey(item: LibraryItem): String? = autoName(item)?.let(::keyOf)
 
-    private fun autoName(item: LibraryItem): String? {
-        folderOf(item)?.let { return it }
+    private fun autoName(item: LibraryItem): String? = folderOf(item) ?: ownName(item)
+
+    /** Série d'après le disque seul, sans son dossier. */
+    private fun ownName(item: LibraryItem): String? {
         if (item.volume != null) return DBZ_NAME
         if (item.gt != null) return GtBox.NAME
         if (item.us != null) return UsBox.NAME
@@ -174,6 +176,18 @@ object SeriesShelf {
         val n = DiscName.parse(fileTitle(item))
         return if (n.tagged) n.base else n.prefix
     }
+
+    /** FEAT-084 — ce qui rapproche deux disques : la série connue, sinon les deux premiers mots du nom (« Saint Seiya … »). */
+    private fun familyOf(item: LibraryItem): String? {
+        val key = ownName(item)?.let(::keyOf)?.ifEmpty { null } ?: return null
+        return if (item.volume != null || item.gt != null || item.us != null || item.box != null) "=$key" else key.split(' ').take(2).joinToString(" ")
+    }
+
+    /** FEAT-084 — famille → dossier de série, pour les dossiers dont tous les disques reconnus sont de la même famille ; deux dossiers possibles : aucun. */
+    private fun homes(items: List<LibraryItem>): Map<String, String> =
+        items.filter { folderOf(it) != null }.groupBy { keyOf(folderOf(it)!!) }.values
+            .mapNotNull { members -> members.mapNotNull(::familyOf).distinct().singleOrNull()?.let { it to folderOf(members.first())!! } }
+            .groupBy({ it.first }, { it.second }).filterValues { it.size == 1 }.mapValues { it.value.single() }
 
     private class Placed(val item: LibraryItem, val name: DiscName, val series: String, val numbered: Boolean) {
         val box: MovieBox.Disc? = item.box
@@ -196,16 +210,27 @@ object SeriesShelf {
         val names = items.associate { it.iso.key to DiscName.parse(fileTitle(it)) }
         val numbers = names.values.filter { it.prefix != null }.groupBy({ keyOf(it.prefix!!) }, { it.number!! })
 
+        // « Dragon Ball film 3 » rangé à la main ou par dossier n'est pas le Vol. 3 : seuls le disque lu ou « Z » le disent
+        val seen = items.associate { raw ->
+            val sure = raw.known?.volume != null || DBZ.containsMatchIn(fileTitle(raw))
+            raw.iso.key to if (raw.volume != null && !sure && (choices.seriesOf(raw.iso.key) != null || folderOf(raw) != null)) raw.copy(volume = null) else raw
+        }
+        // un disque sorti de son dossier à la main ne compte plus ; renommer la série du dossier ne l'en sort pas
+        val homes = homes(items.map { seen.getValue(it.iso.key) }.filter { item ->
+            val manual = choices.seriesOf(item.iso.key)
+            manual == null || folderOf(item)?.let { keyOf(choices.nameOf(keyOf(it)) ?: it) } == keyOf(manual)
+        })
+
         val placed = items.map { raw ->
             val name = names.getValue(raw.iso.key)
             val manual = choices.seriesOf(raw.iso.key)
-            // « Dragon Ball film 3 » rangé à la main ou par dossier n'est pas le Vol. 3 : seuls le disque lu ou « Z » le disent
-            val sure = raw.known?.volume != null || DBZ.containsMatchIn(fileTitle(raw))
-            val item = if (raw.volume != null && !sure && (manual != null || folderOf(raw) != null)) raw.copy(volume = null) else raw
+            val item = seen.getValue(raw.iso.key)
             val prefixKey = name.prefix?.let(::keyOf)
             val numbered = prefixKey != null && (numbers.getValue(prefixKey).size > 1 || choices.nameOf(prefixKey) != null)
             val auto = autoName(item)?.takeIf { folderOf(item) != null || item.volume != null || item.gt != null || item.us != null || item.box != null || name.tagged || numbered }
-            val series = manual ?: auto?.let { choices.nameOf(keyOf(it)) ?: it } ?: OTHER_NAME
+            // copié à côté des dossiers de série : il rejoint le sien, sauf si sa série automatique a été renommée
+            val home = if (folderOf(item) != null || ownName(item)?.let { choices.nameOf(keyOf(it)) } != null) null else familyOf(item)?.let(homes::get)
+            val series = manual ?: (home ?: auto)?.let { choices.nameOf(keyOf(it)) ?: it } ?: OTHER_NAME
             Placed(item, name, series, numbered)
         }
 

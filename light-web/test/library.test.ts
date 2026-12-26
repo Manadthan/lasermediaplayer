@@ -39,8 +39,43 @@ test("FEAT-076 S1, S5, S7 : série lue en dernier d'abord, jaquette prêtée, re
   assert.ok(natural("disque 10", "disque 2") > 0); assert.equal(keyOf(" L’Épée_du.roi "), "l epee du roi");
 });
 
-test("FEAT-076 S8 : seules les images des dossiers d'ISO sont demandées à Google", async () => {
-  const asked: string[] = [], drive = new Drive(() => "t", { now: () => 0, sleep: async () => {}, log: () => {}, fetch: (async (u: string) => { asked.push(decodeURIComponent(u.replace(/\+/g, " "))); return new Response(JSON.stringify(u.includes("?q=") ? { files: [{ id: "1", name: "a.JPG", size: "5", parents: ["D1"], md5Checksum: "m" }] } : { name: "Ma série" })); }) as typeof fetch });
-  assert.deepEqual(await drive.listImages(["D1"]), [{ id: "1", name: "a.JPG", size: 5, modified: undefined, folder: "D1", md5: "m" }]); assert.equal(asked.length, 1); assert.match(asked[0]!, /'D1' in parents and mimeType contains 'image\/'/);
-  assert.equal(await drive.folderName("D2"), "Ma série"); assert.match(asked[1]!, /\/D2\?fields=name$/); assert.deepEqual(await drive.listImages([]), []);
+/** Faux Drive : [id, nom, parent, type, taille] ; répond aux seules questions que la page a le droit de poser. */
+function fake(rows: [string, string, string, string?, number?][], pageSize = 1000) {
+  const asked: string[] = [], FOLDER = "application/vnd.google-apps.folder";
+  const drive = new Drive(() => "t", { now: () => 0, sleep: async () => {}, log: () => {}, fetch: (async (u: string) => {
+    const url = new URL(u), q = url.searchParams.get("q"); asked.push(q ?? url.pathname.split("/").at(-1)!);
+    if (q === null) return new Response(JSON.stringify({ name: rows.find((r) => r[0] === asked.at(-1))?.[1] ?? "Mon Drive" }));
+    const parents = [...q.matchAll(/'([^']*)' in parents/g)].map((m) => m[1]), name = /name = '([^']*)'/.exec(q)?.[1]; assert.match(q, /trashed = false/); assert.ok(parents.length || name, q);
+    const found = rows.filter((r) => (name === undefined ? parents.includes(r[2]) : r[1] === name) && (!q.includes("mimeType =") || r[3] === FOLDER)), from = Number(url.searchParams.get("pageToken") ?? 0);
+    return new Response(JSON.stringify({ files: found.slice(from, from + pageSize).map(([id, name, parent, mimeType = "application/octet-stream", size = 5]) => ({ id, name, mimeType, size: String(size), parents: [parent] })), ...(from + pageSize < found.length ? { nextPageToken: String(from + pageSize) } : {}) }));
+  }) as typeof fetch });
+  return { drive, asked, FOLDER };
+}
+const D = "application/vnd.google-apps.folder";
+
+test("FEAT-084 A2 : seuls le dossier choisi et ses sous-dossiers sont lus", async () => {
+  const f = fake([["dvd", "DVD", "root", D], ["iso", "ISO", "dvd", D], ["s", "Ma série", "iso", D], ["cd", "CD", "dvd", D], ["photos", "Vacances", "root", D],
+    ["1", "b.iso", "s"], ["2", "a.jpg", "s", "image/jpeg"], ["3", "A.ISO", "dvd"], ["4", "x.flac", "cd"], ["5", "prive.jpg", "photos", "image/jpeg"], ["6", "autre.iso", "root"], ["7", "c.iso", "iso"]], 2);
+  const t = await f.drive.walk("dvd", "cd");
+  assert.deepEqual(t.files.map((x) => [x.name, x.folder, x.picture ?? false]), [["A.ISO", "dvd", false], ["a.jpg", "s", true], ["b.iso", "s", false], ["c.iso", "iso", false]]);
+  assert.deepEqual([...t.folders], [["iso", "ISO"], ["s", "Ma série"]]); assert.equal(t.full, false); assert.ok(!f.asked.some((q) => /photos|'root'|'cd'|name/.test(q)), f.asked.join("\n"));
+  // 45 dossiers : 3 demandes, pas 45 ; bornes de Light : 500 dossiers, 8 niveaux
+  const wide = fake([...Array.from({ length: 45 }, (_, i): [string, string, string, string] => [`d${i}`, `D${i}`, "r", D]), ["z", "z.iso", "d44"]]); assert.deepEqual((await wide.drive.walk("r")).files.map((x) => x.id), ["z"]); assert.equal(wide.asked.length, 4);
+  const many = await fake(Array.from({ length: 600 }, (_, i): [string, string, string, string] => [`d${i}`, `D${i}`, "r", D])).drive.walk("r"); assert.equal(many.full, true); assert.equal(many.folders.size, 499);
+  const deep = await fake(Array.from({ length: 12 }, (_, i): [string, string, string, string] => [`d${i}`, `D${i}`, i ? `d${i - 1}` : "r", D])).drive.walk("r"); assert.equal(deep.folders.size, 8); assert.equal(deep.full, true);
+});
+
+test("FEAT-084 A2 : dossiers à choisir ; CD du seul dossier choisi", async () => {
+  const f = fake([["a", "DVD", "m", D], ["m", "MEDIA", "root", D], ["b", "DVD", "root", D], ["c", "Dvd", "root", D], ["x", "film.iso", "root"], ["d1", "Artiste - Album", "cd", D], ["j", "album.json", "d1", undefined, 0], ["p", "01.flac", "d1"], ["v", "vide", "cd", D], ["k", "album.json", "cd"]]);
+  assert.deepEqual(await f.drive.subfolders("root"), [{ id: "m", name: "MEDIA" }, { id: "b", name: "DVD" }, { id: "c", name: "Dvd" }]);
+  assert.deepEqual(await f.drive.foldersNamed("DVD"), [{ id: "a", name: "DVD", parent: "MEDIA" }, { id: "b", name: "DVD", parent: "Mon Drive" }]);
+  const cds = await f.drive.cds(await f.drive.walk("cd")); assert.deepEqual(cds.map((c) => [c.id, c.name, c.files.map((x) => x.name), c.json]), [["d1", "Artiste - Album", ["01.flac", "album.json"], null]]);
+});
+
+test("FEAT-084 A1 : un disque copié à côté rejoint le dossier de sa série", () => {
+  const { isos, images, folders } = load("isoles.txt"), at = (kept = {}) => Object.fromEntries(arrange(isos, images, folders, () => 0, kept).map((s) => [s.name, s.discs.map((d) => titleOf(d.file))]));
+  const s = at(); assert.deepEqual(s["Chevaliers - Collector"], ["Bonus", "CHEVALIERS_DE_BRONZE_HADES_VOL_1", "CHEVALIERS_DE_BRONZE_SANCTUAIRE_VOL_1", "CHEVALIERS_DE_BRONZE_SANCTUAIRE_VOL_2", "CHEVALIERS_DE_BRONZE_SANCTUAIRE_VOL_7"]);
+  assert.deepEqual(s["Coffrets Z"], ["DRAGON_BOX_S1_D1", "DRAGON_BOX_S1_D2", "DRAGON_BOX_S1_D5"]); assert.equal(s["Dragon Box US"], undefined); assert.deepEqual(s["Tour"], ["TOUR_DE_GARDE_DISC_1", "TOUR_DE_GARDE_DISC_3"]); assert.deepEqual(s["Courts"], ["Film 1", "Film 3"]);
+  // deux dossiers possibles, ou un dossier où tout est mélangé : le disque garde sa série automatique
+  assert.deepEqual(s["Dragon Ball GT"], ["DBGT_03"]); assert.deepEqual(s["Mélange"], ["DBZ_VOL_19", "MAIRIE_CITY_SEASON_1_DISC_1"]); assert.deepEqual(s["Mairie City"], ["MAIRIE_CITY_SEASON_2_DISC_1"]); assert.deepEqual(s["Dragon Ball Z"], ["DRAGONBALL_Z_18"]);
 });
