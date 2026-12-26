@@ -6,6 +6,8 @@ import { Decoder, type Decoded } from "./core/decoder.ts";
 import { Demuxer, type Picture } from "./core/demux.ts";
 import plus from "../build/offsets.json";
 import { Images } from "./images.ts";
+import { Packs } from "./core/packs.ts";
+import { disk } from "./packdisk.ts";
 import { SpuAssembler } from "./core/spu.ts";
 import { filmOf, merge, usVoice, voiceOf, type Catalog } from "./core/catalog.ts";
 import { cdOf } from "./core/cd.ts";
@@ -30,6 +32,12 @@ const drive = new Drive(() => token, {
   fetch: (...a) => fetch(...a), now: () => performance.now(), log,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });
+/** Épisodes gardés sur l'appareil (FEAT-086) : lus là, sinon sur Drive. */
+const packs = new Packs(disk, (f, signal) => drive.source(f, signal), () => { telling ??= setTimeout(tellPacks, 300); }, log);
+let telling: ReturnType<typeof setTimeout> | undefined;
+async function tellPacks() { telling = undefined; const free = await disk.free().catch(() => null); post({ type: "packs", packs: packs.list(), free }); }
+const loaded = packs.load().catch((e: unknown) => log(`épisodes gardés illisibles : ${(e as Error).message}`));
+const source = (f: { id: string; size: number }, signal?: AbortSignal, priority?: "high") => packs.over(f, drive.source(f, signal, priority));
 let file: IsoFile | null = null;
 let disc: Disc | null = null;
 /** FLAC, sous-titres et catalogues de Drive, lus au premier disque ouvert. */
@@ -104,7 +112,7 @@ async function readSubtitles(title: number, lang: Lang, f: IsoFile) {
   const name = `sous-titres ${lang.toUpperCase()} du titre ${title}`;
   try {
     if (f.size < 1 || f.size > 4e6) throw new Error(`${f.size} octets`);
-    const { cues, ignored, charset } = parse(await drive.source(f).read(0, f.size));
+    const { cues, ignored, charset } = parse(await source(f).read(0, f.size));
     log(`${name} : ${cues.length} répliques (${charset})${ignored ? `, ${ignored} illisibles ignorées` : ""}`);
     post({ type: "subtitles", title, lang, cues: cues.length ? cues : null });
   } catch (e) { log(`ERREUR ${name} : ${(e as Error).message}`); post({ type: "subtitles", title, lang, cues: null }); }
@@ -149,15 +157,15 @@ function forget() { ready?.store.clear(); ready?.quit.abort(); ready = null; }
 async function prepare(episode: Playable, signal: AbortSignal): Promise<Ready> {
   if (ready?.title === episode.title) return ready;
   forget();
-  const iso = file!, source: ByteSource = drive.source(iso, signal);
-  const timeline = await Timeline.build(await disc!.cells(episode), (s) => source.read(s * SECTOR, SECTOR));
+  const iso = file!, near: ByteSource = source(iso, signal);
+  const timeline = await Timeline.build(await disc!.cells(episode), (s) => near.read(s * SECTOR, SECTOR));
   signal.throwIfAborted();
-  return (ready = { title: episode.title, timeline, store: new Store((s) => drive.source(iso, s), timeline), voice: null, quit: new AbortController() });
+  return (ready = { title: episode.title, timeline, store: new Store((s) => source(iso, s), timeline), voice: null, quit: new AbortController() });
 }
 /** FLAC de la piste [id] : en-tête lu en même temps que les repères de l'image. */
 async function openVoice(episode: Playable, id: FlacId, signal: AbortSignal): Promise<{ voice: Voice; quit: AbortController | null }> {
   if (ready?.title === episode.title && ready.voice?.id === id) return { voice: ready.voice, quit: null };
-  const quit = new AbortController(), blocks = new Blocks(drive.source(episode.flacs[id]!.file, quit.signal, "high"));
+  const quit = new AbortController(), blocks = new Blocks(source(episode.flacs[id]!.file, quit.signal, "high"));
   signal.addEventListener("abort", () => { if (ready?.quit !== quit) quit.abort(); }, { once: true });
   try {
     const info = await openFlac(blocks);
@@ -307,11 +315,21 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "list":
       try { await readShelf(m.roots); } catch (x) { fail(null, x); }
       return;
+    case "keep": await loaded; try { await packs.add(m.file, m.disc, m.episode); } catch (x) { log(`ERREUR téléchargement refusé : ${(x as Error).message}`); post({ type: "unkept", message: (x as Error).message }); } return;
+    case "pack": await loaded; if (m.act === "resume") packs.resume(m.key); else if (m.act === "stop") packs.stop(m.key); else await packs.remove(m.key); return;
+    case "hold": packs.pause(m.on); return;
     case "image": images.ask(m.file, m.side); return;
     case "open":
       stop(); forget(); disc = null; natureOf = null; file = m.file;
       try {
-        const t = performance.now(), from = roots, [d, lib] = await Promise.all([Disc.open(drive.source(m.file), m.file.name), library ?? readLibrary()]);
+        await loaded;
+        if (m.kept) {
+          const heads = packs.of(m.file); if (!heads.length) throw new DiscError("Cet épisode n'est plus sur l'appareil.");
+          const d = await Disc.open(source(m.file), m.file.name); if (file !== m.file) return;
+          disc = d; log(`disque ${d.label} ouvert hors ligne, ${heads.length} épisodes gardés`);
+          post({ type: "disc", ...heads[0]!.disc, episodes: heads.map((h) => h.episode), kept: true }); return;
+        }
+        const t = performance.now(), from = roots, [d, lib] = await Promise.all([Disc.open(source(m.file), m.file.name), library ?? readLibrary()]);
         if (from === roots) library = lib;
         const [id, tracks] = await Promise.all([d.id(), Promise.all(d.episodes.map((e) => d.tracks(e)))]);
         if (file !== m.file) return;
@@ -329,7 +347,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
           `son du DVD : ${[...new Set(tracks.map((t) => t.sounds.map((s) => `${s.lang || "?"} ${s.codec}`).join(" + ") || "aucun"))].join(", ")}`);
         log(`sous-titres : ${LANGS.map((l) => `${l.toUpperCase()} pour ${episodes.filter((e) => e.subtitles[l]).length}`).join(", ")} ${d.episodes[0]?.kind === "title" ? "titres" : "épisodes"} sur ${episodes.length} ; ` +
           `sur le DVD : ${[...new Set(episodes.flatMap((e) => e.dvdSubtitles.map((s) => s.label)))].join(", ") || "aucun"}`);
-        post({ type: "disc", name: d.name, id, label: d.label, episodes });
+        post({ type: "disc", name: d.name, id, label: d.label, episodes, kept: false });
       } catch (x) { if (file === m.file) fail(null, x); }
       return;
     case "play": {

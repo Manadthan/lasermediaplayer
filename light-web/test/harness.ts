@@ -40,9 +40,10 @@ before(async () => {
   execFileSync("flac", ["-s", "-S", "10s", "-o", `${made}/s.flac`, `${made}/s.wav`]); rmSync(`${made}/s.wav`);
   stereo = await open(`${made}/s.flac`); stereoSize = (await stereo.stat()).size;
   server = createServer((q, r) => {
+    if (site.down) { q.socket.destroy(); return; }
     const name = new URL(q.url!, "http://x").pathname.replace("/p/", "") || "index.html", f = new URL(name, dist);
     if (!existsSync(f)) { r.writeHead(404).end(); return; }
-    r.writeHead(200, { "content-type": TYPES[name.split(".").at(-1)!] ?? "text/plain" }).end(readFileSync(f));
+    r.writeHead(200, { "content-type": TYPES[name.split(".").at(-1)!] ?? "text/plain" }).end(site.mixed && name === "main.js" ? readFileSync(f, "utf8").replaceAll(/[0-9a-f]{7}(?=(-modifi| *["`']))/g, "0000000") : readFileSync(f));
   }).listen(0, "127.0.0.1");
   await new Promise((ok) => server.once("listening", ok));
   base = `http://localhost:${(server.address() as { port: number }).port}/p/`;
@@ -50,11 +51,13 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.close(); await file?.close(); await voice?.close(); await japan?.close(); await stereo?.close(); if (made) rmSync(made, { recursive: true }); });
 
+/** Le serveur de la page ne répond plus (FEAT-086). */
+export const site = { down: false, /** Publication à moitié arrivée : main.js d'une autre version. */ mixed: false };
 /** Fichier du faux Drive : [path] sur le disque, ou [body]. */
-export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string }
+export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string; /** Octets changés au passage : [position, valeur]. */ patch?: [number, Buffer][] }
 /** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
-export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; /** Avancement partagé (FEAT-085) : fichiers, à qui ils sont, portées refusées à la connexion ; chaque appel. */ cloud?: { text: string; ours: boolean }[]; calls?: string[]; noWrite?: boolean; library?: Fake[]; first?: string | null; seen?: string[]; /** Faux : dossiers à choisir. */ roots?: false; asked?: string[] }) {
-  const context = await browser.newContext({ viewport: { width: 844, height: 390 } }), page = await context.newPage();
+export async function session(net: { mbit: number; /** La page se garde pour le hors-ligne. */ keep?: boolean; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; /** Avancement partagé (FEAT-085) : fichiers, à qui ils sont, portées refusées à la connexion ; chaque appel. */ cloud?: { text: string; ours: boolean }[]; calls?: string[]; noWrite?: boolean; library?: Fake[]; first?: string | null; seen?: string[]; /** Faux : dossiers à choisir. */ roots?: false; asked?: string[] }) {
+  const context = await browser.newContext({ viewport: { width: 844, height: 390 }, serviceWorkers: net.keep ? "allow" : "block" }), page = await context.newPage();
   const errors: string[] = [], outside: string[] = [], names: Record<string, [string, number][]> = {
     ".iso": [["DBGT_01 essai.iso", 5e9], ["DRAGONBALL_Z_42.iso", 5e9], ["DBZ_VOL_18.iso", size]], ".flac": [...(net.mute ? [] : [["DBZ_103_FR_essai.flac", voiceSize], ["DBZ_104_FR_essai.flac", voiceSize]]),
       ...(net.jp ? [["DBZ 103 - Fuji - R2J essai.flac", japanSize], ["DBZ 104 - Tokai - R2J essai.flac", stereoSize], ["DB103 - R2J essai.flac", 5], ["DBGT 105 - R2J essai.flac", 5]] : [])] as [string, number][],
@@ -138,6 +141,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     if (fake) {
       net.seen?.push(fake.name);
       if (fake.path) { const f = await open(fake.path); await f.read(body, 0, n, Number(a)); await f.close(); } else (typeof fake.body === "string" ? Buffer.from(fake.body) : fake.body!).copy(body, 0, Number(a));
+      for (const [at, v] of fake.patch ?? []) for (let i = 0; i < v.length; i++) if (at + i >= Number(a) && at + i <= Number(b)) body[at + i - Number(a)] = v[i]!;
       if (fake.scrambled) for (let o = 0; o + 2048 <= n; o += 2048) { const p = o + 14 + (body[o + 13]! & 7); if (body.readUInt32BE(o) === 0x1ba && body.readUInt32BE(p) === 0x1e0) body[p + 6]! |= 0x10; }
     } else if (!net.garbage && !(net.broken && flac) && !(net.brokenJp && /R2J/.test(name))) await (!flac ? file : !/R2J/.test(name) ? voice : /104/.test(name) ? stereo : japan).read(body, 0, n, Number(a));
     if (net.dvdSubs) for (let o = body.indexOf("DVDVIDEO-VTS"); o >= 0; o = body.indexOf("DVDVIDEO-VTS", o + 1)) if (o + 0x262 <= n) Buffer.from([0, 2, 1, 0, 0x66, 0x72, 0, 0, 1, 0, 0x65, 0x6e, 0, 0]).copy(body, o + 0x254);
@@ -172,7 +176,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   }) as Promise<number[][]>;
   /** Lecture en cours, avec du son. */
   const heard = async (what: string) => until(what, async () => (await page.isHidden("#message")) && (await loud()) > 0.0005, 30_000);
-  return { page, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, start, logins: () => logins, granted: () => granted, close: () => context.close() };
+  return { page, context, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, start, logins: () => logins, granted: () => granted, close: () => context.close() };
 }
 
 /** Une page laissée ouverte par un échec fausserait les mesures des tests suivants. */
