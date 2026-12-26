@@ -2,6 +2,7 @@
  * Un seul décodeur ; les instants (90 kHz) passent en double, exacts jusqu'à 2^53. */
 #include <emscripten.h>
 #include <stdlib.h>
+#include <string.h>
 #include "lmp_mpeg2.h"
 
 static LmpMpeg2 *dec;
@@ -34,6 +35,18 @@ EMSCRIPTEN_KEEPALIVE double web_pts(void) { return (double) lmp_mpeg2_info(dec)-
 EMSCRIPTEN_KEEPALIVE int web_field(void) {
     const LmpFrameInfo *i = lmp_mpeg2_info(dec);
     return !i->interlaced ? 0 : i->top_field_first ? 1 : 2;
+}
+/* FEAT-080 — comparaison de l'image précédente (= FieldVotes) : inside, across, detailed (-1 : aucune), moving, moving_inside, combed. */
+EMSCRIPTEN_KEEPALIVE int web_vote(int which) {
+    const LmpFrameInfo *i = lmp_mpeg2_info(dec);
+    const int v[] = { i->inside, i->across, i->detailed, i->moving, i->moving_inside, i->combed };
+    return v[which];
+}
+/* FEAT-080 — largeurs des contours de l'image prête : verticales puis horizontales ; 0 sans mesure. */
+EMSCRIPTEN_KEEPALIVE int *web_edges(void) {
+    static int edges[2 * LMP_EDGE_BUCKETS];
+    memset(edges, 0, sizeof edges);
+    return lmp_mpeg2_edges(dec, edges, edges + LMP_EDGE_BUCKETS) < 0 ? 0 : edges;
 }
 EMSCRIPTEN_KEEPALIVE int web_bt709(void) { return lmp_mpeg2_info(dec)->bt709; }
 

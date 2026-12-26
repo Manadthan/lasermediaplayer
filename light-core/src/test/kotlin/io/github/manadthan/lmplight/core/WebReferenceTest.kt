@@ -6,9 +6,15 @@ import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudIso
 import io.github.manadthan.lmpplus.stream.CloudObject
 import io.github.manadthan.lmpplus.stream.FileByteSource
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
 
 /**
  * FEAT-070 A2 — référence pour les tests de `light-web/` : cellules et images de l'ép. 103 vues par light-core, avec leur
@@ -160,6 +166,45 @@ class WebReferenceTest {
     }
 
     /** FEAT-074 A3 — `light-web/test/names/` : FLAC et sous-titres de chaque épisode de GT et de quelques titres, sans les VF non recalées. */
+    /** FEAT-081 — CD inventés : lecture d'`album.json`, images, coffrets, file et reprise. */
+    @Test fun exportCds() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("export non demandé", out != null)
+        val rows = Json.parseToJsonElement(File("../light-web/test/cds/cds.json").readText()).jsonArray.map { it.jsonObject }
+        fun JsonObject.text(k: String) = getValue(k).jsonPrimitive.content
+        val discs = rows.map { r ->
+            val path = "CD/${r.text("name")}/"
+            val files = r.getValue("files").jsonArray.map { it.jsonObject }.associate { f -> f.text("name").let { it to CloudFile(f.text("id"), path + it, f.text("size").toLong(), null) } }
+            CdLibrary.disc(CdFolder(path, files.getValue("album.json"), files), r.text("json"))
+        }
+        val memory = HashMap<String, String>()
+        val store = object : KeyValueStore {
+            override fun get(key: String) = memory[key]
+            override fun put(key: String, value: String) { memory[key] = value }
+            override fun remove(key: String) { memory.remove(key) }
+        }
+        File("$out.cds").bufferedWriter().use { w ->
+            for (d in discs) {
+                w.write(listOf("cd", d.id, d.title, d.artist, d.year, d.readable, d.discNumber, d.discTitle).joinToString("\t", "", "\n"))
+                d.tracks.forEach { w.write(listOf("piste", it.number, it.title, it.artist, it.durationMs, it.file?.key).joinToString("\t", "", "\n")) }
+                w.write(CdImage.entries.joinToString("\t", "images\t", "\n") { k -> d.images[k].orEmpty().joinToString(" ") { it.key } })
+                val q = CdQueue(d)
+                w.write(d.tracks.indices.joinToString(" ", "file\t", "\n") { t ->
+                    val at = q.startAt(t)
+                    if (at == null) "-" else listOf(q.trackAt(at), q.next(at)?.let(q::trackAt), q.trackAt(q.previous(at, 3_000)), q.trackAt(q.previous(at, 3_001))).joinToString(":")
+                })
+                val resume = CdResumeStore(store)
+                w.write(d.tracks.indices.flatMap { t -> listOf(0L, 4_999L, 5_000L, 59_999L, 60_000L).map { t to it } }.joinToString(" ", "reprise\t", "\n") { (t, ms) ->
+                    resume.clear(d); resume.save(d, t, ms); resume.get(d)?.let { "${it.track}:${it.positionMs}" } ?: "-"
+                })
+            }
+            for (e in CdShelf.arrange(discs, store)) w.write(when (e) {
+                is CdEntry.One -> "case\t${e.cd.id}\t${e.cd.title}\n"
+                is CdEntry.Box -> "coffret\t${e.discs.joinToString(" ") { "${it.number}:${it.cd.id}" }}\t${e.title}\n"
+            })
+        }
+    }
+
     @Test fun exportNames() {
         val out = System.getenv("LIGHT_WEB_REFERENCE")
         assumeTrue("export non demandé", out != null)
@@ -226,6 +271,42 @@ class WebReferenceTest {
                     w.write("series\t${s.key}\t${s.name}\t" + s.entries.joinToString(" ") { e -> if (e is ShelfEntry.Box) "${e.box.discs.size}" else "1" } + "\n")
                     for (d in s.discs) w.write(listOf("disc", d.isoKey, d.label, d.detail, d.box?.key, d.box?.name, d.box?.number, images.of(d.item),
                         *BoxImage.entries.map { BackCover.find(listing.images, d.item.iso.name, "", null, it)?.path }.toTypedArray()).joinToString("\t") { it?.toString() ?: "" } + "\n")
+                }
+            }
+        }
+    }
+
+    /** FEAT-082 — suites de choix de rangement (test/order/choix.txt) : l'accueil et les choix gardés après chacun. */
+    @Test fun exportOrder() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("export non demandé", out != null)
+        File("$out.order").bufferedWriter().use { w ->
+            var store = Memory()
+            var listing = FolderListing(emptyList())
+            for (line in File("../light-web/test/order/choix.txt").readLines().filter { it.isNotEmpty() }) {
+                val o = line.split("\t")
+                if (o[0] == "L") {
+                    store = Memory()
+                    listing = FolderListing(File("../light-web/test/library", o[1]).readLines().filter { it.isNotEmpty() }.map { l -> l.split("\t").let { DriveEntry(it[0], it[0], 1000, it.getOrNull(1)) } })
+                }
+                val images = CoverIds(listing.images)
+                fun home() = BoxShelf.mark(SeriesShelf.arrange(LightLibrary.build(listing.isos) { null }, store), store) { images.of(it) }
+                fun series(key: String) = home().first { it.key == key }
+                val boxes = BoxStore(store)
+                when (o[0]) {
+                    "rename" -> SeriesStore(store).rename(series(o[1]), o[2], DiscNaming.valueOf(o[3]))
+                    "reset" -> SeriesStore(store).reset(series(o[1]))
+                    "move" -> SeriesStore(store).move(o[1], o[2].takeIf { it != "-" })
+                    "separate" -> boxes.separate(o[1].split(" "))
+                    "clear" -> boxes.clear(o[1].split(" "))
+                    "pair" -> boxes.pair(o[1], o[2].toInt(), o[3], o[4].toInt())
+                    "join" -> boxes.join(o[1], o[2], o[3].toInt())
+                }
+                w.write("choix\t${line.replace("\t", "|")}\n")
+                store.all.toSortedMap().forEach { (k, v) -> w.write("garde\t$k\t$v\n") }
+                for (s in home()) {
+                    w.write("series\t${s.key}\t${s.name}\t${s.naming}\n")
+                    for (d in s.discs) w.write(listOf("disc", d.isoKey, d.label, d.detail, d.box?.key, d.box?.name, d.box?.number).joinToString("\t") { it?.toString() ?: "" } + "\n")
                 }
             }
         }
@@ -304,5 +385,65 @@ class WebReferenceTest {
                 w.write("sleep\t${o.minutes}\t${o.label}\t$at\t${s.isExpired(1_000 + at)}\t${s.badgeLabel(1_000 + at)}\n")
             }
         }
+    }
+
+    /** FEAT-080 A1 : choix de trame, images entières, image d'avant, grain et piqué, sur des suites tirées au sort (graine fixe). */
+    @Test fun exportFields() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("LIGHT_WEB_REFERENCE", out != null)
+        val r = java.util.Random(80); val lines = ArrayList<String>()
+        fun near(v: Int, by: Int) = (v + r.nextInt(2 * by + 1) - by).coerceAtLeast(0)
+        for (scene in 0 until 12) {
+            // votes : 0 film en PAL à cheval, 1 vrai entrelacé, 2 Kai, 3 presque fixe
+            val chooser = FieldChooser(); val grid = ByteBuffer.allocate(48 * 36); val history = FieldHistory(); val grain = GrainHistory()
+            val times = ArrayList<Long>(); var t = 0L; var kind = scene % 4
+            lines += "scene"
+            for (i in 0 until 700) {
+                if (r.nextInt(160) == 0) kind = r.nextInt(4)
+                if (r.nextInt(300) == 0) { chooser.reset(); times.clear(); t += 5_000_000; lines += "reset" }
+                val step = if (r.nextInt(60) == 0) 120_000L else 40_000L
+                t += step
+                val n = near(400, 200) + 1
+                val v = if (r.nextInt(50) == 0) null else when (kind) {
+                    0 -> { val up = (i / 12) % 2 == 0; val a = near(n * 6 / 10, 40); val b = near(n / 10, 20); FieldVotes(if (up) b else a, if (up) a else b, n, near(200, 60), near(60, 40), near(8, 8)) }
+                    1 -> FieldVotes(near(n / 8, 20), near(n / 8, 20), n, near(200, 90), near(40, 40), near(120, 60))
+                    2 -> FieldVotes(near(n * 7 / 10, 40), near(5, 5), n, near(180, 90), near(150, 30), near(2, 3))
+                    else -> FieldVotes(near(10, 10), near(10, 10), n, near(6, 6), near(5, 5), 0)
+                }
+                chooser.onDecoded(t, v); times += t
+                val at = times.getOrNull(times.size - 1 - 11 - r.nextInt(3)) ?: times.first()
+                val bottom = chooser.keepBottom(at); val whole = chooser.wholeFrames.whole(at)
+                lines += "votes\t$t\t${v?.run { "$inside $across $detailed $moving $movingInside $combed" } ?: "-"}\t$at\t$bottom\t$whole\t${chooser.wholeFrames.proven}"
+            }
+            // contours : disque net, mou, douteux
+            val soft = SoftEdges()
+            for (i in 0 until 500) {
+                val mou = (i / 120 + scene) % 3
+                val e = if (r.nextInt(12) == 0) null else IntArray(2 * SoftEdges.BUCKETS).also { a ->
+                    repeat(near(9, 8)) { a[near(if (mou == 1) 34 else if (mou == 2) 26 else 18, 6).coerceAtMost(59)]++; a[60 + near(18, 5).coerceAtMost(59)]++ }
+                }
+                soft.onDecoded(e); val eligible = r.nextInt(40) != 0; soft.onImage(eligible)
+                lines += "edges\t${e?.joinToString(" ") ?: "-"}\t$eligible\t${soft.strength}"
+            }
+            // images de 48 × 36 : plan fixe, mouvement, coupe, trou, plan sombre
+            var plan = r.nextInt(1000); var dark = false; var us = 0L; var interlaced = true
+            for (i in 0 until 60) {
+                val what = r.nextInt(12)
+                if (what == 0) { plan = r.nextInt(1000); dark = r.nextBoolean() }
+                if (what == 1) interlaced = !interlaced
+                us += if (what == 2) 120_000 else 40_000
+                val move = if (what == 3) 5 else 0
+                for (y in 0 until 36) for (x in 0 until 48) {
+                    val v = if (dark) 16 + ((x / 7 + y / 5 + plan) * 37) % 12 else ((x + move) / 6 * 53 + y / 4 * 31 + plan * 17) % 220 + 16
+                    grid.put(y * 48 + x, near(v, 2).coerceAtMost(255).toByte())
+                }
+                if (what == 4) grain.onSeek(); if (what == 5) grain.forget()
+                val follows = history.onFrame(us, interlaced, 48, 36, grid, 48)
+                grain.onFrame(us, !interlaced, 48, 36, grid, 48)
+                val active = r.nextInt(15) != 0
+                lines += "image\t$us\t$interlaced\t$what\t$active\t$follows\t${grain.step(active)}\t${grain.step(active)}\t${java.util.Base64.getEncoder().encodeToString(grid.array())}"
+            }
+        }
+        File("$out.fields").writeText(lines.joinToString("\n", postfix = "\n"))
     }
 }

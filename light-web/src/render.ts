@@ -1,10 +1,14 @@
-/** FEAT-070 — dessin d'une image YUV 4:2:0 en WebGL 2, avec les shaders de LMP Light : profils Puriste et Anime 90s. */
+/** FEAT-070, FEAT-080 — dessin d'une image YUV 4:2:0 en WebGL 2, avec les shaders et l'ordre des passes de LMP Light (`LightVideoView`). */
 import vertex from "../../light/src/main/assets/shaders/light_vertex.vert";
 import yuv from "../../light/src/main/assets/shaders/yuv_render.frag";
 import source from "../../light/src/main/assets/shaders/anime90s_source.frag";
 import upscale from "../../light/src/main/assets/shaders/anime90s_upscale2x.frag";
+import leger from "../../light/src/main/assets/shaders/light.frag";
+import motion from "../../light/src/main/assets/shaders/yuv_motion.frag";
+import grain from "../../light/src/main/assets/shaders/grain_temporal.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
-import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, screenMatrix, type Profile } from "./core/image.ts";
+import { FieldChooser, FieldHistory, GrainHistory, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
+import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, PROFILES, screenMatrix, type Profile } from "./core/image.ts";
 import type { Field } from "./core/decoder.ts";
 import type { Frame } from "./protocol.ts";
 
@@ -15,14 +19,36 @@ const BT709 = [1.164, 1.164, 1.164, 0, -0.213, 2.112, 1.793, -0.533, 0];
 const TO_SCREEN = 0, TO_TEXTURE = 4;
 
 interface Program { program: WebGLProgram; at: (name: string) => WebGLUniformLocation | null }
+/** Même shader, compilé avec une variante (`#define` juste après `#version`). */
+const variant = (text: string, name: string) => text.replace("\n", `\n#define ${name}\n`);
+/** Compléments d'un filtre : refusés par le navigateur, l'image se fait sans eux. */
+const EXTRAS = {
+  comb: ["zones fixes des images entrelacées", variant(yuv, "HISTORY")], motion: ["zones fixes des images entrelacées", motion], grain: ["réduction du grain", grain],
+  wide: ["grain des images entrelacées", variant(source, "WIDE")], vertical: ["piqué vertical", variant(source, "VERTICAL")],
+} as const;
+type Extra = keyof typeof EXTRAS;
+
 interface Target { texture: WebGLTexture; buffer: WebGLFramebuffer; width: number; height: number }
 
 export class Renderer {
   private gl: WebGL2RenderingContext;
   private canvas: HTMLCanvasElement;
-  private planes: WebGLTexture[];
+  /** Plans Y, U, V de l'image à l'écran, puis de celle d'avant. */
+  private planes: WebGLTexture[]; private before: WebGLTexture[];
   private direct: Program;
   private anime: { source: Program; upscale: Program } | null = null;
+  private light: Program | null = null;
+  private extras = new Map<Extra, Program | null>();
+  /** Carte de mouvement, et les deux dernières images débruitées. */
+  private motion: Target | null = null; private grains: Target[] = []; private grainShown = 0; private grainAlone = false;
+  private chooser = new FieldChooser(); private whole = new WholeFrames(); private soft = new SoftEdges(); private history = new FieldHistory(); private grain = new GrainHistory();
+  /** L'image d'avant dit quelles zones de celle-ci sont fixes. */
+  private comparable = false;
+  /** Part de l'image montrée d'origine, à gauche (« Avant / Après ») ; null : aucune. */
+  private split: number | null = null;
+  private original = false; private smpte = true;
+  /** Images désentrelacées, entières malgré leur marque, trame basse, sans image d'avant : pour le journal. */
+  counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0 };
   private screen: Program | null = null;
   private targets: Target[] = [];
   private width = 0;
@@ -30,8 +56,10 @@ export class Renderer {
   private bt709 = false;
   private field: Field = 0;
   private wanted: Profile = "puriste";
-  /** Anime 90s refusé par le navigateur : la page reste en Puriste. */
-  onRefused: (reason: string) => void = () => {};
+  /** Filtre refusé par le navigateur : la page passe au suivant. */
+  onRefused: (reason: string, now: Profile) => void = () => {};
+  /** Complément refusé : le filtre continue sans lui. */
+  onReduced: (what: string) => void = () => {};
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false });
@@ -44,7 +72,7 @@ export class Renderer {
       -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1]), gl.STATIC_DRAW);
     for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 2, gl.FLOAT, false, 16, i * 8); }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    this.planes = [0, 1, 2].map(() => gl.createTexture()!);
+    [this.planes, this.before] = [0, 1].map(() => [0, 1, 2].map(() => gl.createTexture()!)) as [WebGLTexture[], WebGLTexture[]];
   }
 
   get profile(): Profile { return this.wanted; }
@@ -52,22 +80,50 @@ export class Renderer {
   /** Change de profil et redessine l'image affichée. */
   setProfile(p: Profile) {
     this.wanted = p;
-    if (p === "puriste") this.release();
+    if (p === "puriste") { this.release(); this.split = null; }
+    if (p !== "anime90s") this.releaseGrain();
     this.redraw();
   }
+  /** « Avant / Après », « Maintenir : Original », proportions. */
+  setSplit(at: number | null) { this.split = this.wanted === "puriste" ? null : at; this.redraw(); }
+  setOriginal(on: boolean) { this.original = on; this.redraw(); }
+  setSmpte(on: boolean) { this.smpte = on; this.redraw(); }
+
+  /** Mesures du décodeur, dès leur arrivée : la trame se choisit avec 9 images d'avance. */
+  seen(all: Seen[]) { for (const s of all) { this.whole.decoded(s.pts, s.votes); this.chooser.decoded(s.pts, s.votes); this.soft.decoded(s.edges); } }
+  /** Saut : l'image suivante n'emprunte rien. */
+  seek() { this.chooser.reset(); this.whole.reset(); this.history.reset(); this.grain.seek(); }
+  /** Autre titre : tout est à mesurer de nouveau. */
+  forget() { this.seek(); this.whole.forget(); this.soft.forget(); }
 
   /** Dessine une image noire par toutes les passes : la 1re compilation fige l'image ≈ 1 s sur iPhone, autant que ce soit avant la lecture. */
   prepare() {
     const profile = this.wanted, y = 720 * 480, buffer = new ArrayBuffer(y * 1.5);
     new Uint8Array(buffer).fill(16, 0, y).fill(128, y);
-    let refused = false;
+    let refused: Profile | null = null;
     const tell = this.onRefused;
-    this.onRefused = (reason) => { refused = true; tell(reason); };
-    for (const [p, field] of [["puriste", 0], ["puriste", 1], ["anime90s", 0], ["anime90s", 1]] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: 0, duration: 0, bt709: false, field }); }
+    this.onRefused = (reason, now) => { refused = now; tell(reason, now); };
+    const tried = new Set<string>(), reduced = this.onReduced;
+    this.onReduced = (what) => { if (!tried.has(what)) reduced(what); tried.add(what); };
+    let pts = 0;
+    for (const p of ["puriste", "leger", "anime90s"] as const) for (const field of [0, 1, 1] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: (pts += 3_000), duration: 0, bt709: false, field }); }
+    this.extra("vertical");
+    this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0 };
     this.onRefused = tell;
-    this.setProfile(refused ? "puriste" : profile);
+    this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile);
     this.gl.flush();
   }
+
+  /** Complément [name], ou null s'il est refusé (dit une fois). */
+  private extra(name: Extra): Program | null {
+    let p = this.extras.get(name);
+    if (p === undefined) {
+      try { p = this.build(EXTRAS[name][1]); } catch (e) { p = null; this.reduce(name, e); }
+      this.extras.set(name, p);
+    }
+    return p;
+  }
+  private reduce(name: Extra, e: unknown) { this.extras.set(name, null); if (!this.gl.isContextLost()) this.onReduced(`${EXTRAS[name][0]} : ${(e as Error).message}`); }
 
   private build(fragment: string): Program {
     const gl = this.gl, program = gl.createProgram()!;
@@ -90,60 +146,91 @@ export class Renderer {
     for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
   }
 
-  private release() {
-    for (const t of this.targets) { this.gl.deleteFramebuffer(t.buffer); this.gl.deleteTexture(t.texture); }
-    this.targets = [];
+  private drop(all: Target[]) { for (const t of all) { this.gl.deleteFramebuffer(t.buffer); this.gl.deleteTexture(t.texture); } }
+  private release() { this.drop(this.targets); this.targets = []; }
+  private releaseGrain() { this.drop(this.grains); this.grains = []; this.grain.forget(); }
+  /** Texture où dessiner ; [levels] > 1 : avec ses moyennes. */
+  private target(width: number, height: number, format: number, levels = 1): Target {
+    const gl = this.gl, t = { texture: gl.createTexture()!, buffer: gl.createFramebuffer()!, width, height };
+    this.bind(0, t.texture);
+    gl.texStorage2D(gl.TEXTURE_2D, levels, format, width, height);
+    this.smooth();
+    if (levels > 1) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.buffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.texture, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { this.drop([t]); throw new Error("mémoire d'image refusée"); }
+    return t;
   }
 
   /** Les [n] premières de : image convertie, image filtrée (définition du DVD), image 2×. */
   private ensureTargets(n: number) {
-    const gl = this.gl;
-    for (const k of [1, 1, 2].slice(this.targets.length, n)) {
-      const t = { texture: gl.createTexture()!, buffer: gl.createFramebuffer()!, width: k * this.width, height: k * this.height };
-      this.targets.push(t);
-      this.bind(0, t.texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, t.width, t.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      this.smooth();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, t.buffer);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.texture, 0);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("mémoire d'image refusée");
-    }
+    for (const k of [1, 1, 2].slice(this.targets.length, n)) this.targets.push(this.target(k * this.width, k * this.height, this.gl.RGBA8));
   }
 
   draw(f: Frame) {
     const gl = this.gl, c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1, y = f.width * f.height, data = new Uint8Array(f.buffer);
     const fresh = f.width !== this.width || f.height !== this.height;
-    if (fresh) this.release();
+    if (fresh) { this.release(); this.releaseGrain(); if (this.motion) this.drop([this.motion]); this.motion = null; }
+    [this.planes, this.before] = [this.before, this.planes];
     ([[f.width, f.height, 0], [c, ch, y], [c, ch, y + c * ch]] as const).forEach(([w, h, o], i) => {
+      if (fresh) for (const p of [this.before, this.planes]) { this.bind(i, p[i]!); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth(); }
       this.bind(i, this.planes[i]!);
-      if (fresh) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth(); }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, data, o);
     });
-    this.width = f.width; this.height = f.height; this.bt709 = f.bt709; this.field = f.field;
+    this.width = f.width; this.height = f.height; this.bt709 = f.bt709;
+    // = `DeinterlaceRule` : trame demandée même pour une image entière
+    const bottom = f.field === 1 && this.chooser.keepBottom(f.pts), entire = f.field !== 0 && this.whole.whole(f.pts);
+    this.field = entire ? 0 : bottom ? 2 : f.field;
+    const luma = data.subarray(0, y);
+    if (this.field) this.comparable = this.history.follows(f.pts, f.width, f.height, luma); else { this.history.reset(); this.comparable = false; }
+    this.soft.image(!this.field); this.grain.frame(f.pts, !this.field, f.width, f.height, luma);
+    if (this.field) { this.counts.fields++; if (bottom) this.counts.bottom++; if (!this.comparable) this.counts.alone++; } else if (entire) this.counts.whole++;
+    if (this.soft.strength > 0) this.counts.sharp++;
     this.redraw();
   }
 
-  /** Redessine la dernière image (écran tourné, profil changé). */
+  /** Redessine la dernière image (écran tourné, réglage changé). */
   redraw() {
     if (!this.width) return;
-    if (this.wanted === "anime90s") {
-      try {
-        this.anime ??= { source: this.build(source), upscale: this.build(upscale) };
-        this.ensureTargets(3);
-        this.drawAnime90s(this.anime);
-        return;
-      } catch (e) {
+    while (this.wanted !== "puriste") {
+      try { if (this.wanted === "anime90s") this.anime ??= { source: this.build(source), upscale: this.build(upscale) }; else this.light ??= this.build(leger); this.ensureTargets(this.wanted === "anime90s" ? 3 : 2); break; }
+      catch (e) {
         if (this.gl.isContextLost()) return;                                            // la page le dit déjà
-        this.wanted = "puriste"; this.release();
-        this.onRefused((e as Error).message);
+        const refused = this.wanted; this.wanted = refused === "anime90s" ? "leger" : "puriste"; this.release(); this.releaseGrain();
+        if (this.wanted === "puriste") this.split = null;
+        this.onRefused(`${LABELS[refused]} : ${(e as Error).message}`, this.wanted);
       }
     }
-    const matrix = screenMatrix("puriste", this.width);
+    const matrix = screenMatrix(this.wanted, this.width, this.smpte);
+    if (this.wanted === "puriste" || this.original) { this.drawOriginal(matrix); return; }
+    this.drawRgb();
+    const out = this.wanted === "anime90s" ? this.drawAnime90s(this.anime!) : this.drawLight(this.light!);
+    if (this.split === null) { this.toScreen(out, matrix); return; }
+    const gl = this.gl, x = Math.floor(this.canvas.width * this.split);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, x, this.canvas.height);
+    if (this.field) this.toScreen(this.targets[0]!, matrix); else this.drawYuv(null, matrix);
+    gl.scissor(x, 0, this.canvas.width - x, this.canvas.height); this.toScreen(out, matrix);
+    gl.disable(gl.SCISSOR_TEST);
+  }
+  /** Image d'origine : directe, ou reconstruite à la définition du DVD puis agrandie si elle est entrelacée. */
+  private drawOriginal(matrix: number[]) {
     if (!this.field) { this.drawYuv(null, matrix); return; }
-    // image entrelacée : reconstruite à la définition du DVD, puis agrandie (= `LightVideoView`)
-    this.ensureTargets(1);
+    this.ensureTargets(1); this.drawRgb(); this.toScreen(this.targets[0]!, matrix);
+  }
+  /** Image en couleurs à la définition du DVD ; entrelacée, ses zones fixes gardent leurs deux trames. */
+  private drawRgb() {
+    const comb = this.field && this.comparable && this.extra("comb"), moving = comb && this.extra("motion"), gl = this.gl;
+    if (comb && moving) try {
+      this.motion ??= this.target((this.width + 7) >> 3, (this.height + 7) >> 3, gl.RG8, 3);
+      this.pass(moving, this.motion, IDENTITY, (gl, at) => {
+        this.bind(0, this.planes[0]!); gl.uniform1i(at("uTexY"), 0); this.bind(1, this.before[0]!); gl.uniform1i(at("uPrevY"), 1); gl.uniform2f(at("uSourceSize"), this.width, this.height);
+      });
+      this.bind(0, this.motion.texture); gl.generateMipmap(gl.TEXTURE_2D);
+      this.drawYuv(this.targets[0]!, IDENTITY, comb);
+      return;
+    } catch (e) { this.reduce("comb", e); }
     this.drawYuv(this.targets[0]!, IDENTITY);
-    this.toScreen(this.targets[0]!, matrix);
   }
 
   private toScreen(from: Target, matrix: number[]) {
@@ -160,36 +247,63 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, to ? TO_TEXTURE : TO_SCREEN, 4);
   }
 
-  private drawYuv(to: Target | null, matrix: number[]) {
-    this.pass(this.direct, to, matrix, (gl, at) => {
+  private drawYuv(to: Target | null, matrix: number[], comb: Program | null = null) {
+    this.pass(comb ?? this.direct, to, matrix, (gl, at) => {
       ["uTexY", "uTexU", "uTexV"].forEach((name, i) => { this.bind(i, this.planes[i]!); gl.uniform1i(at(name), i); });
+      if (comb) { ["uPrevY", "uPrevU", "uPrevV"].forEach((name, i) => { this.bind(3 + i, this.before[i]!); gl.uniform1i(at(name), 3 + i); }); this.bind(6, this.motion!.texture); gl.uniform1i(at("uMotion"), 6); }
       gl.uniformMatrix3fv(at("uColorMatrix"), false, this.bt709 ? BT709 : BT601);
       gl.uniform2f(at("uSourceSize"), this.width, this.height);
       gl.uniform1i(at("uDeinterlace"), this.field);
     });
   }
 
-  /** = `LightVideoView`, sans la réduction du grain (hors périmètre de l'essai). */
-  private drawAnime90s(p: NonNullable<Renderer["anime"]>) {
-    const [rgb, clean, twice] = this.targets as [Target, Target, Target], w = this.width, h = this.height;
-    this.drawYuv(rgb, IDENTITY);
-    this.pass(p.source, clean, IDENTITY, (gl, at) => {
-      this.bind(0, rgb.texture); gl.uniform1i(at("uTexture"), 0);
+  private gamut() { return this.height === 576 || this.height === 288 ? GAMUT_PAL : GAMUT_NTSC; }
+  private color(gl: WebGL2RenderingContext, at: Program["at"], c: { BLACK_LIFT: number; GAMMA: number; SATURATION: number }) {
+    gl.uniform1i(at("uUseColor"), 1); gl.uniform3f(at("uColorGain"), 1, 1, 1);
+    gl.uniform1f(at("uBlackLift"), c.BLACK_LIFT); gl.uniform1f(at("uGamma"), c.GAMMA); gl.uniform1f(at("uSaturation"), c.SATURATION);
+    gl.uniform1i(at("uUseGamut"), 1); gl.uniformMatrix3fv(at("uGamutMatrix"), false, this.gamut());
+  }
+  private drawLight(p: Program): Target {
+    const [rgb, out] = this.targets as [Target, Target];
+    this.pass(p, out, IDENTITY, (gl, at) => {
+      this.bind(0, rgb.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uTexelStep"), 1 / this.width, 1 / this.height);
+      gl.uniform1f(at("uSharpen"), LEGER.SHARPEN); gl.uniform1f(at("uDitherStrength"), LEGER.DITHER); this.color(gl, at, LEGER);
+    });
+    return out;
+  }
+  /** Image débruitée d'après celle d'avant, ou [rgb] si le débruitage ne s'applique pas. */
+  private drawGrain(rgb: Target): Target {
+    const p = this.extra("grain");
+    if (p && !this.grains.length) try { for (const _ of [0, 1]) this.grains.push(this.target(this.width, this.height, this.gl.RGB10_A2)); } catch (e) { this.releaseGrain(); this.reduce("grain", e); }
+    const step = this.grain.step(!!p && this.grains.length === 2);
+    if (step === "off") return rgb;
+    if (step === "reuse") return this.grainAlone ? rgb : this.grains[this.grainShown]!;
+    // sans image d'avant, rien n'est débruité : l'image reste telle quelle, sa copie sert à la suivante
+    this.grainAlone = step === "start";
+    const old = this.grains[this.grainShown]!, out = this.grains[(this.grainShown = 1 - this.grainShown)]!;
+    this.pass(p!, out, IDENTITY, (gl, at) => {
+      this.bind(1, old.texture); gl.uniform1i(at("uHistory"), 1); this.bind(0, rgb.texture); gl.uniform1i(at("uTexture"), 0);
+      gl.uniform2f(at("uTexelStep"), 1 / this.width, 1 / this.height);
+      gl.uniform1f(at("uStrength"), step === "start" ? 0 : this.field ? ANIME_90S.GRAIN_STRENGTH_INTERLACED : ANIME_90S.GRAIN_STRENGTH);
+    });
+    return this.grainAlone ? rgb : out;
+  }
+  private drawAnime90s(p: NonNullable<Renderer["anime"]>): Target {
+    const [rgb, clean, twice] = this.targets as [Target, Target, Target], w = this.width, h = this.height, from = this.drawGrain(rgb);
+    const sharp = !this.field && this.soft.strength > 0 ? this.extra("vertical") : null, wide = this.field ? this.extra("wide") : null;
+    this.pass(wide ?? sharp ?? p.source, clean, IDENTITY, (gl, at) => {
+      this.bind(0, from.texture); gl.uniform1i(at("uTexture"), 0);
       gl.uniform2f(at("uSourceSize"), w, h); gl.uniform2f(at("uTexelStep"), 1 / w, 1 / h);
       gl.uniform1f(at("uDeblockStrength"), ANIME_90S.DEBLOCK_STRENGTH);
       gl.uniform1f(at("uDebandStrength"), ANIME_90S.DEBAND_STRENGTH);
       gl.uniform1f(at("uChromaSharpen"), ANIME_90S.CHROMA_SHARPEN);
-      gl.uniform1i(at("uUseColor"), 1); gl.uniform3f(at("uColorGain"), 1, 1, 1);
-      gl.uniform1f(at("uBlackLift"), ANIME_90S.BLACK_LIFT);
-      gl.uniform1f(at("uGamma"), ANIME_90S.GAMMA);
-      gl.uniform1f(at("uSaturation"), ANIME_90S.SATURATION);
-      gl.uniform1i(at("uUseGamut"), 1);
-      gl.uniformMatrix3fv(at("uGamutMatrix"), false, h === 576 || h === 288 ? GAMUT_PAL : GAMUT_NTSC);
+      if (sharp) gl.uniform1f(at("uVertical"), this.soft.strength * ANIME_90S.VERTICAL_SHARPEN);
+      this.color(gl, at, ANIME_90S);
     });
     this.pass(p.upscale, twice, IDENTITY, (gl, at) => {
       this.bind(0, clean.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uSourceSize"), w, h);
     });
-    this.toScreen(twice, screenMatrix("anime90s", w));
+    return twice;
   }
 
   /** Plus grande image au rapport [aspect] dans la zone donnée (points CSS). */

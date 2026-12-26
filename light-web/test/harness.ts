@@ -61,6 +61,9 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     "catalog.json": [["ESSAI.catalog.json", CATALOG.length]], ".srt": SUBS.map((n) => [n, Buffer.byteLength(srt(n))]), ".vtt": [],
   }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c", ".srt": "t" };
   const files = (q: string) => {
+    // CD (FEAT-081) : contenu d'un dossier, et `album.json` partout
+    const folder = /^'([^']*)' in parents and trashed/.exec(q)?.[1], row = (f: Fake, i: number) => ({ id: `x${i}`, name: f.name, parents: [f.folder ?? "ROOT"], size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))) });
+    if (folder !== undefined || q.includes("'album.json'")) return (net.library ?? []).flatMap((f, i) => ((folder === undefined ? f.name === "album.json" : f.folder === folder) ? [row(f, i)] : []));
     const inside = /^'(.*)' in parents and mimeType contains 'image\/'/.exec(q)?.[1];
     if (inside !== undefined) return (net.library ?? []).flatMap((f, i) => (/\.(jpe?g|png)$/i.test(f.name) && (f.folder ?? "ROOT") === inside ? [{ id: `x${i}`, name: f.name, size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))), parents: [inside], md5Checksum: f.md5 }] : []));
     if (net.library) return net.library.flatMap((f, i) => (q.includes(`'${/(catalog\.json|\.\w+)$/i.exec(f.name)?.[0].toLowerCase()}'`) ? [{ id: `x${i}`, name: f.name, parents: [f.folder ?? "ROOT"], size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))) }] : [])); const k = Object.keys(names).find((x) => q.includes(`'${x}'`))!; return names[k]!.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, size: String(n) })); };
@@ -87,6 +90,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
       return up.apply(this, a);
     };
   });
+  await page.addInitScript(() => { const A = Audio; (globalThis as any).Audio = function () { return ((globalThis as any).audio = new A()); }; });       // balise des CD, pour l'écouter
   page.on("pageerror", (e: Error) => errors.push(e.message));
   page.on("console", (m: any) => { if (/Content Security Policy|Refused/.test(m.text())) errors.push(m.text()); });
   await context.route((u: URL) => u.hostname !== "localhost", async (route: any) => {
@@ -99,6 +103,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     if (u.hostname !== "www.googleapis.com") { outside.push(u.href); return route.abort(); }
     if (net.down) return route.abort();
     if (net.expired || !/^Bearer JETON/.test(route.request().headers().authorization ?? "")) return route.fulfill({ status: 401, headers: h, body: "{}" });
+    if (u.searchParams.get("fields") === "name,parents") { const id = decodeURIComponent(u.pathname.split("/").at(-1)!); return route.fulfill({ status: 200, headers: h, json: { name: id.split("/").at(-1), parents: id.includes("/") ? [id.slice(0, id.lastIndexOf("/"))] : [] } }); }
     if (u.searchParams.get("fields") === "name") return route.fulfill({ status: 200, headers: h, json: { name: decodeURIComponent(u.pathname.split("/").at(-1)!) } });
     if (u.searchParams.get("alt") !== "media") return route.fulfill({ status: 200, headers: h, json: { files: files(u.searchParams.get("q")!) } });
     if (u.pathname.endsWith("/c1")) return route.fulfill({ status: 206, headers: h, body: CATALOG });

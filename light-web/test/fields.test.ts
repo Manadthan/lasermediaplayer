@@ -1,0 +1,88 @@
+/** FEAT-080 A1, A2, A5 — décisions d'image contre light-core (LIGHT_WEB_REFERENCE), mesures du décodeur sur les vrais disques, repli. */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { FieldChooser, FieldHistory, Governor, GrainHistory, SoftEdges, WholeFrames } from "../src/core/fields.ts";
+
+const reference = `${process.env.LIGHT_WEB_REFERENCE ?? ""}.fields`, skip = existsSync(reference) ? false : "référence light-core absente";
+
+test("FEAT-080 A1 : trame, image entière, image d'avant, grain et piqué = light-core", { skip }, () => {
+  let c = new FieldChooser(), w = new WholeFrames(), s = new SoftEdges(), h = new FieldHistory(), g = new GrainHistory();
+  const seen: Record<string, number> = {}, count = (k: string) => { seen[k] = (seen[k] ?? 0) + 1; }, pts = (us: string) => (Number(us) * 9) / 100;
+  for (const line of readFileSync(reference, "utf8").split("\n").filter(Boolean)) {
+    const [k, ...v] = line.split("\t") as [string, ...string[]];
+    if (k === "scene") { c = new FieldChooser(); w = new WholeFrames(); s = new SoftEdges(); h = new FieldHistory(); g = new GrainHistory(); }
+    if (k === "reset") { c.reset(); w.reset(); }
+    if (k === "votes") {
+      const n = v[1] === "-" ? null : v[1]!.split(" ").map(Number) as [number, number, number, number, number, number], votes = n && { inside: n[0], across: n[1], detailed: n[2], moving: n[3], movingInside: n[4], combed: n[5] };
+      w.decoded(pts(v[0]!), votes); c.decoded(pts(v[0]!), votes);
+      const got = [c.keepBottom(pts(v[2]!)), w.whole(pts(v[2]!)), w.proven].map(String);
+      assert.deepEqual(got, v.slice(3), line); count(`trame ${got[0]}`); count(`entière ${got[1]}`);
+    }
+    if (k === "edges") { s.decoded(v[0] === "-" ? null : Uint16Array.from(v[0]!.split(" ").map(Number))); s.image(v[1] === "true"); assert.ok(Math.abs(s.strength - Number(v[2])) < 1e-5, `${s.strength} ${v[2]}`); count(`piqué ${s.strength > 0}`); }
+    if (k === "image") {
+      const luma = Uint8Array.from(Buffer.from(v[7]!, "base64")), field = v[1] === "true", what = v[2], active = v[3] === "true";
+      if (what === "4") g.seek(); if (what === "5") g.forget();
+      let follows = false; if (field) follows = h.follows(pts(v[0]!), 48, 36, luma); else h.reset();
+      g.frame(pts(v[0]!), !field, 48, 36, luma);
+      const got = [String(follows), g.step(active).toUpperCase(), g.step(active).toUpperCase()]; assert.deepEqual(got, v.slice(4, 7), line.slice(0, 80)); count(`suite ${got[0]}`); count(got[1]!);
+    }
+  }
+  console.log(`A1 : ${JSON.stringify(seen)}`); assert.ok(Object.keys(seen).length === 11 && Object.values(seen).every((n) => n > 10), "tous les cas sont essayés");
+});
+
+test("FEAT-080 A5 : repli après 25 s à plus de 2 % d'images perdues, jamais pour une pause ou une mise en mémoire", () => {
+  const run = (part: number, stop = -1) => { const g = new Governor(); let lost = 0, shown = 0; for (let t = 0; t <= 60_000; t += 40) { if (t % 1000 < 1000 * part) lost++; else shown++; const p = g.tick(t, stop < 0 || t % stop !== 0, lost, shown); if (p !== null) return [t, Math.round(p)]; } return null; };
+  assert.deepEqual(run(0.08), [25_000, 8]); assert.equal(run(0), null); assert.equal(run(0.08, 20_000), null);
+});
+
+const dir = process.env.LIGHT_EXTRACTS ?? "";
+/** Recalcul indépendant de `vote` : mêmes blocs de 32 × 16, écrit depuis sa description et non depuis le C. */
+function votesOf(a: Uint8Array, b: Uint8Array, w: number, h: number, K: { W: number; H: number; EDGE: number; ROWS: number; COLS: number; LINES: number }) {
+  const cols = Math.min(K.COLS, Math.floor((w - 2 * K.EDGE) / K.W)); let lines = Math.min(K.LINES, Math.floor((Math.floor(h / 2) - 2 * K.EDGE) / 2)); lines -= lines % K.H;
+  const out = { inside: 0, across: 0, detailed: 0, moving: 0, movingInside: 0, combed: 0 }, rows = lines / K.H, block = K.W * K.H;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    let same = 0, next = 0, change = 0, comb = 0;
+    for (let i = r * K.H; i < (r + 1) * K.H; i++) for (let x = K.EDGE + c * K.W; x < K.EDGE + (c + 1) * K.W; x++) {
+      const top = 2 * (K.EDGE + 2 * i), low = a[(top + 1) * w + x]!, a0 = a[top * w + x]!, a1 = a[(top + 2) * w + x]!, b0 = b[top * w + x]!, b1 = b[(top + 2) * w + x]!;
+      same += Math.abs(low - ((a0 + a1 + 1) >> 1)); next += Math.abs(low - ((b0 + b1 + 1) >> 1)); change += Math.abs(a0 - b0); comb += Math.max(0, Math.abs(2 * low - a0 - a1) - Math.abs(a0 - a1));
+    }
+    const sum = same + next; if (sum <= 6 * block) continue;
+    out.detailed++; const inside = 10 * (next - same) > 3 * sum, across = 10 * (same - next) > 3 * sum; if (inside) out.inside++; if (across) out.across++;
+    if (change <= 8 * block) continue;
+    out.moving++; if (inside) out.movingInside++; if (comb > 8 * block) out.combed++;
+  }
+  out.detailed = Math.max(out.detailed, Math.floor((cols * rows) / 14)); return out;
+}
+
+test("FEAT-080 A2 : mesures du décodeur = recalcul indépendant ; Kai en images entières et mou, Saint Seiya désentrelacé, GT et films inchangés", { skip: existsSync(dir) ? false : "extraits des disques absents", timeout: 170_000 }, async () => {
+  const [{ Disc }, { Timeline }, { Demuxer }, { SECTOR }, { open }] = await Promise.all([import("../src/core/disc.ts"), import("../src/core/timeline.ts"), import("../src/core/demux.ts"), import("../src/core/bytes.ts"), import("node:fs/promises")]);
+  (globalThis as Record<string, unknown>).self ??= { location: { href: "file:///" } }; (globalThis as Record<string, unknown>).WorkerGlobalScope ??= class {};
+  const { Decoder } = await import("../src/core/decoder.ts"), wasm = readFileSync(new URL("../build/decoder.wasm", import.meta.url)), c = readFileSync(new URL("../../light/src/main/cpp/lmp_mpeg2.c", import.meta.url), "utf8");
+  const known: Record<string, number> = {}, K = (n: string): number => (known[n] ??= Number(Function(`return ${/^#define (\w+)\s+(.+?)(?:\s*\/\*.*)?$/.exec(new RegExp(`^#define ${n}\\s.*$`, "m").exec(c)![0])![2]!.replace(/VOTE_\w+/g, (x) => String(K(x)))}`)()));
+  const size = { W: K("VOTE_W"), H: K("VOTE_H"), EDGE: K("VOTE_EDGE"), ROWS: K("VOTE_ROWS"), COLS: K("VOTE_COLS"), LINES: K("VOTE_LINES") }, dec = await Decoder.open(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) as ArrayBuffer);
+  const seen: Record<string, { images: number; compared: number; whole: number; bottom: number; soft: number; field: number }> = {};
+  for (const [name, title, from = 0] of [["DBZ_KAI_C1D1", 6, 0.5], ["SAINT_SEIYA_SANCTUAIRE_VOL_1", 4], ["DBGT_01", 3], ["DSSD10374", 1]] as const) {
+    const f = await open(`${dir}/${name}.iso`), source = { size: (await f.stat()).size, read: async (p: number, n: number) => { const b = new Uint8Array(n); await f.read(b, 0, n, p); return b; } };
+    const d = await Disc.open(source, `${name}.iso`), t = await Timeline.build(await d.cells(d.episodes.find((e) => e.title === title)!), (s) => source.read(s * SECTOR, SECTOR));
+    const pictures: { data: Uint8Array; pts: number }[] = [], demux = new Demuxer(t, (p) => pictures.push(p)); demux.resync(); let v = Math.floor(from * t.sectors), left = 14_000;   // Kai : pas son générique, net
+    for (const [start, count] of t.runsFrom(v)) for (let o = 0; o < count && left > 0; ) { const n = Math.min(512, count - o, left), b = await source.read((start + o) * SECTOR, n * SECTOR); for (let i = 0; i < n; i++) demux.feed(v++, b, i * SECTOR); o += n; left -= n; }
+    await f.close();
+    const whole = new WholeFrames(), chooser = new FieldChooser(), soft = new SoftEdges(), queue: { pts: number; field: number }[] = [], n = (seen[name] = { images: 0, compared: 0, whole: 0, bottom: 0, soft: 0, field: 0 });
+    let before: Uint8Array | null = null, last = -1; dec.flush();
+    for (const p of pictures) {
+      const x = dec.decode(p.data, p.pts); if (!x) continue;
+      assert.ok(x.pts > last); last = x.pts; n.images++;
+      whole.decoded(x.pts, x.votes); chooser.decoded(x.pts, x.votes); if (!x.field || whole.proven) soft.decoded(dec.edges());
+      if (x.votes && before && n.images % 9 === 0) { assert.deepEqual(votesOf(before, x.data, x.width, x.height, size), x.votes, `${name}, image ${n.images}`); n.compared++; }
+      before = x.field === 1 ? x.data.slice(0, x.width * x.height) : null;
+      queue.push({ pts: x.pts, field: x.field }); if (queue.length < 12) continue;
+      const s = queue.shift()!, bottom = s.field === 1 && chooser.keepBottom(s.pts), entire = s.field !== 0 && whole.whole(s.pts);
+      if (s.field) n.field++; if (entire) n.whole++; else if (bottom) n.bottom++; soft.image(!s.field || entire); if (soft.strength > 0) n.soft++;
+    }
+  }
+  console.log(`A2 : ${JSON.stringify(seen)}`);
+  const kai = seen.DBZ_KAI_C1D1!, seiya = seen.SAINT_SEIYA_SANCTUAIRE_VOL_1!, gt = seen.DBGT_01!, film = seen.DSSD10374!;
+  assert.ok(kai.compared > 20 && seiya.compared > 20, "comparaisons"); assert.ok(kai.whole > 0.9 * kai.field, "Kai entier"); assert.ok(kai.soft > 0.8 * kai.images, "Kai mou"); assert.ok(seiya.field > 0.9 * seiya.images && seiya.whole === 0, "Saint Seiya désentrelacé");
+  assert.ok(seiya.bottom > 0 && seiya.bottom < seiya.field, "les deux trames servent"); assert.deepEqual([gt.field, film.field, seiya.soft, film.soft], [0, 0, 0, 0]); assert.equal(gt.soft, 0);
+});

@@ -49,6 +49,20 @@ export class Drive {
   async listImages(folders: string[]) { return (await Promise.all(folders.map((f) => this.query(`'${f.replace(/[\\']/g, "")}' in parents and mimeType contains 'image/'`, () => true)))).flat(); }
   async folderName(id: string): Promise<string> { return (JSON.parse(new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?fields=name`))) as { name: string }).name; }
 
+  /** Dossiers des CD copiés (`CD/<dossier>/album.json`), avec leurs fichiers et le texte d'`album.json` (null : illisible). */
+  async listCds(): Promise<{ id: string; name: string; files: IsoFile[]; json: string | null }[]> {
+    const albums = (await this.list("album.json")).filter((f) => f.name === "album.json" && f.folder), parents = new Map<string, Promise<string>>();
+    const about = async (id: string) => JSON.parse(new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?fields=name,parents`))) as { name: string; parents?: string[] };
+    const parentName = (id: string) => { let p = parents.get(id); if (!p) parents.set(id, (p = about(id).then((x) => x.name))); return p; };
+    const found = await Promise.all(albums.map(async (f) => {
+      const folder = await about(f.folder!);
+      if (!folder.parents?.[0] || (await parentName(folder.parents[0])) !== "CD") return [];
+      const files = await this.query(`'${f.folder!.replace(/[\\']/g, "")}' in parents`, () => true);
+      const json = f.size > 0 && f.size <= 1024 * 1024 ? await this.source(f).read(0, f.size).then((b) => new TextDecoder().decode(b), (e: unknown) => { if (e instanceof DriveError && e.kind === "auth") throw e; return null; }) : null;
+      return [{ id: f.folder!, name: folder.name, files, json }];
+    }));
+    return found.flat().sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1));
+  }
   private list(extension: string) { return this.query(`name contains '${extension}'`, (name) => name.toLowerCase().endsWith(extension)); }
   private async query(what: string, keep: (name: string) => boolean): Promise<IsoFile[]> {
     const out: IsoFile[] = [];

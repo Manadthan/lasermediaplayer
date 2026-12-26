@@ -1,10 +1,11 @@
-# LMP Light web (FEAT-070 à FEAT-079)
+# LMP Light web (FEAT-070 à FEAT-082)
 
 LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
 dessine en WebGL 2. Volumes Dragon Ball Z, Dragon Ball GT, films, Dragon Box US et tout autre DVD non chiffré, titre par titre ; VF ou JP TV en FLAC (VF des
-films avec ses silences), ou un des sons du DVD (le son donne l'heure), sous-titres SRT ou du DVD, titre suivant, accueil en images par série et coffret, filtre `Puriste` ou `Anime 90s`, images entrelacées comprises.
+films avec ses silences), ou un des sons du DVD (le son donne l'heure), sous-titres SRT ou du DVD, titre suivant, accueil en images par série et coffret, filtres `Puriste`, `Léger` et `Anime 90s` (grain, meilleure trame, avant / après), images entrelacées comprises.
 Reprise et « Vu » par épisode (mêmes clés que Light), chapitres, « Passer l'intro », double toucher, minuteur, vitesse sans changer les voix, verrou.
-**Pas encore** : rangement à la main, CD audio, réduction du grain, choix de la meilleure trame (`HISTORY`, FEAT-045), partage de l'avancement avec Light et Plus.
+CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écran éteint ; rangement à la main, sous les mêmes clés que Light.
+**Pas encore** : partage de l'avancement et du rangement avec Light et Plus, hors-ligne, menus des DVD.
 
 | Élément | Origine |
 |---|---|
@@ -13,6 +14,7 @@ Reprise et « Vu » par épisode (mêmes clés que Light), chapitres, « Passer 
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
 | `offsets.mjs` | décalages de la VF et de la JP TV tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
 | `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
+| `src/cdplayer.ts`, `src/core/flacmp4.ts` | CD : FLAC mis en MP4 fragmenté, un seul flux pour tout le disque |
 | `src/worker.ts`, `src/main.ts` | fil de lecture (Drive, démuxage, décodage) ; page, horloge et mesures |
 
 ```bash

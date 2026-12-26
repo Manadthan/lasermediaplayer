@@ -1,4 +1,5 @@
 /** FEAT-070 — fil de lecture : Drive, démuxage et décodage, hors du fil de dessin. */
+import { WholeFrames, type Seen } from "./core/fields.ts";
 import { AC3_FRAME, type Ac3Frame } from "./core/ac3.ts";
 import { DiscError, SECTOR, type ByteSource } from "./core/bytes.ts";
 import { Decoder, type Decoded } from "./core/decoder.ts";
@@ -7,6 +8,7 @@ import plus from "../build/offsets.json";
 import { Images } from "./images.ts";
 import { SpuAssembler } from "./core/spu.ts";
 import { filmOf, merge, usVoice, voiceOf, type Catalog } from "./core/catalog.ts";
+import { cdOf } from "./core/cd.ts";
 import { Disc } from "./core/disc.ts";
 import { Drive, DriveError, type FlacId, type IsoFile } from "./core/drive.ts";
 import { Blocks, flacFrom, openFlac, type FlacInfo } from "./core/flac.ts";
@@ -119,8 +121,13 @@ async function readShelf() {
   const [pictures, folders] = await Promise.all([drive.listImages(all).catch(lost("images de Drive")), Promise.all(all.slice(1).map(async (id): Promise<[string, string]> => [id, await drive.folderName(id)])).catch(lost("noms des dossiers"))]);
   log(`${isos.length} ISO dans ${all.length} dossier(s), ${pictures.length} images`);
   post({ type: "isos", files: isos, images: pictures, folders });
-  if (pictures.length) await images.tidy(pictures).catch(() => {});
+  const cds = (await drive.listCds().catch((e) => { lost("CD audio")(e); return null; }))?.map((f) => cdOf(f, f.json));
+  if (cds) { log(`${cds.length} CD audio`); post({ type: "cds", cds }); }
+  if (pictures.length && cds) await images.tidy([...pictures, ...cds.flatMap((d) => Object.values(d.images).flat())]).catch(() => {});
 }
+/** Images entières du titre en cours, pour ne mesurer que les contours utiles. */
+const nature = new WholeFrames();
+let natureOf: number | null = null;
 let playing: Promise<void> = Promise.resolve();
 function stop() { current?.abort(); current = null; reading = false; wake(); images.pump(); }
 
@@ -207,6 +214,9 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
   const errors0 = dec.errors, bytesPer90k = (timeline.sectors * SECTOR) / timeline.duration;
   let started = false, last = 0;
   const durations = new Map<number, number>();
+  if (natureOf !== episode.title) { natureOf = episode.title; nature.forget(); }
+  nature.reset();
+  let seen: Seen[] = [];
 
   const progress = (force = false) => {
     const now = performance.now();
@@ -221,6 +231,8 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
   const show = async (d: Decoded, ms: number) => {
     const duration = durations.get(d.pts) ?? 3753.75;
     durations.delete(d.pts);
+    nature.decoded(d.pts, d.votes);
+    seen.push({ pts: map.toSound(d.pts), votes: d.votes, edges: !d.field || nature.proven ? dec.edges() : null });   // image désentrelacée : jamais accentuée, donc pas mesurée
     if (d.pts + duration <= from) return;                            // images d'avant la position demandée
     if (!started) {
       started = true;
@@ -232,7 +244,8 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
     // copie avant d'attendre : la zone du décodeur ne vaut que jusqu'au prochain appel
     const b = await buffer(d.data.length, signal);
     new Uint8Array(b).set(d.data);
-    post({ type: "frame", run, decodeMs: ms, frame: { buffer: b, width: d.width, height: d.height, pts, duration, bt709: d.bt709, field: d.field } }, [b]);
+    post({ type: "frame", run, decodeMs: ms, frame: { buffer: b, width: d.width, height: d.height, pts, duration, bt709: d.bt709, field: d.field, seen } }, [b]);
+    seen = [];
   };
 
   // tant que la lecture attend une image libre, l'avance continue de se remplir : la page doit le savoir
@@ -255,10 +268,10 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
       if (!chunk) { demux.flush(); over = true; if (own) post({ type: "sound-end", run }); }
       for (let o = 0; chunk && o < chunk.data.length; o += SECTOR) if (chunk.virtual + o / SECTOR >= at.sector) demux.feed(chunk.virtual + o / SECTOR, chunk.data, o);
       if (demux.scrambled) throw new DiscError("Cet ISO est encore chiffré (CSS) : la page ne peut pas le lire.");
-      const seen = pictures.at(-1)?.pts ?? 0;
-      if (own && (over || seen - Math.max(own.end, pictures[0]?.pts ?? 0) > MUTE)) {
+      const reached = pictures.at(-1)?.pts ?? 0;
+      if (own && (over || reached - Math.max(own.end, pictures[0]?.pts ?? 0) > MUTE)) {
         if (!own.blocks) throw new TrackError(track, new DiscError("Ce son du DVD est illisible."));
-        if (!over) own.skip(seen);
+        if (!over) own.skip(reached);
       }
     }
     for (let d = dec.drain(); d; d = dec.drain()) await show(d, 0);
@@ -282,7 +295,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       return;
     case "image": images.ask(m.file, m.side); return;
     case "open":
-      stop(); forget(); disc = null; file = m.file;
+      stop(); forget(); disc = null; natureOf = null; file = m.file;
       try {
         const t = performance.now(), [d, lib] = await Promise.all([Disc.open(drive.source(m.file), m.file.name), library ?? readLibrary()]);
         library = lib;

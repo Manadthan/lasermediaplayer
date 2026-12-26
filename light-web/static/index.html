@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self' blob:; media-src blob:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -42,7 +42,19 @@
     <div id="disc-images"></div>
     <ul id="episodes"></ul>
     <button id="all-titles" hidden>Afficher tous les titres</button>
+    <button id="arrange-disc">Ranger ce disque</button>
   </section>
+
+  <section id="album" hidden>
+    <button id="cd-back">‹ Tous les disques</button>
+    <h2 id="cd-title"></h2>
+    <p id="cd-artist"></p>
+    <div id="cd-images"></div>
+    <ul id="cd-tracks"></ul>
+    <button id="arrange-cd">Ranger ce CD</button>
+  </section>
+
+  <section id="arrange" hidden></section>
 
   <footer>
     <button id="share">Exporter le journal</button>
@@ -52,12 +64,22 @@
   </footer>
 </main>
 
+<div id="music" hidden>
+  <button id="cd-now" aria-label="Voir l'album"></button>
+  <button id="cd-previous" aria-label="Piste précédente">⏮</button>
+  <button id="cd-toggle" class="primary">Pause</button>
+  <button id="cd-next" aria-label="Piste suivante">⏭</button>
+  <input id="cd-seek" type="range" min="0" max="1000" value="0" aria-label="Position dans la piste">
+  <span id="cd-time"></span>
+  <button id="cd-stop" aria-label="Arrêter la musique">✕</button>
+</div>
 <div id="viewer" hidden></div>
 <button id="viewer-close" hidden aria-label="Fermer l'image">Fermer</button>
 
 <div id="player" hidden>
   <canvas id="video"></canvas>
   <canvas id="dvd-subtitle" hidden></canvas>
+  <div id="split" role="slider" aria-label="Avant / Après" hidden></div>
   <div id="subtitle"></div>
   <pre id="stats" hidden></pre>
   <div id="message" role="status" hidden><p></p><div></div></div>

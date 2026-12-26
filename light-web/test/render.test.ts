@@ -66,10 +66,11 @@ test("A5 : Anime 90s de la page = banc de shaders, sur ses 3 images (≤ 2/255)"
   }
 });
 
-test("FEAT-071 A5 : image entrelacée = banc de shaders, pour les deux trames et les deux filtres (≤ 2/255)", { skip, timeout: 120_000 }, async () => {
+/** Depuis FEAT-080, `Anime 90s` lisse plus large les images entrelacées, comme Light : vérifié par la suite « large » plus bas. */
+test("FEAT-071 A5 : image entrelacée = banc de shaders, pour les deux trames (≤ 2/255)", { skip, timeout: 120_000 }, async () => {
   const at = `${bench}/${shots[0]}`, info = JSON.parse(readFileSync(`${at}/anime90s.json`, "utf8")), page = await browser.newPage();
   await page.addScriptTag({ content: bundle });
-  const wanted = Object.fromEntries([1, 2].flatMap((f) => ["puriste", "anime90s"].map((p) => [`${f}-${p}`, readFileSync(`${at}/interlaced-${f}-${p}.rgba`, "base64")])));
+  const wanted = Object.fromEntries([1, 2].map((f) => [`${f}-puriste`, readFileSync(`${at}/interlaced-${f}-puriste.rgba`, "base64")]));
   const r = await page.evaluate(({ yuv, progressive, wanted, info }: any) => {
     const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h] = info.screen;
     const canvas = document.createElement("canvas"), r = new (globalThis as any).page.Renderer(canvas), refused: string[] = [], gl = canvas.getContext("webgl2")!;
@@ -93,6 +94,41 @@ test("FEAT-071 A5 : image entrelacée = banc de shaders, pour les deux trames et
 
 test("Anime 90s refusé par le navigateur : image en Puriste et raison donnée", { skip, timeout: 60_000 }, async () => {
   const r = await compare(shots[0]!, "refused");
-  assert.equal(r.profile, "puriste"); assert.equal(r.refused.length, 1); assert.match(r.refused[0], /mémoire d'image/);
+  assert.equal(r.profile, "puriste"); assert.equal(r.refused.length, 2, "Anime 90s, puis Léger"); for (const x of r.refused) assert.match(x, /mémoire d'image/);
   assert.deepEqual(r.anime, r.purist);
+});
+
+const sequence = shots.length > 0 && existsSync(`${bench}/${shots[0]}/sequence-grain.rgba`);
+test("FEAT-080 A3 : suites de 3 images = banc de shaders (≤ 2/255) ; l'image d'avant sert vraiment, rien après un saut, rien en pause", { skip: skip || (!sequence && "suites du banc absentes"), timeout: 120_000 }, async () => {
+  const at = `${bench}/${shots[0]}`, b64 = (f: string) => readFileSync(`${at}/sequence-${f}`, "base64"), names = ["grain", "pique", "leger", "brutes", "zones", "large", "basse"], page = await browser.newPage();
+  await page.addScriptTag({ content: bundle });
+  const r = await page.evaluate(({ sets, wanted }: any) => {
+    const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h, one] = [1440, 1080, 720 * 480 * 1.5], canvas = document.createElement("canvas"), problems: string[] = [];
+    const r = new (globalThis as any).page.Renderer(canvas), gl = canvas.getContext("webgl2")!; r.onRefused = r.onReduced = (m: string) => problems.push(m); r.fit(w, h, w / h);
+    const read = () => { const a = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+    const off = (a: Uint8Array, b: Uint8Array) => { let m = 0; for (let i = 0; i < a.length; i++) if (i % 4 < 3) m = Math.max(m, Math.abs(a[i]! - b[i]!)); return m; };
+    // l'écran se lit de bas en haut comme le banc, dont les textures ont la 1re ligne en bas
+    const flip = (a: Uint8Array) => { const o = new Uint8Array(a.length); for (let y = 0; y < h; y++) o.set(a.subarray(y * w * 4, (y + 1) * w * 4), (h - 1 - y) * w * 4); return o; };
+    let pts = 0; const all = Object.fromEntries(Object.entries(sets).map(([k, v]) => [k, bytes(v as string)])) as Record<string, Uint8Array>;
+    const frame = (set: string, i: number, field: number) => ({ buffer: all[set]!.slice(i * one, (i + 1) * one).buffer, width: 720, height: 480, pts: (pts += 3_600), duration: 0, bt709: false, field });
+    const run = (name: string, set: string, profile: string, field: number) => { for (let i = 0; i < 3; i++) r.draw(frame(set, i, field)); return off(flip(read()), bytes(wanted[name])); };
+    const worst: Record<string, number> = {}, other: Record<string, number> = {};
+    for (const [name, set, profile, field] of [["grain", "progressive", "anime90s", 0], ["leger", "progressive", "leger", 0], ["zones", "interlaced", "puriste", 1], ["large", "interlaced", "anime90s", 1], ["basse", "interlaced", "leger", 2], ["brutes", "progressive", "puriste", 0], ["pique", "progressive", "anime90s", 0]] as const) {
+      r.forget(); r.setProfile(profile); r.setSmpte(name !== "brutes");
+      if (name === "pique") { const edges = new Uint16Array(120); edges[34] = edges[60 + 18] = 50; r.seen(Array.from({ length: 20 }, (_, i) => ({ pts: -90_000 + i, votes: null, edges }))); }
+      worst[name] = run(name, set, profile, field);
+      const kept = read(); r.redraw(); r.redraw(); if (off(read(), kept)) problems.push(`${name} : l'image redessinée change`);
+      if (name === "brutes" || name === "leger") continue;
+      r.seek(); if (name === "pique") r.forget(); r.draw(frame(set, 2, field)); other[name] = off(flip(read()), bytes(wanted[name]));     // sans image d'avant : différente
+    }
+    // comparaison : à gauche l'original, à droite le filtre ; « Maintenir : Original » partout
+    r.forget(); r.setSmpte(true); r.setProfile("anime90s"); for (let i = 0; i < 3; i++) r.draw(frame("progressive", i, 0));
+    const filtered = read(); r.setOriginal(true); const original = read(); r.setOriginal(false); r.setSplit(0.25); const half = read(); r.setSplit(null); const again = read();
+    let split = 0; for (let i = 0; i < half.length; i++) if (i % 4 < 3) split = Math.max(split, Math.abs(half[i]! - ((i / 4) % w < w / 4 ? original : filtered)[i]!));
+    return { worst, other, problems, split, again: off(again, filtered), differ: off(original, filtered), error: gl.getError() };
+  }, { sets: { progressive: b64("progressive.yuv"), interlaced: b64("interlaced.yuv") }, wanted: Object.fromEntries(names.map((n) => [n, b64(`${n}.rgba`)])) });
+  await page.close();
+  console.log(`FEAT-080 A3 : écarts max ${JSON.stringify(r.worst)} sur 255 ; sans image d'avant ${JSON.stringify(r.other)}`);
+  assert.deepEqual(r.problems, []); assert.ok(Object.keys(r.worst).length === 7 && Object.values(r.worst).every((x) => (x as number) <= 2)); assert.ok(Object.values(r.other).every((x) => (x as number) > 4));
+  assert.deepEqual([r.split, r.again, r.error], [0, 0, 0]); assert.ok(r.differ > 20);
 });

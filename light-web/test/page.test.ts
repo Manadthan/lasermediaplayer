@@ -7,11 +7,11 @@ import { flac, JP_STEPS, jptv, likeness, said, session, skip, STEPS } from "./ha
 
 /** S4 : le filtre change pendant la lecture, sans couper le son ni relancer la lecture, et l'image change vraiment. */
 async function filterDuringPlayback({ page, until, seconds, loud, wake, journal }: Awaited<ReturnType<typeof session>>) {
-  const caption = () => page.textContent("#profile") as Promise<string>, tap = () => page.evaluate(() => document.getElementById("profile")!.click());
+  const caption = () => page.textContent("#profile") as Promise<string>, pick = async (name: string) => { await page.evaluate(() => document.getElementById("profile")!.click()); await page.click(`#panel >> text="${name}"`); await page.evaluate(() => document.getElementById("profile")!.click()); };
   assert.equal(await caption(), "Filtre : Puriste");
   const from = await seconds(), levels: number[] = [];
   for (const name of ["Anime 90s", "Puriste", "Anime 90s"]) {
-    await wake(); await tap();
+    await wake(); await pick(name);
     assert.equal(await caption(), `Filtre : ${name}`);
     for (let k = 0; k < 10; k++) { levels.push(await loud()); await page.waitForTimeout(100); }
   }

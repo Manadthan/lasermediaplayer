@@ -1,14 +1,19 @@
 /** FEAT-070 à FEAT-073 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, sous-titres, enchaînement, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import { pretty } from "./core/disc.ts";
-import { arrange, boxImage, coverIn, entries, KINDS, search, type Entry, type ImageKind, type Series } from "./core/library.ts";
+import { arrange, boxImage, coverIn, entries, keyOf as seriesKey, KINDS, OTHER, search, type Entry, type ImageKind, type Series } from "./core/library.ts";
 import { chapterName, following, indexAt, previous, skipAt, SLEEP, Sleep, speedLabel, SPEEDS, Taps } from "./core/comfort.ts";
 import { US_NAME } from "./core/us.ts";
 import { FILTERS, keyOf, keysOf, Progress as Advance, seenAt, sum, type Filter, type Summary } from "./core/progress.ts";
 import { SpuTrack, type SpuImage } from "./core/spu.ts";
 import { forgetImages } from "./images.ts";
-import type { IsoFile } from "./core/drive.ts";
-import { LABELS, type Profile } from "./core/image.ts";
+import { ArrangeView } from "./arrangeview.ts";
+import { Choices, type Kept } from "./core/choices.ts";
+import { CdPlayer } from "./cdplayer.ts";
+import { CdView } from "./cdview.ts";
+import { Drive, type IsoFile } from "./core/drive.ts";
+import { Governor } from "./core/fields.ts";
+import { LABELS, PROFILES, SIDE_COLUMNS, splitAt, type Profile } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
 import { LANGS, textAt, type Cue, type Lang } from "./core/subtitles.ts";
 import { TimeMap } from "./core/timemap.ts";
@@ -95,8 +100,10 @@ function home() {
   $("forget").hidden = !read<string>("client");
   $<HTMLInputElement>("client").value = read<string>("client") ?? "";
   offer();
-  $("isos").hidden = !connected() || file !== null;
-  $("disc").hidden = !connected() || file === null;
+  $("isos").hidden = !connected() || file !== null || cds.opened || ranger.opened;
+  $("disc").hidden = !connected() || file === null || cds.opened || ranger.opened;
+  $("album").hidden = !connected() || !cds.opened || ranger.opened;
+  $("arrange").hidden = !connected() || !ranger.opened;
 }
 
 /** Images reçues, ou demandées (null) ; [SMALL] : côté d'une vignette, [LARGE] : en plein écran (pixels). */
@@ -145,7 +152,7 @@ function go(to: typeof place) {
 /** L'accueil : rangées par série ; une série ou un coffret en grille ; ou ce que trouve la recherche. */
 function showFiles() {
   const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim(), played = read<Record<string, number>>("played") ?? {}, grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
-  shelves = arrange(library.files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0);
+  shelves = arrange(library.files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0, kept());
   near.disconnect(); list.replaceChildren();
   const series = shelves.find((s) => s.key === place.series), boxed = place.box ? shelves.flatMap((s) => entries(s).filter((e) => e.box?.key === place.box).map((e) => ({ s, e })))[0] : undefined;
   if ((place.series && !series) || (place.box && !boxed)) { place = {}; return showFiles(); }              // disparus de Drive
@@ -163,17 +170,33 @@ function showFiles() {
   } else if (boxed) {
     const b = element("button", "up", series ? `‹ ${series.name}` : "‹ Accueil"); b.onclick = () => go(series ? { series: series.key } : {});
     const { s, e } = boxed, title = e.box!.name === s.name ? s.name : `${s.name} · ${e.box!.name}`;
-    list.append(b, element("h2", "", title), grid("grid", ...e.discs.map((d) => card(s, { box: null, discs: [d] }, true))));
+    const apart = element("button", "", "Séparer les disques"); apart.onclick = () => ranger.box("box_disc|", title, e.discs.map((d) => d.file.id));
+    list.append(b, element("h2", "", title), grid("grid", ...e.discs.map((d) => card(s, { box: null, discs: [d] }, true))), apart);
   } else for (const s of series ? [series] : shelves) {
     const alone = series !== undefined || shelves.length === 1, h = element("div", "head", "", element("h2", "", s.name)), n = `${s.discs.length} disque${s.discs.length > 1 ? "s" : ""}`;
     if (alone) h.append(element("span", "count", n)); else { const b = element("button", "count", `${n} ›`); b.setAttribute("aria-label", `${s.name} : voir les ${n}`); b.onclick = () => go({ series: s.key }); h.append(b); }
     list.append(h, grid(alone ? "grid" : "row", ...entries(s).map((e) => card(s, e, false))));
+    if (alone && s.name !== OTHER) { const b = element("button", "", "Renommer ou ranger"); b.onclick = () => ranger.series(s); list.append(b); }
   }
+  if (!series && !boxed && filter === "all") list.append(...cds.row(q));
 }
+const enlarge = (f: IsoFile) => { $("viewer").replaceChildren(picture(f, LARGE)); $("viewer").classList.remove("zoom"); $("viewer").hidden = $("viewer-close").hidden = false; };
+// Rangement à la main : gardé sur l'appareil, rien n'est modifié sur Drive
+const kept = () => read<Kept>("order") ?? {};
+const ranger = new ArrangeView({
+  element, choices: (k = kept()) => new Choices(k, seriesKey), save: (c, what) => { write("order", c.kept); log(`rangement : ${what}`); }, preview: (k) => arrange(library.files, library.images, new Map(library.folders), () => 0, k),
+  shown: (open, to) => { if (!open && to !== undefined) place = to === null ? {} : { series: to }; if (!open) { cds.leave(); file = null; showFiles(); } home(); },
+});
+// CD audio : lus par la page elle-même, le fil de lecture peut dormir écran éteint
+const cdDrive = new Drive(() => token?.value ?? "", { fetch: (...a) => fetch(...a), now: () => performance.now(), log, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+const cds = new CdView(new CdPlayer((f, signal) => cdDrive.source(f, signal), () => token?.expiresAt ?? 0, log), {
+  kept, arrange: (all, e) => { if (e.discs) ranger.box("box_cd|", e.title, e.discs.map((d) => d.cd.id)); else ranger.cd(all, e.cd); },
+  element, picture, enlarge, read, write, log, connected, signIn, shown: (open) => { if (open && !place.series && !place.box) scrolled = scrollY; if (!open) showFiles(); home(); if (!open) requestAnimationFrame(() => scrollTo(0, scrolled)); },
+});
 /** Jaquette, dos de la boîte et image du disque ouvert ; un toucher les montre en grand. */
 function showImages(id: string, label: string) {
   const f = file!, d = shelves.flatMap((s) => s.discs).find((x) => x.file.id === f.id), all: [string, IsoFile | null][] = [["Jaquette", d?.cover ?? null], ...(Object.keys(KINDS) as ImageKind[]).map((k): [string, IsoFile | null] => [KINDS[k][0], boxImage(library.images, f, label, id, k)])];
-  $("disc-images").replaceChildren(...all.flatMap(([name, i]) => { if (!i) return []; const b = element("button", "", "", picture(i, SMALL)); b.setAttribute("aria-label", `${name} en grand`); b.onclick = () => { $("viewer").replaceChildren(picture(i, LARGE)); $("viewer").classList.remove("zoom"); $("viewer").hidden = $("viewer-close").hidden = false; }; return [b]; }));
+  $("disc-images").replaceChildren(...all.flatMap(([name, i]) => { if (!i) return []; const b = element("button", "", "", picture(i, SMALL)); b.setAttribute("aria-label", `${name} en grand`); b.onclick = () => enlarge(i); return [b]; }));
 }
 /** Épisodes ou titres du disque ouvert ; [all] : les courts et les jumeaux aussi. */
 function showTitles(all: boolean) {
@@ -227,6 +250,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       }
       notice(m.files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
       break;
+    case "cds": if (cds.receive(m.cds) && !file && !cds.opened) showFiles(); break;
     case "image": pictured(m.id, m.side, m.blob); break;
     case "disc":
       episodes = m.episodes; subsOf = 0; discId = m.id; showImages(m.id, m.label);
@@ -243,7 +267,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       log(`début du flux : ${m.detail}`);
       resize(); break;
     case "spu": drawn.add(m.packet); break;
-    case "frame": decodeMs.push(m.decodeMs); presenter?.push(m.frame); break;
+    case "frame": decodeMs.push(m.decodeMs); if (m.frame.seen) renderer?.seen(m.frame.seen); presenter?.push(m.frame); break;
     case "sound": sound.push(m.block); break;
     case "sound-end": sound.finish(); break;
     case "progress": progress = m.progress; break;
@@ -273,7 +297,10 @@ function failed(kind: string, message: string, culprit?: TrackId) {
 // ---------------------------------------------------------------- Lecteur
 
 let renderer: Renderer | null = null;
-let profile: Profile = read<Profile>("profile") === "anime90s" ? "anime90s" : "puriste";
+const savedProfile = (): Profile => { const p = read<Profile>("profile"); return p && PROFILES.includes(p) ? p : "puriste"; };
+let profile = savedProfile();
+let smpte = read<boolean>("smpte") !== false, split: number | null = null;
+const governor = new Governor();
 let used = new Set<Profile>();     // filtres vus pendant l'épisode
 let presenter: Presenter<Frame> | null = null;
 let episode: Playable | null = null;
@@ -316,6 +343,7 @@ function expired() { token = null; write("token", null); tell("Ton accès Google
 
 /** [on] : piste voulue, sinon la dernière choisie, sinon la première de l'épisode (voir `choose`). */
 function play(ep: Playable, from: number, on?: string) {
+  cds.stop();
   sound.unlock();
   const chosen = pick(ep, on, read<string>("track") ?? "fr_vf");
   if (!chosen) { closePlayer(); notice(`${labelEpisode(ep)} : aucun FLAC sur ton Drive, et le son du DVD n'est pas dans un format que la page sait lire.`); return; }
@@ -326,6 +354,7 @@ function play(ep: Playable, from: number, on?: string) {
     return;
   }
   try { renderer ??= screenRenderer(); } catch (e) { failed("content", (e as Error).message); return; }
+  if (episode !== ep) { renderer.forget(); if (profile !== savedProfile()) choose(savedProfile(), false); }   // repli de l'épisode d'avant : réessayé
   if (!episode) {
     total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set([profile]);
     log(`LECTURE ${logged(ep)} depuis ${clock(from)}, piste ${labelOf(ep, chosen)}${flac ? `, ${flac.steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
@@ -345,7 +374,7 @@ function play(ep: Playable, from: number, on?: string) {
 function begin(from: number) {
   bank();
   run++; halted = false; wanted = true; asked = performance.now(); progress = null;
-  presenter?.clear(); drawn.clear();
+  presenter?.clear(); drawn.clear(); renderer?.seek(); governor.reset();
   presenter = new Presenter<Frame>(map.toSound(from), recycle);
   sound.reset(run, map.toSound(from));
   windowAt = performance.now(); windowShown = windowLost = 0; decodeMs = []; drawMs = []; intervals = []; drift = [];
@@ -412,12 +441,14 @@ function placeSubtitle() {
   box.style.fontSize = `${h * SIZES[size()][1]}px`; box.style.width = `${image.width * (1 - 2 * MARGIN)}px`;
   $("skip").style.bottom = `${innerHeight - $("bar").getBoundingClientRect().top + 10}px`;
   box.style.bottom = `${innerHeight - Math.min(image.bottom - h * MARGIN, bar - 6)}px`;
-  Object.assign($("dvd-subtitle").style, { left: `${image.left}px`, top: `${image.top}px`, width: `${image.width}px`, height: `${h}px` });
+  const side = smpte ? image.width / (720 / SIDE_COLUMNS - 2) : 0;                            // mêmes colonnes rognées que l'image
+  Object.assign($("dvd-subtitle").style, { left: `${image.left - side}px`, top: `${image.top}px`, width: `${image.width + 2 * side}px`, height: `${h}px` });
+  placeSplit();
 }
 const size = (): Size => { const s = read<Size>("subtitle-size"); return s && s in SIZES ? s : "medium"; };
 
 // Panneau des choix, ouvert par « Piste » ou par « ST »
-type Panel = "track" | "subtitles" | "chapters" | "speed" | "sleep";
+type Panel = "image" | "track" | "subtitles" | "chapters" | "speed" | "sleep";
 const opened = () => ($("panel").hidden ? null : $("panel").dataset.of as Panel);
 type Item = [label: string, on: boolean, action: () => void];
 function row(...items: Item[]) {
@@ -483,6 +514,8 @@ function halt() { halted = true; sound.pause(); send({ type: "stop" }); presente
 function finish() {
   if (!episode) return;
   remember(); bank();
+  const c = renderer?.counts; if (c && (c.fields || c.whole || c.sharp)) log(`images : ${c.fields} désentrelacées (${c.bottom} trame basse, ${c.alone} sans précédente), ${c.whole} entières malgré leur marque, ${c.sharp} accentuées`);
+  if (renderer) renderer.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0 };
   log(`BILAN ${logged(episode)} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
   sound.pause(); presenter?.clear(); presenter = null; episode = null;
 }
@@ -492,7 +525,7 @@ function closePlayer() {
   send({ type: "stop" });
   tell(null); run++;
   write("playing", null); void awake(false); journal.save();
-  $("player").hidden = true; pace(1); bolt(false); $("skip").hidden = true; clearTimeout(tapTimer); tapTimer = undefined; $("tapped").hidden = true;
+  $("player").hidden = true; pace(1); bolt(false); compare(null); $("skip").hidden = true; clearTimeout(tapTimer); tapTimer = undefined; $("tapped").hidden = true;
   if (file) showTitles(allTitles);
   home();
 }
@@ -502,8 +535,9 @@ const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).repl
 
 function screenRenderer() {
   const r = new Renderer($<HTMLCanvasElement>("video"));
-  r.onRefused = (reason) => { log(`ERREUR filtre Anime 90s refusé : ${reason}`); choose("puriste", false); (episode ? caption : notice)("Anime 90s indisponible ici : image en Puriste."); };
-  r.setProfile(profile);
+  r.onRefused = (reason, now) => { log(`ERREUR filtre refusé : ${reason}`); if (PROFILES.indexOf(now) < PROFILES.indexOf(profile)) { const was = profile; choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
+  r.onReduced = (what) => log(`filtre sans un complément, refusé par le navigateur : ${what}`);
+  r.setSmpte(smpte); r.setProfile(profile);
   return r;
 }
 /** Filtre d'image, sans toucher au son ; [keep] : choix gardé pour la prochaine fois. */
@@ -513,6 +547,24 @@ function choose(p: Profile, keep: boolean) {
   $("profile").textContent = `Filtre : ${LABELS[p]}`;
   log(`filtre ${LABELS[p]}`);
   if (renderer && renderer.profile !== p) renderer.setProfile(p);
+  if (p === "puriste") compare(null);
+  if (opened() === "image") imagePanel();
+}
+/** « Avant / Après » : part de l'image d'origine, à gauche ; null : éteint. */
+function compare(at: number | null) { split = at === null ? null : splitAt(at); renderer?.setSplit(split); placeSplit(); }
+function placeSplit() {
+  const line = $("split"), r = $("video").getBoundingClientRect(); line.hidden = split === null;
+  if (split !== null) { Object.assign(line.style, { left: `${r.left + r.width * split}px`, top: `${r.top}px`, height: `${r.height}px` }); line.ariaValueNow = String(Math.round(100 * split)); }
+}
+function imagePanel() {
+  unfold("image");
+  row(...PROFILES.map((p): Item => [LABELS[p], p === profile, () => { choose(p, true); controls(true); }]));
+  if (profile !== "puriste") {
+    row(["Avant / Après", split !== null, () => { compare(split === null ? 0.5 : null); log(`avant / après ${split === null ? "éteint" : "allumé"}`); imagePanel(); }], ["Maintenir : Original", false, () => {}]);
+    const hold = $("panel").lastElementChild!.lastElementChild as HTMLButtonElement, show = (on: boolean) => () => { renderer?.setOriginal(on); $("split").hidden = on || split === null; };
+    hold.onpointerdown = (e) => { hold.setPointerCapture(e.pointerId); show(true)(); }; hold.onpointerup = hold.onpointercancel = hold.onlostpointercapture = show(false);
+  }
+  row(...([["SMPTE", true], ["Brutes", false]] as const).map(([l, on]): Item => [`Proportions : ${l}`, on === smpte, () => { smpte = on; write("smpte", on); log(`proportions ${l}`); renderer?.setSmpte(on); placeSubtitle(); imagePanel(); }]));
 }
 let captionTimer: ReturnType<typeof setTimeout> | undefined;
 /** Message bref, par-dessus la lecture. */
@@ -645,6 +697,8 @@ function frame(now: number) {
   if (p.state !== "playing" && sound.playing) sound.pause();
   if (now - heardAt > 250) { heardAt = now; send({ type: "heard", run, sample: Math.round((p.position * 48) / 90) }); }
   if (p.state === "buffering" && !halted && !asked) { asked = now; log(`mise en mémoire à ${clock(map.toVideo(p.position))}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`); }
+  const slow = governor.tick(now, p.state === "playing" && !document.hidden, p.lost, p.shown), lower = PROFILES[PROFILES.indexOf(profile) - 1];
+  if (slow !== null && lower) { log(`filtre ${LABELS[profile]} trop lent (${slow.toFixed(1)} % d'images perdues en 25 s)`); caption(`${LABELS[profile]} trop lent ici : image en ${LABELS[lower]}.`); choose(lower, false); }
   if (p.state === "ended" && wanted) ended();
   if (now - windowAt >= 10_000) report(now);
   if (wanted && now > hideAt && p.state === "playing" && !seeking) controls(false);
@@ -698,11 +752,12 @@ $("filter").oninput = showFiles;
 $("viewer").onclick = () => { const v = $("viewer"); v.classList.toggle("zoom"); v.scrollTo((v.scrollWidth - v.clientWidth) / 2, 0); };
 $("viewer-close").onclick = () => { $("viewer").hidden = $("viewer-close").hidden = true; $("viewer").replaceChildren(); };
 $("all-titles").onclick = () => showTitles(true);
+$("arrange-disc").onclick = () => { const s = shelves.find((x) => x.discs.some((d) => d.file.id === file?.id)), d = s?.discs.find((x) => x.file.id === file?.id); if (s && d) ranger.disc(shelves, s, d); };
 $("back").onclick = () => { file = null; notice(null); showFiles(); home(); scrollTo(0, place.series || place.box ? 0 : scrolled); if (!library.files.length) send({ type: "list" }); };
 $("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = saved; open(saved.file); } };
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
-$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
+$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("track").onclick = () => press("track", trackPanel);
 $("chapters").onclick = () => press("chapters", chapterPanel);
@@ -722,14 +777,16 @@ function trim(by: number) {
   const ms = Math.min(400, Math.max(-400, (read<number>("trim") ?? 0) + by));
   write("trim", ms); sound.setTrim(ms); log(`réglage du son : ${ms} ms`); $("trim").textContent = `${ms} ms`; controls(true);
 }
-$("profile").onclick = () => { choose(profile === "puriste" ? "anime90s" : "puriste", true); controls(true); };
+$("profile").onclick = () => press("image", imagePanel);
+$("split").onpointerdown = (e) => $("split").setPointerCapture(e.pointerId);
+$("split").onpointermove = (e) => { if ($("split").hasPointerCapture(e.pointerId)) { const r = $("video").getBoundingClientRect(); compare((e.clientX - r.left) / r.width); } };
 $("profile").textContent = `Filtre : ${LABELS[profile]}`;
 $("sooner").onclick = () => trim(-10);
 $("later").onclick = () => trim(10);
 $("trim").textContent = `${read<number>("trim") ?? 0} ms`;
 $("seek").oninput = () => { seeking = true; hideAt = Infinity; };
 $("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("seek").value) / 1000) * duration); };
-$("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, input, #bar, #panel")) return; if (locked) hint(); else tapped(e.clientX); };
+$("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, input, #bar, #panel, #split")) return; if (locked) hint(); else tapped(e.clientX); };
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan");
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }

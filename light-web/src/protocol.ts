@@ -1,5 +1,7 @@
 /** FEAT-070 — messages entre la page et le fil de lecture. */
+import type { Cd } from "./core/cd.ts";
 import type { DriveKind, FlacId, IsoFile } from "./core/drive.ts";
+import type { Seen } from "./core/fields.ts";
 import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
 import type { Cue, Lang } from "./core/subtitles.ts";
@@ -23,8 +25,8 @@ export type ToWorker =
   | { type: "stop" }
   | { type: "recycle"; buffer: ArrayBuffer };
 
-/** [pts] : instant du FLAC où montrer l'image (90 kHz). */
-export interface Frame { buffer: ArrayBuffer; width: number; height: number; pts: number; duration: number; bt709: boolean; field: Field }
+/** [pts] : instant du FLAC où montrer l'image (90 kHz) ; [seen] : mesures de cette image et de celles décodées avant elle sans être montrées. */
+export interface Frame { buffer: ArrayBuffer; width: number; height: number; pts: number; duration: number; bt709: boolean; field: Field; seen?: Seen[] }
 export interface Progress {
   /** Avance reçue mais pas encore décodée, en secondes de vidéo ; tout est-il reçu ? */
   ahead: number; complete: boolean;
@@ -33,6 +35,7 @@ export interface Progress {
 export type FromWorker =
   | { type: "ready" }
   | { type: "isos"; files: IsoFile[]; images: IsoFile[]; folders: [id: string, name: string][] }
+  | { type: "cds"; cds: Cd[] }
   | { type: "image"; id: string; side: number; blob: Blob | null }
   | { type: "disc"; name: string; id: string; label: string; episodes: Playable[] }
   | { type: "subtitles"; title: number; lang: Lang; cues: Cue[] | null }           // null : illisible

@@ -1,11 +1,15 @@
 /** FEAT-070 — réglages d'image de LMP Light (`LightImage.kt`) ; égalité vérifiée par `test/unit.test.ts`. */
-export type Profile = "puriste" | "anime90s";
-export const LABELS: Record<Profile, string> = { puriste: "Puriste", anime90s: "Anime 90s" };
+export type Profile = "puriste" | "leger" | "anime90s";
+export const PROFILES: Profile[] = ["puriste", "leger", "anime90s"];
+export const LABELS: Record<Profile, string> = { puriste: "Puriste", leger: "Léger", anime90s: "Anime 90s" };
 
 export const ANIME_90S = {
   DEBLOCK_STRENGTH: 0.5, DEBAND_STRENGTH: 0.65, CHROMA_SHARPEN: 0.75, BLACK_LIFT: -0.01, GAMMA: 1.02, SATURATION: 1.04,
-  OVERSCAN_X: 0.02, OVERSCAN_Y: 0.02,
+  OVERSCAN_X: 0.02, OVERSCAN_Y: 0.02, GRAIN_STRENGTH: 0.6, GRAIN_STRENGTH_INTERLACED: 0.7, VERTICAL_SHARPEN: 1.7,
 };
+export const LEGER = { SHARPEN: 0.4, BLACK_LIFT: -0.01, GAMMA: 1.02, SATURATION: 1.03, OVERSCAN_X: 0.02, OVERSCAN_Y: 0.02, DITHER: 0 };
+/** « Avant / Après » : la poignée reste dans l'image (`SplitCompare`). */
+export const splitAt = (x: number) => Math.min(0.95, Math.max(0.05, x));
 /** Couleurs du DVD (SMPTE-C ou EBU) vers l'écran, par colonnes. */
 export const GAMUT_NTSC = [0.9395, 0.0178, -0.0016, 0.0502, 0.9658, -0.0044, 0.0103, 0.0164, 1.006];
 export const GAMUT_PAL = [1.044, 0, 0, -0.044, 1, 0.0118, 0, 0, 0.9882];
@@ -15,8 +19,8 @@ export const SIDE_COLUMNS = 6;
 export const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 /** Recadrage de la passe écran, par colonnes : rognage SMPTE, puis bords retirés par le profil (`RenderGeometry`). */
-export function screenMatrix(profile: Profile, width: number): number[] {
-  const f = width === 720 ? SIDE_COLUMNS / 720 : 0, [ox, oy] = profile === "anime90s" ? [ANIME_90S.OVERSCAN_X, ANIME_90S.OVERSCAN_Y] : [0, 0];
+export function screenMatrix(profile: Profile, width: number, smpte = true): number[] {
+  const f = smpte && width === 720 ? SIDE_COLUMNS / 720 : 0, of = profile === "puriste" ? null : profile === "leger" ? LEGER : ANIME_90S, ox = of?.OVERSCAN_X ?? 0, oy = of?.OVERSCAN_Y ?? 0;
   const kx = 1 - 2 * ox, ky = 1 - 2 * oy;
   return [kx * (1 - 2 * f), 0, 0, 0, 0, ky, 0, 0, 0, 0, 1, 0, kx * f + ox, oy, 0, 1];
 }
