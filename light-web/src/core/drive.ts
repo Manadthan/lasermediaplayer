@@ -116,12 +116,20 @@ export class Drive {
   }
 }
 
-/** « DBZ_103_FR_….flac » → 103 ; null : autre série, film, ou piste japonaise. */
-export function frenchEpisode(name: string): number | null {
+/** Pistes FLAC, avec les noms de Light : VF, son japonais de la télévision. */
+export type FlacId = "fr_vf" | "jp_broadcast_tv";
+const JAPAN = ["jp", "jap", "japanese", "japonais", "broadcast", "r2j"], FRANCE = ["fr", "vf", "french", "francais"], CHANNELS = ["fuji", "hkb", "tv", "ishikawa", "tokai", "nbs"];
+/**
+ * Épisode et piste d'un FLAC d'après son nom (= `TrackRules.classifyTrack`) : les marques japonaises d'abord, une JP TV porte
+ * aussi le nom de l'équipe de la VF. null : autre série (Drive entier, sans dossier : « DBZ » est exigé), film ou inconnu.
+ */
+export function flacOf(name: string): { episode: number; id: FlacId } | null {
   const n = Number(/^DBZ[ _-]*0*(\d{1,3})(?!\d)/i.exec(name)?.[1] ?? 0);
   const words = new Set(name.toLowerCase().split(/[^a-z0-9]+/));
-  if (n < 1 || n > 291 || ["jp", "jap", "japanese", "japonais", "broadcast", "r2j", "movie", "film"].some((w) => words.has(w))) return null;
-  return ["fr", "vf", "french", "francais"].some((w) => words.has(w)) || (words.has("dragon") && words.has("box")) ? n : null;
+  const has = (list: string[]) => list.some((w) => words.has(w));
+  if (n < 1 || n > 291 || has(["movie", "film"])) return null;
+  const id = has(JAPAN) ? "jp_broadcast_tv" : has(FRANCE) || (words.has("dragon") && words.has("box")) ? "fr_vf" : has(CHANNELS) ? "jp_broadcast_tv" : null;
+  return id && { episode: n, id };
 }
 
 function failure(status: number, body: string): DriveError {

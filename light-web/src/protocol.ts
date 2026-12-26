@@ -1,16 +1,17 @@
 /** FEAT-070 — messages entre la page et le fil de lecture. */
-import type { DriveKind, IsoFile } from "./core/drive.ts";
+import type { DriveKind, FlacId, IsoFile } from "./core/drive.ts";
 import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
 import type { Cue, Lang } from "./core/subtitles.ts";
 import type { Steps } from "./core/timemap.ts";
 
-/** Pistes, avec les noms de Light : FLAC de la VF, son du DVD. */
-export type TrackId = "fr_vf" | "dvd";
+/** Pistes : FLAC de Drive, son du DVD. */
+export type TrackId = FlacId | "dvd";
+export const FLACS = ["fr_vf", "jp_broadcast_tv"] as const;
 /**
- * Épisode du disque ; [voice] : sa VF et ses paliers ; [dvd] : sous-flux AC-3 ; null : piste absente ou que la page ne lit pas.
+ * Épisode du disque ; [flacs] : ses pistes FLAC et leurs paliers ; [dvd] : sous-flux AC-3, null s'il manque ou que la page ne le lit pas.
  * [subtitles] : SRT de Drive ; [dvdSubtitles] : ceux que le DVD déclare. */
-export interface Playable extends Episode { voice: { file: IsoFile; steps: Steps } | null; dvd: number | null; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: string[] }
+export interface Playable extends Episode { flacs: Partial<Record<FlacId, { file: IsoFile; steps: Steps }>>; dvd: number | null; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: string[] }
 
 export type ToWorker =
   | { type: "token"; token: string }

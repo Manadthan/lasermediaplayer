@@ -6,7 +6,7 @@ import { Ac3Parser } from "../src/core/ac3.ts";
 import { md5 } from "../src/core/md5.ts";
 import { authorizeUrl, parseReturn, SCOPE, clientIdIn } from "../src/core/auth.ts";
 import { volumeOf, firstEpisode, episodesIn, shelf } from "../src/core/disc.ts";
-import { frenchEpisode, Drive, DriveError } from "../src/core/drive.ts";
+import { flacOf, Drive, DriveError } from "../src/core/drive.ts";
 import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, screenMatrix, SIDE_COLUMNS } from "../src/core/image.ts";
 import { Presenter } from "../src/core/presenter.ts";
 import { BEHIND, CHUNK, PARALLEL, Store, WINDOW } from "../src/core/store.ts";
@@ -179,9 +179,10 @@ test("horloge du son : lissée, retard du haut-parleur compté une fois, pause e
   c.set({ frame: 99_000, sample: 9_000, playing: false }); assert.equal(c.position(6, o), 9_000);
 });
 
-test("VF d'après le nom du fichier", () => {
-  for (const [name, n] of [["DBZ_103_FR_dragon_box.flac", 103], ["DBZ 007 - VF.flac", 7], ["DBZ 103 - Fuji - R2J DVD video synced.flac", null], ["DBGT_01_FR.flac", null],
-    ["[X] DBZ - Movie 10 - French.flac", null], ["DBZ_292_FR.flac", null], ["DBZ_1034_FR.flac", null]] as const) assert.equal(frenchEpisode(name), n, name);
+test("VF ou JP TV d'après le nom du fichier", () => {
+  for (const [name, n] of [["DBZ_103_FR_dragon_box.flac", "103 fr_vf"], ["DBZ 007 - VF.flac", "7 fr_vf"], ["DBZ 103 - Fuji - R2J DVD video synced.flac", "103 jp_broadcast_tv"], ["DBZ 104 - Ishikawa - R2J - Dragon Box FR.flac", "104 jp_broadcast_tv"],
+    ["DBZ 5 - Tokai.flac", "5 jp_broadcast_tv"], ["DB103 - DBOX video synced.flac", null], ["DB 103 - Fuji - R2J.flac", null], ["DBZ_103.flac", null], ["DBGT_01_FR.flac", null],
+    ["[X] DBZ - Movie 10 - French.flac", null], ["DBZ_292_FR.flac", null], ["DBZ_1034_FR.flac", null]] as const) { const x = flacOf(name); assert.equal(x && `${x.episode} ${x.id}`, n, name); }
 });
 
 const P = 3753.75;

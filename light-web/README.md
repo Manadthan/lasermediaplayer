@@ -1,7 +1,7 @@
-# LMP Light web (FEAT-070 à FEAT-072)
+# LMP Light web (FEAT-070 à FEAT-073)
 
 LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
-dessine en WebGL 2. Volumes Dragon Ball Z, VF en FLAC ou son japonais du DVD (le son donne l'heure), sous-titres SRT, épisode suivant, filtre
+dessine en WebGL 2. Volumes Dragon Ball Z, VF ou JP TV en FLAC, ou son japonais du DVD (le son donne l'heure), sous-titres SRT, épisode suivant, filtre
 `Puriste` ou `Anime 90s`, images entrelacées comprises. **Pas encore** : sous-titres du DVD, autres disques, réduction du grain,
 choix de la meilleure trame (`HISTORY`, FEAT-045).
 
@@ -10,13 +10,13 @@ choix de la meilleure trame (`HISTORY`, FEAT-045).
 | `decoder/` | `light/src/main/cpp/lmp_mpeg2.c`, `lmp_ac3.c` (son du DVD) et le FFmpeg épinglé de `light/ffmpeg/build.sh`, compilés par Emscripten 7.0.5 |
 | `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` et, pour les catalogues, `test/catalog.test.ts` (catalogues inventés de `test/catalogs/`) et `test/subtitles.test.ts` (sous-titres inventés de `test/subtitles/`) |
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
-| `offsets.mjs` | décalages de la VF tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
+| `offsets.mjs` | décalages de la VF et de la JP TV tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
 | `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
 | `src/worker.ts`, `src/main.ts` | fil de lecture (Drive, démuxage, décodage) ; page, horloge et mesures |
 
 ```bash
 ./build.sh                     # -> dist/ (emsdk 7.0.5 dans ~/.cache/emsdk ou $EMSDK)
-npm test                       # logique ; avec LIGHT_ISO, LIGHT_FLAC, LIGHT_WEB_REFERENCE, SHADER_BENCH et Playwright : ISO réel et page
+npm test                       # logique ; avec LIGHT_ISO, LIGHT_FLAC (VF), LIGHT_JP (JP TV), LIGHT_WEB_REFERENCE, SHADER_BENCH et Playwright : ISO réel et page
 ```
 Depuis le labo : `./lab.sh build light-web`. La référence vient de `WebReferenceTest` (`light-core`).
 

@@ -43,7 +43,7 @@ export class Blocks implements ByteSource {
 /** En-tête, table de recherche et début du son ; [source.read] peut être appelé plusieurs fois (jaquette dans le fichier). */
 export async function openFlac(source: ByteSource): Promise<FlacInfo> {
   let b = await source.read(0, Math.min(HEAD, source.size)), at = 0;
-  if (be32(b, 0) !== 0x664c6143) throw new DiscError("Le fichier du son français n'est pas un FLAC.");
+  if (be32(b, 0) !== 0x664c6143) throw new DiscError("Le fichier du son n'est pas un FLAC.");
   const need = async (o: number, n: number) => { if (o + n > at + b.length) { at = o; b = await source.read(o, Math.min(Math.max(n, HEAD), source.size - o)); } return o - at; };
   const points: [number, number][] = [];
   let streaminfo: Uint8Array | null = null;
@@ -63,38 +63,45 @@ export async function openFlac(source: ByteSource): Promise<FlacInfo> {
       return { rate, channels: ((s[12]! >> 1) & 7) + 1, total: (s[13]! & 15) * 2 ** 32 + be32(s, 14), streaminfo: s, start: o, points };
     }
   }
-  throw new DiscError("Le fichier du son français est illisible.");
+  throw new DiscError("Le fichier du son est illisible.");
 }
 
-/** Octet où lire pour obtenir l'échantillon [target] : environ 1 s avant, estimé entre deux points de la table. */
-function near(f: FlacInfo, size: number, target: number): { guess: number; safe: number } {
-  let a: [number, number] = [0, 0], b: [number, number] = [f.total, size - f.start];
-  for (const p of f.points) if (p[0] <= target) a = p; else { b = p; break; }
-  const want = target - f.rate, safe = f.start + a[1];
-  return { safe, guess: want <= a[0] || b[0] <= a[0] ? safe : f.start + Math.floor(a[1] + ((b[1] - a[1]) * (want - a[0])) / (b[0] - a[0])) };
-}
+/** Un essai trop tôt de plus de [EARLY] s relit trop ; [TRIES] essais au plus, puis lecture depuis le dernier point sûr. */
+const EARLY = 5, TRIES = 6;
 
-/** Trames à partir de l'échantillon [target], la première coupée pour commencer exactement dessus. */
+/**
+ * Trames à partir de l'échantillon [target], la première coupée pour commencer exactement dessus. L'endroit où lire est estimé
+ * entre les deux points connus les plus proches, 1 s avant : ceux de la table du fichier, puis ceux des essais (les JP TV n'ont pas de table).
+ */
 export async function* flacFrom(dec: Decoder, source: ByteSource, f: FlacInfo, target: number, signal: AbortSignal): AsyncGenerator<SoundBlock> {
   if (f.total && target >= f.total) return;
-  const { guess, safe } = near(f, source.size, target);
-  for (const from of guess === safe ? [safe] : [guess, safe]) {
+  let low: [number, number] = [0, 0], high: [number, number] = [f.total, source.size - f.start];
+  for (const p of f.points) if (p[0] <= target) low = p; else { high = p; break; }
+  for (let tries = 1; ; tries++) {
+    const want = target - f.rate, sure = tries > TRIES || want <= low[0] || high[0] <= low[0];
+    const from = sure ? low[1] : Math.floor(low[1] + ((high[1] - low[1]) * (want - low[0])) / (high[0] - low[0])), last = from <= low[1];
     dec.openFlac(f.streaminfo);
-    let o = from, n = FIRST, begun = false, late = false;
+    let o = f.start + from, n = FIRST, begun = false, placed = false, again = false;
     const read = () => { const p = o < source.size ? source.read(o, Math.min(n, source.size - o)) : null; o += n; n = NEXT; p?.catch(() => {}); return p; };
-    for (let next = read(), more = true; more && !late; ) {
+    for (let next = read(), more = true; more && !again; ) {
       const data = next ? await next : null;
       signal.throwIfAborted();
-      more = data !== null; next = more ? read() : null;                       // le morceau suivant arrive pendant le décodage
+      more = data !== null; next = more && (placed || last) ? read() : null;    // le morceau suivant arrive pendant le décodage
       for (const b of [...dec.flac(data, f.channels)]) {
-        if (!begun && b.sample > target && from !== safe) { late = true; break; }
+        if (!placed) {
+          placed = true;
+          if (!last && b.sample > target) { high = [b.sample, from]; again = true; break; }
+          if (!last && b.sample < target - EARLY * f.rate) { low = [b.sample, from]; again = true; break; }
+        }
         const cut = target - b.sample;
         if (cut >= b.channels[0]!.length) continue;
         begun = true;
         yield cut > 0 ? { sample: target, channels: b.channels.map((c) => c.slice(cut)) } : b;
         signal.throwIfAborted();
       }
+      if (more && !again) next ??= read();
     }
-    if (begun) return;
+    if (begun || last) return;
+    if (!placed) high = [high[0], from];                                       // aucune trame lue là : chercher avant
   }
 }

@@ -120,33 +120,37 @@ test("A2 : cellules, instants, durées et octets des images = light-core", { ski
   console.log(`A2 : ${i} images identiques`);
 });
 
-test("A2 : instant dans le FLAC et images présentées = light-core", { skip }, () => {
+for (const [id, column] of [["fr_vf", 5], ["jp_broadcast_tv", 7]] as const) test(`A2 : instant dans le FLAC et images présentées = light-core (${id})`, { skip }, () => {
   const plus = merge([{ name: "", text: readFileSync(new URL("../build/offsets.json", import.meta.url), "utf8"), embedded: true }]);
   const names = JSON.parse(readFileSync(new URL("../../plus/src/main/assets/default_catalog.json", import.meta.url), "utf8")), known: string =
-    names.discs.flatMap((d: any) => d.episodes).find((e: any) => e.episode === 103).external_audio_tracks.find((t: any) => t.id === "fr_vf").audio_file;
-  const voice = voiceOf(plus, { id: "", label: disc.label, volume: 18 }, 103, [{ id: "", name: known, size: 1 }])!;
+    names.discs.flatMap((d: any) => d.episodes).find((e: any) => e.episode === 103).external_audio_tracks.find((t: any) => t.id === id).audio_file;
+  const voice = voiceOf(plus, { id: "", label: disc.label, volume: 18 }, 103, [{ id: "", name: known, size: 1 }], id)!;
   assert.ok(voice.catalog);
   const map = new TimeMap(voice.steps), skipper = new Skipper();
   let worst = 0, hidden = 0;
-  for (const [pts, duration, , , , flacUs, shown] of [...frames].sort((a, b) => a[0]! - b[0]!) as [number, number, number, number, number, number, number][]) {
+  for (const f of [...frames].sort((a, b) => a[0]! - b[0]!)) {
+    const pts = f[0]!, duration = f[1]!, flacUs = f[column]!, shown = f[column + 1]!;
     const t = map.toSound(pts);
     worst = Math.max(worst, Math.abs(t / 90 - flacUs / 1000));
     assert.equal(skipper.show(t, duration), shown === 1, `image à ${pts / 90} ms`);
     if (!shown) hidden++;
   }
   assert.ok(worst <= 1, `écart max ${worst} ms`);
-  console.log(`A2 : ${frames.length} instants FLAC, écart max ${worst.toFixed(3)} ms, ${hidden} images non présentées`);
+  console.log(`A2 : ${frames.length} instants ${id}, ${voice.steps.length} paliers, écart max ${worst.toFixed(3)} ms, ${hidden} images non présentées`);
 });
 
-test("A3 : FLAC au fil de l'eau = outil flac, dès le début et après des sauts", { skip: flacPath && existsSync(flacPath) ? false : "FLAC absent" }, async () => {
+// la VF a une table de recherche, la JP TV n'en a pas
+for (const [name, flacPath] of [["VF", process.env.LIGHT_FLAC ?? ""], ["JP TV", process.env.LIGHT_JP ?? ""]] as const) test(`A3 : FLAC au fil de l'eau = outil flac, dès le début et après des sauts (${name})`, { skip: existsSync(flacPath) ? false : "FLAC absent" }, async () => {
   const dec = await decoder(), f = await open(flacPath), size = (await f.stat()).size;
   let bytes = 0;
-  const direct: ByteSource = { size, read: async (p, n) => { bytes += n; const b = new Uint8Array(n); await f.read(b, 0, n, p); return b; } };
+  const direct: ByteSource = { size, read: async (p, n) => { assert.ok(p >= 0 && n > 0 && p + n <= size, `lecture hors du fichier : ${p}, ${n}`); bytes += n; const b = new Uint8Array(n); await f.read(b, 0, n, p); return b; } };
   let src = new Blocks(direct);
   const raw = execFileSync("flac", ["-d", "-c", "-s", "--force-raw-format", "--endian=little", "--sign=signed", flacPath], { maxBuffer: 1 << 30 });
   const info = await openFlac(src), want = new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2);
   assert.equal(want.length, info.total * info.channels); assert.equal(info.channels, 1);
-  for (const from of [0, 1, 4096, 65 * 48_000 + 17, 754 * 48_000, 1111 * 48_000 + 1, info.total - 48_000, info.total - 5]) {
+  const spread = [...[1.01, 1.4, 2, 3, 5, 8].map((x) => Math.round(x * 48_000)), ...Array.from({ length: 40 }, (_, i) => Math.floor((info.total * (i + 0.37)) / 40))];      // partout dans l'épisode
+  let most = 0;
+  for (const from of [...spread, 0, 1, 4096, 65 * 48_000 + 17, 754 * 48_000, 1111 * 48_000 + 1, info.total - 48_000, info.total - 5]) {
     let at = from; bytes = 0; let first = 0; src = new Blocks(direct);
     for await (const b of flacFrom(dec, src, info, from, new AbortController().signal)) {
       first ||= bytes;
@@ -154,12 +158,14 @@ test("A3 : FLAC au fil de l'eau = outil flac, dès le début et après des sauts
       const c = b.channels[0]!;
       for (let i = 0; i < c.length; i++) if (c[i]! * 32768 !== want[at + i]) assert.fail(`échantillon ${at + i}`);
       at += c.length;
-      if (from && at > from + 20 * 48_000) break;
+      if (from && at > from + (spread.includes(from) ? 1 : 20) * 48_000) break;
     }
     if (!from || from > info.total - 50_000) assert.equal(at, info.total);
-    assert.ok(first <= 1_000_000, `${first} octets lus avant le 1er échantillon`);
-    console.log(`A3 : depuis ${(from / 48_000).toFixed(2)} s, ${at - from} échantillons identiques, ${Math.round(first / 1024)} Ko demandés avant le premier`);
+    assert.ok(first <= (name === "VF" ? 1_000_000 : 1_500_000), `${first} octets lus avant le 1er échantillon`);
+    most = Math.max(most, first);
+    if (!spread.includes(from)) console.log(`A3 : ${name}, depuis ${(from / 48_000).toFixed(2)} s, ${at - from} échantillons identiques, ${Math.round(first / 1024)} Ko demandés avant le premier`);
   }
+  console.log(`A3 : ${name}, ${spread.length} autres sauts identiques, au plus ${Math.round(most / 1024)} Ko demandés avant le premier échantillon`);
   assert.equal(dec.flacErrors, 0);
   await f.close();
 });

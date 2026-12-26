@@ -6,13 +6,13 @@ import { Demuxer, type Picture } from "./core/demux.ts";
 import plus from "../build/offsets.json";
 import { merge, voiceOf, type Catalog } from "./core/catalog.ts";
 import { Disc, original } from "./core/disc.ts";
-import { Drive, DriveError, type IsoFile } from "./core/drive.ts";
+import { Drive, DriveError, type FlacId, type IsoFile } from "./core/drive.ts";
 import { Blocks, flacFrom, openFlac, type FlacInfo } from "./core/flac.ts";
 import { Store } from "./core/store.ts";
 import { Timeline } from "./core/timeline.ts";
 import { LANGS, parse, subtitlesOf, type Lang } from "./core/subtitles.ts";
 import { Skipper, TimeMap } from "./core/timemap.ts";
-import type { FromWorker, Playable, ToWorker, TrackId } from "./protocol.ts";
+import { FLACS, type FromWorker, type Playable, type ToWorker, type TrackId } from "./protocol.ts";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 const log = (line: string) => post({ type: "log", line });
@@ -28,8 +28,8 @@ let file: IsoFile | null = null;
 let disc: Disc | null = null;
 /** FLAC, sous-titres et catalogues de Drive, lus au premier disque ouvert. */
 let library: { flacs: IsoFile[]; subtitles: IsoFile[]; catalog: Catalog } | null = null;
-/** Ce qui reste d'un saut ou d'une piste à l'autre : l'épisode ouvert, sa réserve et sa VF. */
-interface Voice { blocks: Blocks; info: FlacInfo }
+/** Ce qui reste d'un saut ou d'une piste à l'autre : l'épisode ouvert, sa réserve et son dernier FLAC. */
+interface Voice { id: FlacId; blocks: Blocks; info: FlacInfo }
 interface Ready { title: number; timeline: Timeline; store: Store; voice: Voice | null; quit: AbortController }
 let ready: Ready | null = null;
 
@@ -114,16 +114,16 @@ async function prepare(episode: Playable, signal: AbortSignal): Promise<Ready> {
   signal.throwIfAborted();
   return (ready = { title: episode.title, timeline, store: new Store((s) => drive.source(iso, s), timeline), voice: null, quit: new AbortController() });
 }
-/** FLAC de la VF : en-tête lu en même temps que les repères de l'image. */
-async function openVoice(episode: Playable, signal: AbortSignal): Promise<{ voice: Voice; quit: AbortController | null }> {
-  if (ready?.title === episode.title && ready.voice) return { voice: ready.voice, quit: null };
-  const quit = new AbortController(), blocks = new Blocks(drive.source(episode.voice!.file, quit.signal, "high"));
+/** FLAC de la piste [id] : en-tête lu en même temps que les repères de l'image. */
+async function openVoice(episode: Playable, id: FlacId, signal: AbortSignal): Promise<{ voice: Voice; quit: AbortController | null }> {
+  if (ready?.title === episode.title && ready.voice?.id === id) return { voice: ready.voice, quit: null };
+  const quit = new AbortController(), blocks = new Blocks(drive.source(episode.flacs[id]!.file, quit.signal, "high"));
   signal.addEventListener("abort", () => { if (ready?.quit !== quit) quit.abort(); }, { once: true });
   try {
     const info = await openFlac(blocks);
-    if (info.rate !== RATE) throw new DiscError(`Son français à ${info.rate} Hz : la page ne lit que ${RATE} Hz.`);
-    return { voice: { blocks, info }, quit };
-  } catch (e) { signal.throwIfAborted(); throw new TrackError("fr_vf", e); }
+    if (info.rate !== RATE) throw new DiscError(`son à ${info.rate} Hz : la page ne lit que ${RATE} Hz.`);
+    return { voice: { id, blocks, info }, quit };
+  } catch (e) { signal.throwIfAborted(); throw new TrackError(id, e); }
 }
 
 /** Décode le FLAC à partir de [sample], avec [SOUND_AHEAD] secondes d'avance sur l'écoute. */
@@ -165,15 +165,15 @@ function dvdSpeaker(run: number, dec: Decoder, stream: number, from: number) {
 async function play(run: number, episode: Playable, track: TrackId, from: number, asked: number, abort: AbortController) {
   if (!disc || !file) throw new DiscError("Aucun disque ouvert.");
   const signal = abort.signal, t0 = performance.now(), since = () => Math.round(performance.now() - asked);
-  const steps = track === "fr_vf" ? episode.voice?.steps : null;
-  if (track === "fr_vf" ? !steps : episode.dvd === null) throw new TrackError(track, new DiscError("Cette piste n'existe pas pour cet épisode."));
+  const id = track === "dvd" ? null : track, steps = id && episode.flacs[id]?.steps;
+  if (id ? !steps : episode.dvd === null) throw new TrackError(track, new DiscError("Cette piste n'existe pas pour cet épisode."));
   const dec = await decoder, map = new TimeMap(steps ?? null);
-  const [open, spoken] = await Promise.all([prepare(episode, signal), steps ? openVoice(episode, signal) : null]);
-  if (spoken?.quit) { open.voice = spoken.voice; open.quit = spoken.quit; }
+  const [open, spoken] = await Promise.all([prepare(episode, signal), id ? openVoice(episode, id, signal) : null]);
+  if (spoken?.quit) { open.quit.abort(); open.voice = spoken.voice; open.quit = spoken.quit; }
   const { timeline, store } = open, voice = spoken?.voice ?? null;
   const opened = since();
   const speaking = voice && speak(run, voice, dec, Math.round((map.toSound(from) * RATE) / 90_000), signal)
-    .catch((e) => { if (!signal.aborted) { fail(run, new TrackError("fr_vf", e)); abort.abort(); } });
+    .catch((e) => { if (!signal.aborted) { fail(run, new TrackError(track, e)); abort.abort(); } });
   const own = voice ? null : dvdSpeaker(run, dec, episode.dvd!, from);
   const at = from > 0 ? await timeline.seek(from, (s) => store.sector(s, signal)) : { sector: 0, time: 0, reads: 0 };
   let next = store.index(at.sector);
@@ -207,7 +207,7 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
       post({ type: "start", run, duration: timeline.duration, aspect: demux.sequence?.aspect ?? 4 / 3, detail });
     }
     const pts = map.toSound(d.pts);
-    if (!skipper.show(pts, duration)) return;                        // palier de la VF qui recule : = Light
+    if (!skipper.show(pts, duration)) return;                        // palier du FLAC qui recule : = Light
     // copie avant d'attendre : la zone du décodeur ne vaut que jusqu'au prochain appel
     const b = await buffer(d.data.length, signal);
     new Uint8Array(b).set(d.data);
@@ -268,11 +268,14 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
         if (file !== m.file) return;
         disc = d;
         log(`disque ${d.label} ouvert en ${Math.round(performance.now() - t)} ms`);
-        const found = d.episodes.map((e) => voiceOf(lib.catalog, { id, label: d.label, volume: d.volume }, e.number, lib.flacs));
-        const episodes = d.episodes.map((e, i): Playable => ({ ...e, voice: found[i]?.rate === 1 ? { file: found[i].file, steps: found[i].steps } : null, dvd: dvd[i]?.stream ?? null,
+        const found = d.episodes.map((e) => FLACS.map((t) => voiceOf(lib.catalog, { id, label: d.label, volume: d.volume }, e.number, lib.flacs, t)));
+        const episodes = d.episodes.map((e, i): Playable => ({ ...e, flacs: Object.fromEntries(FLACS.flatMap((t, k) => { const v = found[i]![k]; return v?.rate === 1 ? [[t, { file: v.file, steps: v.steps }]] : []; })), dvd: dvd[i]?.stream ?? null,
           subtitles: subtitlesOf(e.number, lib.subtitles), dvdSubtitles: own[i]! }));
-        const odd = found.filter((v) => v && v.rate !== 1).length;
-        log(`VF : ${episodes.filter((e) => e.voice).length} FLAC sur ${episodes.length}, ${found.filter((v) => v?.catalog).length} calés par un catalogue${odd ? `, ${odd} à un rythme non pris en charge` : ""} ; ` +
+        const count = (k: number) => {
+          const all = found.map((f) => f[k]), odd = all.filter((v) => v && v.rate !== 1).length;
+          return `${all.filter((v) => v?.rate === 1).length} FLAC sur ${episodes.length}, ${all.filter((v) => v?.catalog).length} calés par un catalogue${odd ? `, ${odd} à un rythme non pris en charge` : ""}`;
+        };
+        log(`VF : ${count(0)} ; JP TV : ${count(1)} ; ` +
           `son du DVD : ${[...new Set(dvd.map((s) => (s ? `${s.lang || "?"} ${s.codec}` : "aucun")))].join(", ")}`);
         log(`sous-titres : ${LANGS.map((l) => `${l.toUpperCase()} pour ${episodes.filter((e) => e.subtitles[l]).length}`).join(", ")} épisodes sur ${episodes.length} ; ` +
           `déclarés par le DVD : ${[...new Set(own.flat())].join(", ") || "aucun"}`);

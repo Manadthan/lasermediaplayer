@@ -1,9 +1,9 @@
 /**
- * FEAT-071 S4 — catalogues de Drive et de Plus fusionnés, puis VF d'un épisode avec ses paliers : mêmes règles et même
+ * FEAT-071 S4 — catalogues de Drive et de Plus fusionnés, puis FLAC d'un épisode (VF, JP TV) avec ses paliers : mêmes règles et même
  * priorité que Light (`CatalogMerger`, `DvdCatalog`, `EpisodeTracks`, `FlacTimeMap`) ; égalité vérifiée par test/catalog.test.ts.
  */
 import { PLAY_ALL } from "./disc.ts";
-import { frenchEpisode, type IsoFile } from "./drive.ts";
+import { flacOf, type FlacId, type IsoFile } from "./drive.ts";
 import { md5 } from "./md5.ts";
 import type { Steps } from "./timemap.ts";
 
@@ -13,7 +13,7 @@ interface Entry { disc_id?: string | null; volume_id?: string | null; volume_num
 export interface Source { name: string; text: string; embedded?: boolean }
 export interface Catalog { discs: Entry[]; loaded: number; errors: string[] }
 export interface DiscKey { id: string; label: string; volume: number }
-/** VF trouvée ; [catalog] : paliers réglés, sinon décalage nul ; [rate] ≠ 1 : la page ne sait pas la lire. */
+/** FLAC trouvé ; [catalog] : paliers réglés, sinon décalage nul ; [rate] ≠ 1 : la page ne sait pas la lire. */
 export interface Voice { file: IsoFile; steps: Steps; catalog: boolean; rate: number }
 
 const PONY = "pony_canyon", layoutOf = (x?: string | null) => { const l = x?.trim().toLowerCase(); return l === PONY || l === "generic" ? l : null; };
@@ -69,11 +69,11 @@ function stepsOf(t: Track): Steps {
   return [[0, all.filter(([from]) => from <= 0).at(-1)?.[1] ?? t.offset_ms ?? 0], ...all.filter(([from]) => from > 0)];
 }
 
-/** VF de l'épisode : celle du catalogue si son fichier est sur Drive, sinon un FLAC reconnu à son nom. */
-export function voiceOf(c: Catalog, key: DiscKey, episode: number, flacs: IsoFile[]): Voice | null {
-  const byName = flacs.find((f) => frenchEpisode(f.name) === episode) ?? null;
+/** Piste [id] de l'épisode : celle du catalogue si son fichier est sur Drive, sinon un FLAC reconnu à son nom. */
+export function voiceOf(c: Catalog, key: DiscKey, episode: number, flacs: IsoFile[], id: FlacId = "fr_vf"): Voice | null {
+  const byName = flacs.find((f) => { const x = flacOf(f.name); return x?.episode === episode && x.id === id; }) ?? null;
   for (const t of mapping(c, key, episode)?.external_audio_tracks ?? []) {
-    if (t.id !== "fr_vf") continue;
+    if (t.id !== id) continue;
     // le catalogue de Plus, public, est embarqué avec l'empreinte des noms de fichiers (offsets.mjs)
     const want = t.audio_file.split("/").at(-1)!.toLowerCase(), file = flacs.find((f) => (want.startsWith("md5:") ? `md5:${md5([new TextEncoder().encode(f.name.toLowerCase())])}` : f.name.toLowerCase()) === want);
     if (file) return { file, steps: stepsOf(t), catalog: true, rate: t.rate_factor ?? 1 };

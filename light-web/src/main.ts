@@ -1,4 +1,4 @@
-/** FEAT-070 à FEAT-072 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, sous-titres, enchaînement, filtre d'image, mesures. */
+/** FEAT-070 à FEAT-073 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, sous-titres, enchaînement, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import { episodesIn, firstEpisode, shelf } from "./core/disc.ts";
 import type { IsoFile } from "./core/drive.ts";
@@ -9,7 +9,7 @@ import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
 import { Renderer } from "./render.ts";
 import { Sound } from "./sound.ts";
-import type { Frame, FromWorker, Playable, Progress, ToWorker, TrackId } from "./protocol.ts";
+import { FLACS, type Frame, type FromWorker, type Playable, type Progress, type ToWorker, type TrackId } from "./protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const read = <T>(key: string): T | null => { try { return JSON.parse(localStorage.getItem(`lmp.${key}`) ?? "null") as T | null; } catch { return null; } };
@@ -23,7 +23,7 @@ const FAST_AHEAD = 1.5, START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8, S
 const FAST = 14;
 /** [position] : instant de l'image (90 kHz), pas du FLAC. */
 interface Saved { file: IsoFile; episode: Playable; position: number; track?: TrackId }
-const TRACKS: Record<TrackId, string> = { fr_vf: "VF", dvd: "Japonais (DVD)" };
+const TRACKS: Record<TrackId, string> = { fr_vf: "VF", jp_broadcast_tv: "JP TV", dvd: "Japonais (DVD)" };
 /** Attente avant l'épisode suivant (s), comme Light. */
 const COUNTDOWN = 5;
 
@@ -148,10 +148,9 @@ function failed(kind: string, message: string, culprit?: TrackId) {
   }
   const text = kind === "network" ? `Réseau perdu (${message}).` : message;
   if (presenter && episode) { remember(); const at = map.toVideo(presenter.position), ep = episode; halt();
-    const other = culprit && tracksOf(ep).find((t) => t !== culprit);
-    // un fichier illisible le restera : l'autre piste d'abord
-    const retry: Choice = ["Réessayer", () => play(ep, at, track)], swap: Choice[] = other ? [[`Écouter : ${TRACKS[other]}`, () => play(ep, at, other)]] : [];
-    tell(text, ...(kind === "network" ? [retry, ...swap] : [...swap, retry]));
+    // un fichier illisible le restera : les autres pistes d'abord
+    const retry: Choice = ["Réessayer", () => play(ep, at, track)], swap = culprit ? tracksOf(ep).filter((t) => t !== culprit).map((t): Choice => [`Écouter : ${TRACKS[t]}`, () => play(ep, at, t)]) : [];
+    tell(culprit && culprit !== "dvd" ? `${TRACKS[culprit]} : ${text}` : text, ...(kind === "network" ? [retry, ...swap] : [...swap, retry]));
   }
   else { notice(text); file = null; home(); }
 }
@@ -195,18 +194,18 @@ async function awake(on: boolean) {
   } catch (e) { log(`écran allumé non garanti : ${(e as Error).message}`); }
 }
 
-const tracksOf = (ep: Playable): TrackId[] => [...(ep.voice ? ["fr_vf" as const] : []), ...(ep.dvd !== null ? ["dvd" as const] : [])];
+const tracksOf = (ep: Playable): TrackId[] => [...FLACS.filter((t) => ep.flacs[t]), ...(ep.dvd !== null ? ["dvd" as const] : [])];
 /** Piste gardée d'un épisode à l'autre (= Light). */
 function prefer(t: TrackId) { write("track", t); }
 /** Accès Google expiré : la page garde l'endroit et la piste, « Reprendre » y revient. */
 function expired() { token = null; write("token", null); tell("Ton accès Google a expiré.", ["Se reconnecter", signIn]); }
 
-/** [on] : piste voulue, sinon la dernière choisie, sinon la VF ; une piste absente laisse la place à l'autre. */
+/** [on] : piste voulue, sinon la dernière choisie, sinon la VF. Absente : la première de l'épisode, mais le japonais du DVD pour la JP TV (= Light). */
 function play(ep: Playable, from: number, on: TrackId = read<TrackId>("track") ?? "fr_vf") {
   sound.unlock();
   const has = tracksOf(ep);
-  if (!has.length) { closePlayer(); notice(`Épisode ${ep.number} : pas de VF sur ton Drive, et le son du DVD n'est pas dans un format que la page sait lire.`); return; }
-  const chosen = has.includes(on) ? on : has[0]!;
+  if (!has.length) { closePlayer(); notice(`Épisode ${ep.number} : aucun FLAC sur ton Drive, et le son du DVD n'est pas dans un format que la page sait lire.`); return; }
+  const chosen = has.includes(on) ? on : on === "jp_broadcast_tv" && has.includes("dvd") ? "dvd" : has[0]!, steps = chosen === "dvd" ? null : ep.flacs[chosen]!.steps;
   if (!connected()) {
     if (file) { saved = { file, episode: ep, position: from, track: chosen }; write("saved", saved); }
     if (!$("player").hidden) expired(); else { token = null; notice("Ton accès Google a expiré."); home(); }
@@ -215,10 +214,10 @@ function play(ep: Playable, from: number, on: TrackId = read<TrackId>("track") ?
   try { renderer ??= screenRenderer(); } catch (e) { failed("content", (e as Error).message); return; }
   if (!episode) {
     total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set([profile]);
-    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, piste ${TRACKS[chosen]}${chosen === "fr_vf" ? `, ${ep.voice!.steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
+    log(`LECTURE épisode ${ep.number} depuis ${clock(from)}, piste ${TRACKS[chosen]}${steps ? `, ${steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
     write("playing", { episode: ep.number, since: Date.now() });
   }
-  episode = ep; track = chosen; map = new TimeMap(chosen === "fr_vf" ? ep.voice!.steps : null);
+  episode = ep; track = chosen; map = new TimeMap(steps);
   $("track").textContent = `Piste : ${TRACKS[chosen]}`; $("title").textContent = `Épisode ${ep.number}`;
   $("home").hidden = true; $("player").hidden = false;
   loadSubtitles(ep);
@@ -239,11 +238,9 @@ function begin(from: number) {
   send({ type: "play", run, episode: episode!, track, from });
 }
 
-/** Autre piste, au même instant de l'image. */
-function switchTrack() {
+/** Piste [other], au même instant de l'image. */
+function switchTrack(other: TrackId) {
   if (!presenter || !episode || halted) return;
-  const other = tracksOf(episode).find((t) => t !== track);
-  if (!other) { caption(track === "dvd" ? "Pas de VF sur ton Drive pour cet épisode." : "Le son de ce DVD n'est pas lisible ici."); return; }
   const at = map.toVideo(presenter.position);
   log(`piste ${TRACKS[other]} à ${clock(at)}`);
   prefer(other); play(episode, at, other);
@@ -267,7 +264,7 @@ function received(number: number, lang: Lang, cues: Cue[] | null) {
   const waited = chosenLang() === lang;
   subs.set(lang, cues);
   if (!cues && waited) caption(`Sous-titres ${upper(lang)} illisibles.`);
-  labelSubtitles(); if (!$("panel").hidden) panel();
+  labelSubtitles(); if (opened() === "subtitles") panel();
   subtitle();
 }
 function labelSubtitles() { const l = chosenLang(); $("subtitles").textContent = `ST : ${l ? upper(l) : "Aucun"}`; }
@@ -284,26 +281,38 @@ function placeSubtitle() {
   box.style.bottom = `${innerHeight - Math.min(image.bottom - h * MARGIN, bar - 6)}px`;
 }
 const size = (): Size => { const s = read<Size>("subtitle-size"); return s && s in SIZES ? s : "medium"; };
+
+// Panneau des choix, ouvert par « Piste » ou par « ST »
+type Panel = "track" | "subtitles";
+const opened = () => ($("panel").hidden ? null : $("panel").dataset.of as Panel);
+type Item = [label: string, on: boolean, action: () => void];
+function row(...items: Item[]) {
+  const d = document.createElement("div");
+  for (const [label, on, action] of items) { const b = document.createElement("button"); b.textContent = label; b.onclick = action; b.ariaPressed = String(on); if (on) b.className = "primary"; d.append(b); }
+  $("panel").append(d);
+}
+function say(text: string) { const p = document.createElement("p"); p.textContent = text; $("panel").append(p); }
+function unfold(of: Panel) { $("panel").replaceChildren(); $("panel").dataset.of = of; $("panel").hidden = false; }
+/** Pistes de l'épisode ; celle du DVD y est toujours. */
+function trackPanel() {
+  const all = tracksOf(episode!);
+  unfold("track");
+  row(...all.map((t): Item => [TRACKS[t], t === track, () => { $("panel").hidden = true; if (t === track) controls(true); else switchTrack(t); }]));
+  if (all.length < 2) say("Pas d'autre piste pour cet épisode.");
+}
 /** Choix des sous-titres : langues trouvées, « Aucun », taille ; ceux du DVD sont dits, pas cachés. */
 function panel() {
-  const box = $("panel"), now = chosenLang(), langs = offered();
-  const row = (...items: [string, boolean, () => void][]) => {
-    const d = document.createElement("div");
-    for (const [label, on, action] of items) { const b = document.createElement("button"); b.textContent = label; b.onclick = action; b.ariaPressed = String(on); if (on) b.className = "primary"; d.append(b); }
-    box.append(d);
-  };
-  const say = (text: string) => { const p = document.createElement("p"); p.textContent = text; box.append(p); };
+  const now = chosenLang(), langs = offered();
   const pick = (l: Lang | null) => () => {
     write("subtitles", l); log(`sous-titres ${l ? upper(l) : "aucun"}${l && !subs.has(l) ? " (fichier en cours de lecture)" : ""}`);
-    box.hidden = true; labelSubtitles(); subtitle(); controls(true);
+    $("panel").hidden = true; labelSubtitles(); subtitle(); controls(true);
   };
-  box.replaceChildren();
+  unfold("subtitles");
   if (langs.length) {
-    row(...langs.map((l): [string, boolean, () => void] => [upper(l), l === now, pick(l)]), ["Aucun", now === null, pick(null)]);
-    row(...(Object.keys(SIZES) as Size[]).map((s): [string, boolean, () => void] => [SIZES[s][0], s === size(), () => { write("subtitle-size", s); placeSubtitle(); panel(); }]));
+    row(...langs.map((l): Item => [upper(l), l === now, pick(l)]), ["Aucun", now === null, pick(null)]);
+    row(...(Object.keys(SIZES) as Size[]).map((s): Item => [SIZES[s][0], s === size(), () => { write("subtitle-size", s); placeSubtitle(); panel(); }]));
   } else say("Aucun sous-titre pour cet épisode.");
   if (episode?.dvdSubtitles.length) say(`Sur le DVD : ${episode.dvdSubtitles.join(", ")} (pas encore lisible ici).`);
-  box.hidden = false;
 }
 
 /** Ajoute les compteurs de la lecture en cours au total. */
@@ -499,8 +508,8 @@ $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
 $("forget").onclick = () => { write("client", null); write("token", null); token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
-$("track").onclick = () => { switchTrack(); controls(true); };
-$("subtitles").onclick = () => { if ($("panel").hidden) panel(); else $("panel").hidden = true; controls(true); };
+$("track").onclick = () => { if (opened() !== "track" && episode && !halted) trackPanel(); else $("panel").hidden = true; controls(true); };
+$("subtitles").onclick = () => { if (opened() !== "subtitles") panel(); else $("panel").hidden = true; controls(true); };
 $("toggle").onclick = toggle;
 $("minus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) - 900_000);
 $("plus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) + 900_000);
