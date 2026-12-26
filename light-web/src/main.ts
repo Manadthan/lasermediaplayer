@@ -119,7 +119,7 @@ function home() {
   $("connect").hidden = connected();
   $("install").hidden = standalone;
   $("forget").hidden = !read<string>("client");
-  $<HTMLInputElement>("client").value = read<string>("client") ?? "";
+  $<HTMLInputElement>("client").value ||= read<string>("client") ?? "";                // jamais par-dessus une saisie
   offer();
   const busy = (!connected() && !offline.away) || ranger.opened || folders.opened;
   offline.show(); if ((!connected() && !offline.away) || ranger.opened || folders.opened || cds.opened) $("offline").hidden = true;
@@ -814,7 +814,7 @@ $("back").onclick = () => { file = null; notice(null); showFiles(); home(); scro
 $("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = saved; open(saved.file); } };
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
-$("forget").onclick = () => { write("client", null); write("token", null); write("library", null); write("roots", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
+$("forget").onclick = () => { write("client", null); $<HTMLInputElement>("client").value = ""; write("token", null); write("library", null); write("roots", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
 $("track").onclick = () => press("track", trackPanel);
 $("chapters").onclick = () => press("chapters", chapterPanel);

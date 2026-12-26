@@ -11,7 +11,7 @@ export interface Host {
 const go = (n: number) => `${(n / 1e9).toFixed(1).replace(".", ",")} Go`, percent = (p: PackInfo) => `${Math.floor((100 * p.got) / p.total)} %`;
 
 export class OfflineView {
-  private host: Host; private packs: PackInfo[] = []; private free: number | null = null; private shape = ""; private unfolded = false;
+  private host: Host; private packs: PackInfo[] = []; private free: number | null = null; private shape = "[]"; private unfolded = false;
   /** Drive ne répond plus, alors que l'appareil se croit en ligne. */
   lost = false;
   constructor(host: Host) { this.host = host; }

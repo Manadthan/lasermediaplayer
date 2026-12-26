@@ -43,7 +43,7 @@ before(async () => {
     if (site.down) { q.socket.destroy(); return; }
     const name = new URL(q.url!, "http://x").pathname.replace("/p/", "") || "index.html", f = new URL(name, dist);
     if (!existsSync(f)) { r.writeHead(404).end(); return; }
-    r.writeHead(200, { "content-type": TYPES[name.split(".").at(-1)!] ?? "text/plain" }).end(site.mixed && name === "main.js" ? readFileSync(f, "utf8").replaceAll(/[0-9a-f]{7}(?=(-modifi| *["`']))/g, "0000000") : readFileSync(f));
+    r.writeHead(200, { "content-type": TYPES[name.split(".").at(-1)!] ?? "text/plain" }).end(site.mixed && name === "main.js" ? readFileSync(f, "utf8").replaceAll(/version ([0-9a-f]{7}|local)/.exec(readFileSync(new URL("index.html", dist), "utf8"))![1]!, "0000000") : readFileSync(f));
   }).listen(0, "127.0.0.1");
   await new Promise((ok) => server.once("listening", ok));
   base = `http://localhost:${(server.address() as { port: number }).port}/p/`;

@@ -32,7 +32,9 @@ test("FEAT-086 A2 : la page se garde entière et d'une seule version, ou pas du 
   site.mixed = true; const bad = await session({ mbit: 400, keep: true, first: null }); await bad.page.waitForTimeout(3_000);
   try { assert.deepEqual(await kept(bad), []); assert.equal(await bad.page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.active ?? null), null); } finally { site.mixed = false; await bad.close(); }
   const good = await session({ mbit: 400, keep: true, first: null }); await good.page.evaluate(() => navigator.serviceWorker.ready.then(() => {}));
-  assert.deepEqual(await kept(good), ["", "audio.js", "decoder.wasm", "icon-180.png", "icon-512.png", "licenses.txt", "main.js", "manifest.webmanifest", "style.css", "worker.js"]); await good.close();
+  assert.deepEqual(await kept(good), ["", "audio.js", "decoder.wasm", "icon-180.png", "icon-512.png", "licenses.txt", "main.js", "manifest.webmanifest", "style.css", "worker.js"]);
+  // la liste des épisodes gardés arrive juste après l'ouverture : elle n'efface pas l'ID en cours de saisie
+  await good.page.click("#forget"); await good.page.reload(); await good.page.fill("#client", "123-tapé"); await good.page.waitForTimeout(1_000); assert.equal(await good.page.inputValue("#client"), "123-tapé"); await good.close();
 });
 
 test("FEAT-086 A2-A3 : télécharger, arrêter, reprendre, puis tout couper", { skip, timeout: 170_000 }, async () => {
