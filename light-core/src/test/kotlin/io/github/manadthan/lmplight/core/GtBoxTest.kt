@@ -58,10 +58,23 @@ class GtBoxTest {
         assertEquals("Épisode 5", EpisodeRef(5, 7).fullLabel)       // DBZ : pas de titre
     }
 
+    /** FEAT-084 S7 — `DBGT_SP` : disque 12, dans le coffret, avec l'image nommée `DBGT_12-disc`. */
+    @Test fun f084SpecialDiscIsTwelve() {
+        val store = object : KeyValueStore { override fun get(key: String): String? = null; override fun put(key: String, value: String) = Unit; override fun remove(key: String) = Unit; override fun keys() = emptySet<String>() }
+        val box = BoxShelf.mark(arrange("DBGT_SP", "DBGT_11", "DBGT_01"), store) { null }.single()
+        assertEquals(listOf("Disque 1", "Disque 11", "Disque 12 — bonus"), box.discs.map { it.label })
+        assertEquals("téléfilm et bonus", box.discs.last().detail)
+        assertEquals(listOf(1, 11, 12), box.discs.map { it.box?.number })
+        val images = listOf(CloudFile("a", "GT/DBGT_12-disc.png", 5, null), CloudFile("b", "GT/DBGT_01-disc.png", 5, null))
+        assertEquals("a", BackCover.find(images, "GT/DBGT_SP.iso", "", null, BoxImage.DISK)?.key)
+        assertEquals("a", BackCover.find(images, "DBGT_12.iso", "", null, BoxImage.DISK)?.key)
+    }
+
     @Test fun a1Names() {
         for ((name, disc) in listOf("DBGT_01" to 1, "dbgt-7" to 7, "DBGT12" to 12, "DRAGON_BALL_GT_02" to 2, "Dragon Ball GT 02" to 2,
-            "Dragonball GT - Vol. 10" to 10, "DRAGON.BALL.GT.DISC.03" to 3, "Dragon Ball GT DVD Box 04" to 4)) assertEquals(name, disc, GtBox.discOf(name))
-        for (name in listOf("DBGT", "DBGT_00", "DBGT_13", "DBGT_123", "DBZ_VOL_01", "DRAGON_BALL_Z_1", "XDBGT_01", "Dragon Ball GTX 1", "GT_01", null))
+            "Dragonball GT - Vol. 10" to 10, "DRAGON.BALL.GT.DISC.03" to 3, "Dragon Ball GT DVD Box 04" to 4,
+            "DBGT_SP" to 12, "dbgt special" to 12, "Dragon Ball GT DVD Box SP" to 12)) assertEquals(name, disc, GtBox.discOf(name))
+        for (name in listOf("DBGT", "DBGT_00", "DBGT_13", "DBGT_123", "DBZ_VOL_01", "DRAGON_BALL_Z_1", "XDBGT_01", "DBGT_SPIN", "DBGT_SP2", "Dragon Ball GTX 1", "GT_01", null))
             assertNull(name, GtBox.discOf(name))
         // jamais un volume DBZ, même sans n° de disque valable
         for (l in listOf("DRAGON_BALL_GT_02", "Dragon Ball GT 18", "DBGT_01")) {

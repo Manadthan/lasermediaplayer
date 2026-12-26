@@ -5,7 +5,7 @@
 import { Choices, seats, type Kept, type Naming } from "./choices.ts";
 import { episodesIn, firstEpisode, volumeOf } from "./disc.ts";
 import type { IsoFile } from "./drive.ts";
-import { FILMS_NAME, filmDisc, GT_BONUS, GT_NAME, gtDisc, gtEpisodes } from "./series.ts";
+import { FILMS_NAME, filmDisc, GT_BONUS, GT_NAME, gtDisc, gtEpisodes, sameDisc } from "./series.ts";
 import { US_NAME, usDisc, type UsDisc } from "./us.ts";
 
 export const OTHER = "Autres DVD";
@@ -213,5 +213,5 @@ function coverFinder(images: IsoFile[]): (f: IsoFile) => IsoFile | null {
 export function boxImage(images: IsoFile[], f: IsoFile, label: string, id: string, kind: ImageKind): IsoFile | null {
   const end = KINDS[kind][1], all = images.filter((i) => isImage(i.name) && i.size > 0 && i.size <= BOX_MAX && end.test(stem(i.name))), base = (i: IsoFile) => stem(i.name).replace(end, ""), iso = titleOf(f);
   return all.find((i) => i.folder === f.folder && base(i).toLowerCase() === iso.toLowerCase()) ?? all.find((i) => id !== "" && base(i).toLowerCase() === id.toLowerCase()) ??
-    [iso, label].map(norm).filter(Boolean).map((n) => all.find((i) => norm(base(i)) === n)).find(Boolean) ?? null;
+    [iso, label].map((n) => sameDisc(norm(n))).filter(Boolean).map((n) => all.find((i) => sameDisc(norm(base(i))) === n)).find(Boolean) ?? null;
 }

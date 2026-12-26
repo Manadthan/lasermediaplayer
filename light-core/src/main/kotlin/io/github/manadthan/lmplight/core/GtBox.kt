@@ -21,7 +21,7 @@ object GtBox {
 
     private const val GT = """(?:dbgt|dragon[\s_.-]*ball[\s_.-]*gt)(?![a-z])"""
     private val ANYWHERE = Regex("(?i)(?<![a-z0-9])$GT")
-    private val DISC = Regex("""(?i)(?<![a-z0-9])$GT(?:[\s_.#-]|vol(?:ume)?|dis[ck]|disque|dvd|box)*0*(\d{1,2})(?!\d)""")
+    private val DISC = Regex("""(?i)(?<![a-z0-9])$GT(?:[\s_.#-]|vol(?:ume)?|dis[ck]|disque|dvd|box)*(?:0*(\d{1,2})(?!\d)|(sp(?:ecial)?)(?![a-z0-9]))""")
     private val FILE = Regex("""(?i)^\s*$GT""")
     private val FILE_EPISODE = Regex("""(?i)^\s*$GT[\s_.-]*(?:[eé]p(?:isode)?|e)?[\s_.-]*0*(\d{1,3})(?!\d)""")
     /** Fichier d'un titre de DVD (`DBGT_01_T07_FR.srt`) : `01` y est le disque, pas l'épisode. */
@@ -30,9 +30,13 @@ object GtBox {
     /** Vrai si [text] (étiquette ou nom d'ISO) parle de GT, même sans numéro valable : alors jamais un volume DBZ. */
     fun mentions(text: String?): Boolean = text != null && ANYWHERE.containsMatchIn(text)
 
-    /** N° de disque (1 à 12) d'une étiquette ou d'un nom d'ISO, ou null. */
+    /** N° de disque (1 à 12) d'une étiquette ou d'un nom d'ISO, ou null ; `DBGT_SP` est le disque 12 (FEAT-084 S7). */
     fun discOf(text: String?): Int? =
-        text?.let { DISC.find(it) }?.groupValues?.get(1)?.toInt()?.takeIf { it in 1..BONUS_DISC }
+        text?.let { DISC.find(it) }?.groupValues?.let { (_, n, special) -> if (special.isNotEmpty()) BONUS_DISC else n.toInt() }?.takeIf { it in 1..BONUS_DISC }
+
+    /** `dbgtsp` → `dbgt12` : nom sans ponctuation, pour qu'une image nommée d'une façon serve à l'ISO nommé de l'autre. */
+    internal fun sameDisc(plainName: String): String = SPECIAL.replace(plainName, "$1$BONUS_DISC")
+    private val SPECIAL = Regex("^(dbgt|dragonballgt)sp(?:ecial)?$")
 
     /** Épisodes du disque : 6 par disque, 5 sur les disques 10 et 11, aucun sur le 12. */
     fun episodes(disc: Int): IntRange = when (disc) {

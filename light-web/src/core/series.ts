@@ -4,7 +4,7 @@
  */
 const GT = String.raw`(?:dbgt|dragon[\s_.-]*ball[\s_.-]*gt)(?![a-z])`;
 const GT_ANYWHERE = new RegExp(`(?<![a-z0-9])${GT}`, "i"), GT_FILE = new RegExp(String.raw`^\s*${GT}`, "i");
-const GT_DISC = new RegExp(String.raw`(?<![a-z0-9])${GT}(?:[\s_.#-]|vol(?:ume)?|dis[ck]|disque|dvd|box)*0*(\d{1,2})(?!\d)`, "i");
+const GT_DISC = new RegExp(String.raw`(?<![a-z0-9])${GT}(?:[\s_.#-]|vol(?:ume)?|dis[ck]|disque|dvd|box)*(?:0*(\d{1,2})(?!\d)|(sp(?:ecial)?)(?![a-z0-9]))`, "i");
 const GT_EPISODE = new RegExp(String.raw`^\s*${GT}[\s_.-]*(?:[eé]p(?:isode)?|e)?[\s_.-]*0*(\d{1,3})(?!\d)`, "i");
 /** Fichier d'un titre de DVD (`DBGT_01_T07_FR.srt`) : `01` y est le disque, pas l'épisode. */
 const GT_TITLE = new RegExp(String.raw`^\s*${GT}[\s_.-]*\d{1,2}[\s_-]+T\d{1,2}(?!\d)`, "i");
@@ -14,8 +14,10 @@ export const GT_NAME = "Dragon Ball GT", FILMS_NAME = "Dragon Ball, les films";
 export const GT_BONUS = 12, FIRST_TITLE = 3;
 export const isGt = (text: string) => GT_ANYWHERE.test(text);
 export const isKai = (text: string) => /(?<![a-z])(?:dbz)?kai(?![a-z])/i.test(text);
-/** N° de disque GT (1 à 12) d'une étiquette ou d'un nom d'ISO. */
-export function gtDisc(text: string): number | null { const n = Number(GT_DISC.exec(text)?.[1] ?? 0); return n >= 1 && n <= GT_BONUS ? n : null; }
+/** `dbgtsp` → `dbgt12` : une image nommée d'une façon sert à l'ISO nommé de l'autre. */
+export const sameDisc = (plainName: string) => plainName.replace(/^(dbgt|dragonballgt)sp(?:ecial)?$/, `$1${GT_BONUS}`);
+/** N° de disque GT (1 à 12) d'une étiquette ou d'un nom d'ISO ; `DBGT_SP` est le disque 12 (FEAT-084 S7). */
+export function gtDisc(text: string): number | null { const m = GT_DISC.exec(text), n = m?.[2] ? GT_BONUS : Number(m?.[1] ?? 0); return n >= 1 && n <= GT_BONUS ? n : null; }
 /** Premier et dernier épisode du disque ; null : aucun. */
 export const gtEpisodes = (disc: number): [number, number] | null => (disc < 1 || disc > 11 ? null : disc < 10 ? [disc * 6 - 5, disc * 6] : disc === 10 ? [55, 59] : [60, 64]);
 /** Le fichier appartient à GT ; il est celui de l'épisode. */
