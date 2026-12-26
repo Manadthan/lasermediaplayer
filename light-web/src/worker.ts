@@ -225,7 +225,7 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
     if (!started) {
       started = true;
       const detail = `arrêt ${Math.round(t0 - asked)}, ouverture ${opened}, position ${found} (${at.reads} repères), 1re image ${since()} ms ; ${(kept / 1e6).toFixed(1)} Mo déjà là`;
-      post({ type: "start", run, duration: timeline.duration, aspect: episode.aspect, detail });
+      post({ type: "start", run, duration: timeline.duration, aspect: episode.aspect, chapters: timeline.chapters(episode.kind === "title" ? Infinity : 5), detail });
     }
     const pts = map.toSound(d.pts);
     if (!skipper.show(pts, duration)) return;                        // palier du FLAC qui recule : = Light

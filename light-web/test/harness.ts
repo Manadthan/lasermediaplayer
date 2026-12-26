@@ -131,6 +131,8 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   const wake = () => page.mouse.click(420, 270);
   const tap = (id: string) => page.evaluate((x: string) => document.getElementById(x)!.click(), id) as Promise<void>;
   const slide = (to: number) => page.evaluate((v: number) => { const e = document.getElementById("seek") as HTMLInputElement; e.value = String(v); e.oninput!(new Event("input")); e.onchange!(new Event("change")); }, to) as Promise<void>;
+  /** Lance un épisode de la liste depuis le début, même s'il a un point de reprise. */
+  const start = async (label: RegExp) => { const li = page.locator("#episodes li").filter({ has: page.locator(".go").filter({ hasText: label }) }).first(); await li.locator(".more").click(); await li.getByText("Lire depuis le début").click(); };
   /** Choisit la piste dans le panneau. */
   const track = async (name: string) => { if (await page.isHidden("#panel")) await tap("track"); await page.evaluate((n: string) => [...document.querySelectorAll<HTMLElement>("#panel button")].find((b) => b.textContent === n)!.click(), name); };
   /** Son envoyé au haut-parleur, à gauche et à droite. */
@@ -140,7 +142,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   }) as Promise<number[][]>;
   /** Lecture en cours, avec du son. */
   const heard = async (what: string) => until(what, async () => (await page.isHidden("#message")) && (await loud()) > 0.0005, 30_000);
-  return { page, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, logins: () => logins, close: () => context.close() };
+  return { page, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, start, logins: () => logins, close: () => context.close() };
 }
 
 /** Une page laissée ouverte par un échec fausserait les mesures des tests suivants. */

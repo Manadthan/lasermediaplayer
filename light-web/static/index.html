@@ -32,6 +32,7 @@
   <section id="isos" hidden>
     <input id="filter" type="search" aria-label="Chercher un disque" placeholder="Série, film, volume ou n° d'épisode" autocomplete="off">
     <div id="chips" hidden></div>
+    <div id="filters" hidden></div>
     <div id="iso-list"></div>
   </section>
 
@@ -58,18 +59,26 @@
   <canvas id="video"></canvas>
   <canvas id="dvd-subtitle" hidden></canvas>
   <div id="subtitle"></div>
-  <pre id="stats"></pre>
+  <pre id="stats" hidden></pre>
   <div id="message" role="status" hidden><p></p><div></div></div>
   <div id="caption" role="status" hidden></div>
+  <div id="tapped" role="status" hidden></div>
+  <button id="skip" class="primary" hidden></button>
+  <button id="unlock" hidden>Déverrouiller</button>
   <div id="controls">
     <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
     <span id="title"></span>
     <div id="tools">
       <button id="track">Piste : VF</button>
       <button id="subtitles" aria-label="Sous-titres">ST : Aucun</button>
+      <button id="chapters" hidden>Chapitres</button>
+      <button id="speed" aria-label="Vitesse de lecture">1×</button>
+      <button id="sleep">Minuteur</button>
       <button id="profile">Filtre : Puriste</button>
+      <button id="more">Réglages</button>
+      <button id="lock">Verrouiller</button>
     </div>
-    <div id="shift">
+    <div id="shift" hidden>
       <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
       <span id="trim" aria-label="Réglage du son">0 ms</span>
       <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>
@@ -77,9 +86,11 @@
     </div>
     <div id="panel" hidden></div>
     <div id="bar">
+      <button id="before" aria-label="Chapitre précédent" hidden>⏮</button>
       <button id="minus" aria-label="Reculer de 10 secondes">−10 s</button>
       <button id="toggle" class="primary">Pause</button>
       <button id="plus" aria-label="Avancer de 10 secondes">+10 s</button>
+      <button id="after" aria-label="Chapitre suivant" hidden>⏭</button>
       <span id="time">0:00</span>
       <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
       <span id="length">0:00</span>

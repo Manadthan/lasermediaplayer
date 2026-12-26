@@ -2,7 +2,9 @@
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import { pretty } from "./core/disc.ts";
 import { arrange, boxImage, coverIn, entries, KINDS, search, type Entry, type ImageKind, type Series } from "./core/library.ts";
+import { chapterName, following, indexAt, previous, skipAt, SLEEP, Sleep, speedLabel, SPEEDS, Taps } from "./core/comfort.ts";
 import { US_NAME } from "./core/us.ts";
+import { FILTERS, keyOf, keysOf, Progress as Advance, seenAt, sum, type Filter, type Summary } from "./core/progress.ts";
 import { SpuTrack, type SpuImage } from "./core/spu.ts";
 import { forgetImages } from "./images.ts";
 import type { IsoFile } from "./core/drive.ts";
@@ -27,7 +29,7 @@ const FAST_AHEAD = 1.5, START_AHEAD = 3, REBUFFER_AHEAD = 5, START_FRAMES = 8, S
 /** Débit (Mbit/s) à partir duquel l'avance se remplit nettement plus vite qu'elle ne se vide. */
 const FAST = 14;
 /** [position] : instant de l'image (90 kHz), pas du FLAC. */
-interface Saved { file: IsoFile; episode: Playable; position: number; track?: string }
+interface Saved { file: IsoFile; episode: Playable; position: number; track?: string; duration?: number }
 /** Attente avant l'épisode suivant (s), comme Light. */
 const COUNTDOWN = 5;
 
@@ -49,6 +51,10 @@ let place: { series?: string; box?: string } = {}, scrolled = 0;
 let file: IsoFile | null = null;
 let episodes: Playable[] = [];     // du disque ouvert
 let saved = read<Saved>("saved");
+let unkept = false;
+/** Où j'en suis, par disque et par épisode. */
+const advance = new Advance({ read, write: (key, v) => { try { write(key, v); } catch { if (!unkept) { unkept = true; log("ERREUR avancement non gardé : mémoire de la page pleine"); (episode ? caption : notice)("L'avancement n'est plus gardé : la mémoire de la page est pleine."); } } } });
+let discId = "", filter: Filter = "all", allTitles = false;
 /** « Épisode 5 », nom du film, « Titre 3 » ; un point de reprise d'avant FEAT-074 n'a que le n° d'épisode. */
 const labelEpisode = (e: Playable) => (e.kind === "title" ? e.name || `Titre ${e.title}` : `Épisode ${e.number}`);
 const logged = (e: Playable) => (e.kind === "title" ? `titre ${e.title}` : `épisode ${e.number}`);
@@ -77,21 +83,20 @@ function signIn() {
   location.assign(authorizeUrl(id, new URL(".", location.href).href.split(/[?#]/)[0]!, state));
 }
 
+/** « Reprendre » ; son ISO n'est plus sur Drive : rien à reprendre, mais tout reste gardé. */
+function offer() {
+  $("resume").hidden = !connected() || !saved || (library.files.length > 0 && !library.files.some((f) => f.id === saved!.file.id));
+  if (saved) $("resume-button").textContent = `${resumeText(saved)} ${clock(saved.position)}`;
+}
 function home() {
   $("home").hidden = false;
   $("connect").hidden = connected();
   $("install").hidden = standalone;
   $("forget").hidden = !read<string>("client");
   $<HTMLInputElement>("client").value = read<string>("client") ?? "";
-  $("resume").hidden = !connected() || !saved;
-  if (saved) $("resume-button").textContent = `${resumeText(saved)} ${clock(saved.position)}`;
+  offer();
   $("isos").hidden = !connected() || file !== null;
   $("disc").hidden = !connected() || file === null;
-}
-
-function item(list: HTMLElement, text: string, action: () => void) {
-  const b = document.createElement("button"), li = document.createElement("li");
-  b.textContent = text; b.onclick = action; li.append(b); list.append(li);
 }
 
 /** Images reçues, ou demandées (null) ; [SMALL] : côté d'une vignette, [LARGE] : en plein écran (pixels). */
@@ -117,14 +122,18 @@ function pictured(id: string, side: number, blob: Blob | null) {
 }
 
 function element(tag: string, name: string, text = "", ...inside: Node[]) { const e = document.createElement(tag); e.className = name; if (text) e.textContent = text; e.append(...inside); return e; }
+const progressOf = ({ seen, total }: Summary) => (seen ? (seen === total ? "✓" : `${seen}/${total}`) : "");
 /** Case d'un disque ou d'un coffret ; [badge] : n° du disque dans son coffret. */
 function card(s: Series, { box, discs }: Entry, badge: boolean) {
   const d = discs[0]!, pile = box !== null, label = pile ? box.name : d.label, detail = pile ? `${discs.length} disques` : d.detail, b = element("button", "card") as HTMLButtonElement;
   const image = pile ? discs.map((x) => x.cover).find(Boolean) ?? coverIn(s, d) : coverIn(s, d), face = element("span", pile ? "cover pile" : "cover", "", element("span", "name", label));
   if (image) face.append(picture(image, SMALL));
   if (badge && d.box) face.append(element("b", "badge", String(d.box.number)));
+  const state = sum(discs.map((x) => advance.of(x.file.id))), done = progressOf(state), last = !pile && state.resume ? advance.known(d.file.id)?.last : undefined;
+  if (done) face.append(element("b", "done", done));
+  if (last) { const bar = element("i", "advance"); bar.style.width = `${Math.min(100, (100 * last.ms) / last.of)}%`; face.append(bar); }
   b.append(face, element("span", "label", label), element("span", "detail", detail));
-  b.setAttribute("aria-label", `${pile ? "Coffret " : ""}${s.name}, ${label}, ${detail}`);
+  b.setAttribute("aria-label", `${pile ? "Coffret " : ""}${s.name}, ${label}, ${detail}${done ? `, ${state.seen === state.total ? "tout vu" : `${state.seen} vus sur ${state.total}`}` : ""}`);
   b.onclick = () => { if (pile) go({ ...place, box: box.key }); else open(d.file); };
   return b;
 }
@@ -142,9 +151,15 @@ function showFiles() {
   if ((place.series && !series) || (place.box && !boxed)) { place = {}; return showFiles(); }              // disparus de Drive
   $("chips").replaceChildren(); $("chips").hidden = shelves.length < 2 || q !== "" || boxed !== undefined;
   for (const s of [null, ...shelves]) { const b = element("button", (s?.key ?? undefined) === place.series ? "on" : "", s?.name ?? "Toutes"); b.onclick = () => go(s ? { series: s.key } : {}); $("chips").append(b); }
-  if (q) {
-    const found = search(shelves, q);
+  $("filters").replaceChildren(); $("filters").hidden = boxed !== undefined || !library.files.length;
+  for (const f of Object.keys(FILTERS) as Filter[]) {
+    const b = element("button", f === filter ? "on" : "", `${FILTERS[f]} (${library.files.filter((x) => advance.matches(x.id, f)).length})`);
+    b.ariaPressed = String(f === filter); b.onclick = () => { filter = f; showFiles(); }; $("filters").append(b);
+  }
+  if (q || (filter !== "all" && !boxed)) {
+    const found = (q ? search(shelves, q) : (series ? [series] : shelves).flatMap((s) => s.discs.map((disc) => ({ series: s, disc })))).filter((x) => advance.matches(x.disc.file.id, filter));
     list.append(...(found.length ? [grid("grid", ...found.map(({ series: s, disc: d }) => card(s, { box: null, discs: [d] }, true)))] : [document.createTextNode("Aucun disque ne correspond.")]));
+    if (!found.length && filter !== "all") { const b = element("button", "", "Voir tous les disques"); b.onclick = () => { filter = "all"; $<HTMLInputElement>("filter").value = ""; showFiles(); }; list.append(document.createElement("br"), b); }
   } else if (boxed) {
     const b = element("button", "up", series ? `‹ ${series.name}` : "‹ Accueil"); b.onclick = () => go(series ? { series: series.key } : {});
     const { s, e } = boxed, title = e.box!.name === s.name ? s.name : `${s.name} · ${e.box!.name}`;
@@ -162,13 +177,23 @@ function showImages(id: string, label: string) {
 }
 /** Épisodes ou titres du disque ouvert ; [all] : les courts et les jumeaux aussi. */
 function showTitles(all: boolean) {
+  allTitles = all;
   $("episodes").replaceChildren();
   for (const ep of episodes) if (all || !ep.minor) {
     const parts = [labelEpisode(ep) + (ep.kind === "gt" ? ` — ${ep.name}` : "")];
     if (ep.kind === "title") parts.push(ep.ms < 60_000 ? `${Math.round(ep.ms / 1000)} s` : `${Math.round(ep.ms / 60_000)} min`);
     const tracks = tracksOf(ep).map((t) => labelOf(ep, t)), langs = [...langsOf(ep).map(upper), ...ep.dvdSubtitles.map((s) => s.label)];
     parts.push(...(tracks.length ? tracks : ["aucun son lisible ici"]), ...(langs.length ? [`ST ${langs.join(", ")}`] : []));
-    item($("episodes"), parts.join(" · "), () => play(ep, 0));
+    const key = keyOf(ep), at = advance.point(discId, key), seen = advance.seen(discId, key);
+    if (at) parts.push(`Reprise ${clock(at.ms * 90)}`); else if (seen) parts.push("Vu");
+    const go = element("button", "go", parts.join(" · ")), more = element("button", "more", "⋯"), menu = element("div", "menu"), li = element("li", seen ? "seen" : "", "", go, more, menu); menu.hidden = true;
+    go.onclick = () => play(ep, at ? at.ms * 90 : 0, at?.track);
+    more.setAttribute("aria-label", `Autres actions : ${labelEpisode(ep)}`); more.onclick = () => { const was = menu.hidden; for (const m of document.querySelectorAll<HTMLElement>("#episodes .menu")) m.hidden = true; menu.hidden = !was; };
+    const act = (text: string, action: () => void) => { const b = element("button", "", text); b.onclick = action; menu.append(b); }, change = (action: () => void) => () => { action(); showTitles(allTitles); };
+    act("Lire depuis le début", () => play(ep, 0));
+    act(seen ? "Marquer comme non vu" : "Marquer comme vu", change(() => advance.mark(discId, key, !seen)));
+    if (at) act("Effacer la reprise", change(() => { advance.clear(file!.id, key); if (saved?.file.id === file!.id && saved.episode.title === ep.title) { saved = null; write("saved", null); } }));
+    $("episodes").append(li);
   }
   $("all-titles").hidden = all || !episodes.some((ep) => ep.minor);
 }
@@ -198,13 +223,15 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "isos":
       if (!same(library, { files: m.files, images: m.images, folders: m.folders })) {      // sinon l'accueil déjà affiché ne bouge pas
         library = { files: m.files, images: m.images, folders: m.folders }; try { write("library", library); } catch { /* trop grande pour être gardée */ }
-        showFiles();
+        showFiles(); offer();
       }
       notice(m.files.length ? null : "Aucun fichier .iso trouvé sur ce Drive.");
       break;
     case "image": pictured(m.id, m.side, m.blob); break;
     case "disc":
-      episodes = m.episodes; subsOf = 0; showImages(m.id, m.label);
+      episodes = m.episodes; subsOf = 0; discId = m.id; showImages(m.id, m.label);
+      advance.learn(file!.id, m.id, keysOf(m.episodes));
+      if (saved?.file.id === file!.id) { const old = saved, ep = m.episodes.find((x) => x.title === old.episode.title); if (ep && old.duration === undefined) advance.adopt(m.id, keyOf(ep), { ms: Math.round(old.position / 90), track: old.track ?? "" }); }      // gardé avant FEAT-078
       $("disc-name").textContent = m.name;
       showTitles(false);
       if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
@@ -212,7 +239,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       break;
     case "subtitles": received(m.title, m.lang, m.cues); break;
     case "start":
-      duration = m.duration; aspect = m.aspect;
+      duration = m.duration; aspect = m.aspect; starts = m.chapters; for (const id of ["chapters", "before", "after"]) $(id).hidden = starts.length < 2;
       log(`début du flux : ${m.detail}`);
       resize(); break;
     case "spu": drawn.add(m.packet); break;
@@ -255,9 +282,11 @@ let map = new TimeMap(null);
 const sound = new Sound(log);
 sound.setTrim(read<number>("trim") ?? 0);
 sound.onError = (m) => failed("content", m);
+sound.onInterrupted = () => pause();
 sound.onStarved = () => { if (presenter?.state === "playing") { presenter.rebuffers++; presenter.buffer(); } };
 let run = 0;
 let duration = 0, aspect = 4 / 3;
+let starts: number[] = [];         // débuts des chapitres (90 kHz)
 let progress: Progress | null = null;
 let wanted = true;                 // lecture demandée (false : pause)
 let halted = false;                // arrêt sur erreur : plus rien n'arrive
@@ -303,10 +332,11 @@ function play(ep: Playable, from: number, on?: string) {
     write("playing", { episode: logged(ep), since: Date.now() });
     if (file) write("played", { ...read<Record<string, number>>("played"), [file.id]: Date.now() });
   }
+  if (episode !== ep) { duration = 0; starts = []; }
   episode = ep; track = chosen; map = new TimeMap(flac?.steps ?? null, flac?.film);
   $("track").textContent = `Piste : ${labelOf(ep, chosen)}`; $("title").textContent = labelEpisode(ep);
   $("home").hidden = true; $("player").hidden = false;
-  loadSubtitles(ep);
+  loadSubtitles(ep); announce(ep);
   begin(from);
   void awake(true);
 }
@@ -380,13 +410,14 @@ function placeSubtitle() {
   const image = $("video").getBoundingClientRect(), box = $("subtitle"), h = image.height;
   const bar = $("controls").classList.contains("off") ? innerHeight : $("bar").getBoundingClientRect().top;
   box.style.fontSize = `${h * SIZES[size()][1]}px`; box.style.width = `${image.width * (1 - 2 * MARGIN)}px`;
+  $("skip").style.bottom = `${innerHeight - $("bar").getBoundingClientRect().top + 10}px`;
   box.style.bottom = `${innerHeight - Math.min(image.bottom - h * MARGIN, bar - 6)}px`;
   Object.assign($("dvd-subtitle").style, { left: `${image.left}px`, top: `${image.top}px`, width: `${image.width}px`, height: `${h}px` });
 }
 const size = (): Size => { const s = read<Size>("subtitle-size"); return s && s in SIZES ? s : "medium"; };
 
 // Panneau des choix, ouvert par « Piste » ou par « ST »
-type Panel = "track" | "subtitles";
+type Panel = "track" | "subtitles" | "chapters" | "speed" | "sleep";
 const opened = () => ($("panel").hidden ? null : $("panel").dataset.of as Panel);
 type Item = [label: string, on: boolean, action: () => void];
 function row(...items: Item[]) {
@@ -404,6 +435,22 @@ function trackPanel() {
   if (mute.length) say(`Sur le DVD : ${mute.map((s) => s.label).join(", ")} (pas lisible ici).`);
   else if (all.length < 2) say(ep.kind === "title" ? "Pas d'autre piste pour ce titre." : "Pas d'autre piste pour cet épisode.");
 }
+/** Chapitres et leur heure ; celui en cours est marqué. */
+function chapterPanel() {
+  const now = indexAt(starts, map.toVideo(presenter!.position));
+  unfold("chapters");
+  row(...starts.map((s, i): Item => [`${chapterName(starts, i)} · ${clock(s)}`, i === now, () => { $("panel").hidden = true; jump(s); }]));
+}
+const sleep = new Sleep();
+function sleepPanel() {
+  unfold("sleep");
+  row(...SLEEP.map(([minutes, label]): Item => [label, minutes === sleep.minutes, () => { sleep.set(minutes, Date.now()); log(`minuteur : ${label}`); $("panel").hidden = true; labelSleep(); controls(true); }]));
+}
+function labelSleep() { const l = sleep.label(Date.now()) ?? "Minuteur"; if ($("sleep").textContent !== l) $("sleep").textContent = l; }
+function speedPanel() { unfold("speed"); row(...SPEEDS.map((v): Item => [speedLabel(v), v === sound.speed, () => { $("panel").hidden = true; pace(v); controls(true); }])); }
+function pace(v: number) { if (v !== sound.speed) log(`vitesse ${speedLabel(v)}`); sound.setSpeed(v); $("speed").textContent = speedLabel(v); }
+/** Un panneau par bouton ; le rappuyer le ferme. */
+function press(of: Panel, show: () => void) { if (opened() !== of && episode && !halted) show(); else $("panel").hidden = true; controls(true); }
 /** Choix des sous-titres : fichiers de Drive avec leur taille, puis pistes du DVD, « Aucun ». */
 function panel() {
   const now = chosenSub(), files = offered(), own = episode?.dvdSubtitles ?? [];
@@ -425,7 +472,9 @@ function bank() {
 }
 function remember() {
   if (!presenter || !episode || !file) return;
-  saved = presenter.position > 10 * 90_000 && presenter.state !== "ended" ? { file, episode, position: Math.round(map.toVideo(presenter.position)), track } : null;
+  const at = presenter.state === "ended" ? duration : map.toVideo(presenter.position), end = duration ? seenAt(episode.kind, starts, duration) : Infinity, key = keyOf(episode);
+  if (duration) advance.update(file.id, key, at / 90, duration / 90, end / 90, track);
+  saved = at >= 10 * 90_000 && at < end ? { file, episode, position: Math.round(at), track, duration } : null;
   write("saved", saved);
 }
 function halt() { halted = true; sound.pause(); send({ type: "stop" }); presenter?.pause(); void awake(false); }
@@ -443,7 +492,8 @@ function closePlayer() {
   send({ type: "stop" });
   tell(null); run++;
   write("playing", null); void awake(false); journal.save();
-  $("player").hidden = true;
+  $("player").hidden = true; pace(1); bolt(false); $("skip").hidden = true; clearTimeout(tapTimer); tapTimer = undefined; $("tapped").hidden = true;
+  if (file) showTitles(allTitles);
   home();
 }
 /** Écarts image / son : médiane et p95 en valeur absolue. */
@@ -493,6 +543,7 @@ function stopCountdown() { clearInterval(countdown); countdown = undefined; }
 function ended() {
   wanted = false; halted = true; remember(); log(`fin : ${logged(episode!)}`); void awake(true);
   const next = episodes.find((e) => e.title === episode!.next), on = track;
+  if (sleep.minutes === 0) { log("minuteur : fin de l'épisode"); sleep.set(null, 0); labelSleep(); closePlayer(); return; }
   if (!next) { closePlayer(); return; }
   const at = performance.now() + COUNTDOWN * 1000;
   const go = () => { stopCountdown(); log(`enchaînement : ${logged(next)}`); finish(); play(next, 0, on); };
@@ -515,13 +566,49 @@ function toggle() {
   wanted = true; asked = performance.now(); presenter.buffer(); void awake(true); controls(true);
 }
 
+/** Gestes : deux touchers sur un côté, puis chacun des suivants, ±10 s ; un seul saut, quand le doigt s'arrête. */
+const taps = new Taps();
+let tapTimer: ReturnType<typeof setTimeout> | undefined;
+function tapped(x: number) {
+  const total = taps.tap(x / innerWidth, performance.now());
+  if (total === null || !presenter || halted) { if (total === null) controls($("controls").classList.contains("off")); return; }
+  $("tapped").textContent = `${total > 0 ? "+" : "−"}${Math.abs(total)} s`; $("tapped").className = total > 0 ? "right" : ""; $("tapped").hidden = false;
+  clearTimeout(tapTimer); tapTimer = setTimeout(() => { tapTimer = undefined; $("tapped").hidden = true; if (presenter) jump(map.toVideo(presenter.position) + total * 90_000); }, 700);
+}
+/** Verrou : plus rien ne répond, sauf « Déverrouiller », montré 3 s par un toucher. */
+let locked = false, unlockTimer: ReturnType<typeof setTimeout> | undefined;
+function bolt(on: boolean) { locked = on; $("unlock").hidden = !on; if (on) { controls(false); hint(); } }
+function hint() { $("unlock").hidden = false; clearTimeout(unlockTimer); unlockTimer = setTimeout(() => { $("unlock").hidden = true; }, 3_000); }
+const chapter = (to: number | null) => { if (to !== null) jump(to); };
+const videoAt = () => map.toVideo(presenter?.position ?? 0);
+
+/** Écouteurs et écran verrouillé : commandes du système, quand Safari les donne. */
+function announce(ep: Playable) {
+  const m = navigator.mediaSession as MediaSession | undefined;
+  if (!m) return;
+  try {
+    m.metadata = new MediaMetadata({ title: labelEpisode(ep), artist: $("disc-name").textContent ?? "" });
+    const on = (action: MediaSessionAction, f: (d: MediaSessionActionDetails) => void) => m.setActionHandler(action, (d) => { if (!locked) f(d); });
+    on("play", () => { if (!wanted) toggle(); }); on("pause", pause); on("seekbackward", () => jump(videoAt() - 900_000)); on("seekforward", () => jump(videoAt() + 900_000));
+    on("previoustrack", () => { if (starts.length) chapter(previous(starts.map((s) => s / 90), videoAt() / 90) * 90); }); on("nexttrack", () => chapter(following(starts, videoAt())));
+    on("seekto", (d) => { if (d.seekTime !== undefined) jump(d.seekTime * 90_000); });
+  } catch (e) { log(`commandes du système indisponibles : ${(e as Error).message}`); }
+}
+addEventListener("keydown", (e) => {
+  if (!presenter || locked || (e.target as HTMLElement).closest("input, button")) return;
+  const act = ({ " ": toggle, ArrowLeft: () => jump(videoAt() - 900_000), ArrowRight: () => jump(videoAt() + 900_000) } as Record<string, () => void>)[e.key];
+  if (act) { e.preventDefault(); act(); }
+});
+
 let hideAt = 0;
 function controls(show: boolean) {
+  if (locked) show = false;
   $("controls").classList.toggle("off", !show);
   if (!show) $("panel").hidden = true;
   hideAt = show && $("panel").hidden ? performance.now() + 3_500 : Infinity;
   if (presenter) placeSubtitle();
   $("toggle").textContent = wanted ? "Pause" : "Lecture";
+  if (navigator.mediaSession) navigator.mediaSession.playbackState = wanted ? "playing" : "paused";
 }
 
 const fast = () => progress !== null && progress.activeMs > 0 && (progress.bytes * 8) / progress.activeMs / 1000 >= FAST;
@@ -533,6 +620,7 @@ function frame(now: number) {
   lastFrame = now;
   const p = presenter;
   if (!p) return;
+  if (sleep.over(Date.now())) { log("minuteur : pause"); sleep.set(null, 0); labelSleep(); bolt(false); if (countdown) { closePlayer(); return; } pause(); caption("Minuteur : lecture en pause."); }
   if (p.state === "buffering" && !halted) {
     const still = p.still();
     if (still) { renderer!.draw(still); imageAt = map.toVideo(still.pts) + still.duration / 2; subtitle(); }
@@ -545,14 +633,14 @@ function frame(now: number) {
     } else tell(p.rebuffers ? "Mise en mémoire…" : "Chargement…");
   }
   // ce qui s'entendra quand l'image dessinée maintenant sera à l'écran, au rafraîchissement suivant
-  const t = performance.now(), later = sound.playing ? (now + vsync - t) * 90 : 0;
-  const f = p.tick(sound.position(t) + later, vsync * 45);
+  const t = performance.now(), later = sound.playing ? (now + vsync - t) * 90 * sound.speed : 0;
+  const f = p.tick(sound.position(t) + later, vsync * 45 * sound.speed);
   if (f) {
     const before = performance.now();
     renderer!.draw(f);
     drawMs.push(performance.now() - before);
     imageAt = map.toVideo(f.pts) + f.duration / 2; subtitle();
-    if (sound.playing) drift.push((f.pts - sound.raw(t) - later) / 90);
+    if (sound.playing) drift.push((f.pts - sound.raw(t) - later) / 90 / sound.speed);
   }
   if (p.state !== "playing" && sound.playing) sound.pause();
   if (now - heardAt > 250) { heardAt = now; send({ type: "heard", run, sample: Math.round((p.position * 48) / 90) }); }
@@ -565,6 +653,9 @@ function frame(now: number) {
 
 function show(p: Presenter<Frame>) {
   const at = map.toVideo(p.position);
+  const skip = locked || countdown || p.state === "ended" ? null : skipAt(starts.map((s) => s / 90), at / 90), b = $("skip");
+  b.hidden = skip === null; if (skip) { if (b.textContent !== skip.label) b.textContent = skip.label; b.onclick = () => { log(skip.label); jump(skip.to * 90); }; }
+  labelSleep();
   $("time").textContent = clock(at); $("length").textContent = clock(duration);
   if (!seeking && duration) $<HTMLInputElement>("seek").value = String((1000 * at) / duration);
   const lost = total.lost + p.lost, all = lost + total.shown + p.shown;
@@ -613,11 +704,19 @@ $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
 $("forget").onclick = () => { write("client", null); write("token", null); write("library", null); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
 $("quit").onclick = closePlayer;
-$("track").onclick = () => { if (opened() !== "track" && episode && !halted) trackPanel(); else $("panel").hidden = true; controls(true); };
+$("track").onclick = () => press("track", trackPanel);
+$("chapters").onclick = () => press("chapters", chapterPanel);
+$("speed").onclick = () => press("speed", speedPanel);
+$("sleep").onclick = () => press("sleep", sleepPanel);
+$("lock").onclick = () => bolt(true);
+$("unlock").onclick = () => { bolt(false); controls(true); };
+$("before").onclick = () => chapter(previous(starts.map((s) => s / 90), videoAt() / 90) * 90);
+$("after").onclick = () => chapter(following(starts, videoAt()));
 $("subtitles").onclick = () => { if (opened() !== "subtitles") panel(); else $("panel").hidden = true; controls(true); };
 $("toggle").onclick = toggle;
 $("minus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) - 900_000);
 $("plus").onclick = () => jump(map.toVideo(presenter?.position ?? 0) + 900_000);
+$("more").onclick = () => { $("shift").hidden = !$("shift").hidden; controls(true); };
 $("toggle-stats").onclick = () => { $("stats").hidden = !$("stats").hidden; controls(true); };
 function trim(by: number) {
   const ms = Math.min(400, Math.max(-400, (read<number>("trim") ?? 0) + by));
@@ -630,7 +729,7 @@ $("later").onclick = () => trim(10);
 $("trim").textContent = `${read<number>("trim") ?? 0} ms`;
 $("seek").oninput = () => { seeking = true; hideAt = Infinity; };
 $("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("seek").value) / 1000) * duration); };
-$("player").onclick = (e) => { if (!(e.target as HTMLElement).closest("button, input, #bar, #panel")) controls($("controls").classList.contains("off")); };
+$("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, input, #bar, #panel")) return; if (locked) hint(); else tapped(e.clientX); };
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan");
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }

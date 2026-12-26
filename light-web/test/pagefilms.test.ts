@@ -32,10 +32,10 @@ test("FEAT-075 A4, A5 : film en VF, silences, sauts, japonais, reprise", { skip,
   const moving = async () => { const at = await s.seconds(); await s.until("lecture repartie", async () => (await s.seconds()) >= at + 2); };
   /** Le son entendu est celui de la VF à l'heure attendue. */
   const said = async (what: string, away: number) => { await s.until(what, async () => (await s.loud()) > 0.02, 20_000); const at = await s.seconds(), [left] = await s.clip(); const l = likeness(left!, pcm, at - away / 1000); assert.ok(l > 0.99, `${what} : ressemblance ${l}`); return l; };
-  await page.waitForSelector("#iso-list .card"); await page.click("#iso-list .card"); await page.waitForSelector("#episodes button");
-  const rows = await page.locator("#episodes button").allTextContents(); assert.match(rows[0]!, /^Cent mille guerriers de métal · 46 min · VF · Japonais \(DVD\)$/); assert.ok(!rows.slice(1).some((x: string) => /VF/.test(x)));
+  await page.waitForSelector("#iso-list .card"); await page.click("#iso-list .card"); await page.waitForSelector("#episodes .go");
+  const rows = await page.locator("#episodes .go").allTextContents(); assert.match(rows[0]!, /^Cent mille guerriers de métal · 46 min · VF · Japonais \(DVD\)$/); assert.ok(!rows.slice(1).some((x: string) => /VF/.test(x)));
   // début : l'image avance en silence, puis la VF
-  await page.click("#episodes >> text=/^Cent mille/"); await playing(); assert.equal(await page.textContent("#track"), "Piste : VF");
+  await s.start(/^Cent mille/); await playing(); assert.equal(await page.textContent("#track"), "Piste : VF");
   const quiet: number[] = []; for (let k = 0; k < 20; k++) { const at = await s.seconds(), l = await s.loud(); if (at < 13) quiet.push(l); await page.waitForTimeout(400); }
   assert.ok(quiet.length >= 15 && quiet.every((x) => x === 0), `silence du début : ${quiet}`); assert.ok((await s.seconds()) >= 6, "l'image avance pendant le silence");
   await s.until("VF", async () => (await s.seconds()) >= 16, 20_000); const a = await said("VF après le début", START);

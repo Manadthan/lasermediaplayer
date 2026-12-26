@@ -10,6 +10,8 @@ import { ascii, be16, be32, DiscError, le32, SECTOR, u8, type ByteSource } from 
 /** Cellule à lire, en secteurs absolus de l'ISO (bornes incluses), avec de quoi sauter dedans. */
 export interface Cell {
   first: number; lastVobu: number; last: number;
+  /** Chapitre de l'épisode, à partir de 1. */
+  chapter: number;
   /** 1er secteur absolu de chaque VOBU. */
   vobus: number[];
   /** Table de temps de l'IFO : [secteur absolu, instant depuis le début de la cellule (90 kHz, approché)]. */
@@ -289,22 +291,22 @@ export function declaredSubtitles(b: Uint8Array): DvdSpu[] {
 export const original = (all: DvdSound[]): DvdSound | null => all.find((s) => s.lang === "ja") ?? all[0] ?? null;
 
 /** Cellules lues pour les chapitres [first] à [last] d'un titre : l'angle 1, sans doublon consécutif. */
-function refsOf(v: Vts, title: number, first = 1, last = Infinity): { pgc: number; cell: number }[] {
-  const out: { pgc: number; cell: number }[] = [];
-  for (const p of (v.titles[title - 1] ?? []).slice(first - 1, last)) {
+function refsOf(v: Vts, title: number, first = 1, last = Infinity): { pgc: number; cell: number; chapter: number }[] {
+  const out: { pgc: number; cell: number; chapter: number }[] = [];
+  for (const [i, p] of (v.titles[title - 1] ?? []).slice(first - 1, last).entries()) {
     const pgc = v.pgcs[p.pgcn - 1], from = pgc?.programs[p.pgn - 1];
     if (!pgc || from === undefined) throw new DiscError(`DVD illisible : programme ${p.pgcn} absent.`);
     const to = p.pgn < pgc.programs.length ? pgc.programs[p.pgn]! - 1 : pgc.cells.length;
     for (let c = from; c <= to; c++) {
       const last = out.at(-1), raw = pgc.cells[c - 1]!;
       if ((last?.pgc === p.pgcn && last.cell === c) || (raw.type === 1 && raw.mode !== 1)) continue;
-      out.push({ pgc: p.pgcn, cell: c });
+      out.push({ pgc: p.pgcn, cell: c, chapter: i + 1 });
     }
   }
   return out;
 }
 function cellsOf(v: Vts, title: number, part: Part | undefined, base: number): Cell[] {
-  const out = refsOf(v, title, part?.first, part?.last).slice(part?.skip ?? 0).map(({ pgc: n, cell }): Cell => {
+  const out = refsOf(v, title, part?.first, part?.last).slice(part?.skip ?? 0).map(({ pgc: n, cell, chapter }): Cell => {
     const pgc = v.pgcs[n - 1]!, raw = pgc.cells[cell - 1]!;
     const start = pgc.cells.slice(0, cell - 1).filter((x) => !(x.type === 1 && x.mode !== 1)).reduce((a, x) => a + x.ms, 0);
     const times: [number, number][] = [];
@@ -313,7 +315,7 @@ function cellsOf(v: Vts, title: number, part: Part | undefined, base: number): C
       if (at >= 0 && at <= raw.ms && s >= raw.first && s <= raw.last) times.push([base + s, v.pal ? at * 90 : (at * 90 * 1001) / 1000]);
     });
     return {
-      first: base + raw.first, lastVobu: base + raw.lastVobu, last: base + raw.last,
+      first: base + raw.first, lastVobu: base + raw.lastVobu, last: base + raw.last, chapter,
       vobus: v.vobus.filter((s) => s >= raw.first && s <= raw.last).map((s) => base + s), times,
     };
   });

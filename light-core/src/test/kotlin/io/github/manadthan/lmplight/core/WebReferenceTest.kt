@@ -3,6 +3,8 @@ package io.github.manadthan.lmplight.core
 import io.github.manadthan.lmpplus.catalog.CatalogMerger
 import io.github.manadthan.lmpplus.catalog.DvdCatalog
 import io.github.manadthan.lmpplus.stream.CloudFile
+import io.github.manadthan.lmpplus.stream.CloudIso
+import io.github.manadthan.lmpplus.stream.CloudObject
 import io.github.manadthan.lmpplus.stream.FileByteSource
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -225,6 +227,81 @@ class WebReferenceTest {
                     for (d in s.discs) w.write(listOf("disc", d.isoKey, d.label, d.detail, d.box?.key, d.box?.name, d.box?.number, images.of(d.item),
                         *BoxImage.entries.map { BackCover.find(listing.images, d.item.iso.name, "", null, it)?.path }.toTypedArray()).joinToString("\t") { it?.toString() ?: "" } + "\n")
                 }
+            }
+        }
+    }
+
+    private class Memory : KeyValueStore {
+        val all = HashMap<String, String>()
+        override fun get(key: String) = all[key]
+        override fun put(key: String, value: String) { all[key] = value }
+        override fun remove(key: String) { all.remove(key) }
+        override fun keys(): Set<String> = all.keys
+    }
+    private val CHAPTERS = listOf(listOf(0L, 109_109, 761_427, 1_352_684, 1_448_780) to 1_479_978L, listOf(0L, 20_000, 700_000, 1_300_000, 1_500_000) to 1_530_000L, listOf(0L) to 2_780_000L,
+        listOf(0L, 90_000, 1_200_000) to 1_320_000L, listOf(0L, 90_000, 700_000, 1_300_000, 1_460_500, 1_470_000) to 1_500_000L)
+
+    /** FEAT-078 A1 — chapitres des disques, points gardés, « Vu », avancement et filtres de Light. */
+    @Test fun exportProgress() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        val dir = System.getenv("LIGHT_EXTRACTS")?.let(::File)?.takeIf { it.isDirectory }
+        assumeTrue("export non demandé", out != null && dir != null)
+        File("$out.progress").bufferedWriter().use { w ->
+            for (f in dir!!.listFiles()!!.filter { it.extension == "iso" }.sortedBy { it.name }) FileByteSource(f).use { src ->
+                val d = LightDisc.open(src, f.name)
+                for (e in d.episodes) w.write("episode\t${f.nameWithoutExtension}\t${e.number}\t${e.episode}\t${d.cellChapters(e).joinToString(" ")}\n")
+                for (t in d.allTitles()) runCatching { d.cellChapters(t.ref) }.onSuccess { w.write("title\t${f.nameWithoutExtension}\t${t.title}\t${t.title}\t${it.joinToString(" ")}\n") }
+            }
+            for ((starts, end) in CHAPTERS) {
+                val c = EpisodeChapters(starts, end)
+                for (at in listOf(0L, 9_999, 10_000, 100_000, c.previewStartMs - 1, c.previewStartMs, end)) {
+                    val seen = WatchedStore(Memory(), "d").update(103, at, c)
+                    w.write("point\t${starts.joinToString(" ")}\t$end\t$at\t${ResumeStore.keeps(at, c)}\t$seen\n")
+                }
+            }
+            val known = mapOf("DBZ_VOL_18.iso" to KnownDisc(18, "DBZ_VOL_18", "a"), "DBZ_VOL_19.iso" to null, "DBGT_03.iso" to KnownDisc(null, "DBGT_03", "b"), "Film.iso" to KnownDisc(null, "FILM", "c"))
+            for ((seen, points) in listOf(emptyList<Int>() to emptyList<Int>(), listOf(0) to emptyList(), listOf(0, 1, 2, 3, 4, 5) to emptyList(), emptyList<Int>() to listOf(2), listOf(0, 1) to listOf(5))) {
+                val store = Memory()
+                val items = LightLibrary.build(known.keys.map { CloudIso(CloudObject(it, 1000, null), it, null, null) }) { known[it.name] }
+                for (i in items) i.known?.discId?.let { id ->
+                    val keys = i.progressKeys.toList()
+                    seen.forEach { WatchedStore(store, id).mark(keys[it]) }
+                    points.forEach { ResumeStore(store, id).save(keys[it], 60_000, EpisodeChapters(listOf(0), 1_000_000), "fr_vf") }
+                }
+                for (i in items) {
+                    val p = VolumeProgress.compute(i, store)
+                    w.write("volume\t${i.iso.name}\t${i.known?.discId}\t${if (i.recognized) i.progressKeys.joinToString(" ") else ""}\t${seen.joinToString(" ")}\t${points.joinToString(" ")}\t" +
+                        "${p.watchedCount}\t${p.totalCount}\t${p.hasResume}\t${LibrarySearch.matchesFilter(i, LibraryFilter.IN_PROGRESS, false, p)}\t${LibrarySearch.matchesFilter(i, LibraryFilter.UNWATCHED, false, p)}\n")
+                }
+            }
+        }
+    }
+
+    /** FEAT-079 A1 — sauts de chapitre, « Passer l'intro », gestes et minuteur de Light. */
+    @Test fun exportComfort() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("export non demandé", out != null)
+        File("$out.comfort").bufferedWriter().use { w ->
+            for ((starts, end) in CHAPTERS) {
+                val c = EpisodeChapters(starts, end)
+                w.write("chapters\t${starts.joinToString(" ")}\t$end\n")
+                for (at in (0L..end step 7_300) + starts.flatMap { listOf(it - 2_000, it - 1, it, it + 1_499, it + 1_500, it + 2_999, it + 3_000) }.filter { it in 0..end }) {
+                    val s = SkipSegmentRule.promptAt(at, c)
+                    w.write("at\t$at\t${c.indexAt(at)}\t${Jumps.previousChapter(at, c)}\t${Jumps.nextChapter(at, c)}\t${s?.label}\t${s?.targetMs}\n")
+                }
+            }
+            // touchers : « x en % de la largeur @ instant (ms) » ; réponse après chacun
+            for (taps in listOf("10@0 10@200", "10@0 10@301", "90@0 90@250 90@900 90@1500 90@2300", "90@0 10@100 10@200", "50@0 50@100", "90@0 90@200 10@400 10@600", "10@0 10@250 50@400 10@600 10@1400 10@1500")) {
+                val g = PlayerGestureEngine()
+                val said = taps.split(" ").map { it.split("@").map(String::toLong) }.map { (x, t) ->
+                    g.onDown(x * 8f, 200f, 800f, 400f, .5f, .5f)
+                    when (val a = g.onUp(x * 8f, 200f, 800f, t)) { is GestureAction.DoubleTapSeek -> "${a.cumulativeSec}"; else -> "hud" }
+                }
+                w.write("taps\t$taps\t${said.joinToString(" ")}\n")
+            }
+            for (o in SleepTimerOption.entries) for (at in listOf(0L, 1, 60_000, 14 * 60_000, 15 * 60_000 - 1, 15 * 60_000, 60 * 60_000)) {
+                val s = SleepTimerState().apply { set(o, 1_000) }
+                w.write("sleep\t${o.minutes}\t${o.label}\t$at\t${s.isExpired(1_000 + at)}\t${s.badgeLabel(1_000 + at)}\n")
             }
         }
     }

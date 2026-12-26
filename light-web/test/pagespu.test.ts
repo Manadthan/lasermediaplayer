@@ -50,10 +50,10 @@ function check(seen: [number, number][], cues: { start: number; end: number; dot
 
 test("FEAT-077 A5, A6 : Dragon Box US, 7 épisodes, sons et sous-titres du DVD, saut, choix gardé", { skip, timeout: 150_000 }, async () => {
   const want = await drawn(US, (e) => e.number === 1, 0, 20_000), s = await session({ mbit: 40, library: [disc(US), { name: "DBZ_002_FR.srt", body: "1\n00:00:01,000 --> 00:10:00,000\nfichier\n" }, { name: "DBZ_001_FR_essai.flac", path: process.env.LIGHT_FLAC! }], first: null }), { page } = s;
-  await page.click('[aria-label^="Dragon Box US"]'); await page.waitForSelector("#episodes button"); assert.equal(await page.textContent("#disc-name"), "Dragon Box US, coffret 1, disque 1");
-  const list = await page.locator("#episodes button").allTextContents() as string[]; assert.equal(list.length, 7); assert.ok(await page.isHidden("#all-titles"));
+  await page.click('[aria-label^="Dragon Box US"]'); await page.waitForSelector("#episodes .go"); assert.equal(await page.textContent("#disc-name"), "Dragon Box US, coffret 1, disque 1");
+  const list = await page.locator("#episodes .go").allTextContents() as string[]; assert.equal(list.length, 7); assert.ok(await page.isHidden("#all-titles"));
   assert.deepEqual(list.slice(0, 2), ["Épisode 1 · Anglais (DVD) · Japonais (DVD) · ST EN (DVD) 1, EN (DVD) 2", "Épisode 2 · Anglais (DVD) · Japonais (DVD) · ST FR, EN (DVD) 1, EN (DVD) 2"]);            // la VF des Pony Canyon n'est pas calée sur ce montage
-  await page.click("#episodes >> text=/^Épisode 1 /"); await s.heard("épisode 1"); assert.equal(await page.textContent("#subtitles"), "ST : Aucun"); assert.equal(await picture(s), null);
+  await s.start(/^Épisode 1 /); await s.heard("épisode 1"); assert.equal(await page.textContent("#subtitles"), "ST : Aucun"); assert.equal(await picture(s), null);
   await s.tap("subtitles"); await page.click('#panel >> text="EN (DVD) 1"'); assert.equal(await page.textContent("#subtitles"), "ST : EN (DVD) 1");
   await s.until("12 s", async () => (await s.seconds()) >= 12, 40_000); check(await follow(s, 20_000), want.cues, "Dragon Box US");
   await s.until("un dessin", async () => (await picture(s)) !== null); const p = (await picture(s))!; assert.equal(p.size, "720x480"); assert.ok(p.same, "posé sur l'image");
@@ -69,7 +69,7 @@ test("FEAT-077 A5, A6 : Dragon Box US, 7 épisodes, sons et sous-titres du DVD, 
 test("FEAT-077 A5 : Kai en 16:9 PAL, sous-titres français avec le japonais", { skip, timeout: 120_000 }, async () => {
   const want = await drawn(KAI, (e) => e.title === 6, 0.5, 20_000), s = await session({ mbit: 40, library: [disc(KAI)], first: null }), { page } = s;
   await page.waitForSelector("#iso-list .card"); await page.evaluate(() => { localStorage.setItem("lmp.subtitles", '"fr"'); localStorage.setItem("lmp.track", '"dvd:ja"'); });
-  await page.click('[aria-label^="DBZ Kai"]'); await page.waitForSelector("#episodes button"); await page.click("#episodes >> text=/^Titre 6/"); await s.heard("titre 6"); assert.equal(await page.textContent("#subtitles"), "ST : FR (DVD)");
+  await page.click('[aria-label^="DBZ Kai"]'); await page.waitForSelector("#episodes .go"); await s.start(/^Titre 6/); await s.heard("titre 6"); assert.equal(await page.textContent("#subtitles"), "ST : FR (DVD)");
   await s.slide((1000 * (want.first + 1)) / want.duration); await s.until("saut", async () => (await s.seconds()) > want.first - 3); await s.heard("milieu");
   check(await follow(s, 25_000), want.cues, "Kai"); await s.until("un dessin", async () => (await picture(s)) !== null, 30_000); const p = (await picture(s))!; assert.equal(p.size, "720x576"); assert.ok(p.same);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-077-kai.png") });

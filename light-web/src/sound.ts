@@ -7,6 +7,8 @@ const RATE = 48_000, UNIT = 90_000 / RATE;
 
 export class Sound {
   onStarved: () => void = () => {};
+  /** iOS a repris la sortie : appel, écouteurs débranchés… */
+  onInterrupted: () => void = () => {};
   onError: (message: string) => void = () => {};
   /** Dernier échantillon reçu ; tout le FLAC est là. */
   end = 0;
@@ -18,6 +20,8 @@ export class Sound {
   private clock = new SoundClock(RATE, 0);
   private run = 0;
   private trim = 0;
+  /** Vitesse de lecture : 1 = normale. */
+  speed = 1;
 
   constructor(log: (line: string) => void) { this.log = log; }
 
@@ -27,7 +31,7 @@ export class Sound {
       const session = (navigator as { audioSession?: { type: string } }).audioSession;
       if (session) try { session.type = "playback"; } catch { /* le bouton silence coupera le son */ }
       const ctx = (this.ctx = new AudioContext({ sampleRate: RATE, latencyHint: "playback" }));
-      ctx.onstatechange = () => this.log(`son : ${ctx.state}`);
+      ctx.onstatechange = () => { this.log(`son : ${ctx.state}`); if ((ctx.state as string) === "interrupted") this.onInterrupted(); };
       ctx.audioWorklet.addModule(`audio.js?v=${VERSION}`).then(() => {
         const n = new AudioWorkletNode(ctx, "lmp-sound", { numberOfInputs: 0, outputChannelCount: [2] });
         n.port.onmessage = (e: MessageEvent<FromSound>) => {
@@ -56,12 +60,13 @@ export class Sound {
     const sample = Math.round(position / UNIT);
     this.run = run; this.end = sample; this.complete = false; this.pending = [];
     this.clock = new SoundClock(RATE, sample); this.clock.trim = this.trim;
-    this.send({ type: "reset", run, sample });
+    this.send({ type: "reset", run, sample, speed: this.speed });
   }
   push(block: SoundBlock) { this.end = Math.max(this.end, block.sample + block.channels[0]!.length); this.send({ type: "block", run: this.run, block }); }
   finish() { this.complete = true; this.send({ type: "end", run: this.run }); }
   play() { this.send({ type: "play", run: this.run }); }
   pause() { this.send({ type: "pause", run: this.run }); }
+  setSpeed(speed: number) { this.speed = speed; this.send({ type: "speed", run: this.run, speed }); }
   /** Page cachée : rend la sortie à iOS. */
   sleep() { if (this.ctx?.state === "running") void this.ctx.suspend().catch(() => {}); }
 

@@ -36,7 +36,7 @@ export type FromWorker =
   | { type: "image"; id: string; side: number; blob: Blob | null }
   | { type: "disc"; name: string; id: string; label: string; episodes: Playable[] }
   | { type: "subtitles"; title: number; lang: Lang; cues: Cue[] | null }           // null : illisible
-  | { type: "start"; run: number; duration: number; aspect: number; detail: string }
+  | { type: "start"; run: number; duration: number; aspect: number; chapters: number[]; detail: string } // chapters : débuts (90 kHz)
   | { type: "sound"; run: number; block: SoundBlock }
   | { type: "sound-end"; run: number }
   | { type: "spu"; run: number; packet: SpuPacket }
@@ -47,5 +47,5 @@ export type FromWorker =
   | { type: "log"; line: string };
 
 /** Vers le fil audio, et retour : l'échantillon [sample] tombe sur l'image de son [frame]. */
-export type ToSound = { run: number } & ({ type: "reset"; sample: number } | { type: "block"; block: SoundBlock } | { type: "end" } | { type: "play" } | { type: "pause" });
-export interface FromSound { run: number; frame: number; sample: number; playing: boolean; starved: boolean }
+export type ToSound = { run: number } & ({ type: "reset"; sample: number; speed: number } | { type: "speed"; speed: number } | { type: "block"; block: SoundBlock } | { type: "end" } | { type: "play" } | { type: "pause" });
+export interface FromSound { run: number; frame: number; sample: number; playing: boolean; starved: boolean; speed: number }

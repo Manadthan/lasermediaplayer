@@ -38,9 +38,9 @@ async function middle(name: string, title: number, sectors = 20_000) {
   return { at: at / 90_000, part: (1000 * at) / t.duration, duration: t.duration / 90_000, voices };
 }
 type Session = Awaited<ReturnType<typeof session>>;
-const labels = (s: Session, list: string) => s.page.locator(`${list} button`).allTextContents() as Promise<string[]>;
+const labels = (s: Session, list: string) => s.page.locator(`${list} .go`).allTextContents() as Promise<string[]>;
 const cards = (s: Session) => s.page.locator("#iso-list .card").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label"))) as Promise<string[]>;
-const enter = async (s: Session, text: string) => { await s.page.click(`#iso-list .card[aria-label*="${text}"]`); await s.page.waitForSelector("#episodes button"); };
+const enter = async (s: Session, text: string) => { await s.page.click(`#iso-list .card[aria-label*="${text}"]`); await s.page.waitForSelector("#episodes .go"); };
 const shape = (s: Session) => s.page.evaluate(() => { const c = document.getElementById("video")!.getBoundingClientRect(); return c.width / c.height; }) as Promise<number>;
 const bilan = (j: string) => [...j.matchAll(/BILAN.*?(\d+) perdues.*méd ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
 
@@ -64,8 +64,8 @@ test("FEAT-074 A6 : accueil par groupe, listes de titres, disques refusés", { s
   const spin = await labels(s, "#episodes"); assert.deepEqual(spin.slice(0, 2), ["Titre 1 · 22 min · Anglais (DVD) 1 · Anglais (DVD) 2 · Anglais (DVD) 3", "Titre 3 · 22 min · Anglais (DVD)"]); assert.equal(spin.length, 10);
   await page.click("#all-titles"); assert.equal((await labels(s, "#episodes")).length, 15); assert.ok(await page.isHidden("#all-titles"));
   await page.click("#back"); await page.click('[aria-label*="Un Jeu"]'); await s.until("refus", async () => /pas un ISO de DVD/.test(await page.textContent("#notice")));
-  await enter(s, "Essai"); await page.click("#episodes >> text=/^Titre 3/"); await s.until("chiffré", async () => /encore chiffré/.test(await page.textContent("#message")), 30_000);
-  await s.tap("quit"); await page.click("#back"); await enter(s, "Spin City"); await page.click("#episodes >> text=/^Titre 3/"); await s.heard("un autre disque après les refus");
+  await enter(s, "Essai"); await s.start(/^Titre 3/); await s.until("chiffré", async () => /encore chiffré/.test(await page.textContent("#message")), 30_000);
+  await s.tap("quit"); await page.click("#back"); await enter(s, "Spin City"); await s.start(/^Titre 3/); await s.heard("un autre disque après les refus");
   const j = await s.journal(); assert.ok(!/essai|UN_JEU|\.iso|\.flac/i.test(j.replace(/disque \S+ ouvert/g, "")), j);
   assert.deepEqual(s.errors, []); await s.close();
 });
@@ -73,7 +73,7 @@ test("FEAT-074 A6 : accueil par groupe, listes de titres, disques refusés", { s
 test("FEAT-074 A5, A6 : épisode de GT en VF calée sur le disque, sous-titres, japonais, suivant, reprise", { skip, timeout: 120_000 }, async () => {
   const s = await session({ mbit: 25, library: library(), first: null }), { page } = s;
   await page.waitForSelector("#iso-list button"); await enter(s, "Dragon Ball GT, Disque 1"); await page.evaluate(() => localStorage.setItem("lmp.subtitles", '"fr"'));
-  await page.click("#episodes >> text=/^Épisode 1 /"); await s.heard("VF"); assert.equal(await page.textContent("#track"), "Piste : VF"); await page.waitForTimeout(2_000);
+  await s.start(/^Épisode 1 /); await s.heard("VF"); assert.equal(await page.textContent("#track"), "Piste : VF"); await page.waitForTimeout(2_000);
   const crossings = (await s.clip()).map((c) => c.filter((x, i) => i > 0 && x >= 0 !== c[i - 1]! >= 0).length);          // 440 et 660 Hz : la version « synced », pas la non recalée
   assert.ok(Math.abs(crossings[0]! - 75) <= 1 && Math.abs(crossings[1]! - 113) <= 1, `${crossings}`);
   await s.until("sous-titre", async () => /^GT n° \d+$/.test(await page.textContent("#subtitle"))); assert.ok(Math.abs((await shape(s)) - 4 / 3) < 0.0134);
@@ -87,7 +87,7 @@ test("FEAT-074 A5, A6 : épisode de GT en VF calée sur le disque, sous-titres, 
 
 test("FEAT-074 A5 : Kai en PAL 16:9, français et japonais, avant et après un saut", { skip, timeout: 150_000 }, async () => {
   const mid = await middle(KAI, 6), s = await session({ mbit: 25, library: library(), first: null }), { page } = s, names = ["Français (DVD)", "Japonais (DVD)"];
-  await page.waitForSelector("#iso-list button"); await enter(s, "DBZ Kai"); await page.click("#episodes >> text=/^Titre 6/"); await s.heard("français d'abord"); assert.equal(await page.textContent("#track"), `Piste : ${names[0]}`);
+  await page.waitForSelector("#iso-list button"); await enter(s, "DBZ Kai"); await s.start(/^Titre 6/); await s.heard("français d'abord"); assert.equal(await page.textContent("#track"), `Piste : ${names[0]}`);
   assert.ok(Math.abs((await shape(s)) - 16 / 9) < 0.0178, `${await shape(s)}`);
   if (process.env.SHOT) { await page.waitForTimeout(3000); await page.screenshot({ path: process.env.SHOT.replace(".png", "-074-kai.png") }); }
   await s.track(names[1]!); await s.heard("japonais"); await page.waitForTimeout(1500); await s.track(names[0]!); await s.heard("français"); await page.waitForTimeout(1500);
@@ -109,11 +109,11 @@ test("FEAT-074 A5 : Kai en PAL 16:9, français et japonais, avant et après un s
 test("FEAT-074 A5, A6 : film et sous-titres du titre ; Spin City, titre suivant, reprise, ancien point de reprise", { skip, timeout: 150_000 }, async () => {
   const mid = await middle(FILM, 1, 2_000), s = await session({ mbit: 40, library: library(), first: null }), { page } = s;
   await page.waitForSelector("#iso-list button"); await enter(s, "Disque 4"); await page.evaluate(() => localStorage.setItem("lmp.subtitles", '"fr"'));
-  await page.click("#episodes >> text=/^Cent mille/"); await s.heard("film"); assert.equal(await page.textContent("#title"), "Cent mille guerriers de métal"); assert.ok(Math.abs((await shape(s)) - 16 / 9) < 0.0178);
+  await s.start(/^Cent mille/); await s.heard("film"); assert.equal(await page.textContent("#title"), "Cent mille guerriers de métal"); assert.ok(Math.abs((await shape(s)) - 16 / 9) < 0.0178);
   await s.slide(mid.part + 5); await s.until("saut", async () => (await s.seconds()) > mid.at); await s.heard("film au milieu"); await s.until("sous-titre du film", async () => /^FILM n° \d+$/.test(await page.textContent("#subtitle")));
   await s.tap("track"); assert.equal(await page.textContent("#panel"), "Japonais (DVD)Pas d'autre piste pour ce titre."); await page.waitForTimeout(6_000); await s.tap("quit");
   assert.match(await page.textContent("#resume-button"), /^Reprendre « Cent mille guerriers de métal » à 2\d:/);
-  await page.click("#back"); await enter(s, "Spin City"); await page.click("#episodes >> text=/^Titre 1 /"); await s.heard("titre 1"); await s.track("Anglais (DVD) 2"); await s.heard("2e son"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD) 2");
+  await page.click("#back"); await enter(s, "Spin City"); await s.start(/^Titre 1 /); await s.heard("titre 1"); await s.track("Anglais (DVD) 2"); await s.heard("2e son"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD) 2");
   await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^Aucun sous-titre pour ce titre/); await s.tap("subtitles");
   assert.ok(Math.abs((await shape(s)) - 4 / 3) < 0.0134);
   await s.slide(998); await s.until("carte", async () => /^Titre 3 dans/.test(await page.textContent("#message")), 30_000); await page.click("text=Lire maintenant"); await s.heard("titre 3"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD)");
@@ -131,7 +131,7 @@ test("FEAT-074 A7 : Kai et GT en VF, 3 × 25 s chacun sans image perdue", { skip
   await page.waitForSelector("#iso-list button");
   for (const [name, title] of [["DBZ Kai", "Titre 6"], ["Dragon Ball GT, Disque 1", "Épisode 1 "]] as const) {
     await enter(s, name);
-    for (let k = 0; k < 3; k++) { await page.click(`#episodes >> text=/^${title}/`); await s.heard(title); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000); await s.tap("quit"); }
+    for (let k = 0; k < 3; k++) { await s.start(new RegExp(`^${title}`)); await s.heard(title); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000); await s.tap("quit"); }
     await page.click("#back");
   }
   const j = await s.journal(), runs = bilan(j); console.log(`A7 : images perdues et écart médian par passage (Kai, puis GT) ${JSON.stringify(runs)}`); console.log(j.split("\n").filter((l) => /10 s à/.test(l)).slice(0, 2).join("\n"));

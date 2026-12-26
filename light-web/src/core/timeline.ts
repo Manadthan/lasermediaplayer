@@ -46,6 +46,11 @@ export class Timeline {
     }));
   }
 
+  /** Début (90 kHz) de chaque chapitre ; [most] : les suivants comptent avec le dernier (épisodes, comme Light). */
+  chapters(most = Infinity): number[] {
+    return this.cells.filter((c, i, all) => !i || Math.min(c.cell.chapter, most) !== Math.min(all[i - 1]!.cell.chapter, most)).map((c) => c.start);
+  }
+
   cellAt(v: number): number {
     let i = this.cells.length - 1;
     while (i > 0 && this.cells[i]!.virtual > v) i--;

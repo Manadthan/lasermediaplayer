@@ -78,7 +78,7 @@ test("Drive : panne passagère réessayée, plage courte refusée, erreurs nomm�
   await assert.rejects(read(() => Promise.reject(new TypeError("x"))), kind("network"));       // abandon après 30 s
 });
 
-const cell = (first: number, n: number) => ({ first, last: first + n - 1, lastVobu: first, vobus: [first], times: [] as [number, number][] });
+const cell = (first: number, n: number) => ({ first, last: first + n - 1, lastVobu: first, vobus: [first], chapter: 1, times: [] as [number, number][] });
 function store() {
   const t = new Timeline([
     { cell: cell(100, 60_000), start: 0, duration: 1000, offset: 0, virtual: 0, sPtm: 0 },

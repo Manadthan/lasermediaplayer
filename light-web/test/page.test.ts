@@ -108,7 +108,7 @@ test("fichier qui n'est pas un DVD : message clair", { skip, timeout: 30_000 }, 
 test("FEAT-071 : accueil rangé ; piste changée dans les deux sens, au même endroit, et gardée", { skip, timeout: 120_000 }, async () => {
   const s = await session({ mbit: 40 }), { page } = s;
   await page.click("#back");
-  assert.deepEqual(await page.locator("#iso-list .card").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label"))), ["Dragon Ball Z, Vol. 18, ép. 103-108", "Dragon Ball Z, Vol. 42, ép. 244-249", "Dragon Ball GT, Disque 1, ép. 1-6"]);
+  assert.deepEqual(await page.locator("#iso-list .card").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label"))), ["Dragon Ball GT, Disque 1, ép. 1-6", "Dragon Ball Z, Vol. 18, ép. 103-108", "Dragon Ball Z, Vol. 42, ép. 244-249"]);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-accueil.png") });
   
   await page.click('[aria-label*="Vol. 18"]');
@@ -134,7 +134,7 @@ test("FEAT-071 : accueil rangé ; piste changée dans les deux sens, au même en
   await page.reload();
   await page.click("text=/Reprendre l'épisode 103 à/"); await s.heard("reprise en japonais");
   assert.equal(await page.textContent("#track"), "Piste : Japonais (DVD)"); assert.ok(Math.abs((await s.seconds()) - saved.position / 90_000) <= 4);
-  await s.tap("quit"); await page.click("text=/Épisode 105/"); await s.heard("épisode 105"); assert.equal(await page.textContent("#track"), "Piste : Japonais (DVD)");
+  await s.tap("quit"); await s.start(/Épisode 105/); await s.heard("épisode 105"); assert.equal(await page.textContent("#track"), "Piste : Japonais (DVD)");
   assert.deepEqual(s.errors, []); assert.deepEqual(s.outside, []);
   await s.close();
 });
@@ -142,7 +142,7 @@ test("FEAT-071 : accueil rangé ; piste changée dans les deux sens, au même en
 test("FEAT-071 : épisode suivant, seul puis annulé, accès expiré pendant l'attente ; fin du volume", { skip, timeout: 120_000 }, async () => {
   const s = await session({ mbit: 60 }), { page } = s;
   const wait = async (n: number) => s.until(`carte de l'épisode ${n}`, async () => new RegExp(`Épisode ${n} dans \\d s`).test(await page.textContent("#message")), 30_000);
-  await page.click("text=/Épisode 103/"); await s.heard("103"); await s.track("Japonais (DVD)"); await s.heard("103 en japonais");
+  await s.start(/Épisode 103/); await s.heard("103"); await s.track("Japonais (DVD)"); await s.heard("103 en japonais");
   await s.slide(998); await wait(104);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-suivant.png") });
   await s.until("104 lancé seul", async () => (await page.textContent("#title")) === "Épisode 104"); await s.heard("104");
@@ -156,7 +156,7 @@ test("FEAT-071 : épisode suivant, seul puis annulé, accès expiré pendant l'a
   assert.equal(await page.textContent("#track"), "Piste : Japonais (DVD)");              // pas de VF pour le 105 : jamais muet
   await s.slide(998); await wait(106); await page.click("text=Annuler");
   assert.ok(await page.isVisible("#disc")); assert.ok(await page.isHidden("#player"));
-  await page.click("text=/Épisode 108/"); await s.heard("108"); await s.slide(998);
+  await s.start(/Épisode 108/); await s.heard("108"); await s.slide(998);
   await s.until("retour à la liste", async () => (await page.isHidden("#player")) && (await page.isVisible("#disc")), 30_000);
   const j = await s.journal();
   assert.match(j, /LECTURE épisode 104 depuis 0:00, piste Japonais/); assert.match(j, /enchaînement annulé/); assert.match(j, /catalogues : 2 \(1 de Drive\)/); assert.match(j, /VF : 2 FLAC sur 6, 1 calés/);
@@ -166,11 +166,11 @@ test("FEAT-071 : épisode suivant, seul puis annulé, accès expiré pendant l'a
 
 test("FEAT-071 : sans VF, japonais direct ; VF illisible, le japonais est proposé", { skip, timeout: 60_000 }, async () => {
   const [m, b] = await Promise.all([session({ mbit: 40, mute: true }), session({ mbit: 40, broken: true })]);
-  await m.page.click("text=/Épisode 103 · Japonais/"); await m.heard("japonais direct");
+  await m.start(/Épisode 103 · Japonais/); await m.heard("japonais direct");
   assert.equal(await m.page.textContent("#track"), "Piste : Japonais (DVD)");
   await m.tap("track"); assert.equal(await m.page.textContent("#panel"), "Japonais (DVD)Pas d'autre piste pour cet épisode.");
   await m.close();
-  await b.page.click("text=/Épisode 103/");
+  await b.start(/Épisode 103/);
   await b.until("VF illisible annoncée", async () => /pas un FLAC/.test(await b.page.textContent("#message")));
   await b.page.click("text=Écouter : Japonais (DVD)"); await b.heard("japonais après la panne");
   assert.deepEqual([...m.errors, ...b.errors], []);
@@ -179,7 +179,7 @@ test("FEAT-071 : sans VF, japonais direct ; VF illisible, le japonais est propos
 
 test("FEAT-072 A3 : sous-titres calés sur l'image, en VF à 4 paliers puis en japonais, avant et après 3 sauts", { skip, timeout: 150_000 }, async () => {
   const s = await session({ mbit: 60, probe: true }), { page } = s, map = new TimeMap(STEPS);
-  await page.click("text=/Épisode 104 .* ST FR, EN$/"); await s.heard("104");
+  await s.start(/Épisode 104 .* ST FR, EN$/); await s.heard("104");
   assert.equal(await page.textContent("#subtitles"), "ST : Aucun"); assert.equal(await page.textContent("#subtitle"), "");
   await s.tap("subtitles"); await page.click("#panel >> text=FR");
   assert.equal(await page.textContent("#subtitles"), "ST : FR"); assert.ok(await page.isHidden("#panel"));
@@ -214,10 +214,10 @@ test("FEAT-072 A4 : choix gardé, taille, place, fichier illisible, sous-titres 
   const box = () => page.evaluate(() => { const r = (id: string) => document.getElementById(id)!.getBoundingClientRect(), t = r("subtitle"), v = r("video"), b = r("bar"); return { top: t.top, bottom: t.bottom, left: t.left, right: t.right, image: [v.top, v.bottom, v.left, v.right, v.height], bar: b.top, off: document.getElementById("controls")!.classList.contains("off"), font: parseFloat(getComputedStyle(document.getElementById("subtitle")!).fontSize) }; }) as Promise<any>;
   const shown = async () => s.until("réplique", async () => (await page.textContent("#subtitle")) !== "");
   const pick = async (l: string) => { if (await page.isHidden("#panel")) await s.tap("subtitles"); await page.click(`#panel >> text="${l}"`); };
-  await page.waitForSelector("#episodes button");
-  const labels = await page.locator("#episodes button").allTextContents();
+  await page.waitForSelector("#episodes .go");
+  const labels = await page.locator("#episodes .go").allTextContents();
   assert.deepEqual([labels[0], labels[2]], ["Épisode 103 · VF · Japonais (DVD) · ST FR, EN, JA, FR (DVD), EN (DVD)", "Épisode 105 · Japonais (DVD) · ST FR (DVD), EN (DVD)"]);
-  await page.click("text=/Épisode 103/"); await s.heard("103");
+  await s.start(/Épisode 103/); await s.heard("103");
   // en pause sur une réplique : le choix s'affiche tout de suite, comme du texte
   await s.until("4 s", async () => (await s.seconds()) >= 4);
   await pick("JA"); await shown(); assert.match(await page.textContent("#subtitle"), /^a < b &lt;b&gt; n° \d+$/); assert.equal(await page.locator("#subtitle *").count(), 0);
@@ -243,15 +243,15 @@ test("FEAT-072 A4 : choix gardé, taille, place, fichier illisible, sous-titres 
   await s.until("illisible dit", async () => (await page.textContent("#caption")) === "Sous-titres EN illisibles."); await s.heard("104");
   assert.equal(await page.textContent("#subtitles"), "ST : EN (DVD)");                   // le DVD le remplace
   await s.tap("subtitles"); assert.deepEqual(await page.locator("#panel div:first-child button").allTextContents(), ["FR", "FR (DVD)", "EN (DVD)", "Aucun"]); await s.tap("subtitles");
-  await s.tap("quit"); await page.click("text=/Épisode 105/"); await s.heard("105");     // aucun fichier
+  await s.tap("quit"); await s.start(/Épisode 105/); await s.heard("105");     // aucun fichier
   await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^FR \(DVD\)EN \(DVD\)Aucun$/);
-  await s.tap("quit"); await page.click("text=/Épisode 103/"); await s.heard("103"); assert.equal(await page.textContent("#subtitles"), "ST : EN");
+  await s.tap("quit"); await s.start(/Épisode 103/); await s.heard("103"); assert.equal(await page.textContent("#subtitles"), "ST : EN");
   await s.slide(300); await s.until("saut", async () => (await s.seconds()) > 430); await s.heard("après le saut"); await shown();
   await page.reload(); await page.click("text=/Reprendre l'épisode 103 à/"); await s.heard("reprise"); await shown();
   assert.match(await page.textContent("#subtitle"), /^103_EN/);
   await pick("Aucun"); assert.equal(await page.textContent("#subtitle"), "");
   const j = await s.journal();
-  assert.match(j, /sous-titres : FR pour 2, EN pour 2, JA pour 1 épisodes sur 6 ; déclarés par le DVD : FR, EN/); assert.ok(!/DBZ_10|n° \d/.test(j), "ni nom ni texte au journal");
+  assert.match(j, /sous-titres : FR pour 2, EN pour 2, JA pour 1 épisodes sur 6 ; sur le DVD : FR \(DVD\), EN \(DVD\)/); assert.ok(!/DBZ_10|n° \d/.test(j), "ni nom ni texte au journal");
   assert.deepEqual(s.errors, []); assert.deepEqual(s.outside, []);
   await s.close();
 });
@@ -261,11 +261,11 @@ test("FEAT-072 A5 : sous-titres affichés, 3 × 25 s sans image perdue ; fichier
   for (const slowSubs of [false, true]) {
     const s = await session({ mbit: 40, slowSubs }), { page } = s;
     await page.evaluate(() => localStorage.setItem("lmp.subtitles", '"fr"'));
-    for (let k = 0; k < 5; k++) { await page.click("text=/Épisode 103/"); await s.heard("103"); await s.tap("quit"); }
+    for (let k = 0; k < 5; k++) { await s.start(/Épisode 103/); await s.heard("103"); await s.tap("quit"); }
     starts.push([...(await s.journal()).matchAll(/démarrage en (\d+) ms/g)].map((m) => Number(m[1])).sort((a, b) => a - b));
     if (!slowSubs) {
       for (let k = 0; k < 3; k++) {
-        await page.click("text=/Épisode 103/"); await s.heard("103"); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000);
+        await s.start(/Épisode 103/); await s.heard("103"); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000);
         assert.equal(await page.textContent("#subtitles"), "ST : FR"); await s.tap("quit");
       }
       const runs = [...(await s.journal()).matchAll(/BILAN.*?(\d+) perdues.*méd ([\d.]+)/g)].slice(-3).map((m) => [Number(m[1]), Number(m[2])]);
@@ -280,9 +280,9 @@ test("FEAT-072 A5 : sous-titres affichés, 3 × 25 s sans image perdue ; fichier
 
 test("FEAT-073 A3 : VF, JP TV et DVD, au même endroit, chacun avec son vrai son, sous-titres calés", { skip, timeout: 170_000 }, async () => {
   const s = await session({ mbit: 25, jp: true, probe: true }), { page } = s, all = ["VF", "JP TV", "Japonais (DVD)"];
-  assert.equal(await page.locator("#episodes button").first().textContent(), "Épisode 103 · VF · JP TV · Japonais (DVD) · ST FR, EN, JA");
+  assert.equal(await page.locator("#episodes .go").first().textContent(), "Épisode 103 · VF · JP TV · Japonais (DVD) · ST FR, EN, JA");
   await page.evaluate(() => localStorage.setItem("lmp.subtitles", '"fr"'));
-  await page.click("text=/Épisode 103/"); await s.heard("VF");
+  await s.start(/Épisode 103/); await s.heard("VF");
   await s.tap("track"); assert.deepEqual(await page.locator("#panel button").allTextContents(), all);
   assert.deepEqual(await page.locator("#panel button[aria-pressed=true]").allTextContents(), ["VF"]);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-pistes.png") });
@@ -329,7 +329,7 @@ test("FEAT-073 A3 : VF, JP TV et DVD, au même endroit, chacun avec son vrai son
 
 test("FEAT-073 A4, A8 : JP TV gardée, absente, illisible ; stéréo", { skip, timeout: 120_000 }, async () => {
   const s = await session({ mbit: 60, jp: true }), { page } = s, now = () => page.textContent("#track") as Promise<string>;
-  await page.click("text=/Épisode 103/"); await s.heard("103"); await s.track("JP TV"); await s.heard("JP TV");
+  await s.start(/Épisode 103/); await s.heard("103"); await s.track("JP TV"); await s.heard("JP TV");
   await s.slide(100); await s.until("saut", async () => (await s.seconds()) >= 147); await s.heard("JP TV après le saut");
   await page.reload(); await page.click("text=/Reprendre l'épisode 103 à/"); await s.heard("reprise"); assert.equal(await now(), "Piste : JP TV");
   await s.slide(998); await s.until("104 lancé seul", async () => (await page.textContent("#title")) === "Épisode 104", 40_000); await s.heard("104"); assert.equal(await now(), "Piste : JP TV");
@@ -339,12 +339,12 @@ test("FEAT-073 A4, A8 : JP TV gardée, absente, illisible ; stéréo", { skip, t
   assert.ok(Math.abs(left! - 75) <= 1 && Math.abs(right! - 113) <= 1, `stéréo : ${left} et ${right} passages`);
   await s.slide(998); await s.until("105 lancé seul", async () => (await page.textContent("#title")) === "Épisode 105", 40_000); await s.heard("105");
   assert.equal(await now(), "Piste : Japonais (DVD)"); assert.equal(await page.evaluate(() => localStorage.getItem("lmp.track")), '"jp_broadcast_tv"', "préférence gardée");
-  await s.tap("quit"); await page.click("text=/Épisode 103/"); await s.heard("103"); assert.equal(await now(), "Piste : JP TV");
+  await s.tap("quit"); await s.start(/Épisode 103/); await s.heard("103"); assert.equal(await now(), "Piste : JP TV");
   // les deux panneaux se remplacent
   await s.tap("track"); await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /Aucun/); await s.tap("track"); assert.match(await page.textContent("#panel"), /JP TV/); await s.tap("track"); assert.ok(await page.isHidden("#panel"));
   assert.deepEqual(s.errors, []); await s.close();
   const b = await session({ mbit: 60, jp: true, brokenJp: true });
-  await b.page.click("text=/Épisode 103/"); await b.heard("VF"); await b.track("JP TV");
+  await b.start(/Épisode 103/); await b.heard("VF"); await b.track("JP TV");
   await b.until("JP TV illisible annoncée", async () => /JP TV : .*pas un FLAC/.test(await b.page.textContent("#message")));
   assert.deepEqual(await b.page.locator("#message button").allTextContents(), ["Écouter : VF", "Écouter : Japonais (DVD)", "Réessayer"]);
   if (process.env.SHOT) await b.page.screenshot({ path: process.env.SHOT.replace(".png", "-illisible.png") });
@@ -356,7 +356,7 @@ test("FEAT-073 A5 : JP TV, 3 × 25 s sans image perdue", { skip, timeout: 120_00
   const s = await session({ mbit: 40, jp: true }), { page } = s;
   await page.evaluate(() => localStorage.setItem("lmp.track", '"jp_broadcast_tv"'));
   for (let k = 0; k < 3; k++) {
-    await page.click("text=/Épisode 103/"); await s.heard("103"); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000);
+    await s.start(/Épisode 103/); await s.heard("103"); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000);
     assert.equal(await page.textContent("#track"), "Piste : JP TV"); await s.tap("quit");
   }
   const runs = [...(await s.journal()).matchAll(/BILAN.*?(\d+) perdues.*méd ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
