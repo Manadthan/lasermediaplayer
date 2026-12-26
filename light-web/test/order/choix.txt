@@ -46,3 +46,12 @@ rename	coffrets z	Coffrets	DISC
 move	DRAGON_BOX_S1_D5.iso	À part
 reset	coffrets
 move	DRAGON_BOX_S1_D5.iso	-
+L	niveaux.txt
+rename	dragon box (japan)	Japon	VOLUME
+separate	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_01.iso
+clear	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_01.iso
+move	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_02.iso	Mairie City
+join	ISO/Dragon Box (Japan)/Livret.iso	f:dragon box the movies	9
+reset	japon
+move	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_02.iso	-
+rename	mairie city	Mairie	DISC

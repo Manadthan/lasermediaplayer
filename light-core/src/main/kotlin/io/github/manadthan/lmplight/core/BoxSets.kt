@@ -8,8 +8,10 @@ import java.util.Locale
  * numéro. [explicit] : le nom parle bien d'un « disque » n (et pas d'un volume ou d'un film n) ; [auto] faux : volumes DBZ,
  * vendus séparément, jamais regroupés d'office.
  */
-data class DiscSlot(val group: String, val base: String, val part: String?, val number: Int?, val explicit: Boolean, val auto: Boolean = true) {
-    val key: String get() = "a:$group|${part.orEmpty()}"
+data class DiscSlot(val group: String, val base: String, val part: String?, val number: Int?, val explicit: Boolean, val auto: Boolean = true,
+    /** FEAT-086 — dossier de 2e niveau : il fait le coffret et lui donne son nom. */
+    val folder: String? = null) {
+    val key: String get() = folder?.let { "f:${SeriesShelf.keyOf(it)}" } ?: "a:$group|${part.orEmpty()}"
 }
 
 /** FEAT-066 — place d'un disque dans un coffret : [key] commune à ses disques, [name] affiché, [number] de la pastille. */
@@ -134,6 +136,7 @@ object BoxShelf {
     /**
      * Règles 1 à 3 : choix de l'utilisateur ; jamais d'office les volumes DBZ ni « Autres DVD » ; même sous-ensemble et même
      * saison, numéros distincts, une seule image ([imageOf]) au plus — sans aucune image, seulement si les noms disent « disque ».
+     * FEAT-086 : un dossier de 2e niveau est un coffret, sans autre condition.
      */
     fun mark(series: List<Series>, store: KeyValueStore, imageOf: (LibraryItem) -> String?): List<Series> {
         val choices = BoxStore(store)
@@ -141,7 +144,7 @@ object BoxShelf {
             val place = places(s.discs, { choices.get(it.isoKey) },
                 auto = { d -> d.slot?.takeIf { it.auto && !s.isOther }?.let { sl -> sl.number?.let { sl.key to it } } },
                 valid = { m ->
-                    when (m.mapNotNull { imageOf(it.item) }.distinct().size) {
+                    if (m.all { it.slot!!.folder != null }) true else when (m.mapNotNull { imageOf(it.item) }.distinct().size) {
                         0 -> m.all { it.slot!!.explicit }
                         1 -> true
                         else -> false
@@ -149,14 +152,15 @@ object BoxShelf {
                 })
             if (place.isEmpty()) return@map s
             val bases = s.discs.mapNotNull { it.slot?.group }.distinct().size
-            val names = place.entries.groupBy({ it.value.first }, { s.discs[it.key] }).mapValues { (_, m) -> nameOf(s, m, bases) }
+            val names = place.entries.groupBy({ it.value.first }, { s.discs[it.key] }).mapValues { (k, m) -> nameOf(s, k, m, bases) }
             s.copy(discs = s.discs.mapIndexed { i, d -> place[i]?.let { (k, n) -> d.copy(box = BoxPlace(k, names.getValue(k), n)) } ?: d })
         }
     }
 
     /** « Saison 1 », « Coffret 3 » ; « Mairie City, saison 1 » si la série mêle plusieurs titres ; sinon le nom de la série. */
-    private fun nameOf(s: Series, members: List<SeriesDisc>, bases: Int): String {
+    private fun nameOf(s: Series, key: String, members: List<SeriesDisc>, bases: Int): String {
         val slots = members.mapNotNull { it.slot }
+        slots.firstOrNull { it.folder != null && it.key == key }?.let { return it.folder!! }
         val base = slots.distinctBy { it.group }.singleOrNull()?.base?.takeIf { bases > 1 || s.isOther }
         val part = slots.map { it.part }.distinct().singleOrNull()
         return listOfNotNull(base, if (base == null) part else part?.lowercase()).joinToString(", ").ifEmpty { if (s.isOther) members[0].label else s.name }

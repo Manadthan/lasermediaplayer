@@ -7,11 +7,11 @@ import { arrange, boxImage, coverIn, entries, keyOf, natural, search, titleOf } 
 import { Drive } from "../src/core/drive.ts";
 
 const reference = `${process.env.LIGHT_WEB_REFERENCE ?? ""}.library`, skip = existsSync(reference) ? false : "référence light-core absente";
-/** Fichiers d'une bibliothèque d'essai, dans l'ordre de Light ; dossiers nommés d'après leur chemin. */
+/** Fichiers d'une bibliothèque d'essai, dans l'ordre de Light ; dossiers désignés par leur chemin. */
 export function load(name: string) {
   const all = readFileSync(new URL(`library/${name}`, import.meta.url), "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")).map(([path, md5]): IsoFile => ({ id: path!, name: path!.split("/").at(-1)!, size: 1000, folder: path!.split("/").slice(0, -1).join("/"), md5 }));
   const bare = (f: IsoFile) => f.id.toLowerCase().replace(/\.[^.]*$/, ""), by = [...all].sort((a, b) => (bare(a) < bare(b) ? -1 : 1));
-  return { isos: by.filter((f) => /\.iso$/i.test(f.name)), images: by.filter((f) => !/\.iso$/i.test(f.name)), folders: new Map(all.filter((f) => f.folder).map((f) => [f.folder!, f.folder!.split("/").at(-1)!])) };
+  return { isos: by.filter((f) => /\.iso$/i.test(f.name)), images: by.filter((f) => !/\.iso$/i.test(f.name)), folders: new Map(all.filter((f) => f.folder).map((f) => [f.folder!, f.folder!])) };
 }
 
 test("FEAT-076 A1 : séries, noms, ordre, coffrets et images = light-core", { skip }, () => {
@@ -58,7 +58,7 @@ test("FEAT-084 A2 : seuls le dossier choisi et ses sous-dossiers sont lus", asyn
     ["1", "b.iso", "s"], ["2", "a.jpg", "s", "image/jpeg"], ["3", "A.ISO", "dvd"], ["4", "x.flac", "cd"], ["5", "prive.jpg", "photos", "image/jpeg"], ["6", "autre.iso", "root"], ["7", "c.iso", "iso"]], 2);
   const t = await f.drive.walk("dvd", "cd");
   assert.deepEqual(t.files.map((x) => [x.name, x.folder, x.picture ?? false]), [["A.ISO", "dvd", false], ["a.jpg", "s", true], ["b.iso", "s", false], ["c.iso", "iso", false]]);
-  assert.deepEqual([...t.folders], [["iso", "ISO"], ["s", "Ma série"]]); assert.equal(t.full, false); assert.ok(!f.asked.some((q) => /photos|'root'|'cd'|name/.test(q)), f.asked.join("\n"));
+  assert.deepEqual([...t.folders], [["iso", "ISO"], ["s", "Ma série"]]); assert.deepEqual([...t.paths], [["iso", "ISO"], ["s", "ISO/Ma série"]]); assert.equal(t.full, false); assert.ok(!f.asked.some((q) => /photos|'root'|'cd'|name/.test(q)), f.asked.join("\n"));
   // 45 dossiers : 3 demandes, pas 45 ; bornes de Light : 500 dossiers, 8 niveaux
   const wide = fake([...Array.from({ length: 45 }, (_, i): [string, string, string, string] => [`d${i}`, `D${i}`, "r", D]), ["z", "z.iso", "d44"]]); assert.deepEqual((await wide.drive.walk("r")).files.map((x) => x.id), ["z"]); assert.equal(wide.asked.length, 4);
   const many = await fake(Array.from({ length: 600 }, (_, i): [string, string, string, string] => [`d${i}`, `D${i}`, "r", D])).drive.walk("r"); assert.equal(many.full, true); assert.equal(many.folders.size, 499);
@@ -78,4 +78,14 @@ test("FEAT-084 A1 : un disque copié à côté rejoint le dossier de sa série",
   assert.deepEqual(s["Coffrets Z"], ["DRAGON_BOX_S1_D1", "DRAGON_BOX_S1_D2", "DRAGON_BOX_S1_D5"]); assert.equal(s["Dragon Box US"], undefined); assert.deepEqual(s["Tour"], ["TOUR_DE_GARDE_DISC_1", "TOUR_DE_GARDE_DISC_3"]); assert.deepEqual(s["Courts"], ["Film 1", "Film 3"]);
   // deux dossiers possibles, ou un dossier où tout est mélangé : le disque garde sa série automatique
   assert.deepEqual(s["Dragon Ball GT"], ["DBGT_03"]); assert.deepEqual(s["Mélange"], ["DBZ_VOL_19", "MAIRIE_CITY_SEASON_1_DISC_1"]); assert.deepEqual(s["Mairie City"], ["MAIRIE_CITY_SEASON_2_DISC_1"]); assert.deepEqual(s["Dragon Ball Z"], ["DRAGONBALL_Z_18"]);
+});
+
+test("FEAT-086 A1 : série/coffret/ sur Drive ; un « / » dans un nom ne fait pas deux dossiers", async () => {
+  const { isos, images, folders } = load("niveaux.txt"), all = arrange(isos, images, folders), boxes = (name: string) => entries(all.find((s) => s.name === name)!).map((e) => `${e.box?.name ?? e.discs[0]!.label} ${e.discs.map((d) => d.box?.number ?? "-").join(" ")}`);
+  assert.deepEqual(boxes("Dragon Box (Japan)"), ["Dragon Box GT 1 2 3 12", "Dragon Box The Movies 1 2", "Livret -"]);
+  assert.deepEqual(boxes("Dragon Box (North America)"), ["Dragon Box 1 1 2", "Dragon Box 10 1 2 5", "Coffret 3, disque 1 -"]);
+  assert.deepEqual(boxes("Volumes"), ["Lot 18 21"]); assert.deepEqual(boxes("Mairie City").slice(0, 1), ["Intégrale 1 2 3 4"]);
+  assert.equal(entries(all.find((s) => s.name === "Mairie City")!).length, 3);
+  const t = await fake([["a", "Films/Séries", "r", D], ["b", "AC/DC", "a", D], ["1", "x.iso", "b"]]).drive.walk("r"); assert.deepEqual([...t.paths], [["a", "Films∕Séries"], ["b", "Films∕Séries/AC∕DC"]]);
+  assert.deepEqual(arrange(t.files, [], t.paths).map((s) => s.name), ["Films∕Séries"]);
 });

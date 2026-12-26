@@ -45,7 +45,7 @@ export class ArrangeView {
     const id = d.file.id, move = (to: string | null) => this.keep(to === null ? "disque remis au rangement automatique" : "disque déplacé", (c) => c.move(id, to)), fresh = this.field("Nom de la nouvelle série", "");
     const target = (e: Entry): Target[] => (e.discs.some((x) => x.file.id === id) ? [] : [e.box ? { label: `${e.box.name} (${e.discs.length} disques)`, key: e.box.key, ids: e.discs.map((x) => x.file.id), numbers: e.discs.map((x) => x.box!.number) }
       : { label: e.discs[0]!.label, key: null, ids: [e.discs[0]!.file.id], numbers: [e.discs[0]!.slot.number].filter((n) => n !== null) }]);
-    const like = s.discs.filter((x) => x.slot.group === d.slot.group && x.slot.part === d.slot.part).map((x) => x.file.id), others = all.filter((x) => x.key !== s.key && x.name !== OTHER);
+    const like = s.discs.filter((x) => x.slot.key === d.slot.key).map((x) => x.file.id), others = all.filter((x) => x.key !== s.key && x.name !== OTHER);
     this.page(`Ranger « ${d.label} »`, this.host.element("p", "", `Série actuelle : ${s.name}`), ...this.grouping("box_disc|", id, d.label, d.box?.number ?? d.slot.number, d.box !== null, entries(s).flatMap(target), like),
       ...(others.length ? [this.title("Déplacer vers une autre série"), ...others.map((x) => this.button(x.name, () => move(x.name)))] : []),
       this.title("Nouvelle série"), fresh, this.button("Créer et déplacer", () => { if (fresh.value.trim()) move(fresh.value); else fresh.focus(); }, true),

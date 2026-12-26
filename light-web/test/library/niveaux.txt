@@ -1,0 +1,25 @@
+DBGT_03.iso
+DRAGON_BOX_S2_D5.iso
+DRAGON_BOX_S3_D1.iso
+ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_01.iso
+ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_01.jpg	99999999999999999999999999999999
+ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_02.iso
+ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_SP.iso
+ISO/Dragon Box (Japan)/Dragon Box The Movies/DSSD10371.iso
+ISO/Dragon Box (Japan)/Dragon Box The Movies/DSSD10371.jpg	11111111111111111111111111111111
+ISO/Dragon Box (Japan)/Dragon Box The Movies/DSSD10372.iso
+ISO/Dragon Box (Japan)/Dragon Box The Movies/DSSD10372.jpg	22222222222222222222222222222222
+ISO/Dragon Box (Japan)/Livret.iso
+ISO/Dragon Box (North America)/Dragon Box 1/DRAGON_BOX_S1_D1.iso
+ISO/Dragon Box (North America)/Dragon Box 1/DRAGON_BOX_S1_D2.iso
+ISO/Dragon Box (North America)/Dragon Box 10/DRAGON_BOX_S2_D1.iso
+ISO/Dragon Box (North America)/Dragon Box 10/DRAGON_BOX_S2_D2.iso
+ISO/Mairie City/Intégrale/MAIRIE_CITY_SEASON_1_DISC_1.iso
+ISO/Mairie City/Intégrale/MAIRIE_CITY_SEASON_1_DISC_2.iso
+ISO/Mairie City/Intégrale/MAIRIE_CITY_SEASON_2_DISC_1.iso
+ISO/Mairie City/Intégrale/Bonus/Making of.iso
+ISO/Mairie City/Seul/MAIRIE_CITY_SEASON_3_DISC_1.iso
+ISO/Mairie City/MAIRIE_CITY_SEASON_4_DISC_1.iso
+ISO/Mairie City/MAIRIE_CITY_SEASON_4_DISC_2.iso
+Média/DVD/ISO/Volumes/Lot/DBZ_VOL_18.iso
+Média/DVD/ISO/Volumes/Lot/DBZ_VOL_21.iso

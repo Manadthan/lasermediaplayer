@@ -12,8 +12,8 @@ export class DriveError extends Error {
 /** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle ; [folder] : son dossier ; [md5] : son contenu ; [picture] : une image. */
 export interface IsoFile { id: string; name: string; size: number; modified?: string; folder?: string; md5?: string; picture?: true }
 export interface Folder { id: string; name: string }
-/** Contenu d'un dossier choisi ; [folders] : nom de chaque sous-dossier, sans [root] ; [full] : trop de dossiers, liste coupée. */
-export interface Tree { root: string; files: IsoFile[]; folders: Map<string, string>; full: boolean }
+/** Contenu d'un dossier choisi ; [folders] : nom de chaque sous-dossier, sans [root] ; [paths] : son chemin depuis [root] ; [full] : trop de dossiers, liste coupée. */
+export interface Tree { root: string; files: IsoFile[]; folders: Map<string, string>; paths: Map<string, string>; full: boolean }
 interface Row { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string }
 export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
 
@@ -44,7 +44,7 @@ export class Drive {
    * [skip] : sous-dossier laissé de côté. Mêmes bornes que Light (`DriveClient.MAX_FOLDERS`, `MAX_DEPTH`).
    */
   async walk(root: string, skip: string | null = null): Promise<Tree> {
-    const files: IsoFile[] = [], folders = new Map<string, string>(), seen = new Set([root]);
+    const files: IsoFile[] = [], folders = new Map<string, string>(), paths = new Map<string, string>(), seen = new Set([root]);
     let level = [root], full = false;
     for (let depth = 0; level.length; depth++) {
       const groups = Array.from({ length: Math.ceil(level.length / BATCH) }, (_, k) => level.slice(k * BATCH, (k + 1) * BATCH));
@@ -53,12 +53,14 @@ export class Drive {
         if (f.mimeType !== FOLDER) { files.push(fileOf(f)); continue; }
         if (f.id === skip || seen.has(f.id)) continue;
         if (seen.size >= MAX_FOLDERS || depth >= MAX_DEPTH) { full = true; continue; }
+        const above = paths.get(f.parents?.[0] ?? ""), name = f.name.replaceAll("/", "∕");       // « AC/DC » : un seul dossier
+        paths.set(f.id, above === undefined ? name : `${above}/${name}`);
         seen.add(f.id); folders.set(f.id, f.name); next.push(f.id);
       }
       level = next;
     }
     const key = new Map(files.map((f) => [f, f.name.toLowerCase()]));
-    return { root, files: files.sort((a, b) => (key.get(a)! < key.get(b)! ? -1 : key.get(a)! > key.get(b)! ? 1 : 0)), folders, full };
+    return { root, files: files.sort((a, b) => (key.get(a)! < key.get(b)! ? -1 : key.get(a)! > key.get(b)! ? 1 : 0)), folders, paths, full };
   }
 
   /** Pour choisir : sous-dossiers de [parent] (« root » : Mon Drive), ou dossiers nommés [name], avec le nom de leur parent. */

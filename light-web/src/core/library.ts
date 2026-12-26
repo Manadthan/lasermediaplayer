@@ -10,7 +10,7 @@ import { US_NAME, usDisc, type UsDisc } from "./us.ts";
 
 export const OTHER = "Autres DVD";
 /** Place du disque d'après son nom ; [auto] faux : jamais mis en coffret d'office. */
-interface Slot { group: string; base: string; part: string | null; number: number | null; explicit: boolean; auto: boolean }
+interface Slot { group: string; base: string; part: string | null; number: number | null; explicit: boolean; auto: boolean; /** Clé du coffret ; [folder] : dossier de 2e niveau qui le fait et le nomme (FEAT-086). */ key: string; folder: string | null }
 /** Coffret du disque : clé commune, nom, numéro de la pastille. */
 export interface Box { key: string; name: string; number: number }
 export interface ShelfDisc { file: IsoFile; label: string; detail: string; episodes: [number, number] | null; cover: IsoFile | null; slot: Slot; box: Box | null;
@@ -64,25 +64,39 @@ export function parseName(raw: string): DiscName {
   return { pretty, base, prefix: prettyName(m[1]!.replace(/^[ -]+|[ -]+$/g, "")), number: n, tagged: false };
 }
 
-interface Placed { file: IsoFile; name: DiscName; volume: number | null; gt: number | null; us: UsDisc | null; film: { number: number; films: string[] } | null; series: string; auto: string | null; numbered: boolean; group: string; number: number | null }
+interface Placed { file: IsoFile; name: DiscName; volume: number | null; gt: number | null; us: UsDisc | null; film: { number: number; films: string[] } | null; series: string; folder: string | null; apart: boolean; auto: string | null; numbered: boolean; group: string; number: number | null }
 /** Dossiers de rangement qui ne nomment pas une série. */
 const PLAIN = new Set(["iso", "isos", "dvd", "dvds", "video", "videos"]);
 
-/** FEAT-084 — famille → dossier de série, pour les dossiers dont tous les disques reconnus sont de la même famille ; deux dossiers possibles : aucun. */
-function homesOf(discs: { folder: string | null; family: string | null }[]): Map<string, string> {
-  const folders = new Map<string, { name: string; families: Set<string> }>(), homes = new Map<string, string[]>();
-  for (const { folder, family } of discs) if (folder) { const k = keyOf(folder), f = folders.get(k) ?? { name: folder, families: new Set<string>() }; folders.set(k, f); if (family !== null) f.families.add(family); }
-  for (const { name, families } of folders.values()) if (families.size === 1) { const [f] = families; homes.set(f!, [...(homes.get(f!) ?? []), name]); }
-  return new Map([...homes].flatMap(([f, names]) => (names.length === 1 ? [[f, names[0]!]] : [])));
+/** FEAT-086 — « série/coffret/ » : les deux premiers dossiers après le dernier dossier de rangement. */
+interface Place { series: string; box: string | null }
+function placeOf(path: string | undefined): Place | null {
+  const all = (path ?? "").split("/").map((f) => f.trim()).filter(Boolean), from = all.map((f) => PLAIN.has(keyOf(f))).lastIndexOf(true) + 1;
+  return all[from] === undefined ? null : { series: all[from]!, box: all[from + 1] ?? null };
+}
+/**
+ * FEAT-084 — où ranger un disque copié à côté : la série des dossiers dont tous les disques reconnus sont de sa famille ; deux séries possibles : aucune.
+ * FEAT-086 : dans cette série, le seul dossier qui ait aussi son coffret et sa saison ([part]).
+ */
+function homesOf(discs: { place: Place | null; family: string | null; part: string }[]): (family: string, part: string) => Place | null {
+  const leaves = new Map<string, { place: Place; families: Set<string>; parts: Set<string> }>();
+  for (const { place, family, part } of discs) if (place && family !== null) {
+    const k = `${keyOf(place.series)}/${place.box === null ? "" : keyOf(place.box)}`, l = leaves.get(k) ?? { place, families: new Set<string>(), parts: new Set<string>() };
+    leaves.set(k, l); l.families.add(family); l.parts.add(part);
+  }
+  return (family, part) => {
+    const mine = [...leaves.values()].filter((l) => l.families.size === 1 && l.families.has(family)), same = mine.filter((l) => l.parts.size === 1 && l.parts.has(part));
+    return new Set(mine.map((l) => keyOf(l.place.series))).size === 1 ? { series: mine[0]!.place.series, box: same.length === 1 ? same[0]!.place.box : null } : null;
+  };
 }
 
-/** [folders] : nom du sous-dossier de chaque dossier de Drive, sauf celui choisi comme racine ; [playedAt] : date de la dernière lecture (0 : jamais). */
+/** [folders] : chemin de chaque sous-dossier de Drive, depuis celui choisi comme racine ; [playedAt] : date de la dernière lecture (0 : jamais). */
 export function arrange(files: IsoFile[], images: IsoFile[] = [], folders: ReadonlyMap<string, string> = new Map(), playedAt: (f: IsoFile) => number = () => 0, kept: Kept = {}): Series[] {
   const choices = new Choices(kept, keyOf);
   const names = files.map((f) => parseName(titleOf(f))), numbers = new Map<string, number[]>(), covers = coverFinder(images);
   for (const n of names) if (n.prefix !== undefined) numbers.set(keyOf(n.prefix), [...(numbers.get(keyOf(n.prefix)) ?? []), n.number!]);
   const seen = files.map((file, i) => {
-    const name = names[i]!, title = titleOf(file), manual = choices.seriesOf(file.id), named = folders.get(file.folder ?? ""), folder = named && !PLAIN.has(keyOf(named)) ? named.trim() : null;
+    const name = names[i]!, title = titleOf(file), manual = choices.seriesOf(file.id), place = placeOf(folders.get(file.folder ?? "")), folder = place?.series ?? null;
     const gt = gtDisc(title), us = gt ? null : usDisc(title);
     let volume = gt || us ? null : volumeOf(title);
     // « Dragon Ball film 3 » rangé à la main ou dans un dossier n'est pas le Vol. 3 : seul « Z » le dit
@@ -91,23 +105,26 @@ export function arrange(files: IsoFile[], images: IsoFile[] = [], folders: Reado
     const own = volume ? "Dragon Ball Z" : gt ? GT_NAME : us ? US_NAME : film ? FILMS_NAME : null, alone = own ?? (name.tagged ? name.base : name.prefix ?? null);
     // ce qui rapproche deux disques : la série connue, sinon les deux premiers mots du nom (« Saint Seiya … »)
     const family = own ? `=${keyOf(own)}` : alone === null ? null : keyOf(alone).split(" ").slice(0, 2).join(" ") || null;
-    return { name, manual, folder, gt, us, volume, film, key, own, alone, family };
+    const part = us ? `${us.box}|` : `${name.box ?? ""}|${name.season ?? ""}`;
+    return { name, manual, place, part, folder, gt, us, volume, film, key, own, alone, family };
   });
   // un disque sorti de son dossier à la main ne compte plus ; renommer la série du dossier ne l'en sort pas
   const homes = homesOf(seen.filter(({ manual, folder }) => manual === null || (folder !== null && keyOf(choices.nameOf(keyOf(folder)) ?? folder) === keyOf(manual))));
   const placed = files.map((file, i): Placed => {
-    const { name, manual, folder, gt, us, volume, film, key, own, alone, family } = seen[i]!, numbered = key !== null && (numbers.get(key)!.length > 1 || choices.nameOf(key) !== null);
+    const { name, manual, place, part, folder, gt, us, volume, film, key, own, alone, family } = seen[i]!, numbered = key !== null && (numbers.get(key)!.length > 1 || choices.nameOf(key) !== null);
     // copié à côté des dossiers de série : il rejoint le sien, sauf si sa série automatique a été renommée
-    const home = folder || family === null || (alone !== null && choices.nameOf(keyOf(alone)) !== null) ? null : homes.get(family) ?? null;
-    const suggested = folder ?? home ?? own ?? (name.tagged ? name.base : numbered ? name.prefix! : null), before = folder ?? alone;
-    return { file, name, volume, gt, us, film, numbered, auto: before === null ? null : keyOf(before), series: manual ?? (suggested === null ? OTHER : choices.nameOf(keyOf(suggested)) ?? suggested), group: keyOf(own ?? (name.tagged ? name.base : numbered ? name.prefix! : name.pretty)),
+    const home = folder || family === null || (alone !== null && choices.nameOf(keyOf(alone)) !== null) ? null : homes(family, part);
+    const suggested = folder ?? home?.series ?? own ?? (name.tagged ? name.base : numbered ? name.prefix! : null), before = folder ?? alone;
+    const series = suggested === null ? OTHER : choices.nameOf(keyOf(suggested)) ?? suggested;
+    // déplacé vers une autre série, le disque quitte aussi son coffret
+    return { file, name, volume, gt, us, film, numbered, auto: before === null ? null : keyOf(before), series: manual ?? series, folder: manual === null || keyOf(manual) === keyOf(series) ? (place ?? home)?.box ?? null : null, apart: choices.box("box_disc|", file.id) === "apart", group: keyOf(own ?? (name.tagged ? name.base : numbered ? name.prefix! : name.pretty)),
       number: volume ?? gt ?? (us ? (us.box - 1) * 6 + us.disc : null) ?? film?.number ?? name.volume ?? name.disc ?? (numbered ? name.number! : null) };
   });
   const groups = new Map<string, Placed[]>();
   for (const p of placed) groups.set(keyOf(p.series), [...(groups.get(keyOf(p.series)) ?? []), p]);
   const far = (n: number | null) => n ?? Infinity, by = (a: number, b: number) => (a === b ? 0 : a - b);
   const all = [...groups].map(([key, members]): Series & { at: number } => {
-    const sorted = [...members].sort((a, b) => natural(a.group, b.group) || by(a.us ? 0 : a.name.season ?? 0, b.us ? 0 : b.name.season ?? 0) || by(a.name.box ?? 0, b.name.box ?? 0) ||
+    const sorted = [...members].sort((a, b) => Number(a.folder === null) - Number(b.folder === null) || natural(a.folder ?? "", b.folder ?? "") || natural(a.group, b.group) || by(a.us ? 0 : a.name.season ?? 0, b.us ? 0 : b.name.season ?? 0) || by(a.name.box ?? 0, b.name.box ?? 0) ||
       by(far(a.number), far(b.number)) || by(a.name.disc ?? 0, b.name.disc ?? 0) || natural(a.name.pretty, b.name.pretty));
     const other = key === keyOf(OTHER), name = other ? OTHER : members[0]!.series, naming = choices.namingOf(key);
     return { key, name, naming, at: Math.max(...members.map((p) => playedAt(p.file))), discs: boxes(name, other, label(sorted, numbers, key, other, naming, covers), choices) };
@@ -122,9 +139,20 @@ function label(sorted: Placed[], numbers: Map<string, number[]>, key: string, ot
     const first = Math.min(...numbers.get(keyOf(p.name.prefix!))!), rank = p.name.number! - first + 1;          // « DSSD10371 » : rang dans la suite ; « Film 3 » : le numéro écrit
     return first >= 100 ? (rank <= 99 ? rank : null) : p.name.number!;
   });
+  // FEAT-086 : numéros et noms propres à chaque coffret-dossier d'au moins deux disques
+  const all = sorted.map((p) => (p.folder === null || p.apart ? null : keyOf(p.folder))), scope = all.map((k) => (k !== null && all.filter((x) => x === k).length > 1 ? k : null));
+  const slots = sorted.map((p, i) => slotOf(p, own[i]!)), places = new Map<number, number>(), uniform = new Set<string>();
+  for (const k of new Set(scope)) if (k !== null) {
+    const members = scope.flatMap((x, i) => (x === k ? [i] : [])), taken = () => members.flatMap((i) => places.get(i) ?? []);
+    for (const i of members) { const n = slots[i]!.number; if (n !== null && !taken().includes(n)) places.set(i, n); }
+    for (const i of members) if (!places.has(i)) places.set(i, Math.max(0, ...taken()) + 1);
+    // tous les disques numérotés disent le même coffret et la même saison : inutile de les répéter
+    if (new Set(members.filter((i) => slots[i]!.explicit).map((i) => `${slots[i]!.group}|${slots[i]!.part ?? ""}`)).size === 1) uniform.add(k);
+  }
   const auto = sorted.map((p, i) => {
     const n = p.name;
     if (other) return n.pretty;
+    if (scope[i] != null && uniform.has(scope[i]!) && slots[i]!.explicit && !p.gt) return `Disque ${slots[i]!.number}`;
     if (p.volume) return `Vol. ${p.volume}`;
     if (p.gt) return `Disque ${p.gt}${p.gt === GT_BONUS ? " — bonus" : ""}`;
     if (p.us) return `Coffret ${p.us.box}, disque ${p.us.disc}`;
@@ -135,17 +163,17 @@ function label(sorted: Placed[], numbers: Map<string, number[]>, key: string, ot
     }
     return p.numbered ? `Disque ${own[i] ?? i + 1}` : n.pretty;
   });
-  const usable = own.every((n) => n !== null) && new Set(own).size === own.length;
+  const free = sorted.flatMap((_, i) => (scope[i] === null ? [i] : [])), usable = free.every((i) => own[i] !== null) && new Set(free.map((i) => own[i])).size === free.length;
   return sorted.map((p, i): ShelfDisc => {
-    const n = usable ? own[i]! : i + 1, text = naming === "DISC" ? `Disque ${n}` : naming === "VOLUME" ? `Volume ${n}` : naming === "FILE" ? titleOf(p.file) : auto.filter((x) => x === auto[i]).length > 1 ? p.name.pretty : auto[i]!, file = titleOf(p.file);     // jamais deux noms identiques
+    const n = places.get(i) ?? (usable ? own[i]! : free.indexOf(i) + 1), text = naming === "DISC" ? `Disque ${n}` : naming === "VOLUME" ? `Volume ${n}` : naming === "FILE" ? titleOf(p.file) : auto.filter((x, j) => x === auto[i] && (scope[i] === null || scope[j] === scope[i])).length > 1 ? p.name.pretty : auto[i]!, file = titleOf(p.file);     // jamais deux noms identiques
     const episodes: [number, number] | null = p.volume ? [firstEpisode(p.volume), firstEpisode(p.volume) + episodesIn(p.volume) - 1] : p.gt ? gtEpisodes(p.gt) : p.us ? [p.us.first, p.us.last] : null;
     const detail = episodes ? `ép. ${episodes[0]}-${episodes[1]}` : p.gt ? "téléfilm et bonus" : p.film ? p.film.films.join(" · ") : text === file || text === p.name.pretty || p.name.tagged ? "DVD" : file;
-    return { file: p.file, label: text, detail, episodes, cover: covers(p.file), slot: slotOf(p, own[i]!), box: null, auto: p.auto, volume: p.volume };
+    return { file: p.file, label: text, detail, episodes, cover: covers(p.file), slot: p.folder === null ? slots[i]! : { ...slots[i]!, folder: p.folder, key: `f:${keyOf(p.folder)}`, number: places.get(i) ?? slots[i]!.number, auto: true }, box: null, auto: p.auto, volume: p.volume };
   });
 }
 
 function slotOf(p: Placed, number: number | null): Slot {
-  const n = p.name, slot = (base: string, part: string | null, x: number | null, explicit: boolean, auto = true): Slot => ({ group: p.group, base, part, number: x, explicit, auto });
+  const n = p.name, slot = (base: string, part: string | null, x: number | null, explicit: boolean, auto = true): Slot => ({ group: p.group, base, part, number: x, explicit, auto, key: `a:${p.group}|${part ?? ""}`, folder: null });
   if (p.volume) return slot("Dragon Ball Z", null, number, false, false);
   if (p.gt) return slot(GT_NAME, null, number, true);
   if (p.us) return slot(US_NAME, `Coffret ${p.us.box}`, p.us.disc, true);
@@ -155,15 +183,18 @@ function slotOf(p: Placed, number: number | null): Slot {
   return p.numbered ? slot(n.prefix!, null, number, false) : slot(n.pretty, null, null, false, false);
 }
 
-/** Coffrets : choix de l'utilisateur ; sinon même sous-ensemble et même saison, numéros distincts, une seule image au plus ; sans aucune image, seulement si les noms disent « disque ». */
+/** Coffrets : dossier de 2e niveau (FEAT-086) ou choix de l'utilisateur ; sinon même sous-ensemble et même saison, numéros distincts, une seule image au plus ; sans aucune image, seulement si les noms disent « disque ». */
 function boxes(series: string, other: boolean, discs: ShelfDisc[], choices: Choices): ShelfDisc[] {
   const bases = new Set(discs.map((d) => d.slot.group)).size, names = new Map<string, string>();
-  const place = seats(discs, (d) => choices.box("box_disc|", d.file.id), (d) => (!other && d.slot.auto && d.slot.number !== null ? { key: `a:${d.slot.group}|${d.slot.part ?? ""}`, number: d.slot.number } : null), (all) => {
+  const place = seats(discs, (d) => choices.box("box_disc|", d.file.id), (d) => (!other && d.slot.auto && d.slot.number !== null ? { key: d.slot.key, number: d.slot.number } : null), (all) => {
+    if (all.every((d) => d.slot.folder !== null)) return true;
     const pictures = new Set(all.flatMap((d) => (d.cover ? [d.cover.md5 ?? d.cover.id] : []))).size;
     return pictures === 1 || (!pictures && all.every((d) => d.slot.explicit));
   });
   for (const key of new Set([...place.values()].map((p) => p.key))) {
-    const slots = discs.filter((d) => place.get(d)?.key === key), one = <T>(all: T[]): T | null => (new Set(all).size === 1 ? all[0]! : null);
+    const slots = discs.filter((d) => place.get(d)?.key === key), folder = slots.find((d) => d.slot.folder !== null && d.slot.key === key)?.slot.folder;
+    if (folder) { names.set(key, folder); continue; }
+    const one = <T>(all: T[]): T | null => (new Set(all).size === 1 ? all[0]! : null);
     const base = (bases > 1 || other) && one(slots.map((d) => d.slot.group)) !== null ? slots[0]!.slot.base : null, part = one(slots.map((d) => d.slot.part));
     names.set(key, [base, base === null ? part : part?.toLowerCase()].filter(Boolean).join(", ") || (other ? slots[0]!.label : series));
   }

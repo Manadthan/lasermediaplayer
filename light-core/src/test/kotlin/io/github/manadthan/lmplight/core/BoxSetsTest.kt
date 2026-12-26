@@ -233,6 +233,63 @@ class BoxSetsTest {
         for (bad in listOf("", "x", "2", "2;", ";k")) { store.put("box_disc|a", bad); assertNull(bad, choices.get("a")) }
     }
 
+    // --- FEAT-086 : série/coffret/ sur Drive
+
+    private val gt = listOf("01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "SP").map { "ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_$it" }
+    private val films = movies.map { "ISO/Dragon Box (Japan)/Dragon Box The Movies/$it" }
+
+    @Test fun f086TwoLevelsNameSeriesAndBox() {
+        val s = shelf(*(gt + films).toTypedArray())
+        assertEquals("Dragon Box (Japan)", s.single().name)
+        assertEquals(listOf("Dragon Box GT${(1..12).toList()}", "Dragon Box The Movies${(1..8).toList()}"), s.shape())
+        assertEquals("mêmes numéros, chacun son coffret", listOf("Disque 1", "Disque 1"), s.single().discs.filter { it.box!!.number == 1 }.map { it.label })
+        // des images toutes différentes n'y changent rien ; « Automatique » et les autres noms repartent à 1 par coffret
+        assertEquals(2, shelf(*(gt + films).toTypedArray(), covers = (gt + films).withIndex().associate { it.value to it.index }).shape().size)
+        SeriesStore(store).rename(s.single(), "Dragon Box (Japan)", DiscNaming.VOLUME)
+        assertEquals(listOf("Volume 1", "Volume 1"), shelf(*(gt + films).toTypedArray()).single().discs.filter { it.box!!.number == 1 }.map { it.label })
+    }
+
+    @Test fun f086SeasonsVolumesAndUnnumberedDiscs() {
+        val us = arrayOf("NA/Dragon Box 1/DRAGON_BOX_S1_D1", "NA/Dragon Box 1/DRAGON_BOX_S1_D2", "NA/Dragon Box 2/DRAGON_BOX_S2_D1", "NA/Dragon Box 2/DRAGON_BOX_S2_D2")
+        assertEquals(listOf("Dragon Box 1[1, 2]", "Dragon Box 2[1, 2]"), shelf(*us).shape())
+        assertEquals(listOf("Disque 1", "Disque 2", "Disque 1", "Disque 2"), shelf(*us).single().discs.map { it.label })
+        assertEquals("un disque sans numéro prend la suite, deux saisons aussi", listOf("Tout[1, 2, 3, 4, 5]"),
+            shelf("S/Tout/SHOW_S1_D1", "S/Tout/SHOW_S1_D2", "S/Tout/SHOW_S2_D1", "S/Tout/SHOW_S2_D2", "S/Tout/Bonus").shape())
+        assertEquals("volumes DBZ : le dossier décide", listOf("Lot[18, 21]"), shelf("Z/Lot/DBZ_VOL_18", "Z/Lot/DBZ_VOL_21").shape())
+    }
+
+    @Test fun f086OneLevelLoneDiscAndLooseDiscs() {
+        assertEquals("un seul niveau : comme avant", listOf("Saison 1[1, 2]"), shelf("ISO/Show/SHOW_S1_D1", "ISO/Show/SHOW_S1_D2").shape())
+        assertEquals("coffret d'un disque : une case ; disques hors coffret après", listOf("DBGT 01", "DSSD10371", "Bonus"),
+            shelf("J/GT/DBGT_01", "J/Films/DSSD10371", "J/Bonus").shape().sortedBy { listOf("DBGT 01", "DSSD10371", "Bonus").indexOf(it) })
+        assertEquals("3e niveau : dans le coffret", listOf("GT[1, 2]"), shelf("DVD/ISO/J/GT/DBGT_01", "DVD/ISO/J/GT/Suite/DBGT_02").shape())
+        assertEquals("au-dessus de DVD et ISO : ignoré", "Show", shelf("Média/DVD/ISO/Show/SHOW_S1_D1").single().name)
+    }
+
+    @Test fun f086LoneDiscJoinsItsBox() {
+        assertEquals(listOf("Dragon Box GT[1, 2]", "Films[1, 2]"),
+            shelf("DBGT_02", "J/Dragon Box GT/DBGT_01", "J/Films/DSSD10371", "J/Films/DSSD10372").shape())
+        val us = arrayOf("NA/Un/DRAGON_BOX_S1_D1", "NA/Un/DRAGON_BOX_S1_D2", "NA/Deux/DRAGON_BOX_S2_D1")
+        assertEquals(listOf("Deux[1, 5]", "Un[1, 2, 3]"), shelf(*us, "DRAGON_BOX_S1_D3", "DRAGON_BOX_S2_D5").shape())
+        val s = shelf(*us, "DRAGON_BOX_S3_D1")
+        assertEquals("coffret sans dossier : dans la série, à part", "NA", s.single().name)
+        assertNull(s.single().discs.first { it.isoKey == "DRAGON_BOX_S3_D1" }.box)
+    }
+
+    @Test fun f086ChoicesByHandWin() {
+        val ids = arrayOf("J/GT/DBGT_01", "J/GT/DBGT_02", "J/GT/DBGT_03", "J/Films/DSSD10371", "J/Films/DSSD10372")
+        choices.separate(listOf(ids[0]))
+        assertEquals(listOf("Films[1, 2]", "DBGT 01", "GT[2, 3]").toSet(), shelf(*ids).shape().toSet())
+        choices.clear(ids.toList())
+        SeriesStore(store).move(ids[0], "Ailleurs")
+        assertEquals(setOf("J", "Ailleurs"), shelf(*ids).map { it.name }.toSet())
+        assertNull(shelf(*ids).single { it.name == "Ailleurs" }.discs.single().box)
+        SeriesStore(store).move(ids[0], null)
+        SeriesStore(store).rename(shelf(*ids).single(), "Japon", DiscNaming.AUTO)
+        assertEquals("série renommée : coffrets gardés", listOf("Japon"), shelf(*ids).map { it.name })
+        assertEquals(listOf("Films[1, 2]", "GT[1, 2, 3]"), shelf(*ids).shape())
+    }
+
     // --- A2 : CD
 
     private fun cd(folder: String, title: String = "Album", artist: String? = "Artiste", id: String = folder, extra: String = ""): CdDisc {

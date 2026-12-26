@@ -11,7 +11,7 @@ const reference = `${process.env.LIGHT_WEB_REFERENCE}.order`;
 function load(name: string) {
   const all = readFileSync(new URL(`library/${name}`, import.meta.url), "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")).map(([path, md5]): IsoFile => ({ id: path!, name: path!.split("/").at(-1)!, size: 1000, md5: md5 || undefined, folder: path!.includes("/") ? path!.slice(0, path!.lastIndexOf("/")) : undefined }));
   const bare = (f: IsoFile) => f.id.toLowerCase().replace(/\.[^.]*$/, ""), by = [...all].sort((a, b) => (bare(a) < bare(b) ? -1 : 1));
-  return { isos: by.filter((f) => /\.iso$/i.test(f.name)), images: by.filter((f) => !/\.iso$/i.test(f.name)), folders: new Map(all.filter((f) => f.folder).map((f) => [f.folder!, f.folder!.split("/").at(-1)!])) };
+  return { isos: by.filter((f) => /\.iso$/i.test(f.name)), images: by.filter((f) => !/\.iso$/i.test(f.name)), folders: new Map(all.filter((f) => f.folder).map((f) => [f.folder!, f.folder!])) };
 }
 test("FEAT-082 A1 : séries, noms, coffrets et choix gardés = light-core", { skip: existsSync(reference) ? false : "référence absente" }, () => {
   let lib = load("cas.txt"), kept: Kept = {}, count = 0; const expected = readFileSync(reference, "utf8").replace(/\n$/, "").split(/\n(?=choix\t)/);

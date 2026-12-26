@@ -132,7 +132,7 @@ async function readShelf(asked: Roots) {
   if (roots !== asked) return;                                       // d'autres dossiers choisis entre-temps
   const pictures = all.files.filter((f) => f.picture && used.has(f.folder ?? ""));
   log(`${isos.length} ISO dans ${used.size} dossier(s), ${pictures.length} images ; ${all.folders.size + 1} dossiers lus en ${Math.round(performance.now() - t)} ms${all.full ? " ; ERREUR trop de dossiers, liste coupée" : ""}`);
-  post({ type: "isos", files: isos, images: pictures, folders: [...all.folders].filter(([id]) => used.has(id)) });
+  post({ type: "isos", files: isos, images: pictures, folders: [...all.paths].filter(([id]) => used.has(id)) });
   const lost = (e: unknown) => { if (e instanceof DriveError && e.kind === "auth") throw e; log(`CD audio illisibles : ${(e as Error).message}`); return null; };
   const cds = asked.cd ? (await drive.walk(asked.cd.id).then((t) => drive.cds(t)).catch(lost))?.map((f) => cdOf(f, f.json)) : [];
   if (roots !== asked) return;
