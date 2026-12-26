@@ -64,13 +64,14 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   const place = (f?: string) => (!f || f === "ROOT" ? "ROOT" : f.startsWith("ROOT/") || f.startsWith("AILLEURS") ? f : `ROOT/${f}`), folders = new Set(["ROOT", "AILLEURS"]), D = "application/vnd.google-apps.folder";
   for (const f of net.library ?? []) { const all = place(f.folder).split("/"); all.forEach((_, i) => folders.add(all.slice(0, i + 1).join("/"))); }
   const above = (id: string) => (id.includes("/") ? id.slice(0, id.lastIndexOf("/")) : "root"), called = (id: string) => (id === "root" ? "Mon Drive" : id === "ROOT" ? "DVD" : id.split("/").at(-1)!);
-  const all = net.library ? net.library.map((f, i) => ({ id: `x${i}`, name: f.name, folder: place(f.folder), size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))), md5Checksum: f.md5 }))
+  // relu à chaque demande : des essais retirent un fichier en route
+  const all = () => net.library ? net.library.map((f, i) => ({ id: `x${i}`, name: f.name, folder: place(f.folder), size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))), md5Checksum: f.md5 }))
     : Object.entries(names).flatMap(([k, list]) => list.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, folder: "ROOT", size: String(n), md5Checksum: undefined })));
   const files = (q: string) => {
     net.asked?.push(q); const within = [...q.matchAll(/'([^']*)' in parents/g)].map((m) => m[1]!), named = /^name = '([^']*)'/.exec(q)?.[1];
     if (!within.length && named === undefined) { errors.push(`tout le Drive demandé : ${q}`); return []; }
     const dirs = [...folders].filter((f) => (named === undefined ? within.includes(above(f)) : called(f) === named)).map((f) => ({ id: f, name: called(f), mimeType: D, parents: [above(f)] }));
-    return q.includes(`mimeType = '${D}'`) ? dirs : [...dirs, ...all.filter((f) => within.includes(f.folder)).map(({ folder, ...f }) => ({ ...f, parents: [folder], mimeType: /\.(jpe?g|png)$/i.test(f.name) ? "image/jpeg" : "application/octet-stream" }))];
+    return q.includes(`mimeType = '${D}'`) ? dirs : [...dirs, ...all().filter((f) => within.includes(f.folder)).map(({ folder, ...f }) => ({ ...f, parents: [folder], mimeType: /\.(jpe?g|png)$/i.test(f.name) ? "image/jpeg" : "application/octet-stream" }))];
   };
   let logins = 0, line = Promise.resolve();
   // écoute ce qui part vers le haut-parleur, sans rien changer
@@ -133,6 +134,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   await page.goto(base);
   await page.fill("#client", "123-abc.apps.googleusercontent.com");
   await page.click("#signin");
+  await page.waitForSelector("#isos:not([hidden]), #folders:not([hidden])", { state: "attached" });      // revenu de Google : la page s'est rechargée
   if (net.first !== null) await page.click(net.first ?? '#iso-list button[aria-label*="Vol. 18"]');
   const journal = () => page.evaluate(() => { dispatchEvent(new Event("pagehide")); return localStorage.getItem("lmp.journal") ?? ""; }) as Promise<string>;
   const seconds = async () => { const [m, s] = (await page.textContent("#time")).split(":").map(Number); return m * 60 + s; };
