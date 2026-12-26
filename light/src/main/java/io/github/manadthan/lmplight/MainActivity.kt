@@ -87,6 +87,7 @@ import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.InsufficientSpaceException
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
+import io.github.manadthan.lmplight.core.KaiProgress
 import io.github.manadthan.lmplight.core.KeyValueStore
 import io.github.manadthan.lmplight.core.KnownDisc
 import io.github.manadthan.lmplight.core.LightCatalog
