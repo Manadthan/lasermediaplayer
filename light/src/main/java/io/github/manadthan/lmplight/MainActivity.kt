@@ -87,6 +87,7 @@ import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.InsufficientSpaceException
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
+import io.github.manadthan.lmplight.core.KaiProgress
 import io.github.manadthan.lmplight.core.KeyValueStore
 import io.github.manadthan.lmplight.core.KnownDisc
 import io.github.manadthan.lmplight.core.LightCatalog
@@ -692,6 +693,7 @@ class MainActivity : Activity() {
      */
     private fun homeData(listed: List<CloudIso>, pinned: List<PinnedVolume>, onlyPinned: Boolean): HomeData {
         val store = PrefsStore(prefs)
+        KaiProgress.convert(store)
         val listedKeys = listed.map { it.key }.toSet()
         val isos = if (!onlyPinned) listed else listed + pinned.filter { it.isoKey !in listedKeys }
             .map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
