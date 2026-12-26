@@ -11,6 +11,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import io.github.manadthan.lmpplus.progress.*
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -445,5 +447,31 @@ class WebReferenceTest {
             }
         }
         File("$out.fields").writeText(lines.joinToString("\n", postfix = "\n"))
+    }
+
+    /** FEAT-085 A1 — deux appareils et Plus, au hasard : base, avancement local, nuage → document daté, fusionné, et ce que Light en garde. */
+    @Test fun sync() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE"); assumeTrue(out != null)
+        val r = kotlin.random.Random(85); val ids = listOf("a1b2c3d4e5f60718", "00ff00ff00ff00ff").map(ProgressKeys::dvd); val tracks = listOf("fr_vf", "dvd:128", "")
+        fun <T> maybe(p: Int, f: () -> T): T? = if (r.nextInt(100) < p) f() else null
+        fun time() = r.nextLong(1, 6) * 1_000
+        fun who() = listOf("light", "rp6", "web").random(r)
+        fun ms() = listOf(5_000L, 60_000L, 120_000L, 754_000L).random(r)
+        fun local() = ids.mapNotNull { id -> maybe(75) { id to DiscPoints((103..105).mapNotNull { e -> maybe(50) { e to (ms() to tracks.random(r)) } }.toMap(), (103..105).filter { r.nextBoolean() }.toSet()) } }.toMap()
+        fun doc() = ProgressDoc(devices = mapOf("rp6" to "RP6"), discs = ids.mapNotNull { id -> maybe(80) { id to DiscProgress(
+            (listOf("", "v2") + (103..105).map { "ep$it" }).mapNotNull { s -> maybe(50) { s to Stamped(maybe(75) { ResumeData(3, ms(), listOf(0L, 9L).random(r), tracks.random(r), if (s.isEmpty()) listOf("a", "b") else emptyList()) }, time(), who()) } }.toMap(),
+            maybe(70) { Stamped(maybe(80) { BookmarkData(r.nextInt(103, 106), listOf(0, 5).random(r), ms()) }, time(), who()) },
+            (103..105).mapNotNull { e -> maybe(50) { "$e" to WatchMark(r.nextInt(4) > 0, time(), who()) } }.toMap()) } }.toMap())
+        fun json(d: ProgressDoc) = String(ProgressCodec.encode(d))
+        fun json(l: Map<String, DiscPoints>) = l.entries.joinToString(",", "{", "}") { (k, d) ->
+            val points = d.points.entries.joinToString(",") { (e, p) -> """"$e":{"ms":${p.first},"track":"${p.second}"}""" }
+            """"$k":{"points":{$points},"seen":[${d.seen.sorted().joinToString(",")}]}"""
+        }
+        File("$out.sync").printWriter().use { w -> repeat(1_500) {
+            val base = doc(); val here = local(); val cloud = doc(); val now = r.nextLong(3, 9) * 1_000
+            val stamped = LightProgressRules.stamp(base, here, now, "web", "iPhone"); val merged = LightProgressRules.settle(ProgressMerge.merge(stamped, cloud))
+            assertEquals("stable", merged, LightProgressRules.settle(ProgressMerge.merge(merged, merged)))
+            w.println(listOf(json(base), json(here), json(cloud), "$now", json(stamped), json(merged), json(LightProgressRules.local(merged))).joinToString("\t"))
+        } }
     }
 }

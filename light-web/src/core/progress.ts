@@ -69,6 +69,19 @@ export class Progress {
     delete this.disc(known.id).points[key]; if (known.last?.key === key) delete known.last; this.save();
   }
 
+  /** FEAT-085 — tout, par identifiant de disque ; et ce qui revient des autres appareils, qui remplace. Vrai si quelque chose change. */
+  all(): Record<string, Kept> { return this.discs; }
+  replace(all: Record<string, Kept>): boolean {
+    let changed = false;
+    for (const [id, k] of Object.entries(all)) {
+      const old = this.disc(id), text = (x: Kept) => JSON.stringify([Object.entries(x.points).map(([e, p]) => [e, p.ms, p.track]), [...x.seen].sort((a, b) => a - b)]);
+      if (text(old) !== text(k)) { this.discs[id] = k; changed = true; }
+    }
+    if (!changed) return false;
+    for (const f of Object.values(this.files)) { const p = f.last && this.discs[f.id]?.points[f.last.key]; if (p) f.last!.ms = p.ms; else delete f.last; }
+    this.save(); return true;
+  }
+
   /** Avancement d'un ISO, sans l'ouvrir. */
   of(file: string): Summary {
     const k = this.files[file], d = k && this.discs[k.id];

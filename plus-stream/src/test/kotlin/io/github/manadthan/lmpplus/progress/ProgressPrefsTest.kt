@@ -78,4 +78,15 @@ class ProgressPrefsTest {
         assertEquals("159", bms["0123456789abcdef0123456789abcdef|watched"])
         assertEquals(754_000L, resume["$key|time"])
     }
+
+    /** FEAT-085 S6 — les reprises par épisode de LMP Light traversent Plus : ni effacées, ni redatées, ni écrites dans ses préférences. */
+    @Test fun lightPointsAreLeftAlone() {
+        val resume = resumePrefs(); val bms = bookmarkPrefs(); val point = Stamped(ResumeData(103, 60_000, 0, "fr_vf"), 500, "tab")
+        val base = ProgressDoc(discs = mapOf(key to DiscProgress(resume = mapOf("ep103" to point, "" to Stamped(ResumeData(1, 5, 5, "DIRECT"), 500, "rp6")))))
+        val doc = ProgressMerge.stamp(base, ProgressPrefs.keepForeign(base, emptyMap()), 1_000, "rp6").discs.getValue(key)
+        assertEquals(point, doc.resume["ep103"]); assertEquals(Stamped<ResumeData>(null, 1_000, "rp6"), doc.resume[""])
+        val current = ProgressPrefs.read(resume, bms)
+        assertEquals(0, ProgressPrefs.write(current, ProgressPrefs.keepForeign(base, current), MapEditor(resume), MapEditor(bms), 1))
+        assertTrue(resume.keys.none { "ep103" in it })
+    }
 }

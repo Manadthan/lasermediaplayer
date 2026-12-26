@@ -23,6 +23,15 @@ object ProgressPrefs {
     private val RESUME_FIELDS = listOf("title", "time", "length", "mode", "options")
     private const val PREFIX = "DVD_VIDEO|"
 
+    private val SLOT = Regex("""^(?:v\d+)?$""")
+
+    /** FEAT-085 — [current] complété des reprises de [baseline] que Plus ne garde pas (celles de LMP Light, par épisode) : ni perdues ni redatées. */
+    fun keepForeign(baseline: ProgressDoc, current: Map<String, DiscValues>): Map<String, DiscValues> =
+        (baseline.discs.keys + current.keys).associateWith { disc ->
+            val others = baseline.discs[disc]?.resume.orEmpty().filterKeys { !SLOT.matches(it) }.mapNotNull { (s, st) -> st.value?.let { s to it } }
+            (current[disc] ?: DiscValues()).let { it.copy(resume = it.resume + others) }
+        }
+
     /** La progression lue dans les préférences `discs` ([resume]) et `plus_episode_bookmarks` ([bookmarks]). */
     fun read(resume: Map<String, *>, bookmarks: Map<String, *>): Map<String, DiscValues> {
         val out = HashMap<String, DiscValues>()
@@ -79,7 +88,7 @@ object ProgressPrefs {
         for (disc in (current.keys + target.keys).filter(ProgressKeys::isSynced).toSortedSet()) {
             val cur = current[disc] ?: DiscValues()
             val want = target[disc] ?: DiscValues()
-            for (slot in (cur.resume.keys + want.resume.keys).toSortedSet()) {
+            for (slot in (cur.resume.keys + want.resume.keys).filter(SLOT::matches).toSortedSet()) {
                 val a = cur.resume[slot]
                 val b = want.resume[slot]
                 if (a == b) continue

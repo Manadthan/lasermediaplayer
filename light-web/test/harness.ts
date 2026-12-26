@@ -53,7 +53,7 @@ after(async () => { await browser?.close(); server?.close(); await file?.close()
 /** Fichier du faux Drive : [path] sur le disque, ou [body]. */
 export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string }
 /** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
-export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; library?: Fake[]; first?: string | null; seen?: string[]; /** Faux : dossiers à choisir. */ roots?: false; asked?: string[] }) {
+export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; /** Avancement partagé (FEAT-085) : fichiers, à qui ils sont, portées refusées à la connexion ; chaque appel. */ cloud?: { text: string; ours: boolean }[]; calls?: string[]; noWrite?: boolean; library?: Fake[]; first?: string | null; seen?: string[]; /** Faux : dossiers à choisir. */ roots?: false; asked?: string[] }) {
   const context = await browser.newContext({ viewport: { width: 844, height: 390 } }), page = await context.newPage();
   const errors: string[] = [], outside: string[] = [], names: Record<string, [string, number][]> = {
     ".iso": [["DBGT_01 essai.iso", 5e9], ["DRAGONBALL_Z_42.iso", 5e9], ["DBZ_VOL_18.iso", size]], ".flac": [...(net.mute ? [] : [["DBZ_103_FR_essai.flac", voiceSize], ["DBZ_104_FR_essai.flac", voiceSize]]),
@@ -73,7 +73,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     const dirs = [...folders].filter((f) => (named === undefined ? within.includes(above(f)) : called(f) === named)).map((f) => ({ id: f, name: called(f), mimeType: D, parents: [above(f)] }));
     return q.includes(`mimeType = '${D}'`) ? dirs : [...dirs, ...all().filter((f) => within.includes(f.folder)).map(({ folder, ...f }) => ({ ...f, parents: [folder], mimeType: /\.(jpe?g|png)$/i.test(f.name) ? "image/jpeg" : "application/octet-stream" }))];
   };
-  let logins = 0, line = Promise.resolve();
+  let granted = "", logins = 0, line = Promise.resolve();
   // écoute ce qui part vers le haut-parleur, sans rien changer
   await page.addInitScript(() => {
     const connect = AudioNode.prototype.connect as (this: AudioNode, ...a: unknown[]) => unknown;
@@ -103,13 +103,28 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
     const u = new URL(route.request().url()), h = { "access-control-allow-origin": "*" };
     if (u.hostname === "accounts.google.com") {
       logins++; net.expired = false;
-      const q = u.searchParams, back = `${q.get("redirect_uri")}#state=${q.get("state")}&access_token=JETON${logins}&expires_in=3599&scope=${encodeURIComponent(q.get("scope")!)}`;
+      const q = u.searchParams; granted = q.get("scope")!.split(" ").filter((x) => !net.noWrite || /readonly/.test(x)).join(" ");
+      const back = `${q.get("redirect_uri")}#state=${q.get("state")}&access_token=JETON${logins}&expires_in=3599&scope=${encodeURIComponent(granted)}`;
       return route.fulfill({ status: 200, contentType: "text/html", body: `<script>location.replace(${JSON.stringify(back)})</script>` });
     }
     if (u.hostname !== "www.googleapis.com") { outside.push(u.href); return route.abort(); }
     if (net.down) return route.abort();
     if (net.expired || !/^Bearer JETON/.test(route.request().headers().authorization ?? "")) return route.fulfill({ status: 401, headers: h, body: "{}" });
     if (u.searchParams.get("fields") === "name") return route.fulfill({ status: 200, headers: h, json: { name: called(decodeURIComponent(u.pathname.split("/").at(-1)!)) } });
+    if (net.cloud) {
+      const kept = /\/y(\d+)$/.exec(u.pathname), method = route.request().method(), upload = u.pathname.startsWith("/upload/"), hears = { ...h, "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+      if (method === "OPTIONS") return route.fulfill({ status: 204, headers: hears });
+      if (/^name = 'lmpplus-progress.json'/.test(u.searchParams.get("q") ?? "")) { net.calls?.push("find"); return route.fulfill({ status: 200, headers: h, json: { files: net.cloud.map((c, i) => ({ id: `y${i}`, name: "lmpplus-progress.json", size: String(Buffer.byteLength(c.text)) })) } }); }
+      if (kept && !upload) { net.calls?.push("read"); return route.fulfill({ status: 200, headers: h, body: net.cloud[Number(kept[1])]!.text }); }
+      if (upload) {
+        const f = kept ? net.cloud[Number(kept[1])]! : null, sent = route.request().postData() ?? "", scopes = granted.split(" "); net.calls?.push(method === "PATCH" ? "replace" : "create");
+        if (!scopes.includes("https://www.googleapis.com/auth/drive") && (!scopes.includes("https://www.googleapis.com/auth/drive.file") || (f && !f.ours))) return route.fulfill({ status: 403, headers: h, body: '{"error":{"errors":[{"reason":"appNotAuthorizedToFile"}]}}' });
+        if (f) { assert.equal(method, "PATCH"); f.text = sent; return route.fulfill({ status: 200, headers: h, json: { id: u.pathname.split("/").at(-1) } }); }
+        assert.equal(method, "POST"); const parts = sent.split(/--lmp-[\w-]+(?:--)?/).filter((x: string) => x.trim()).map((x: string) => x.split("\r\n\r\n")[1]!.trim());
+        assert.deepEqual(JSON.parse(parts[0]!), { name: "lmpplus-progress.json", parents: ["ROOT"], mimeType: "application/json" });
+        net.cloud.push({ text: parts[1]!, ours: true }); return route.fulfill({ status: 200, headers: h, json: { id: `y${net.cloud.length - 1}` } });
+      }
+    }
     if (u.searchParams.get("alt") !== "media") return route.fulfill({ status: 200, headers: h, json: { files: files(u.searchParams.get("q")!) } });
     if (u.pathname.endsWith("/c1")) return route.fulfill({ status: 206, headers: h, body: CATALOG });
     if (/\/t\d$/.test(u.pathname)) {
@@ -138,7 +153,10 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   if (net.first !== null) await page.click(net.first ?? '#iso-list button[aria-label*="Vol. 18"]');
   const journal = () => page.evaluate(() => { dispatchEvent(new Event("pagehide")); return localStorage.getItem("lmp.journal") ?? ""; }) as Promise<string>;
   const seconds = async () => { const [m, s] = (await page.textContent("#time")).split(":").map(Number); return m * 60 + s; };
-  const until = async (what: string, ok: () => Promise<boolean>, ms = 20_000) => { for (const t = Date.now(); !(await ok()); await page.waitForTimeout(100)) assert.ok(Date.now() - t < ms, `${what}\n${await journal()}`); };
+  /** Attend [ok] ; une page en train de se recharger répond « pas encore ». */
+  const until = async (what: string, ok: () => Promise<boolean>, ms = 20_000) => {
+    for (const t = Date.now(); !(await ok().catch((e: Error) => { if (/context was destroyed/.test(e.message)) return false; throw e; })); await page.waitForTimeout(100)) if (Date.now() - t >= ms) assert.fail(`${what}\n${await journal()}`);
+  };
   const loud = () => page.evaluate(() => { const n = (globalThis as Record<string, unknown>).ear as AnalyserNode | undefined; if (!n) return 0; const b = new Float32Array(n.fftSize); n.getFloatTimeDomainData(b); return Math.sqrt(b.reduce((x, y) => x + y * y, 0) / b.length); }) as Promise<number>;
   const wake = () => page.mouse.click(420, 270);
   const tap = (id: string) => page.evaluate((x: string) => document.getElementById(x)!.click(), id) as Promise<void>;
@@ -154,7 +172,7 @@ export async function session(net: { mbit: number; expired?: boolean; down?: boo
   }) as Promise<number[][]>;
   /** Lecture en cours, avec du son. */
   const heard = async (what: string) => until(what, async () => (await page.isHidden("#message")) && (await loud()) > 0.0005, 30_000);
-  return { page, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, start, logins: () => logins, close: () => context.close() };
+  return { page, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, start, logins: () => logins, granted: () => granted, close: () => context.close() };
 }
 
 /** Une page laissée ouverte par un échec fausserait les mesures des tests suivants. */

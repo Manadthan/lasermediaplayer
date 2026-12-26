@@ -1,5 +1,6 @@
-/** FEAT-070 — Google Drive en lecture seule : dossiers choisis et lecture par plages. */
+/** FEAT-070 — Google Drive : dossiers choisis et lecture par plages. Rien n'y est écrit, sauf le fichier d'avancement (FEAT-085). */
 import type { ByteSource } from "./bytes.ts";
+import { WriteDenied } from "./auth.ts";
 import { isCatalog } from "./catalog.ts";
 import { gtEpisodeOf, ownedByGt } from "./series.ts";
 
@@ -16,7 +17,7 @@ export interface Tree { root: string; files: IsoFile[]; folders: Map<string, str
 interface Row { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string }
 export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
 
-const API = "https://www.googleapis.com/drive/v3/files";
+const API = "https://www.googleapis.com/drive/v3/files", UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER = "application/vnd.google-apps.folder", MAX_FOLDERS = 500, MAX_DEPTH = 8, BATCH = 20;
 const inside = (id: string) => `'${id.replace(/[\\']/g, "")}' in parents`;
 const fileOf = (f: Row): IsoFile => ({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime, folder: f.parents?.[0], md5: f.md5Checksum, ...(f.mimeType?.startsWith("image/") ? { picture: true as const } : {}) });
@@ -82,6 +83,24 @@ export class Drive {
       json: f.size > 0 && f.size <= 1024 * 1024 ? await this.source(f).read(0, f.size).then((b) => new TextDecoder().decode(b), (e: unknown) => { if (e instanceof DriveError && e.kind === "auth") throw e; return null; }) : null,
     })));
     return found.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1));
+  }
+
+  /** Avancement partagé (FEAT-085) : fichiers à soi nommés [name], où qu'ils soient ; leur texte ; les remplacer, ou en créer un. */
+  async named(name: string): Promise<string[]> { return (await this.query(`name = '${name}' and mimeType != '${FOLDER}' and 'me' in owners`)).slice(0, 5).map((f) => f.id); }
+  async text(id: string): Promise<string> { return new TextDecoder().decode(await this.request(`${API}/${encodeURIComponent(id)}?alt=media`)); }
+  async replace(id: string, text: string): Promise<void> { await this.send("PATCH", `${UPLOAD}/${encodeURIComponent(id)}?uploadType=media&fields=id`, "application/json", text); }
+  async create(folder: string, name: string, text: string): Promise<string> {
+    const cut = `lmp-${crypto.randomUUID()}`, part = (body: string) => `--${cut}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${body}\r\n`;
+    return (await this.send("POST", `${UPLOAD}?uploadType=multipart&fields=id`, `multipart/related; boundary=${cut}`, `${part(JSON.stringify({ name, parents: [folder], mimeType: "application/json" }))}${part(text)}--${cut}--`)).id;
+  }
+  /** Un seul essai : la synchronisation suivante refera ce qui a raté. */
+  private async send(method: string, url: string, type: string, body: string): Promise<{ id: string }> {
+    let r: Response, back: string;
+    try { r = await this.net.fetch(url, { method, headers: { Authorization: `Bearer ${this.token()}`, "Content-Type": type }, body, cache: "no-store", signal: AbortSignal.timeout(BODY_MS) }); back = await r.text(); }
+    catch { throw new DriveError("network", "envoi impossible"); }
+    if ((r.status === 403 && !QUOTA.test(back)) || r.status === 404) throw new WriteDenied("écriture refusée par Google");         // 404 : fichier d'une autre appli, lu mais pas à nous
+    if (!r.ok) throw failure(r.status, back);
+    return JSON.parse(back) as { id: string };
   }
 
   private async query(what: string): Promise<Row[]> {

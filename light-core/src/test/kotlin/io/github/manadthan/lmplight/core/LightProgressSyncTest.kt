@@ -8,6 +8,8 @@ import io.github.manadthan.lmpplus.progress.ProgressKeys
 import io.github.manadthan.lmpplus.progress.ProgressMerge
 import io.github.manadthan.lmpplus.progress.ProgressRemote
 import io.github.manadthan.lmpplus.progress.ProgressSync
+import io.github.manadthan.lmpplus.progress.ProgressSyncRun
+import io.github.manadthan.lmpplus.progress.ResumeData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -44,20 +46,19 @@ class LightProgressSyncTest {
         watched.mark(104)
 
         val bridge = LightProgressBridge(store, "Tab S3")
-        val local = bridge.readLocalValues()
+        val local = bridge.readLocal()
         val discKey = ProgressKeys.dvd(discId)
         assertTrue(ProgressKeys.isSynced(discKey))
         val dv = local[discKey]!!
-        assertEquals(setOf(104), dv.watched)
-        assertEquals(BookmarkData(103, 0, 754_000L), dv.bookmark)
-        assertEquals(754_000L, dv.resume["ep103"]?.timeMs)
-        assertEquals("fr_vf", dv.resume["ep103"]?.mode)
+        assertEquals(DiscPoints(mapOf(103 to (754_000L to "fr_vf")), setOf(104)), dv)
 
         // Réinstallation sur un store vierge après synchro
         val remote = FakeRemote()
         val out1 = bridge.sync(remote, canWrite = true, nowMs = 1_000_000L)
         assertEquals(ProgressSync.Status.SENT, out1.status)
-        assertNotNull(remote.data)
+        val sent = ProgressCodec.decode(remote.data!!).discs[discKey]!!
+        assertEquals(BookmarkData(103, 0, 754_000L), sent.bookmark?.value)
+        assertEquals(ResumeData(103, 754_000L, 0L, "fr_vf"), sent.resume["ep103"]?.value)
 
         val store2 = MemStore()
         val bridge2 = LightProgressBridge(store2, "Tab S3 #2")
@@ -99,6 +100,41 @@ class LightProgressSyncTest {
         val mergedDoc = ProgressCodec.decode(remote.data!!)
         assertEquals(106, mergedDoc.discs[discKey]?.bookmark?.value?.episode)
         assertEquals(300_000L, ResumeStore(store, discId).get(106)?.positionMs)
+    }
+
+    /** FEAT-085 S6 — Plus, comme `ProgressSyncHost` : ne connaît que le disque, la version de film et le marque-page. */
+    private fun plus(remote: ProgressRemote, base: ProgressDoc, now: Long, resume: Map<String, ResumeData> = emptyMap(), bookmark: BookmarkData? = null, seen: Set<Int> = emptySet()) =
+        ProgressSyncRun.run(base, mapOf(ProgressKeys.dvd(discId) to DiscValues(resume, bookmark, seen)), listOf(ProgressSyncRun.Source(remote, true, "drive")), now, "rp6", "RP6").merged!!
+
+    @Test fun f085NeitherAppErasesTheOther() {
+        val key = ProgressKeys.dvd(discId); val remote = FakeRemote(); val store = MemStore(); val film = ResumeData(1, 60_000L, 90_000L, "DIRECT")
+        val base = plus(remote, ProgressDoc.EMPTY, 1_000L, mapOf("" to film, "v2" to film))
+        ResumeStore(store, discId).save(103, 754_000L, chapters, "fr_vf"); ResumeStore(store, discId).save(104, 60_000L, chapters, "dvd:128")
+        val light = LightProgressBridge(store, "Tab S3")
+        assertEquals(ProgressSync.Status.SENT, light.sync(remote, true, 2_000L).status)
+        assertEquals(ProgressSync.Status.UP_TO_DATE, light.sync(remote, true, 3_000L).status)
+        val second = plus(remote, base, 4_000L, mapOf("" to film, "v2" to film)); val sent = remote.writes
+        plus(remote, second, 5_000L, mapOf("" to film, "v2" to film), second.discs[key]!!.bookmark!!.value)
+        assertEquals("rien de neuf, rien d'envoyé", sent, remote.writes)
+        light.sync(remote, true, 6_000L)
+        val d = ProgressCodec.decode(remote.data!!).discs[key]!!
+        assertEquals(film, d.resume[""]?.value); assertEquals(film, d.resume["v2"]?.value)
+        assertEquals(754_000L, ResumeStore(store, discId).get(103)?.positionMs); assertEquals("dvd:128", ResumeStore(store, discId).get(104)?.trackId)
+    }
+
+    @Test fun f085NewerPlusBookmarkAndWatchedWin() {
+        val remote = FakeRemote(); val store = MemStore(); val points = ResumeStore(store, discId)
+        points.save(103, 120_000L, chapters, "fr_vf"); points.save(105, 90_000L, chapters, "fr_vf")
+        val light = LightProgressBridge(store, "Tab S3"); light.sync(remote, true, 1_000L)
+        val base = plus(remote, ProgressDoc.EMPTY, 2_000L)
+        val next = plus(remote, base, 3_000L, bookmark = BookmarkData(103, 5, 754_000L))
+        light.sync(remote, true, 4_000L)
+        assertEquals("avancé sur Plus", 754_000L, points.get(103)?.positionMs); assertEquals("fr_vf", points.get(103)?.trackId)
+        plus(remote, next, 5_000L, bookmark = BookmarkData(103, 5, 1_460_000L), seen = setOf(103))
+        light.sync(remote, true, 6_000L)
+        assertNull("fini sur Plus : plus rien à reprendre", points.get(103)); assertTrue(WatchedStore(store, discId).isWatched(103))
+        assertEquals("l'autre épisode reste", 90_000L, points.get(105)?.positionMs)
+        assertEquals("le marque-page de Plus reste à Plus", 5, ProgressCodec.decode(remote.data!!).discs[ProgressKeys.dvd(discId)]!!.bookmark?.value?.dvdTitle)
     }
 
     @Test fun a3ErrorsPreserveLocalProgressWithoutThrowing() {

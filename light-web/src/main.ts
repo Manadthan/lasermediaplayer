@@ -9,6 +9,8 @@ import { SpuTrack, type SpuImage } from "./core/spu.ts";
 import { forgetImages } from "./images.ts";
 import { ArrangeView } from "./arrangeview.ts";
 import { FolderView } from "./folderview.ts";
+import { SyncView } from "./syncview.ts";
+import { localOf } from "./core/sync.ts";
 import { Choices, type Kept } from "./core/choices.ts";
 import { CdPlayer } from "./cdplayer.ts";
 import { CdView } from "./cdview.ts";
@@ -90,7 +92,7 @@ function signIn() {
   write("state", state); write("playing", null);
   log("Google : ouverture de la connexion");
   journal.save();
-  location.assign(authorizeUrl(id, new URL(".", location.href).href.split(/[?#]/)[0]!, state));
+  location.assign(authorizeUrl(id, new URL(".", location.href).href.split(/[?#]/)[0]!, state, sharing.wanted));
 }
 
 /** « Reprendre » ; son ISO n'est plus sur Drive : rien à reprendre, mais tout reste gardé. */
@@ -111,6 +113,7 @@ function home() {
   $("album").hidden = busy || !cds.opened;
   $("arrange").hidden = !connected() || !ranger.opened || folders.opened;
   $("folders").hidden = !connected() || !folders.opened;
+  $("sharing").hidden = $("isos").hidden || !roots(); sharing.show();
   $("choose-folders").hidden = !connected() || folders.opened;
 }
 
@@ -197,6 +200,17 @@ const ranger = new ArrangeView({
 });
 // CD audio : lus par la page elle-même, le fil de lecture peut dormir écran éteint
 const cdDrive = new Drive(() => token?.value ?? "", { fetch: (...a) => fetch(...a), now: () => performance.now(), log, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+/** Avancement partagé avec les autres appareils, Light et Plus (FEAT-085). */
+const sharing = new SyncView({
+  element, read, write, log, folder: () => (connected() ? roots()?.dvd.id ?? null : null), granted: () => (connected() ? token!.write ?? null : null), signIn, playing: () => !$("player").hidden,
+  local: () => advance.all(),
+  apply: (doc) => {
+    if (!advance.replace(localOf(doc))) return;
+    const id = saved && advance.known(saved.file.id)?.id, at = id ? advance.point(id, keyOf(saved!.episode)) : null;
+    if (id) { saved = at ? { ...saved!, position: at.ms * 90, track: at.track || saved!.track } : null; write("saved", saved); offer(); }
+    if (file) { if (episodes.length) showTitles(allTitles); } else showFiles();
+  },
+}, cdDrive);
 const cds = new CdView(new CdPlayer((f, signal) => cdDrive.source(f, signal), () => token?.expiresAt ?? 0, log), {
   kept, arrange: (all, e) => { if (e.discs) ranger.box("box_cd|", e.title, e.discs.map((d) => d.cd.id)); else ranger.cd(all, e.cd); },
   element, picture, enlarge, read, write, log, connected, signIn, shown: (open) => { if (open && !place.series && !place.box) scrolled = scrollY; if (!open) showFiles(); home(); if (!open) requestAnimationFrame(() => scrollTo(0, scrolled)); },
@@ -222,8 +236,8 @@ function showTitles(all: boolean) {
     more.setAttribute("aria-label", `Autres actions : ${labelEpisode(ep)}`); more.onclick = () => { const was = menu.hidden; for (const m of document.querySelectorAll<HTMLElement>("#episodes .menu")) m.hidden = true; menu.hidden = !was; };
     const act = (text: string, action: () => void) => { const b = element("button", "", text); b.onclick = action; menu.append(b); }, change = (action: () => void) => () => { action(); showTitles(allTitles); };
     act("Lire depuis le début", () => play(ep, 0));
-    act(seen ? "Marquer comme non vu" : "Marquer comme vu", change(() => advance.mark(discId, key, !seen)));
-    if (at) act("Effacer la reprise", change(() => { advance.clear(file!.id, key); if (saved?.file.id === file!.id && saved.episode.title === ep.title) { saved = null; write("saved", null); } }));
+    act(seen ? "Marquer comme non vu" : "Marquer comme vu", change(() => { advance.mark(discId, key, !seen); sharing.soon(); }));
+    if (at) act("Effacer la reprise", change(() => { advance.clear(file!.id, key); if (saved?.file.id === file!.id && saved.episode.title === ep.title) { saved = null; write("saved", null); } sharing.soon(); }));
     $("episodes").append(li);
   }
   $("all-titles").hidden = all || !episodes.some((ep) => ep.minor);
@@ -538,6 +552,7 @@ function finish() {
   sound.pause(); presenter?.clear(); presenter = null; episode = null;
 }
 function closePlayer() {
+  const was = !$("player").hidden;
   stopCountdown();
   finish();
   send({ type: "stop" });
@@ -546,6 +561,7 @@ function closePlayer() {
   $("player").hidden = true; pace(1); bolt(false); compare(null); $("skip").hidden = true; clearTimeout(tapTimer); tapTimer = undefined; $("tapped").hidden = true;
   if (file) showTitles(allTitles);
   home();
+  if (was) sharing.now();
 }
 /** Écarts image / son : médiane et p95 en valeur absolue. */
 const gaps = (d: { median: number; p95: number; max: number }) => (d.max ? `, écart image/son méd ${d.median.toFixed(1)} p95 ${d.p95.toFixed(1)} max ${d.max.toFixed(0)} ms` : "");
@@ -806,7 +822,7 @@ $("seek").oninput = () => { seeking = true; hideAt = Infinity; };
 $("seek").onchange = () => { seeking = false; jump((Number($<HTMLInputElement>("seek").value) / 1000) * duration); };
 $("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, input, #bar, #panel, #split")) return; if (locked) hint(); else tapped(e.clientX); };
 document.addEventListener("visibilitychange", () => {
-  log(document.hidden ? "page en arrière-plan" : "page au premier plan");
+  log(document.hidden ? "page en arrière-plan" : "page au premier plan"); if (!document.hidden) sharing.home();
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }
   lastFrame = 0;
 });
@@ -824,6 +840,6 @@ if (back !== null) {
   if (typeof back === "string") { notice(back); log(`Google : ${back}`); }
   else { token = back; write("token", back); log(`Google : connecté pour ${Math.round((back.expiresAt - Date.now()) / 60_000)} min`); }
 }
-if (connected()) { send({ type: "token", token: token!.value }); showFiles(); if (roots()) list(); else { cds.clear(); folders.open(); } }
+if (connected()) { send({ type: "token", token: token!.value }); showFiles(); if (roots()) { list(); sharing.home(); } else { cds.clear(); folders.open(); } }
 home();
 requestAnimationFrame(frame);
