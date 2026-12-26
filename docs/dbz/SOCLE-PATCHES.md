@@ -18,7 +18,7 @@ modifications du socle.
 | — | FEAT-051 | aucune | dos de la boîte dans LMP Light : fichiers `light/`, `light-core/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |
 | — | FEAT-053 | aucune | image du disque dans LMP Light : fichiers `light/`, `light-core/`, `docs/dbz/` |
 | — | FEAT-045 | aucune | DVD entrelacés dans LMP Light (bonne trame, zones fixes sans peigne) : fichiers `light/`, `light-core/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |
-| — | FEAT-086 | aucune | coffrets nommés par les dossiers de Drive : fichiers `light-core/`, `light-web/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |
+| — | FEAT-087 | aucune | coffrets nommés par les dossiers de Drive : fichiers `light-core/`, `light-web/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |
 | — | FEAT-062 | aucune | disques Dragon Box US dans LMP Light : fichiers `light/`, `light-core/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |
 | — | FEAT-066 | aucune | coffrets en une case dans LMP Light : fichiers `light/`, `light-core/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |
 | — | FEAT-052 | aucune | disques Dragon Ball GT dans LMP Light : fichiers `light/`, `light-core/`, `docs/dbz/` ; aucun fichier amont ni `plus*` touché |

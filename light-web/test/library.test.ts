@@ -80,7 +80,7 @@ test("FEAT-084 A1 : un disque copié à côté rejoint le dossier de sa série",
   assert.deepEqual(s["Dragon Ball GT"], ["DBGT_03"]); assert.deepEqual(s["Mélange"], ["DBZ_VOL_19", "MAIRIE_CITY_SEASON_1_DISC_1"]); assert.deepEqual(s["Mairie City"], ["MAIRIE_CITY_SEASON_2_DISC_1"]); assert.deepEqual(s["Dragon Ball Z"], ["DRAGONBALL_Z_18"]);
 });
 
-test("FEAT-086 A1 : série/coffret/ sur Drive ; un « / » dans un nom ne fait pas deux dossiers", async () => {
+test("FEAT-087 A1 : série/coffret/ sur Drive ; un « / » dans un nom ne fait pas deux dossiers", async () => {
   const { isos, images, folders } = load("niveaux.txt"), all = arrange(isos, images, folders), boxes = (name: string) => entries(all.find((s) => s.name === name)!).map((e) => `${e.box?.name ?? e.discs[0]!.label} ${e.discs.map((d) => d.box?.number ?? "-").join(" ")}`);
   assert.deepEqual(boxes("Dragon Box (Japan)"), ["Dragon Box GT 1 2 3 12", "Dragon Box The Movies 1 2", "Livret -"]);
   assert.deepEqual(boxes("Dragon Box (North America)"), ["Dragon Box 1 1 2", "Dragon Box 10 1 2 5", "Coffret 3, disque 1 -"]);

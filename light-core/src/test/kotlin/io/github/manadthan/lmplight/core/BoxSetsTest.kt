@@ -233,12 +233,12 @@ class BoxSetsTest {
         for (bad in listOf("", "x", "2", "2;", ";k")) { store.put("box_disc|a", bad); assertNull(bad, choices.get("a")) }
     }
 
-    // --- FEAT-086 : série/coffret/ sur Drive
+    // --- FEAT-087 : série/coffret/ sur Drive
 
     private val gt = listOf("01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "SP").map { "ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_$it" }
     private val films = movies.map { "ISO/Dragon Box (Japan)/Dragon Box The Movies/$it" }
 
-    @Test fun f086TwoLevelsNameSeriesAndBox() {
+    @Test fun f087TwoLevelsNameSeriesAndBox() {
         val s = shelf(*(gt + films).toTypedArray())
         assertEquals("Dragon Box (Japan)", s.single().name)
         assertEquals(listOf("Dragon Box GT${(1..12).toList()}", "Dragon Box The Movies${(1..8).toList()}"), s.shape())
@@ -249,7 +249,7 @@ class BoxSetsTest {
         assertEquals(listOf("Volume 1", "Volume 1"), shelf(*(gt + films).toTypedArray()).single().discs.filter { it.box!!.number == 1 }.map { it.label })
     }
 
-    @Test fun f086SeasonsVolumesAndUnnumberedDiscs() {
+    @Test fun f087SeasonsVolumesAndUnnumberedDiscs() {
         val us = arrayOf("NA/Dragon Box 1/DRAGON_BOX_S1_D1", "NA/Dragon Box 1/DRAGON_BOX_S1_D2", "NA/Dragon Box 2/DRAGON_BOX_S2_D1", "NA/Dragon Box 2/DRAGON_BOX_S2_D2")
         assertEquals(listOf("Dragon Box 1[1, 2]", "Dragon Box 2[1, 2]"), shelf(*us).shape())
         assertEquals(listOf("Disque 1", "Disque 2", "Disque 1", "Disque 2"), shelf(*us).single().discs.map { it.label })
@@ -258,7 +258,7 @@ class BoxSetsTest {
         assertEquals("volumes DBZ : le dossier décide", listOf("Lot[18, 21]"), shelf("Z/Lot/DBZ_VOL_18", "Z/Lot/DBZ_VOL_21").shape())
     }
 
-    @Test fun f086OneLevelLoneDiscAndLooseDiscs() {
+    @Test fun f087OneLevelLoneDiscAndLooseDiscs() {
         assertEquals("un seul niveau : comme avant", listOf("Saison 1[1, 2]"), shelf("ISO/Show/SHOW_S1_D1", "ISO/Show/SHOW_S1_D2").shape())
         assertEquals("coffret d'un disque : une case ; disques hors coffret après", listOf("DBGT 01", "DSSD10371", "Bonus"),
             shelf("J/GT/DBGT_01", "J/Films/DSSD10371", "J/Bonus").shape().sortedBy { listOf("DBGT 01", "DSSD10371", "Bonus").indexOf(it) })
@@ -266,7 +266,7 @@ class BoxSetsTest {
         assertEquals("au-dessus de DVD et ISO : ignoré", "Show", shelf("Média/DVD/ISO/Show/SHOW_S1_D1").single().name)
     }
 
-    @Test fun f086LoneDiscJoinsItsBox() {
+    @Test fun f087LoneDiscJoinsItsBox() {
         assertEquals(listOf("Dragon Box GT[1, 2]", "Films[1, 2]"),
             shelf("DBGT_02", "J/Dragon Box GT/DBGT_01", "J/Films/DSSD10371", "J/Films/DSSD10372").shape())
         val us = arrayOf("NA/Un/DRAGON_BOX_S1_D1", "NA/Un/DRAGON_BOX_S1_D2", "NA/Deux/DRAGON_BOX_S2_D1")
@@ -276,7 +276,7 @@ class BoxSetsTest {
         assertNull(s.single().discs.first { it.isoKey == "DRAGON_BOX_S3_D1" }.box)
     }
 
-    @Test fun f086ChoicesByHandWin() {
+    @Test fun f087ChoicesByHandWin() {
         val ids = arrayOf("J/GT/DBGT_01", "J/GT/DBGT_02", "J/GT/DBGT_03", "J/Films/DSSD10371", "J/Films/DSSD10372")
         choices.separate(listOf(ids[0]))
         assertEquals(listOf("Films[1, 2]", "DBGT 01", "GT[2, 3]").toSet(), shelf(*ids).shape().toSet())

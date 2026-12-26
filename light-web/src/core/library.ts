@@ -10,7 +10,7 @@ import { US_NAME, usDisc, type UsDisc } from "./us.ts";
 
 export const OTHER = "Autres DVD";
 /** Place du disque d'après son nom ; [auto] faux : jamais mis en coffret d'office. */
-interface Slot { group: string; base: string; part: string | null; number: number | null; explicit: boolean; auto: boolean; /** Clé du coffret ; [folder] : dossier de 2e niveau qui le fait et le nomme (FEAT-086). */ key: string; folder: string | null }
+interface Slot { group: string; base: string; part: string | null; number: number | null; explicit: boolean; auto: boolean; /** Clé du coffret ; [folder] : dossier de 2e niveau qui le fait et le nomme (FEAT-087). */ key: string; folder: string | null }
 /** Coffret du disque : clé commune, nom, numéro de la pastille. */
 export interface Box { key: string; name: string; number: number }
 export interface ShelfDisc { file: IsoFile; label: string; detail: string; episodes: [number, number] | null; cover: IsoFile | null; slot: Slot; box: Box | null;
@@ -68,7 +68,7 @@ interface Placed { file: IsoFile; name: DiscName; volume: number | null; gt: num
 /** Dossiers de rangement qui ne nomment pas une série. */
 const PLAIN = new Set(["iso", "isos", "dvd", "dvds", "video", "videos"]);
 
-/** FEAT-086 — « série/coffret/ » : les deux premiers dossiers après le dernier dossier de rangement. */
+/** FEAT-087 — « série/coffret/ » : les deux premiers dossiers après le dernier dossier de rangement. */
 interface Place { series: string; box: string | null }
 function placeOf(path: string | undefined): Place | null {
   const all = (path ?? "").split("/").map((f) => f.trim()).filter(Boolean), from = all.map((f) => PLAIN.has(keyOf(f))).lastIndexOf(true) + 1;
@@ -76,7 +76,7 @@ function placeOf(path: string | undefined): Place | null {
 }
 /**
  * FEAT-084 — où ranger un disque copié à côté : la série des dossiers dont tous les disques reconnus sont de sa famille ; deux séries possibles : aucune.
- * FEAT-086 : dans cette série, le seul dossier qui ait aussi son coffret et sa saison ([part]).
+ * FEAT-087 : dans cette série, le seul dossier qui ait aussi son coffret et sa saison ([part]).
  */
 function homesOf(discs: { place: Place | null; family: string | null; part: string }[]): (family: string, part: string) => Place | null {
   const leaves = new Map<string, { place: Place; families: Set<string>; parts: Set<string> }>();
@@ -139,7 +139,7 @@ function label(sorted: Placed[], numbers: Map<string, number[]>, key: string, ot
     const first = Math.min(...numbers.get(keyOf(p.name.prefix!))!), rank = p.name.number! - first + 1;          // « DSSD10371 » : rang dans la suite ; « Film 3 » : le numéro écrit
     return first >= 100 ? (rank <= 99 ? rank : null) : p.name.number!;
   });
-  // FEAT-086 : numéros et noms propres à chaque coffret-dossier d'au moins deux disques
+  // FEAT-087 : numéros et noms propres à chaque coffret-dossier d'au moins deux disques
   const all = sorted.map((p) => (p.folder === null || p.apart ? null : keyOf(p.folder))), scope = all.map((k) => (k !== null && all.filter((x) => x === k).length > 1 ? k : null));
   const slots = sorted.map((p, i) => slotOf(p, own[i]!)), places = new Map<number, number>(), uniform = new Set<string>();
   for (const k of new Set(scope)) if (k !== null) {
@@ -183,7 +183,7 @@ function slotOf(p: Placed, number: number | null): Slot {
   return p.numbered ? slot(n.prefix!, null, number, false) : slot(n.pretty, null, null, false, false);
 }
 
-/** Coffrets : dossier de 2e niveau (FEAT-086) ou choix de l'utilisateur ; sinon même sous-ensemble et même saison, numéros distincts, une seule image au plus ; sans aucune image, seulement si les noms disent « disque ». */
+/** Coffrets : dossier de 2e niveau (FEAT-087) ou choix de l'utilisateur ; sinon même sous-ensemble et même saison, numéros distincts, une seule image au plus ; sans aucune image, seulement si les noms disent « disque ». */
 function boxes(series: string, other: boolean, discs: ShelfDisc[], choices: Choices): ShelfDisc[] {
   const bases = new Set(discs.map((d) => d.slot.group)).size, names = new Map<string, string>();
   const place = seats(discs, (d) => choices.box("box_disc|", d.file.id), (d) => (!other && d.slot.auto && d.slot.number !== null ? { key: d.slot.key, number: d.slot.number } : null), (all) => {

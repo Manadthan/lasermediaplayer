@@ -9,7 +9,7 @@ import java.util.Locale
  * vendus séparément, jamais regroupés d'office.
  */
 data class DiscSlot(val group: String, val base: String, val part: String?, val number: Int?, val explicit: Boolean, val auto: Boolean = true,
-    /** FEAT-086 — dossier de 2e niveau : il fait le coffret et lui donne son nom. */
+    /** FEAT-087 — dossier de 2e niveau : il fait le coffret et lui donne son nom. */
     val folder: String? = null) {
     val key: String get() = folder?.let { "f:${SeriesShelf.keyOf(it)}" } ?: "a:$group|${part.orEmpty()}"
 }
@@ -136,7 +136,7 @@ object BoxShelf {
     /**
      * Règles 1 à 3 : choix de l'utilisateur ; jamais d'office les volumes DBZ ni « Autres DVD » ; même sous-ensemble et même
      * saison, numéros distincts, une seule image ([imageOf]) au plus — sans aucune image, seulement si les noms disent « disque ».
-     * FEAT-086 : un dossier de 2e niveau est un coffret, sans autre condition.
+     * FEAT-087 : un dossier de 2e niveau est un coffret, sans autre condition.
      */
     fun mark(series: List<Series>, store: KeyValueStore, imageOf: (LibraryItem) -> String?): List<Series> {
         val choices = BoxStore(store)

@@ -141,7 +141,7 @@ class SeriesStore(private val store: KeyValueStore) {
 
 /**
  * FEAT-047 §3 — rangement des ISO par série, sans réseau ni ouverture d'ISO. Première règle qui s'applique : choix de
- * l'utilisateur, sous-dossier Drive (1er niveau ; le 2e est un coffret, FEAT-086), dossier de sa famille (FEAT-084), volume DBZ ou coffret des films ([MovieBox]), nom sans sa fin « SEASON / DISC / VOL n », préfixe commun numéroté,
+ * l'utilisateur, sous-dossier Drive (1er niveau ; le 2e est un coffret, FEAT-087), dossier de sa famille (FEAT-084), volume DBZ ou coffret des films ([MovieBox]), nom sans sa fin « SEASON / DISC / VOL n », préfixe commun numéroté,
  * sinon « Autres DVD ».
  */
 object SeriesShelf {
@@ -158,7 +158,7 @@ object SeriesShelf {
 
     private fun fileTitle(item: LibraryItem) = CloudLibrary.titleOf(item.iso.name)
 
-    /** FEAT-086 — « série/coffret/ » : les deux premiers dossiers après le dernier dossier de rangement. */
+    /** FEAT-087 — « série/coffret/ » : les deux premiers dossiers après le dernier dossier de rangement. */
     private data class Folder(val series: String, val box: String?)
 
     private fun placeOf(item: LibraryItem): Folder? =
@@ -195,7 +195,7 @@ object SeriesShelf {
 
     /**
      * FEAT-084 — où ranger un disque copié à côté : la série des dossiers dont tous les disques reconnus sont de sa famille ; deux séries
-     * possibles : aucune. FEAT-086 : dans cette série, le seul dossier qui ait aussi son coffret et sa saison.
+     * possibles : aucune. FEAT-087 : dans cette série, le seul dossier qui ait aussi son coffret et sa saison.
      */
     private class Homes(items: List<LibraryItem>, names: Map<String, DiscName>) {
         private class Leaf(val folder: Folder, val family: String, val part: String?)
@@ -291,7 +291,7 @@ object SeriesShelf {
                 if (first >= 100) (p.name.number!! - first + 1).takeIf { it <= 99 } else p.name.number
             }
         }
-        // FEAT-086 : numéros et noms propres à chaque coffret-dossier d'au moins deux disques
+        // FEAT-087 : numéros et noms propres à chaque coffret-dossier d'au moins deux disques
         val scope = sorted.map { p -> p.folder?.takeIf { !p.apart }?.let(::keyOf) }.let { all -> all.map { k -> k?.takeIf { all.count { it == k } > 1 } } }
         val slots = sorted.mapIndexed { i, p -> slotOf(p, own[i]) }
         val seats = arrayOfNulls<Int>(sorted.size)
