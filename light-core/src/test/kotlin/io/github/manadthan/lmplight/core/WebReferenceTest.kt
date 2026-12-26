@@ -98,4 +98,70 @@ class WebReferenceTest {
             for (e in 1..291) EpisodeSubtitles.forEpisode(e, files).forEach { (lang, f) -> w.write("$e\t$lang\t${f.path}\n") }
         }
     }
+
+    /**
+     * FEAT-074 A1 — chaque ISO de `LIGHT_EXTRACTS` (index seuls) vu par `LightDisc` : genre, épisodes, titres. A4 — passages de vidéo
+     * (`LIGHT_PASSAGES`, « ISO:titre ») : images et sons des 10 000 secteurs du début et du milieu.
+     */
+    @Test fun exportDiscs() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        val dir = System.getenv("LIGHT_EXTRACTS")?.let(::File)?.takeIf { it.isDirectory }
+        assumeTrue("export non demandé", out != null && dir != null)
+        fun <T> with(name: String, use: (LightDisc, FileByteSource) -> T): T = FileByteSource(File(dir, "$name.iso")).use { use(LightDisc.open(it, "$name.iso"), it) }
+        File("$out.discs").bufferedWriter().use { w ->
+            for (f in dir!!.listFiles()!!.filter { it.extension == "iso" }.sortedBy { it.name }) with(f.nameWithoutExtension) { d, _ ->
+                w.write("disc\t${f.nameWithoutExtension}\t${d.discId}\t${d.isoLabel}\t${d.volume}\t${d.gtDisc}\t${d.filmDisc?.number}\t${d.usDisc != null}\n")
+                d.episodes.forEach { w.write("episode\t${it.number}\t${it.title}\t${it.gt?.let(GtBox::titleOf).orEmpty()}\n") }
+                val shown = d.genericTitles().map { it.title }.toSet()
+                for (t in d.allTitles()) {
+                    val sounds = t.audioTracks.joinToString(" ") { "${it.lang}:${if (it.codec == DvdAudioCodec.AC3) it.streamId else 0}" }
+                    val cells = runCatching { d.cells(t.ref) }.getOrDefault(emptyList()).joinToString(" ") { "${it.firstSector}:${it.lastVobuStart}:${it.lastSector}" }
+                    w.write("title\t${t.title}\t${t.chapters}\t${t.durationMs}\t${t.aspect}\t${t.isPal}\t$sounds\t${d.dvdSpuTracks(t.ref).joinToString(" ") { it.lang }}\t${t.title in shown}\t${t.film.orEmpty()}\t$cells\n")
+                }
+            }
+        }
+        File("$out.passages").bufferedWriter().use { w ->
+            for (p in System.getenv("LIGHT_PASSAGES").orEmpty().split(" ").filter { it.isNotEmpty() }) with(p.substringBefore(':')) { d, src ->
+                val ref = EpisodeRef(1, p.substringAfter(':').toInt(), generic = true)
+                val t = EpisodeTimeline.build(d.cells(ref)) { s -> src.read(s * SECTOR, SECTOR) }
+                val total = t.cells.sumOf { it.cell.sectors }
+                for (from in listOf(0L, total / 2)) {
+                    w.write("passage\t$p\t$from\t${t.duration}\n")
+                    val demux = VobDemuxer(t, object : VideoSink {
+                        override fun onFrame(frame: VideoFrame) { w.write("frame\t${frame.pts}\t${frame.duration}\t${frame.type}\t${frame.cell}\t${frame.data.size}\n") }
+                    }, { id, _, pts, _, _, length -> w.write("audio\t$id\t$pts\t$length\n") })
+                    demux.resync()
+                    var v = from; var left = 10_000L
+                    for ((start, count) in t.runsFrom(from)) {
+                        var o = 0L
+                        while (o < count && left > 0) {
+                            val n = minOf(512L, count - o, left).toInt()
+                            val b = src.read((start + o) * SECTOR, n * SECTOR)
+                            for (i in 0 until n) demux.feed(v++, b, i * SECTOR)
+                            o += n; left -= n
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** FEAT-074 A3 — `light-web/test/names/` : FLAC et sous-titres de chaque épisode de GT et de quelques titres, sans les VF non recalées. */
+    @Test fun exportNames() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("export non demandé", out != null)
+        val dir = File("../light-web/test/names")
+        fun lines(name: String) = File(dir, name).readLines().filter { it.isNotEmpty() }
+        val flacs = lines("flacs.txt").filter { !it.contains("non_recale") }.map { FlacFile(it, it, 1) }
+        val subtitles = lines("srts.txt").map { CloudFile(it, it, 1, null) }
+        File("$out.names").bufferedWriter().use { w ->
+            fun subs(iso: String, ref: EpisodeRef) = EpisodeSubtitles.forRef(ref, iso, subtitles).entries.sortedBy { it.key }.joinToString(" ") { (l, f) -> "$l=${f.path.replace(' ', '?')}" }
+            for (disc in 1..11) for (ref in GtBox.refs(disc)) {
+                val tracks = EpisodeTracks.forEpisode(ref.number, null, flacs, emptyList(), gt = true)
+                w.write("gt\tDBGT_%02d.iso\t${ref.number}\t${ref.title}\t%s\t%s\n".format(disc, FLACS.joinToString("|") { id -> tracks.firstOrNull { it.id == id }?.file?.name.orEmpty() }, subs("DBGT_%02d.iso".format(disc), ref)))
+            }
+            for (iso in listOf("DBGT_SP.iso", "DSSD10374.iso", "DSSD10375.ISO", "SERIE_JP_DISC_1.iso", ".iso")) for (t in 1..12) w.write("title\t$iso\t$t\t$t\t|\t${subs(iso, EpisodeRef(t, t, generic = true))}\n")
+            for (e in listOf(5, 7, 103)) w.write("dbz\tDBZ_VOL_1.iso\t$e\t3\t|\t${subs("DBZ_VOL_1.iso", EpisodeRef(e, 3))}\n")
+        }
+    }
 }

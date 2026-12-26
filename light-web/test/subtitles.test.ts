@@ -17,7 +17,7 @@ test("A1, A2 : répliques, encodages, fichiers fautifs et choix du fichier = lig
     mine.push(`à\t${Array.from({ length: 101 }, (_, i) => textAt(p.cues, i * 250).length).join(" ")}`);
   }
   const files = names.map((name) => ({ id: name, name, size: 1 }));
-  for (let e = 1; e <= 291; e++) { const s = subtitlesOf(e, files); for (const l of LANGS) if (s[l]) mine.push(`${e}\t${l}\t${s[l].name}`); }
+  for (let e = 1; e <= 291; e++) { const s = subtitlesOf({ kind: "dbz", number: e, title: 3 }, "DBZ_VOL_1.iso", files); for (const l of LANGS) if (s[l]) mine.push(`${e}\t${l}\t${s[l].name}`); }
   assert.deepEqual(mine, readFileSync(reference, "utf8").trimEnd().split("\n"));
   console.log(`A1 : ${cues} répliques ; A2 : ${mine.filter((l) => /^\d+\t(fr|en|ja)\t/.test(l)).length} fichiers retenus sur ${names.length}`);
 });
@@ -25,7 +25,7 @@ test("A1, A2 : répliques, encodages, fichiers fautifs et choix du fichier = lig
 test("même nom deux fois : le plus récent", () => {
   const f = (id: string, modified: string) => ({ id, name: "DBZ_103_FR.srt", size: 1, modified });
   for (const all of [[f("a", "2026-12-18T07:21:42.001Z"), f("b", "2026-12-18T08:16:56.635Z")], [f("b", "2026-12-18T08:16:56.635Z"), f("a", "2026-12-18T07:21:42.001Z")]])
-    assert.equal(subtitlesOf(103, all).fr!.id, "b");
+    assert.equal(subtitlesOf({ kind: "dbz", number: 103, title: 3 }, "", all).fr!.id, "b");
 });
 
 test("S7 : sous-titres déclarés par l'IFO", () => {

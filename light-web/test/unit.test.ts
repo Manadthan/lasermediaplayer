@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { Ac3Parser } from "../src/core/ac3.ts";
 import { md5 } from "../src/core/md5.ts";
 import { authorizeUrl, parseReturn, SCOPE, clientIdIn } from "../src/core/auth.ts";
-import { volumeOf, firstEpisode, episodesIn, shelf } from "../src/core/disc.ts";
+import { volumeOf, firstEpisode, episodesIn } from "../src/core/disc.ts";
 import { flacOf, Drive, DriveError } from "../src/core/drive.ts";
 import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, screenMatrix, SIDE_COLUMNS } from "../src/core/image.ts";
 import { Presenter } from "../src/core/presenter.ts";
@@ -16,17 +16,9 @@ import { Skipper, TimeMap } from "../src/core/timemap.ts";
 import { Timeline } from "../src/core/timeline.ts";
 
 test("volumes Pony Canyon : étiquettes et numéros d'épisode de Light", () => {
-  assert.deepEqual(["DBZ_VOL_18", "DRAGON_BALL_Z_18", "Dragonball Z 7.iso", "DBGT_01", "SAINT_SEIYA_3", "DBZ_VOL_99", "DBZ_KAI_C1D8.iso"].map(volumeOf), [18, 18, 7, null, null, null, null]);
+  assert.deepEqual(["DBZ_VOL_18", "DRAGON_BALL_Z_18", "Dragonball Z 7.iso", "DBGT_01", "SAINT_SEIYA_3", "DBZ_VOL_99", "DBZ_KAI_C1D8.iso", "DBZKAI_03"].map(volumeOf), [18, 18, 7, null, null, null, null, null]);
   assert.deepEqual([1, 18, 23, 24, 26, 42, 49].map(firstEpisode), [1, 103, 133, 138, 148, 244, 286]);
   assert.deepEqual([0, 18, 24, 50].map(episodesIn), [0, 6, 5, 0]);
-});
-
-test("FEAT-071 A3 : accueil, volumes par numéro, le reste à part", () => {
-  const names = ["DBGT_04.iso", "Vol inconnu.iso", "DRAGONBALL_Z_42.iso", "DBZ_KAI_C1D2.iso", "DSSD10371.iso", "DBZ_VOL_7.iso", "Dragon Ball Z 18.iso", "DRAGON_BOX_S1_D1.iso", "DBZ_VOL_18.iso", "SAINT_SEIYA_VOL_3.iso"];
-  const s = shelf(names.map((name) => ({ name })));
-  assert.deepEqual(s.volumes.map((v) => [v.volume, v.file.name]), [[7, "DBZ_VOL_7.iso"], [18, "Dragon Ball Z 18.iso"], [18, "DBZ_VOL_18.iso"], [42, "DRAGONBALL_Z_42.iso"]]);
-  assert.deepEqual(s.others.map((f) => f.name), ["DBGT_04.iso", "Vol inconnu.iso", "DBZ_KAI_C1D2.iso", "DSSD10371.iso", "DRAGON_BOX_S1_D1.iso", "SAINT_SEIYA_VOL_3.iso"]);
-  assert.deepEqual(shelf([]), { volumes: [], others: [] });
 });
 
 test("FEAT-071 : MD5 = node:crypto, sur des tailles autour des blocs", () => {
@@ -181,8 +173,8 @@ test("horloge du son : lissée, retard du haut-parleur compté une fois, pause e
 
 test("VF ou JP TV d'après le nom du fichier", () => {
   for (const [name, n] of [["DBZ_103_FR_dragon_box.flac", "103 fr_vf"], ["DBZ 007 - VF.flac", "7 fr_vf"], ["DBZ 103 - Fuji - R2J DVD video synced.flac", "103 jp_broadcast_tv"], ["DBZ 104 - Ishikawa - R2J - Dragon Box FR.flac", "104 jp_broadcast_tv"],
-    ["DBZ 5 - Tokai.flac", "5 jp_broadcast_tv"], ["DB103 - DBOX video synced.flac", null], ["DB 103 - Fuji - R2J.flac", null], ["DBZ_103.flac", null], ["DBGT_01_FR.flac", null],
-    ["[X] DBZ - Movie 10 - French.flac", null], ["DBZ_292_FR.flac", null], ["DBZ_1034_FR.flac", null]] as const) { const x = flacOf(name); assert.equal(x && `${x.episode} ${x.id}`, n, name); }
+    ["DBZ 5 - Tokai.flac", "5 jp_broadcast_tv"], ["DB103 - DBOX video synced.flac", null], ["DB 103 - Fuji - R2J.flac", null], ["DBZ_103.flac", null], ["DBGT_01_FR.flac", "GT 1 fr_vf"], ["DBGT_065_FR.flac", null],
+    ["[X] DBZ - Movie 10 - French.flac", null], ["DBZ_292_FR.flac", null], ["DBZ_1034_FR.flac", null]] as const) { const x = flacOf(name); assert.equal(x && `${x.gt ? "GT " : ""}${x.episode} ${x.id}`, n, name); }
 });
 
 const P = 3753.75;

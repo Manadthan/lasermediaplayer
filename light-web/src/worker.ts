@@ -5,14 +5,15 @@ import { Decoder, type Decoded } from "./core/decoder.ts";
 import { Demuxer, type Picture } from "./core/demux.ts";
 import plus from "../build/offsets.json";
 import { merge, voiceOf, type Catalog } from "./core/catalog.ts";
-import { Disc, original } from "./core/disc.ts";
+import { Disc } from "./core/disc.ts";
 import { Drive, DriveError, type FlacId, type IsoFile } from "./core/drive.ts";
 import { Blocks, flacFrom, openFlac, type FlacInfo } from "./core/flac.ts";
 import { Store } from "./core/store.ts";
 import { Timeline } from "./core/timeline.ts";
 import { LANGS, parse, subtitlesOf, type Lang } from "./core/subtitles.ts";
 import { Skipper, TimeMap } from "./core/timemap.ts";
-import { FLACS, type FromWorker, type Playable, type ToWorker, type TrackId } from "./protocol.ts";
+import { FLACS, nameSounds, streamOf, isFlac, type TrackId } from "./core/tracks.ts";
+import type { FromWorker, Playable, ToWorker } from "./protocol.ts";
 
 const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 const log = (line: string) => post({ type: "log", line });
@@ -42,9 +43,10 @@ let listening: (() => void) | null = null;
 
 // Images recyclées entre les deux fils
 let pool: ArrayBuffer[] = [];
-let allocated = 0;
+let allocated = 0, frameBytes = 0;
 let waiting: (() => void) | null = null;
 async function buffer(size: number, signal: AbortSignal): Promise<ArrayBuffer> {
+  frameBytes = size;
   for (;;) {
     signal.throwIfAborted();
     const b = pool.pop();
@@ -91,14 +93,14 @@ async function readLibrary() {
 }
 
 /** Répliques d'un fichier de Drive ; aucune : illisible. */
-async function readSubtitles(episode: number, lang: Lang, f: IsoFile) {
-  const name = `sous-titres ${lang.toUpperCase()} de l'épisode ${episode}`;
+async function readSubtitles(title: number, lang: Lang, f: IsoFile) {
+  const name = `sous-titres ${lang.toUpperCase()} du titre ${title}`;
   try {
     if (f.size < 1 || f.size > 4e6) throw new Error(`${f.size} octets`);
     const { cues, ignored, charset } = parse(await drive.source(f).read(0, f.size));
     log(`${name} : ${cues.length} répliques (${charset})${ignored ? `, ${ignored} illisibles ignorées` : ""}`);
-    post({ type: "subtitles", episode, lang, cues: cues.length ? cues : null });
-  } catch (e) { log(`ERREUR ${name} : ${(e as Error).message}`); post({ type: "subtitles", episode, lang, cues: null }); }
+    post({ type: "subtitles", title, lang, cues: cues.length ? cues : null });
+  } catch (e) { log(`ERREUR ${name} : ${(e as Error).message}`); post({ type: "subtitles", title, lang, cues: null }); }
 }
 
 let current: AbortController | null = null;
@@ -142,7 +144,7 @@ async function speak(run: number, { blocks, info }: Voice, dec: Decoder, sample:
 }
 
 /** Son du DVD : trames AC-3 du flux → échantillons à leur place, bout à bout tant que les repères le permettent. */
-function dvdSpeaker(run: number, dec: Decoder, stream: number, from: number) {
+function dvdSpeaker(run: number, dec: Decoder, track: TrackId, stream: number, from: number) {
   dec.resetAc3();
   let next = NaN;
   const s = {
@@ -153,7 +155,7 @@ function dvdSpeaker(run: number, dec: Decoder, stream: number, from: number) {
       const got = dec.ac3(data);
       s.end = pts + AC3_FRAME;
       if (!got) { s.errors++; return; }
-      if (got.rate !== RATE) throw new TrackError("dvd", new DiscError(`Son du DVD à ${got.rate} Hz : la page ne lit que ${RATE} Hz.`));
+      if (got.rate !== RATE) throw new TrackError(track, new DiscError(`Son du DVD à ${got.rate} Hz : la page ne lit que ${RATE} Hz.`));
       const at = Math.round((pts * RATE) / 90_000), sample = Math.abs(at - next) <= RATE / 1000 ? next : at;
       next = sample + got.channels[0]!.length; s.blocks++;
       if (s.end > from) post({ type: "sound", run, block: { sample, channels: got.channels } }, got.channels.map((c) => c.buffer));
@@ -165,8 +167,8 @@ function dvdSpeaker(run: number, dec: Decoder, stream: number, from: number) {
 async function play(run: number, episode: Playable, track: TrackId, from: number, asked: number, abort: AbortController) {
   if (!disc || !file) throw new DiscError("Aucun disque ouvert.");
   const signal = abort.signal, t0 = performance.now(), since = () => Math.round(performance.now() - asked);
-  const id = track === "dvd" ? null : track, steps = id && episode.flacs[id]?.steps;
-  if (id ? !steps : episode.dvd === null) throw new TrackError(track, new DiscError("Cette piste n'existe pas pour cet épisode."));
+  const id = isFlac(track) ? track : null, stream = streamOf(track), steps = id && episode.flacs[id]?.steps;
+  if (id ? !steps : !episode.sounds.some((s) => s.stream === stream)) throw new TrackError(track, new DiscError("Cette piste n'existe pas pour cet épisode."));
   const dec = await decoder, map = new TimeMap(steps ?? null);
   const [open, spoken] = await Promise.all([prepare(episode, signal), id ? openVoice(episode, id, signal) : null]);
   if (spoken?.quit) { open.quit.abort(); open.voice = spoken.voice; open.quit = spoken.quit; }
@@ -174,7 +176,7 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
   const opened = since();
   const speaking = voice && speak(run, voice, dec, Math.round((map.toSound(from) * RATE) / 90_000), signal)
     .catch((e) => { if (!signal.aborted) { fail(run, new TrackError(track, e)); abort.abort(); } });
-  const own = voice ? null : dvdSpeaker(run, dec, episode.dvd!, from);
+  const own = voice ? null : dvdSpeaker(run, dec, track, stream!, from);
   const at = from > 0 ? await timeline.seek(from, (s) => store.sector(s, signal)) : { sector: 0, time: 0, reads: 0 };
   let next = store.index(at.sector);
   store.aim(next);
@@ -194,7 +196,7 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
     post({ type: "progress", run, progress: {
       ahead: store.ready / bytesPer90k / 90_000, complete: store.complete, bytes: drive.bytes, activeMs: drive.activeMs,
       retries: drive.retries, decodeErrors: dec.errors - errors0, soundErrors: own ? own.errors : dec.flacErrors,
-      memory: store.held + (open.voice?.blocks.held ?? 0) + dec.memory + allocated * 518_400,
+      memory: store.held + (open.voice?.blocks.held ?? 0) + dec.memory + allocated * frameBytes,
     } });
   };
   const show = async (d: Decoded, ms: number) => {
@@ -204,7 +206,7 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
     if (!started) {
       started = true;
       const detail = `arrêt ${Math.round(t0 - asked)}, ouverture ${opened}, position ${found} (${at.reads} repères), 1re image ${since()} ms ; ${(kept / 1e6).toFixed(1)} Mo déjà là`;
-      post({ type: "start", run, duration: timeline.duration, aspect: demux.sequence?.aspect ?? 4 / 3, detail });
+      post({ type: "start", run, duration: timeline.duration, aspect: episode.aspect, detail });
     }
     const pts = map.toSound(d.pts);
     if (!skipper.show(pts, duration)) return;                        // palier du FLAC qui recule : = Light
@@ -236,7 +238,7 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
       if (demux.scrambled) throw new DiscError("Cet ISO est encore chiffré (CSS) : la page ne peut pas le lire.");
       const seen = pictures.at(-1)?.pts ?? 0;
       if (own && (over || seen - Math.max(own.end, pictures[0]?.pts ?? 0) > MUTE)) {
-        if (!own.blocks) throw new TrackError("dvd", new DiscError("Le son japonais de ce DVD est illisible."));
+        if (!own.blocks) throw new TrackError(track, new DiscError("Ce son du DVD est illisible."));
         if (!over) own.skip(seen);
       }
     }
@@ -255,31 +257,31 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "recycle": pool.push(m.buffer); wake(); return;
     case "heard": heard = m; listening?.(); listening = null; return;
     case "stop": stop(); forget(); return;
-    case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.episode, l, f); } return;
+    case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.title, l, f); } return;
     case "list":
       try { post({ type: "isos", files: await drive.listIsos() }); } catch (x) { fail(null, x); }
       return;
     case "open":
       stop(); forget(); disc = null; file = m.file;
       try {
-        const t = performance.now(), [d, lib] = await Promise.all([Disc.open(drive.source(m.file)), library ?? readLibrary()]);
+        const t = performance.now(), [d, lib] = await Promise.all([Disc.open(drive.source(m.file), m.file.name), library ?? readLibrary()]);
         library = lib;
-        const [id, dvd, own] = await Promise.all([d.id(), Promise.all(d.episodes.map((e) => d.sounds(e).then(original))), Promise.all(d.episodes.map((e) => d.subtitles(e)))]);
+        const [id, tracks] = await Promise.all([d.id(), Promise.all(d.episodes.map((e) => d.tracks(e)))]);
         if (file !== m.file) return;
         disc = d;
-        log(`disque ${d.label} ouvert en ${Math.round(performance.now() - t)} ms`);
-        const found = d.episodes.map((e) => FLACS.map((t) => voiceOf(lib.catalog, { id, label: d.label, volume: d.volume }, e.number, lib.flacs, t)));
-        const episodes = d.episodes.map((e, i): Playable => ({ ...e, flacs: Object.fromEntries(FLACS.flatMap((t, k) => { const v = found[i]![k]; return v?.rate === 1 ? [[t, { file: v.file, steps: v.steps }]] : []; })), dvd: dvd[i]?.stream ?? null,
-          subtitles: subtitlesOf(e.number, lib.subtitles), dvdSubtitles: own[i]! }));
+        log(`disque ${d.label} ouvert en ${Math.round(performance.now() - t)} ms, ${d.episodes.filter((e) => !e.minor).length} titres sur ${d.episodes.length}${d.problem ? ` ; disposition inattendue : ${d.problem}` : ""}`);
+        const found = d.episodes.map((e) => FLACS.map((t) => (e.kind === "title" ? null : voiceOf(lib.catalog, { id, label: d.label, volume: d.volume }, e.number, lib.flacs, t, e.kind === "gt"))));
+        const episodes = d.episodes.map((e, i): Playable => ({ ...e, flacs: Object.fromEntries(FLACS.flatMap((t, k) => { const v = found[i]![k]; return v?.rate === 1 ? [[t, { file: v.file, steps: v.steps }]] : []; })), sounds: nameSounds(tracks[i]!.sounds), aspect: tracks[i]!.aspect,
+          subtitles: subtitlesOf(e, m.file.name, lib.subtitles), dvdSubtitles: tracks[i]!.subtitles }));
         const count = (k: number) => {
           const all = found.map((f) => f[k]), odd = all.filter((v) => v && v.rate !== 1).length;
           return `${all.filter((v) => v?.rate === 1).length} FLAC sur ${episodes.length}, ${all.filter((v) => v?.catalog).length} calés par un catalogue${odd ? `, ${odd} à un rythme non pris en charge` : ""}`;
         };
         log(`VF : ${count(0)} ; JP TV : ${count(1)} ; ` +
-          `son du DVD : ${[...new Set(dvd.map((s) => (s ? `${s.lang || "?"} ${s.codec}` : "aucun")))].join(", ")}`);
-        log(`sous-titres : ${LANGS.map((l) => `${l.toUpperCase()} pour ${episodes.filter((e) => e.subtitles[l]).length}`).join(", ")} épisodes sur ${episodes.length} ; ` +
-          `déclarés par le DVD : ${[...new Set(own.flat())].join(", ") || "aucun"}`);
-        post({ type: "disc", label: d.label, volume: d.volume, episodes });
+          `son du DVD : ${[...new Set(tracks.map((t) => t.sounds.map((s) => `${s.lang || "?"} ${s.codec}`).join(" + ") || "aucun"))].join(", ")}`);
+        log(`sous-titres : ${LANGS.map((l) => `${l.toUpperCase()} pour ${episodes.filter((e) => e.subtitles[l]).length}`).join(", ")} ${d.episodes[0]?.kind === "title" ? "titres" : "épisodes"} sur ${episodes.length} ; ` +
+          `déclarés par le DVD : ${[...new Set(tracks.flatMap((t) => t.subtitles))].join(", ") || "aucun"}`);
+        post({ type: "disc", name: d.name, episodes });
       } catch (x) { if (file === m.file) fail(null, x); }
       return;
     case "play": {

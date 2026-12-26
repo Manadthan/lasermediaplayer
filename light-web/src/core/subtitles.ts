@@ -2,7 +2,9 @@
  * FEAT-072 — sous-titres SRT / WebVTT (texte seul) : lecture, réplique d'un instant, fichier d'un épisode. Portage de
  * `Subtitles.kt` et `SubtitleNames.kt` ; l'égalité est vérifiée par test/subtitles.test.ts.
  */
+import type { Episode } from "./disc.ts";
 import type { IsoFile } from "./drive.ts";
+import { gtEpisodeOf, ownedByGt } from "./series.ts";
 
 export const LANGS = ["fr", "en", "ja"] as const;
 export type Lang = (typeof LANGS)[number];
@@ -61,18 +63,29 @@ function langOf(name: string): Lang | null {
   const words = new Set(stem(name.toLowerCase()).split(/[^a-z0-9]+/));
   return LANGS.find((l) => WORDS[l].some((w) => words.has(w))) ?? null;
 }
-/** Fichier d'un titre de DVD (`…_T01_FR.srt`) ou de Dragon Ball GT : jamais celui d'un épisode DBZ. */
-const TITLE_FILE = /[\s_-]T\d{1,2}[\s_-][A-Za-z]{2,}\.[^.]+$/i, GT_FILE = /^\s*(?:dbgt|dragon[\s_.-]*ball[\s_.-]*gt)(?![a-z])/i;
+/** Fichier d'un titre de DVD (`…_T01_FR.srt`) : jamais celui d'un épisode DBZ. */
+const TITLE_FILE = /[\s_-]T\d{1,2}[\s_-][A-Za-z]{2,}\.[^.]+$/i;
 
-/**
- * Sous-titres de l'épisode, un par langue : `.srt` d'abord, puis le nom le plus court. Drive ne donne pas le dossier (que
- * Light regarde aussi) : entre deux fichiers de même nom, le plus récent.
- */
-export function subtitlesOf(episode: number, files: IsoFile[]): Partial<Record<Lang, IsoFile>> {
-  const number = new RegExp(String.raw`(?<![0-9A-Za-z])0*${episode}(?![0-9])`), out: Partial<Record<Lang, IsoFile>> = {};
-  const mine = files.filter(({ name }) => /\.(srt|vtt)$/i.test(name) && number.test(stem(name)) && !TITLE_FILE.test(name) && !GT_FILE.test(name));
-  const late = (f: IsoFile) => (/\.srt$/i.test(f.name) ? 0 : 1);
+type Found = Partial<Record<Lang, IsoFile>>;
+/** Un fichier par langue : `.srt` d'abord, puis le nom le plus court ; entre deux de même nom, le plus récent (Drive ne donne pas le dossier, que Light regarde aussi). */
+function byLanguage(files: IsoFile[], langOfFile: (name: string) => Lang | null): Found {
+  const out: Found = {}, late = (f: IsoFile) => (/\.srt$/i.test(f.name) ? 0 : 1);
+  const mine = files.filter(({ name }) => /\.(srt|vtt)$/i.test(name));
   mine.sort((a, b) => late(a) - late(b) || a.name.length - b.name.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : (b.modified ?? "") < (a.modified ?? "") ? -1 : 1));
-  for (const l of LANGS) { const f = mine.find((x) => langOf(x.name) === l); if (f) out[l] = f; }
+  for (const l of LANGS) { const f = mine.find((x) => langOfFile(x.name) === l); if (f) out[l] = f; }
   return out;
+}
+const numbered = (name: string, n: number) => new RegExp(String.raw`(?<![0-9A-Za-z])0*${n}(?![0-9])`).test(stem(name));
+const plain = (name: string) => name.replace(/[\s_-]+/g, " ").trim();
+/** Fichiers `<ISO>_T<nn>_<LANGUE>.srt` : la langue est lue après le n° de titre, pas dans le nom du disque. */
+function forTitle(iso: string, title: number, files: IsoFile[]): Found {
+  const disc = plain(iso.replace(/\.iso$/i, "")).toLowerCase(), end = new RegExp(`^ T0*${title}(?![0-9])`, "i");
+  const rest = (name: string) => { const p = plain(name); return disc && p.toLowerCase().startsWith(disc) && end.test(p.slice(disc.length)) ? p.slice(disc.length).replace(end, "") : null; };
+  return byLanguage(files.filter((f) => rest(f.name) !== null), (name) => langOf(rest(name)!));
+}
+/** Sous-titres d'un épisode ou d'un titre du disque [iso] (= `EpisodeSubtitles.forRef`) ; GT accepte les deux formes, l'épisode d'abord. */
+export function subtitlesOf(e: Pick<Episode, "kind" | "number" | "title">, iso: string, files: IsoFile[]): Found {
+  if (e.kind === "dbz") return byLanguage(files.filter(({ name }) => numbered(name, e.number) && !TITLE_FILE.test(name) && !ownedByGt(name)), langOf);
+  const titled = forTitle(iso, e.title, files);
+  return e.kind === "title" ? titled : { ...titled, ...byLanguage(files.filter((f) => ownedByGt(f.name) && gtEpisodeOf(f.name) === e.number), langOf) };
 }

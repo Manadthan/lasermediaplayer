@@ -1,6 +1,7 @@
 /** FEAT-070 — Google Drive en lecture seule : liste des ISO et lecture par plages. */
 import type { ByteSource } from "./bytes.ts";
 import { isCatalog } from "./catalog.ts";
+import { gtEpisodeOf, ownedByGt } from "./series.ts";
 
 export type DriveKind = "auth" | "quota" | "network" | "missing" | "other";
 export class DriveError extends Error {
@@ -119,17 +120,21 @@ export class Drive {
 /** Pistes FLAC, avec les noms de Light : VF, son japonais de la télévision. */
 export type FlacId = "fr_vf" | "jp_broadcast_tv";
 const JAPAN = ["jp", "jap", "japanese", "japonais", "broadcast", "r2j"], FRANCE = ["fr", "vf", "french", "francais"], CHANNELS = ["fuji", "hkb", "tv", "ishikawa", "tokai", "nbs"];
+/** VF gardée à côté de sa version calée sur le disque : jamais proposée. */
+const UNTIMED = /non[\s_.-]*recal/i;
+/** Piste d'un FLAC d'après son nom (= `TrackRules.classifyTrack`) : les marques japonaises d'abord, une JP TV porte aussi le nom de l'équipe de la VF. */
+function trackOf(name: string): FlacId | null {
+  const words = new Set(name.toLowerCase().split(/[^a-z0-9]+/)), has = (list: string[]) => list.some((w) => words.has(w));
+  return has(["movie", "film"]) || UNTIMED.test(name) ? null
+    : has(JAPAN) ? "jp_broadcast_tv" : has(FRANCE) || (words.has("dragon") && words.has("box")) ? "fr_vf" : has(CHANNELS) ? "jp_broadcast_tv" : null;
+}
 /**
- * Épisode et piste d'un FLAC d'après son nom (= `TrackRules.classifyTrack`) : les marques japonaises d'abord, une JP TV porte
- * aussi le nom de l'équipe de la VF. null : autre série (Drive entier, sans dossier : « DBZ » est exigé), film ou inconnu.
+ * Série, épisode et piste d'un FLAC d'après son nom. null : autre série (Drive entier, sans dossier : « DBZ » ou « DBGT » est exigé),
+ * film ou inconnu.
  */
-export function flacOf(name: string): { episode: number; id: FlacId } | null {
-  const n = Number(/^DBZ[ _-]*0*(\d{1,3})(?!\d)/i.exec(name)?.[1] ?? 0);
-  const words = new Set(name.toLowerCase().split(/[^a-z0-9]+/));
-  const has = (list: string[]) => list.some((w) => words.has(w));
-  if (n < 1 || n > 291 || has(["movie", "film"])) return null;
-  const id = has(JAPAN) ? "jp_broadcast_tv" : has(FRANCE) || (words.has("dragon") && words.has("box")) ? "fr_vf" : has(CHANNELS) ? "jp_broadcast_tv" : null;
-  return id && { episode: n, id };
+export function flacOf(name: string): { episode: number; id: FlacId; gt: boolean } | null {
+  const gt = ownedByGt(name), n = gt ? gtEpisodeOf(name) ?? 0 : Number(/^DBZ[ _-]*0*(\d{1,3})(?!\d)/i.exec(name)?.[1] ?? 0), id = trackOf(name);
+  return id && n >= 1 && n <= (gt ? 64 : 291) ? { episode: n, id, gt } : null;
 }
 
 function failure(status: number, body: string): DriveError {

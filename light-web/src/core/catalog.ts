@@ -12,7 +12,7 @@ interface Mapping { episode: number; dvd_title: number; external_audio_tracks?: 
 interface Entry { disc_id?: string | null; volume_id?: string | null; volume_number?: number | null; layout?: string | null; episodes?: Mapping[] }
 export interface Source { name: string; text: string; embedded?: boolean }
 export interface Catalog { discs: Entry[]; loaded: number; errors: string[] }
-export interface DiscKey { id: string; label: string; volume: number }
+export interface DiscKey { id: string; label: string; volume: number | null }
 /** FLAC trouvé ; [catalog] : paliers réglés, sinon décalage nul ; [rate] ≠ 1 : la page ne sait pas la lire. */
 export interface Voice { file: IsoFile; steps: Steps; catalog: boolean; rate: number }
 
@@ -56,7 +56,7 @@ export function merge(sources: Source[]): Catalog {
 
 function mapping(c: Catalog, key: DiscKey, episode: number): Mapping | null {
   const d = c.discs.find((x) => same(x.disc_id, key.id)) ?? c.discs.find((x) => same(x.volume_id, key.label)) ??
-    c.discs.find((x) => x.volume_number === key.volume && x.layout === PONY);
+    c.discs.find((x) => key.volume !== null && x.volume_number === key.volume && x.layout === PONY);
   const all = (d?.episodes ?? []).filter((e) => e.episode === episode);
   return all.find((e) => e.dvd_title !== PLAY_ALL) ?? all[0] ?? null;
 }
@@ -70,8 +70,8 @@ function stepsOf(t: Track): Steps {
 }
 
 /** Piste [id] de l'épisode : celle du catalogue si son fichier est sur Drive, sinon un FLAC reconnu à son nom. */
-export function voiceOf(c: Catalog, key: DiscKey, episode: number, flacs: IsoFile[], id: FlacId = "fr_vf"): Voice | null {
-  const byName = flacs.find((f) => { const x = flacOf(f.name); return x?.episode === episode && x.id === id; }) ?? null;
+export function voiceOf(c: Catalog, key: DiscKey, episode: number, flacs: IsoFile[], id: FlacId = "fr_vf", gt = false): Voice | null {
+  const byName = flacs.find((f) => { const x = flacOf(f.name); return x?.episode === episode && x.id === id && x.gt === gt; }) ?? null;
   for (const t of mapping(c, key, episode)?.external_audio_tracks ?? []) {
     if (t.id !== id) continue;
     // le catalogue de Plus, public, est embarqué avec l'empreinte des noms de fichiers (offsets.mjs)

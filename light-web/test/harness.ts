@@ -1,0 +1,156 @@
+/** FEAT-070 — la page construite, dans Chromium, contre un faux Drive : outils communs à page.test.ts et pagediscs.test.ts. */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
+import { after, before, afterEach } from "node:test";
+
+export const iso = process.env.LIGHT_ISO ?? "", flac = process.env.LIGHT_FLAC ?? "", jptv = process.env.LIGHT_JP ?? "", dist = new URL("../dist/", import.meta.url);
+let chromium: any;
+try { chromium = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url)("playwright").chromium; } catch { /* absent */ }
+export const skip = !existsSync(iso) || !existsSync(flac) ? "ISO ou FLAC absent" : !existsSync(jptv) ? "JP TV absente" : !existsSync(new URL("index.html", dist)) ? "page non construite" : !chromium ? "Playwright absent" : false;
+const TYPES: Record<string, string> = { html: "text/html", js: "text/javascript", css: "text/css", wasm: "application/wasm", png: "image/png", webmanifest: "application/manifest+json", txt: "text/plain" };
+export const STEPS: [number, number][] = [[0, -50], [60_000, -80], [600_000, 120], [1_000_000, -40]];
+export const JP_STEPS: [number, number][] = [[0, -30], [60_000, -164], [600_000, -120], [1_000_000, -210]];
+/** Catalogue d'essai rangé sur Drive : une JP TV calée de l'épisode 103, une VF calée de l'épisode 104. */
+const CATALOG = JSON.stringify({ schema_version: 1, discs: [{ volume_id: "DBZ_VOL_18", episodes: [
+  { episode: 103, dvd_title: 3, external_audio_tracks: [{ id: "jp_broadcast_tv", label: "x", lang: "ja", audio_file: "DBZ 103 - Fuji - R2J essai.flac", offset_ms: -30, segment_offsets: JP_STEPS.slice(1).map(([from_video_ms, offset_ms]) => ({ from_video_ms, offset_ms })) }] },
+  { episode: 104, dvd_title: 4, external_audio_tracks: [{ id: "fr_vf", label: "x", lang: "fr", audio_file: "DBZ_104_FR_essai.flac", offset_ms: -50, segment_offsets: STEPS.slice(1).map(([from_video_ms, offset_ms]) => ({ from_video_ms, offset_ms })) }] }] }] });
+/** Sous-titres inventés : une réplique par période de 2 s, de 0,3 à 1,3 s. */
+const SUBS = ["DBZ_103_FR.srt", "DBZ_103_EN.srt", "DBZ_103_JA.srt", "DBZ_104_FR.srt", "DBZ_104_EN.srt"];
+export const said = (ms: number, what: string) => (ms % 2000 >= 300 && ms % 2000 < 1300 ? `${what} n° ${Math.floor(ms / 2000)}` : "");
+const stamp = (ms: number) => `00:${String(Math.floor(ms / 60_000)).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;
+const srt = (name: string) => Array.from({ length: 740 }, (_, k) => `${k + 1}\n${stamp(k * 2000 + 300)} --> ${stamp(k * 2000 + 1300)}\n${said(k * 2000 + 300, name.includes("JA") ? "a < b &lt;b&gt;" : name.slice(4, 10))}\n`).join("\n");
+export let made = "";
+let server: Server, browser: any, file: FileHandle, voice: FileHandle, size = 0, voiceSize = 0, base = "";
+let japan: FileHandle, japanSize = 0, stereo: FileHandle, stereoSize = 0;
+
+before(async () => {
+  if (skip) return;
+  file = await open(iso); size = (await file.stat()).size;
+  voice = await open(flac); voiceSize = (await voice.stat()).size;
+  japan = await open(jptv); japanSize = (await japan.stat()).size;
+  // stéréo inventée : 440 Hz à gauche, 660 Hz à droite
+  made = mkdtempSync(`${tmpdir()}/light-web-`);
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*440*t)|0.3*sin(2*PI*660*t):s=48000:d=1478", "-c:a", "pcm_s16le", `${made}/s.wav`]);
+  execFileSync("flac", ["-s", "-S", "10s", "-o", `${made}/s.flac`, `${made}/s.wav`]); rmSync(`${made}/s.wav`);
+  stereo = await open(`${made}/s.flac`); stereoSize = (await stereo.stat()).size;
+  server = createServer((q, r) => {
+    const name = new URL(q.url!, "http://x").pathname.replace("/p/", "") || "index.html", f = new URL(name, dist);
+    if (!existsSync(f)) { r.writeHead(404).end(); return; }
+    r.writeHead(200, { "content-type": TYPES[name.split(".").at(-1)!] ?? "text/plain" }).end(readFileSync(f));
+  }).listen(0, "127.0.0.1");
+  await new Promise((ok) => server.once("listening", ok));
+  base = `http://localhost:${(server.address() as { port: number }).port}/p/`;
+  browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--autoplay-policy=user-gesture-required"] });
+});
+after(async () => { await browser?.close(); server?.close(); await file?.close(); await voice?.close(); await japan?.close(); await stereo?.close(); if (made) rmSync(made, { recursive: true }); });
+
+/** Fichier du faux Drive : [path] sur le disque, ou [body]. */
+export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean }
+/** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
+export async function session(net: { mbit: number; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; library?: Fake[]; first?: string | null; seen?: string[] }) {
+  const context = await browser.newContext({ viewport: { width: 844, height: 390 } }), page = await context.newPage();
+  const errors: string[] = [], outside: string[] = [], names: Record<string, [string, number][]> = {
+    ".iso": [["DBGT_01 essai.iso", 5e9], ["DRAGONBALL_Z_42.iso", 5e9], ["DBZ_VOL_18.iso", size]], ".flac": [...(net.mute ? [] : [["DBZ_103_FR_essai.flac", voiceSize], ["DBZ_104_FR_essai.flac", voiceSize]]),
+      ...(net.jp ? [["DBZ 103 - Fuji - R2J essai.flac", japanSize], ["DBZ 104 - Tokai - R2J essai.flac", stereoSize], ["DB103 - R2J essai.flac", 5], ["DBGT 105 - R2J essai.flac", 5]] : [])] as [string, number][],
+    "catalog.json": [["ESSAI.catalog.json", CATALOG.length]], ".srt": SUBS.map((n) => [n, Buffer.byteLength(srt(n))]), ".vtt": [],
+  }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c", ".srt": "t" };
+  const files = (q: string) => {
+    if (net.library) return net.library.flatMap((f, i) => (q.includes(`'${/(catalog\.json|\.\w+)$/i.exec(f.name)?.[0].toLowerCase()}'`) ? [{ id: `x${i}`, name: f.name, size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body!))) }] : [])); const k = Object.keys(names).find((x) => q.includes(`'${x}'`))!; return names[k]!.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, size: String(n) })); };
+  let logins = 0, line = Promise.resolve();
+  // écoute ce qui part vers le haut-parleur, sans rien changer
+  await page.addInitScript(() => {
+    const connect = AudioNode.prototype.connect as (this: AudioNode, ...a: unknown[]) => unknown;
+    (AudioNode.prototype as { connect: unknown }).connect = function (this: AudioNode, ...a: unknown[]) {
+      if (a[0] === this.context.destination) { const n = this.context.createAnalyser(); (globalThis as Record<string, unknown>).ear = n; connect.call(this, n);
+        const cut = this.context.createChannelSplitter(2); connect.call(this, cut);
+        (globalThis as Record<string, unknown>).ears = [0, 1].map((c) => { const e = this.context.createAnalyser(); e.fftSize = 8192; connect.call(cut, e, c); return e; }); }
+      return connect.apply(this, a);
+    };
+  });
+  // relève chaque image envoyée à WebGL (son instant, tel que le fil de lecture l'a donné) et le texte montré avec elle
+  if (net.probe) await page.addInitScript(() => {
+    const g = globalThis as any, of = new WeakMap<ArrayBuffer, number>(), W = Worker, gl = WebGL2RenderingContext.prototype as any, up = gl.texSubImage2D;
+    g.images = [];
+    g.Worker = class extends W { constructor(u: string) { super(u); this.addEventListener("message", (e) => { if (e.data.type === "frame") of.set(e.data.frame.buffer, e.data.frame.pts); }); } };
+    let last = NaN;
+    gl.texSubImage2D = function (...a: any[]) {
+      const pts = of.get(a.at(-2)?.buffer);
+      if (pts !== undefined && pts !== last) { last = pts; queueMicrotask(() => g.images.push([pts, document.getElementById("subtitle")!.textContent, document.getElementById("track")!.textContent])); }
+      return up.apply(this, a);
+    };
+  });
+  page.on("pageerror", (e: Error) => errors.push(e.message));
+  page.on("console", (m: any) => { if (/Content Security Policy|Refused/.test(m.text())) errors.push(m.text()); });
+  await context.route((u: URL) => u.hostname !== "localhost", async (route: any) => {
+    const u = new URL(route.request().url()), h = { "access-control-allow-origin": "*" };
+    if (u.hostname === "accounts.google.com") {
+      logins++; net.expired = false;
+      const q = u.searchParams, back = `${q.get("redirect_uri")}#state=${q.get("state")}&access_token=JETON${logins}&expires_in=3599&scope=${encodeURIComponent(q.get("scope")!)}`;
+      return route.fulfill({ status: 200, contentType: "text/html", body: `<script>location.replace(${JSON.stringify(back)})</script>` });
+    }
+    if (u.hostname !== "www.googleapis.com") { outside.push(u.href); return route.abort(); }
+    if (net.down) return route.abort();
+    if (net.expired || !/^Bearer JETON/.test(route.request().headers().authorization ?? "")) return route.fulfill({ status: 401, headers: h, body: "{}" });
+    if (u.searchParams.get("alt") !== "media") return route.fulfill({ status: 200, headers: h, json: { files: files(u.searchParams.get("q")!) } });
+    if (u.pathname.endsWith("/c1")) return route.fulfill({ status: 206, headers: h, body: CATALOG });
+    if (/\/t\d$/.test(u.pathname)) {
+      if (net.slowSubs) await new Promise((ok) => setTimeout(ok, 5_000));
+      const name = SUBS[Number(u.pathname.at(-1)) - 1]!;
+      return route.fulfill({ status: 206, headers: h, body: net.badSubs && name.includes("104_EN") ? "x".repeat(Buffer.byteLength(srt(name))) : srt(name) }).catch(() => {});
+    }
+    const extra = /\/x(\d+)$/.exec(u.pathname), fake = extra ? net.library![Number(extra[1])]! : null;
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(route.request().headers().range)!, n = Number(b) - Number(a) + 1, body = Buffer.alloc(n);
+    const flac = /\/s(\d)$/.exec(u.pathname), name = flac ? names[".flac"]![Number(flac[1]) - 1]![0] : "";
+    if (fake) {
+      net.seen?.push(fake.name);
+      if (fake.path) { const f = await open(fake.path); await f.read(body, 0, n, Number(a)); await f.close(); } else (typeof fake.body === "string" ? Buffer.from(fake.body) : fake.body!).copy(body, 0, Number(a));
+      if (fake.scrambled) for (let o = 0; o + 2048 <= n; o += 2048) { const p = o + 14 + (body[o + 13]! & 7); if (body.readUInt32BE(o) === 0x1ba && body.readUInt32BE(p) === 0x1e0) body[p + 6]! |= 0x10; }
+    } else if (!net.garbage && !(net.broken && flac) && !(net.brokenJp && /R2J/.test(name))) await (!flac ? file : !/R2J/.test(name) ? voice : /104/.test(name) ? stereo : japan).read(body, 0, n, Number(a));
+    if (net.dvdSubs) for (let o = body.indexOf("DVDVIDEO-VTS"); o >= 0; o = body.indexOf("DVDVIDEO-VTS", o + 1)) if (o + 0x262 <= n) Buffer.from([0, 2, 1, 0, 0x66, 0x72, 0, 0, 1, 0, 0x65, 0x6e, 0, 0]).copy(body, o + 0x254);
+    const mine = line.then(() => new Promise<void>((ok) => setTimeout(ok, (n * 8) / net.mbit / 1000)));   // une seule ligne partagée
+    line = mine; await mine; await new Promise((ok) => setTimeout(ok, 80));
+    return route.fulfill({ status: 206, headers: h, body }).catch(() => {});
+  });
+  await page.goto(base);
+  await page.fill("#client", "123-abc.apps.googleusercontent.com");
+  await page.click("#signin");
+  if (net.first !== null) await page.click(net.first ?? "text=/Vol. 18 · épisodes 103 à 108/");
+  const journal = () => page.evaluate(() => { dispatchEvent(new Event("pagehide")); return localStorage.getItem("lmp.journal") ?? ""; }) as Promise<string>;
+  const seconds = async () => { const [m, s] = (await page.textContent("#time")).split(":").map(Number); return m * 60 + s; };
+  const until = async (what: string, ok: () => Promise<boolean>, ms = 20_000) => { for (const t = Date.now(); !(await ok()); await page.waitForTimeout(100)) assert.ok(Date.now() - t < ms, `${what}\n${await journal()}`); };
+  const loud = () => page.evaluate(() => { const n = (globalThis as Record<string, unknown>).ear as AnalyserNode | undefined; if (!n) return 0; const b = new Float32Array(n.fftSize); n.getFloatTimeDomainData(b); return Math.sqrt(b.reduce((x, y) => x + y * y, 0) / b.length); }) as Promise<number>;
+  const wake = () => page.mouse.click(420, 270);
+  const tap = (id: string) => page.evaluate((x: string) => document.getElementById(x)!.click(), id) as Promise<void>;
+  const slide = (to: number) => page.evaluate((v: number) => { const e = document.getElementById("seek") as HTMLInputElement; e.value = String(v); e.oninput!(new Event("input")); e.onchange!(new Event("change")); }, to) as Promise<void>;
+  /** Choisit la piste dans le panneau. */
+  const track = async (name: string) => { if (await page.isHidden("#panel")) await tap("track"); await page.evaluate((n: string) => [...document.querySelectorAll<HTMLElement>("#panel button")].find((b) => b.textContent === n)!.click(), name); };
+  /** Son envoyé au haut-parleur, à gauche et à droite. */
+  const clip = () => page.evaluate(() => {
+    const read = (c: number) => { const b = new Float32Array(4096); ((globalThis as Record<string, unknown>).ears as AnalyserNode[])[c]!.getFloatTimeDomainData(b); return [...b]; };
+    for (;;) { const l = read(0), r = read(1); if (String(l) === String(read(0))) return [l, r]; }                    // le fil audio n'a pas avancé entre les deux
+  }) as Promise<number[][]>;
+  /** Lecture en cours, avec du son. */
+  const heard = async (what: string) => until(what, async () => (await page.isHidden("#message")) && (await loud()) > 0.0005, 30_000);
+  return { page, errors, outside, journal, seconds, until, wake, loud, tap, slide, heard, track, clip, logins: () => logins, close: () => context.close() };
+}
+
+/** Une page laissée ouverte par un échec fausserait les mesures des tests suivants. */
+afterEach(async () => { for (const c of browser?.contexts() ?? []) await c.close(); });
+
+/** Ressemblance (0 à 1) entre [clip] et le meilleur endroit de [pcm] autour de [at] (s). */
+export function likeness(clip: number[], pcm: Int16Array, at: number) {
+  const n = clip.length, norm = Math.sqrt(clip.reduce((x, y) => x + y * y, 0));
+  let best = 0;
+  for (let o = Math.max(0, Math.round((at - 2) * 48_000)), end = Math.round((at + 3) * 48_000); o < end; o++) {
+    let dot = 0, sq = 0;
+    for (let i = 0; i < n; i++) { const y = pcm[o + i]!; dot += clip[i]! * y; sq += y * y; }
+    best = Math.max(best, dot / (norm * Math.sqrt(sq) || 1));
+  }
+  return best;
+}

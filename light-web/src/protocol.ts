@@ -3,22 +3,20 @@ import type { DriveKind, FlacId, IsoFile } from "./core/drive.ts";
 import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
 import type { Cue, Lang } from "./core/subtitles.ts";
+import type { Sound, TrackId } from "./core/tracks.ts";
 import type { Steps } from "./core/timemap.ts";
 
-/** Pistes : FLAC de Drive, son du DVD. */
-export type TrackId = FlacId | "dvd";
-export const FLACS = ["fr_vf", "jp_broadcast_tv"] as const;
 /**
- * Épisode du disque ; [flacs] : ses pistes FLAC et leurs paliers ; [dvd] : sous-flux AC-3, null s'il manque ou que la page ne le lit pas.
+ * Épisode ou titre du disque ; [flacs] : ses pistes FLAC et leurs paliers ; [sounds] : celles du DVD ; [aspect] : largeur / hauteur de l'image.
  * [subtitles] : SRT de Drive ; [dvdSubtitles] : ceux que le DVD déclare. */
-export interface Playable extends Episode { flacs: Partial<Record<FlacId, { file: IsoFile; steps: Steps }>>; dvd: number | null; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: string[] }
+export interface Playable extends Episode { flacs: Partial<Record<FlacId, { file: IsoFile; steps: Steps }>>; sounds: Sound[]; aspect: number; subtitles: Partial<Record<Lang, IsoFile>>; dvdSubtitles: string[] }
 
 export type ToWorker =
   | { type: "token"; token: string }
   | { type: "list" }
   | { type: "open"; file: IsoFile }
   | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image
-  | { type: "subtitles"; episode: number; files: Partial<Record<Lang, IsoFile>> }
+  | { type: "subtitles"; title: number; files: Partial<Record<Lang, IsoFile>> }
   | { type: "heard"; run: number; sample: number }                                // le son en est là : décoder la suite
   | { type: "stop" }
   | { type: "recycle"; buffer: ArrayBuffer };
@@ -33,8 +31,8 @@ export interface Progress {
 export type FromWorker =
   | { type: "ready" }
   | { type: "isos"; files: IsoFile[] }
-  | { type: "disc"; label: string; volume: number; episodes: Playable[] }
-  | { type: "subtitles"; episode: number; lang: Lang; cues: Cue[] | null }           // null : illisible
+  | { type: "disc"; name: string; episodes: Playable[] }
+  | { type: "subtitles"; title: number; lang: Lang; cues: Cue[] | null }           // null : illisible
   | { type: "start"; run: number; duration: number; aspect: number; detail: string }
   | { type: "sound"; run: number; block: SoundBlock }
   | { type: "sound-end"; run: number }

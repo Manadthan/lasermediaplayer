@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { isCatalog, merge, voiceOf } from "../src/core/catalog.ts";
-import { FLACS } from "../src/protocol.ts";
+import { FLACS } from "../src/core/tracks.ts";
 import { TimeMap } from "../src/core/timemap.ts";
 
 const dir = new URL("./catalogs/", import.meta.url), text = (f: string) => readFileSync(new URL(f, dir), "utf8");

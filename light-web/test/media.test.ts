@@ -45,7 +45,7 @@ async function decoder() {
 
 /** Son du DVD depuis le secteur virtuel [from] : [n] trames au plus. */
 async function japanese(from: number, n = Infinity): Promise<Ac3Frame[]> {
-  const out: Ac3Frame[] = [], stream = original(await disc.sounds(disc.episodes[0]!))!.stream!;
+  const out: Ac3Frame[] = [], stream = original((await disc.tracks(disc.episodes[0]!)).sounds)!.stream!;
   const d = new Demuxer(timeline, () => {}, { stream, emit: (f) => out.push(f) });
   d.resync();
   let v = from;
@@ -59,7 +59,7 @@ async function japanese(from: number, n = Infinity): Promise<Ac3Frame[]> {
 
 test("FEAT-071 A1 : son du DVD, identifiant du disque et instants = light-core", { skip }, async () => {
   assert.equal(await disc.id(), discId);
-  assert.deepEqual(await disc.sounds(disc.episodes[0]!), [{ stream: 0x80, codec: "AC-3", lang: "ja" }]);
+  assert.deepEqual((await disc.tracks(disc.episodes[0]!)).sounds, [{ stream: 0x80, codec: "AC-3", lang: "ja" }]);
   const mine = await japanese(0), dated = [...new Set(packets.map((p) => p[0]!))];
   assert.equal(mine.reduce((a, f) => a + f.data.length, 0), packets.reduce((a, p) => a + p[1]!, 0), "mêmes octets");
   let i = 0, worst = 0;
