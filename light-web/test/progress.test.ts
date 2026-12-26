@@ -33,10 +33,9 @@ test("FEAT-078 A1 : point gardé, « Vu », avancement, filtres = light-core", {
   let points = 0, volumes = 0;
   for (const [k, ...v] of lines()) {
     if (k === "point") {
-      const starts = numbers(v[0]!), of = Number(v[1]), at = Number(v[2]), p = new Progress(shelf()); p.learn("f", "d", [103]);
-      p.update("f", 103, at, of, seenAt("dbz", starts, of), "fr_vf");
+      const starts = numbers(v[0]!), of = Number(v[1]), at = Number(v[2]), kind = v[5] === "true" ? "title" : "dbz", p = new Progress(shelf()); p.learn("f", "d", [103]);
+      p.update("f", 103, at, of, seenAt(kind, starts, of), "fr_vf");
       assert.deepEqual([p.point("d", 103) !== null, p.seen("d", 103)], [v[3] === "true", v[4] === "true"], v.join(" ")); points++;
-      if (starts.length <= 5) assert.equal(seenAt("title", starts, of), seenAt("dbz", starts, of)); else assert.equal(seenAt("title", starts, of), 0.95 * of);
     } else if (k === "volume") {
       const [file, id, keys, seen, resumed, watched, total, resume, going, unseen] = v as [string, string, string, string, string, string, string, string, string, string];
       const p = new Progress(shelf()), all = keys ? numbers(keys) : null, key = (i: number) => (all ?? Array.from({ length: 99 }, (_, x) => x + 1))[i]!;

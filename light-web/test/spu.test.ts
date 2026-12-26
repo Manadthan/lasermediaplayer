@@ -22,18 +22,17 @@ async function withDisc<T>(name: string, use: (d: Disc, source: ByteSource) => P
 }
 
 test("FEAT-077 A1 : pistes, sous-flux et couleurs des sous-titres de tous les disques = light-core", { skip }, async () => {
-  let name = "", titles = 0, tracks = 0, odd = 0; const discs = new Map<string, string[][]>();
+  let name = "", titles = 0, tracks = 0; const discs = new Map<string, string[][]>();
   for (const [k, ...v] of lines(`${reference}.discs`)) if (k === "disc") discs.set((name = v[0]!), []); else if (k === "title") discs.get(name)!.push(v);
   for (const [disc, all] of discs) await withDisc(disc, async (d) => {
     for (const t of all) {
       const { subtitles, palette } = await d.tracks({ title: Number(t[0]) }); titles++; tracks += subtitles.length;
       const mine = subtitles.map((s) => `${s.lang}:${s.stream}`).join(" ");
-      // Light lit les sous-flux du 1er PGC du jeu, la page ceux du titre : les vrais paquets de Kai sont dans 0x20 (A2) ; quelques titres US
-      if ((/KAI/.test(disc) && t[10] === "fr:33" && mine === "fr:32") || (/^DRAGON_BOX/.test(disc) && t[10] === "en:32 en:33" && mine === "en:32 en:32")) odd++; else assert.equal(mine, t[10] ?? "", `${disc} titre ${t[0]}`);
+      assert.equal(mine, t[10] ?? "", `${disc} titre ${t[0]}`);
       assert.equal(palette.join(" "), t[11], `${disc} titre ${t[0]}`);
     }
   });
-  console.log(`A1 : ${titles} titres, ${tracks} pistes de sous-titres ; ${odd} titres aux sous-flux corrigés`); assert.ok(tracks > 100 && odd > 9);
+  console.log(`A1 : ${titles} titres, ${tracks} pistes de sous-titres`); assert.ok(tracks > 100);
 });
 
 test("FEAT-077 A2 : dessins, places et instants des vrais sous-titres = light-core", { skip }, async () => {

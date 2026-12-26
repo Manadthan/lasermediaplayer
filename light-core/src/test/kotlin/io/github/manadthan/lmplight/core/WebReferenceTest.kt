@@ -333,11 +333,11 @@ class WebReferenceTest {
                 for (e in d.episodes) w.write("episode\t${f.nameWithoutExtension}\t${e.number}\t${e.episode}\t${d.cellChapters(e).joinToString(" ")}\n")
                 for (t in d.allTitles()) runCatching { d.cellChapters(t.ref) }.onSuccess { w.write("title\t${f.nameWithoutExtension}\t${t.title}\t${t.title}\t${it.joinToString(" ")}\n") }
             }
-            for ((starts, end) in CHAPTERS) {
-                val c = EpisodeChapters(starts, end)
+            for ((starts, end) in CHAPTERS) for (generic in listOf(false, true)) {
+                val c = EpisodeChapters(starts, end, generic)
                 for (at in listOf(0L, 9_999, 10_000, 100_000, c.previewStartMs - 1, c.previewStartMs, end)) {
                     val seen = WatchedStore(Memory(), "d").update(103, at, c)
-                    w.write("point\t${starts.joinToString(" ")}\t$end\t$at\t${ResumeStore.keeps(at, c)}\t$seen\n")
+                    w.write("point\t${starts.joinToString(" ")}\t$end\t$at\t${ResumeStore.keeps(at, c)}\t$seen\t$generic\n")
                 }
             }
             val known = mapOf("DBZ_VOL_18.iso" to KnownDisc(18, "DBZ_VOL_18", "a"), "DBZ_VOL_19.iso" to null, "DBGT_03.iso" to KnownDisc(null, "DBGT_03", "b"), "Film.iso" to KnownDisc(null, "FILM", "c"))

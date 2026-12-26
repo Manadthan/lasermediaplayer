@@ -203,7 +203,7 @@ class LightDisc private constructor(
     /** FEAT-037 — pistes de sous-titres DVD natifs (VOBSUB / SPU) du VTS du titre [ref]. */
     fun dvdSpuTracks(ref: EpisodeRef): List<DvdSpuTrack> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: return emptyList()
-        return runCatching { vts(t.titleSet).spuTracks }.getOrDefault(emptyList())
+        return runCatching { vts(t.titleSet).spuTracksOf(t.vtsTitle) }.getOrDefault(emptyList())
     }
 
     /** FEAT-037 — palette CLUT 16 couleurs (YCbCr) du PGC du titre [ref]. */

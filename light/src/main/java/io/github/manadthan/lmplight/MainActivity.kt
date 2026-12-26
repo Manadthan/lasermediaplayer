@@ -1789,7 +1789,7 @@ class MainActivity : Activity() {
             val tables = runCatching { d.seekTables(ref) }.getOrDefault(emptyList())
             tl.attach(tables)
             LightLog.i("Sauts ${ref.label} : table=${tables.sumOf { it.entries.size }} repères, segments=${tables.sumOf { it.vobus.size }}")
-            val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
+            val chapters = EpisodeChapters.of(tl, d.cellChapters(ref), ref.generic)
             LightLog.i("${ref.label} : ${tl.cells.size} cellules, chronologie${if (fromCache) " (cache disque)" else ""} en ${SystemClock.elapsedRealtime() - t0} ms" +
                 if (dvdSpu.isNotEmpty()) ", ${dvdSpu.size} piste(s) VOBSUB (${dvdSpu.joinToString { it.label }})" else "")
             Triple(tl, chapters, seq)

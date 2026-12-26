@@ -151,6 +151,12 @@ class VtsIfo(
         return pgcs.getOrNull(pgcn - 1)?.clut ?: IntArray(16)
     }
 
+    /** FEAT-083 S2 — pistes de sous-titres du titre [vtsTitle], avec les sous-flux de sa propre PGC (ils changent d'un titre à l'autre). */
+    fun spuTracksOf(vtsTitle: Int): List<DvdSpuTrack> {
+        val ids = titles.getOrNull(vtsTitle - 1)?.firstOrNull()?.let { pgcs.getOrNull(it.pgcn - 1) }?.spuStreamIds ?: return spuTracks
+        return spuTracks.map { it.copy(streamId = ids.getOrElse(it.index) { _ -> it.streamId }) }
+    }
+
     /** Durée estimée (ms) d'un titre du VTS à partir des durées BCD de ses PGC distinctes. */
     fun durationMsOf(vtsTitle: Int): Long {
         val ptts = titles.getOrNull(vtsTitle - 1) ?: return 0L
@@ -274,7 +280,7 @@ class VtsIfo(
                         if ((v and 0x80000000L) != 0L) {
                             val id43 = ((v ushr 24) and 0x1FL).toInt()
                             val idWide = ((v ushr 16) and 0x1FL).toInt()
-                            val chosen = if (is16x9 && idWide > 0) idWide else id43
+                            val chosen = if (is16x9) idWide else id43         // FEAT-083 S2 : 0 est un vrai numéro (Kai)
                             spuIds[s] = 0x20 + chosen
                         }
                     }

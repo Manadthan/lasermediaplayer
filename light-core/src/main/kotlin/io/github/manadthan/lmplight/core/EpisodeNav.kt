@@ -8,23 +8,26 @@ import java.util.Locale
  * début (ms) du 1er de chaque chapitre dans [EpisodeTimeline], d'après le chapitre de chaque cellule
  * ([LightDisc.cellChapters]).
  */
-class EpisodeChapters(val startsMs: List<Long>, val durationMs: Long) {
+class EpisodeChapters(val startsMs: List<Long>, val durationMs: Long, private val generic: Boolean = false) {
     /** Index (0-based) du chapitre qui contient [positionMs]. */
     fun indexAt(positionMs: Long): Int = startsMs.indexOfLast { positionMs >= it }.coerceAtLeast(0)
 
-    /** Début de l'aperçu (5e chapitre) : à partir de là, l'épisode est « regardé » (Q6). */
-    val previewStartMs: Long get() = startsMs.getOrElse(COUNT - 1) { durationMs }
+    /**
+     * Début de l'aperçu (5e chapitre) : à partir de là, l'épisode est « regardé » (Q6). FEAT-083 S3 : un titre quelconque
+     * ([generic] : film, autre DVD) de plus de 5 chapitres n'a pas d'aperçu ; il est regardé à 95 % de sa durée.
+     */
+    val previewStartMs: Long get() = if (generic && startsMs.size > COUNT) durationMs * 95 / 100 else startsMs.getOrElse(COUNT - 1) { durationMs }
 
     companion object {
         const val COUNT = 5
 
-        fun of(timeline: EpisodeTimeline, cellChapters: List<Int>): EpisodeChapters {
+        fun of(timeline: EpisodeTimeline, cellChapters: List<Int>, generic: Boolean = false): EpisodeChapters {
             require(cellChapters.size == timeline.cells.size) { "chapitres ${cellChapters.size} ≠ cellules ${timeline.cells.size}" }
             val starts = ArrayList<Long>()
             for ((i, c) in cellChapters.withIndex()) {
                 if (i == 0 || c != cellChapters[i - 1]) starts += timeline.cells[i].outStart * 100 / 9 / 1000
             }
-            return EpisodeChapters(starts, timeline.duration * 100 / 9 / 1000)
+            return EpisodeChapters(starts, timeline.duration * 100 / 9 / 1000, generic)
         }
     }
 }

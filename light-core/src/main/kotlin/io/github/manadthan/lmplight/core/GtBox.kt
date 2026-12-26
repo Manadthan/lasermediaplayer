@@ -15,6 +15,8 @@ object GtBox {
     const val BONUS_DISC = 12
     const val FIRST_TITLE = 3
     private const val CHAPTERS = 6
+    /** FEAT-083 S1 — le dernier épisode (disque 11, titre 7) n'a pas d'aperçu du suivant : 5 chapitres. */
+    private const val LAST_CHAPTERS = 5
     private val EPISODE_MS = 20 * 60_000L..30 * 60_000L
 
     private const val GT = """(?:dbgt|dragon[\s_.-]*ball[\s_.-]*gt)(?![a-z])"""
@@ -50,9 +52,11 @@ object GtBox {
         val got = titles.filter { it.title >= FIRST_TITLE }
         val wanted = titles(disc)
         if (got.map { it.title } != wanted.toList()) return "titres ${got.map { it.title }} au lieu de ${wanted.toList()}"
-        val bad = got.firstOrNull { it.chapters != CHAPTERS || it.durationMs !in EPISODE_MS } ?: return null
+        val bad = got.firstOrNull { it.chapters != chaptersOf(disc, it.title) || it.durationMs !in EPISODE_MS } ?: return null
         return "titre ${bad.title} : ${bad.chapters} chapitres, ${bad.durationMs / 1000} s"
     }
+
+    private fun chaptersOf(disc: Int, title: Int) = if (episodes(disc).first + title - FIRST_TITLE == EPISODES) LAST_CHAPTERS else CHAPTERS
 
     /** S6 — le fichier [name] (FLAC, sous-titre) appartient à GT. */
     fun ownsFile(name: String): Boolean = FILE.containsMatchIn(name.substringAfterLast('/'))

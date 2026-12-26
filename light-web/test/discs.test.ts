@@ -44,7 +44,6 @@ test("FEAT-074 A1 : genre, épisodes, titres, sons, cellules des disques = light
       const { sounds, subtitles, aspect } = await d.tracks({ title: Number(t[0]) });
       assert.equal(sounds.length, t[5] ? t[5].split(" ").length : 0); assert.equal(subtitles.length, t[6] ? t[6].split(" ").length : 0); assert.ok(Math.abs(aspect - Number(t[3])) < 1e-6);
     }
-    if (name === "DBGT_11") { odd.push("GT 11"); assert.deepEqual(d.episodes.map((e) => [e.kind, e.number, e.title]), [60, 61, 62, 63, 64].map((n, i) => ["gt", n, 3 + i])); return; }
     if (us === "true") {
       assert.deepEqual(d.episodes.map((e) => [e.kind, e.number, e.title, e.part!.title]), episodes.map((e) => ["us", Number(e[0]), 1000 + Number(e[0]), Number(e[1])]), name);
       for (const [i, e] of d.episodes.entries()) { assert.equal((await d.cells(e)).map((c) => `${c.first}:${c.lastVobu}:${c.last}`).join(" "), episodes[i]![3], `${name} épisode ${e.number}`); assert.ok(e.ms > 24 * 60_000 && e.ms < 25 * 60_000); }

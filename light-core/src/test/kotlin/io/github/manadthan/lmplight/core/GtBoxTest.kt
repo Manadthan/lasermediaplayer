@@ -198,6 +198,10 @@ class GtBoxTest {
         assertNotNull("titre manquant", GtBox.layoutProblem(1, good.dropLast(1)))
         assertNotNull("titre en trop", GtBox.layoutProblem(10, good))
         assertNotNull("chapitres", GtBox.layoutProblem(1, good.dropLast(1) + title(8, chapters = 5)))
+        // FEAT-083 A1 — disque 11 réel : l'épisode 64 (titre 7) a 5 chapitres, les autres 6
+        val last = good.dropLast(2) + title(7, chapters = 5, ms = 1_448_500)
+        assertNull("disque 11", GtBox.layoutProblem(11, last))
+        assertNotNull("5 chapitres ailleurs qu'à l'épisode 64", GtBox.layoutProblem(10, last))
         assertNotNull("durée", GtBox.layoutProblem(1, good.dropLast(1) + title(8, ms = 600_000)))
         assertNotNull("vide", GtBox.layoutProblem(1, emptyList()))
         // l'accueil s'en souvient : un DVD quelconque, sans épisodes annoncés
