@@ -29,6 +29,8 @@ data class DiscName(
     val disc: Int? = null,
     val prefix: String? = null,
     val number: Int? = null,
+    /** FEAT-066 — n° de coffret (« C1D2 », « Coffret 1 Disque 2 »), toujours avec un n° de disque. */
+    val box: Int? = null,
 ) {
     /** Règle 4 : au moins un repère reconnu, et un nom qui reste. */
     val tagged: Boolean get() = base.isNotEmpty() && (season != null || volume != null || disc != null)
@@ -36,7 +38,8 @@ data class DiscName(
     companion object {
         private val SEPARATORS = Regex("""[_.\s]+|\s+-\s+""")
         private val SEASON_DISC = Regex("""(?i)^(.*?)[\s(\[-]*\bs0*(\d{1,2})\s*d0*(\d{1,2})[)\]]*$""")
-        private val TAG = Regex("""(?i)^(.*?)[\s(\[,-]*\b(season|saison|disc|disk|disque|dvd|cd|volume|vol|tome)[\s-]*0*(\d{1,3})[)\]]*$""")
+        private val BOX_DISC = Regex("""(?i)^(.*?)[\s(\[-]*\bc0*(\d{1,2})\s*d0*(\d{1,2})[)\]]*$""")
+        private val TAG = Regex("""(?i)^(.*?)[\s(\[,-]*\b(coffret|season|saison|disc|disk|disque|dvd|cd|volume|vol|tome)[\s-]*0*(\d{1,3})[)\]]*$""")
         private val NUMBERED = Regex("""^(.*?[^\d\s-])[\s-]*(\d{1,8})$""")
         private val ROMAN = Regex("^[IVX]+$")
         private val VOWEL = Regex("[AEIOUYÀÂÉÈÊËÎÏÔÙÛÜ]")
@@ -52,14 +55,19 @@ data class DiscName(
 
         fun parse(raw: String): DiscName {
             var rest = SEPARATORS.replace(raw, " ").trim()
-            var season: Int? = null; var volume: Int? = null; var disc: Int? = null
+            var season: Int? = null; var volume: Int? = null; var disc: Int? = null; var box: Int? = null
             SEASON_DISC.find(rest)?.let { m ->
                 rest = m.groupValues[1]; season = m.groupValues[2].toInt(); disc = m.groupValues[3].toInt()
+            }
+            if (disc == null) BOX_DISC.find(rest)?.let { m ->
+                rest = m.groupValues[1]; box = m.groupValues[2].toInt(); disc = m.groupValues[3].toInt()
             }
             while (true) {
                 val m = TAG.find(rest) ?: break
                 val n = m.groupValues[3].toInt()
                 when (m.groupValues[2].lowercase()) {
+                    // « Série Coffret 2 » sans disque : un simple numéro, comme avant
+                    "coffret" -> if (disc == null) break else box = box ?: n
                     "season", "saison" -> season = season ?: n
                     "volume", "vol", "tome" -> volume = volume ?: n
                     else -> disc = disc ?: n
@@ -67,7 +75,7 @@ data class DiscName(
                 rest = m.groupValues[1]
             }
             val base = pretty(rest.trim(' ', '-', ','))
-            if (season != null || volume != null || disc != null) return DiscName(pretty(raw), base, season, volume, disc)
+            if (season != null || volume != null || disc != null) return DiscName(pretty(raw), base, season, volume, disc, box = box)
             val num = NUMBERED.find(rest)
             val n = num?.groupValues?.get(2)?.toInt()
             // une année (« Alien 1979 ») fait partie du titre
@@ -214,6 +222,7 @@ object SeriesShelf {
 
     private val ORDER: Comparator<Placed> = Comparator<Placed> { a, b -> natural(a.group, b.group) }
         .thenBy { if (it.item.us != null) 0 else it.name.season ?: 0 }
+        .thenBy { it.name.box ?: 0 }
         .thenBy { it.number ?: Int.MAX_VALUE }
         .thenBy { it.name.disc ?: 0 }
         .then { a, b -> natural(a.name.pretty, b.name.pretty) }
@@ -239,7 +248,7 @@ object SeriesShelf {
                     // plusieurs bases dans la série : « Sanctuaire, vol. 1 » plutôt que « Vol. 1 »
                     val subset = if (bases.size < 2) null
                         else if (p.group.startsWith("$key ")) n.base.drop(key.length).trim(' ', '-', ',', ':') else n.base.takeIf { p.group != key }
-                    listOfNotNull(subset, n.season?.let { "saison $it" }, n.volume?.let { "vol. $it" }, n.disc?.let { "disque $it" })
+                    listOfNotNull(subset, n.box?.let { "coffret $it" }, n.season?.let { "saison $it" }, n.volume?.let { "vol. $it" }, n.disc?.let { "disque $it" })
                         .joinToString(", ").replaceFirstChar { it.uppercase() }
                 }
                 p.numbered -> "Disque ${own[i] ?: (i + 1)}"
@@ -274,7 +283,7 @@ object SeriesShelf {
             p.item.gt != null -> DiscSlot(p.group, GtBox.NAME, null, number, explicit = true)
             us != null -> DiscSlot(p.group, UsBox.NAME, "Coffret ${us.box}", us.disc, explicit = true)
             p.box != null -> DiscSlot(p.group, MovieBox.SERIES, null, number, explicit = true)
-            n.tagged -> DiscSlot(p.group, n.base, listOfNotNull(n.season?.let { "saison $it" }, n.volume?.takeIf { n.disc != null }?.let { "vol. $it" })
+            n.tagged -> DiscSlot(p.group, n.base, listOfNotNull(n.box?.let { "coffret $it" }, n.season?.let { "saison $it" }, n.volume?.takeIf { n.disc != null }?.let { "vol. $it" })
                 .joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { null }, n.disc ?: n.volume, explicit = n.disc != null)
             p.numbered -> DiscSlot(p.group, n.prefix!!, null, number, explicit = false)
             else -> DiscSlot(p.group, n.pretty, null, null, explicit = false, auto = false)

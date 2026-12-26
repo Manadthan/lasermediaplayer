@@ -692,6 +692,7 @@ class MainActivity : Activity() {
      */
     private fun homeData(listed: List<CloudIso>, pinned: List<PinnedVolume>, onlyPinned: Boolean): HomeData {
         val store = PrefsStore(prefs)
+        KaiProgress.convert(store)
         val listedKeys = listed.map { it.key }.toSet()
         val isos = if (!onlyPinned) listed else listed + pinned.filter { it.isoKey !in listedKeys }
             .map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }

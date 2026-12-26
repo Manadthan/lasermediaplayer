@@ -55,6 +55,64 @@ class BoxSetsTest {
             shelf("SHOW_S1_D1", "SHOW_S1_D2", "SHOW_S2_D2", "SHOW_S2_D1", covers = mapOf("SHOW_S1_D1" to 1, "SHOW_S2_D1" to 2)).shape())
     }
 
+    // --- « C1D1 » : coffret 1, disque 1
+
+    @Test fun kaiDiscsAreOneBoxAndNeverDbzVolumes() {
+        val nine = (1..9).map { "DBZ_KAI_C1D$it" }
+        for (folder in listOf("", "Dragon Ball Z Kai/")) for (opened in listOf(false, true)) {
+            val ids = nine.map { folder + it }.toTypedArray()
+            known.clear()
+            // étiquette gardée par une version qui y lisait le Vol. n
+            if (opened) ids.forEachIndexed { i, id -> known[id] = KnownDisc(i + 1, "DBZ_Kai_C1D${i + 1}", "id$i") }
+            for (covers in listOf(emptyMap(), mapOf(nine[0] to 1))) {
+                val s = shelf(*ids, covers = covers)
+                assertEquals("$folder $opened $covers", listOf("Coffret 1[1, 2, 3, 4, 5, 6, 7, 8, 9]"), s.shape())
+                assertTrue(s.single().discs.all { it.item.volume == null && it.item.generic })
+            }
+        }
+    }
+
+    @Test fun boxAndDiscNumbersInOtherForms() {
+        assertEquals(listOf("Coffret 1[1, 2]", "Coffret 2[1, 2]"),
+            shelf("SERIE_C2D2", "SERIE_C1D1", "SERIE_C2D1", "SERIE_C1D2").shape())
+        assertEquals(listOf("Coffret 1[1, 2]"), shelf("Ma Série Coffret 1 Disque 1", "Ma Série Coffret 1 Disque 2").shape())
+        assertEquals("Coffret 1, disque 2", shelf("SERIE_C1_D2", "SERIE_C1_D1").single().discs[1].label)
+        assertNull("sans disque : un numéro, pas un coffret", DiscName.parse("SERIE_COFFRET_2").box)
+        assertEquals("Serie Coffret" to 2, DiscName.parse("SERIE_COFFRET_2").let { it.prefix to it.number })
+        assertNull("« ABC1D1 » n'est pas un coffret", DiscName.parse("ABC1D1").box)
+    }
+
+    @Test fun kaiIsNotReadAsAVolumeOnTheDisc() {
+        assertNull(LightDisc.recognize(listOf("DBZ_Kai_C1D3"), 11))
+        assertNull(LightLibrary.volumeOfName("DBZKai 03.iso"))
+        assertEquals(18, LightDisc.recognize(listOf("DBZ_VOL_18"), 11))
+        assertEquals("« Kaio » n'est pas Kai", 18, LightLibrary.volumeOfName("DBZ Kaio 18.iso"))
+    }
+
+    @Test fun kaiProgressGoesBackToDvdTitlesOnce() {
+        fun open(iso: String, v: Int, id: String) = store.put("disc|$iso", KnownDisc(v, if (iso == "z") "DBZ_VOL_0$v" else "DBZ_Kai_C1D$v", id).encode())
+        open("a", 1, "ida"); open("c", 3, "idc"); open("z", 3, "idz")
+        for (e in 1..6) store.put("resume|DVD_VIDEO|ida|$e", "${e}0000;t$e")
+        store.put("watched|DVD_VIDEO|idc|17", "1"); store.put("resume|DVD_VIDEO|idc|16", "600000;x"); store.put("last_resume|DVD_VIDEO|idc", "16")
+        store.put("resume|DVD_VIDEO|idz|16", "700000;")
+        val plays = LastPlayedStore(store)
+        plays.save(LastPlayed("c", "DBZ_KAI_C1D3.iso", 3, "idc", 16, "Épisode 16", 600_000L, 1_300_000L, "x", 5L))
+        KaiProgress.convert(store)
+        val once = store.map.toMap()
+        KaiProgress.convert(store)
+        assertEquals("une seule fois", once, store.map)
+        assertEquals((3..8).map { "${it - 2}0000;t${it - 2}" }, (1..8).mapNotNull { store.get("resume|DVD_VIDEO|ida|$it") })
+        assertEquals("600000;x", store.get("resume|DVD_VIDEO|idc|6"))
+        assertNull(store.get("resume|DVD_VIDEO|idc|16"))
+        assertTrue(WatchedStore(store, "idc").isWatched(7) && !WatchedStore(store, "idc").isWatched(17))
+        assertEquals("6", store.get("last_resume|DVD_VIDEO|idc"))
+        val last = plays.get("c")!!
+        assertEquals(listOf(null, 6, "Titre 6", 5L), listOf(last.volume, last.episode, last.title, last.updatedAtMs))
+        assertEquals(last, plays.get())
+        assertEquals("un vrai volume DBZ ne change pas", "700000;", store.get("resume|DVD_VIDEO|idz|16"))
+        assertEquals(3, KnownDisc.decode(store.get("disc|z"))!!.volume)
+    }
+
     @Test fun a1MovieBoxWithTheSameCopiedCover() {
         assertEquals(listOf("Dragon Ball, les films[1, 2, 3, 4, 5, 6, 7, 8]"), shelf(*movies, covers = movies.associateWith { 1 }).shape())
         assertEquals("six copies et deux sans image", 1, shelf(*movies, covers = movies.take(6).associateWith { 1 }).shape().size)
