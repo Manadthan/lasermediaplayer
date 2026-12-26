@@ -117,7 +117,7 @@ export class Packs {
     const p = this.all.get(key); if (!p || p.state === "done") return;
     this.queue = this.queue.filter((k) => k !== key); if (this.current?.key === key) this.current.ctl.abort(); p.state = "partial"; this.changed();
   }
-  async remove(key: string) { this.stop(key); this.all.delete(key); this.changed(); await this.running; await this.erase(key); this.changed(); }
+  async remove(key: string) { const own = this.current?.key === key; this.stop(key); this.all.delete(key); this.changed(); if (own) await this.running; await this.erase(key); this.changed(); }
   /** Une lecture commence, ou finit : le réseau est pour le film. */
   pause(on: boolean) { if (this.paused === on) return; this.paused = on; if (on) this.current?.ctl.abort(); else this.pump(); }
 

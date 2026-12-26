@@ -40,10 +40,13 @@ test("FEAT-086 A1 : copie, reprise, lecture sans Drive, défauts", { skip, timeo
   assert.deepEqual(await p.over({ id: "son", size: sound.length }, dead).read(4_000_000, 5_000_001), sound.slice(4_000_000)); console.log(`A1 : ${(bytes / 1e6).toFixed(0)} Mo identiques`);
   await assert.rejects(p.over({ ...file, size: size + 1 }, dead).read(0, 2048), /Drive demandé/); await assert.rejects(src.read(size - 2048, 2048), /Drive demandé/);
   // copie abîmée : Drive ; données tronquées : à reprendre ; en-tête illisible ou données seules : effacés
-  const whole = store.files.get(`${key}.bin`)!; store.files.set(`${key}.bin`, whole.slice(0, 5_000_000)); assert.equal((await p.over(file, { size, read: async () => new Uint8Array([1]) }).read(t.runsFrom(0).at(-1)![0] * SECTOR + 2048, 2048)).length, 1); assert.ok(lines.some((l) => /copie illisible/.test(l)));
+  const whole = store.files.get(`${key}.bin`)!; store.files.set(`${key}.bin`, whole.slice(0, 5_000_000)); assert.equal((await p.over(file, { size, read: async () => new Uint8Array([1]) }).read((t.runsFrom(0).at(-1)![0] + t.runsFrom(0).at(-1)![1] - 1) * SECTOR, SECTOR)).length, 1); assert.ok(lines.some((l) => /copie illisible/.test(l)));
   p = make(); await p.load(); assert.equal(state().state, "partial"); assert.ok(state().got <= 5_000_000); store.files.set("seul.bin", new Uint8Array(9)); store.files.set("faux.log", new Uint8Array([123, 10])); p = make(); await p.load(); assert.deepEqual([...store.files.keys()].sort(), [`${key}.bin`, `${key}.log`]);
   // une lecture met en pause, garde la place ; arrêt à la main ; suppression en route
   slow = true; p.resume(key); await settle(() => state().state === "active"); p.pause(true); await settle(() => state().state === "waiting"); await new Promise((r) => setTimeout(r, 40)); const n = asked.length; await new Promise((r) => setTimeout(r, 60)); assert.equal(asked.length, n);
   p.pause(false); await settle(() => state().state === "active"); p.stop(key); await new Promise((r) => setTimeout(r, 60)); assert.equal(state().state, "partial"); assert.equal(state().error, undefined);
-  p.resume(key); await settle(() => state().state === "active"); await p.remove(key); assert.equal(store.files.size, 0); assert.deepEqual(p.list(), []); await f.close();
+  // supprimer l'un n'attend pas la fin de l'autre
+  const twin = { ...file, id: "autre" }; await p.add(twin, disc, episode); await settle(() => p.list().some((x) => x.key.startsWith("autre") && x.state === "active")); await p.remove(key);
+  assert.deepEqual([...store.files.keys()].sort(), [`autre.${episode.title}.bin`, `autre.${episode.title}.log`]); assert.equal(state().state, "active"); await p.remove(state().key); assert.equal(store.files.size, 0);
+  await p.add(file, disc, episode); await settle(() => state().state === "active"); await p.remove(key); assert.equal(store.files.size, 0); assert.deepEqual(p.list(), []); await f.close();
 });
