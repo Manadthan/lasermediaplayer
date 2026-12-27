@@ -306,6 +306,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.title, l, f); } return;
     case "list":
       try { await readShelf(m.roots); } catch (x) { fail(null, x); }
+      post({ type: "listed" });
       return;
     case "image": images.ask(m.file, m.side); return;
     case "open":

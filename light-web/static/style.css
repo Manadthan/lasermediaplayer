@@ -10,6 +10,8 @@ button { min-height: 44px; padding: .5rem .9rem; font: inherit; color: inherit; 
 button.primary { background: var(--accent); border-color: var(--accent); color: #17130d; font-weight: 600; }
 section > button.primary { width: 100%; margin-top: .8rem; }
 ul { list-style: none; margin: .8rem 0; padding: 0; } li button { width: 100%; margin-bottom: .5rem; text-align: left; overflow-wrap: anywhere; }
+#pull { position: fixed; z-index: 1; left: 50%; top: calc(env(safe-area-inset-top) - 3rem); transform: translate(-50%, 0); visibility: hidden; padding: .45rem 1rem; font-size: .9rem; white-space: nowrap; pointer-events: none; background: #26262b; border: 1px solid var(--line); border-radius: 2rem; transition: transform .2s, visibility 0s .2s; }
+#pull.shown { visibility: visible; transition: transform .2s; } #pull.held { transition: none; }
 #notice { padding: .8rem; background: #3a2a14; border-radius: .6rem; } a { color: var(--accent); }
 footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 #player { position: fixed; inset: 0; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
