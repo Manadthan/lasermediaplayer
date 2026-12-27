@@ -20,10 +20,11 @@ const make = () => {
     { name: "album.json", folder: "ROOT/CD/Cassé", body: "{" }, { name: "album.json", folder: "ROOT/Ailleurs/Pas un CD", body: json }] as Fake[];
 };
 /** Garde la balise de lecture ; [record] : note tout ce qu'elle joue. */
-const spy = (page: any, record: boolean) => page.evaluate((on: boolean) => {
+const spy = (page: any, record: boolean) => page.evaluate(async (on: boolean) => {
   const g = globalThis as any; if (g.tape || !on) return;
-  const c = new AudioContext({ sampleRate: 44100 }), n = c.createScriptProcessor(4096, 2, 2); g.tape = []; n.onaudioprocess = (e: any) => { g.tape.push([Array.from(e.inputBuffer.getChannelData(0)), Array.from(e.inputBuffer.getChannelData(1))]); };
-  c.createMediaElementSource(g.audio).connect(n); n.connect(c.destination); void c.resume();
+  const c = new AudioContext({ sampleRate: 44100 }); await c.audioWorklet.addModule("recorder.js"); const n = new AudioWorkletNode(c, "recorder", { outputChannelCount: [2] });
+  g.tape = () => new Promise((ok) => { n.port.onmessage = (e) => ok(e.data.map((q: Float32Array[]) => q.flatMap((x) => [...x]))); n.port.postMessage(0); });
+  c.createMediaElementSource(g.audio).connect(n); n.connect(c.destination); await c.resume();
 }, record);
 const open = async (net: Partial<Parameters<typeof session>[0]> = {}, library = make()) => {
   const s = await session(Object.assign(net, { mbit: 25, library, first: null }) as Parameters<typeof session>[0]);     // même objet : les essais le changent en route (coupure)
@@ -37,20 +38,13 @@ test("FEAT-081 A2 : pistes enchaînées à l'échantillon près", { skip, timeou
   const s = await open();
   await s.album(); await s.page.locator(".cd-track").first().click(); await s.until("lecture", async () => (await s.at()) >= 1); await spy(s.page, true);
   await s.slide(900); await s.until("piste 2", async () => /^Deux/.test(await s.now())); await s.page.waitForTimeout(1_500);
-  const tape = (await s.page.evaluate(() => { const t = (globalThis as any).tape; return [0, 1].map((c) => t.flatMap((x: number[][]) => x[c])); })) as number[][];
+  const tape = (await s.page.evaluate(() => (globalThis as any).tape())) as number[][];
   // l'endroit de la bande juste avant la fin de la piste 1, puis tout ce qui suit
   const l = tape[0]!.map((x) => Math.round(x * 32768)), r = tape[1]!.map((x) => Math.round(x * 32768)), join = LENGTHS[0]!, probe = join - RATE;
   let p = -1; for (let i = 0; i < l.length - 8 && p < 0; i++) { let k = 0; while (k < 8 && l[i + k] === pcm[2 * (probe + k)]) k++; if (k === 8) p = i; }
   assert.ok(p >= 0, "passage retrouvé dans ce qui a été joué");
   const after_ = Math.min(l.length - p, 2 * RATE); assert.ok(after_ > 1.5 * RATE, `${after_} échantillons`);
-  // l'enregistreur de l'essai saute parfois des blocs entiers de 128 échantillons : admis loin de la jonction seulement, où l'on se recale ; tout le reste est une faute
-  let wrong = 0, jump = 0; const holes: string[] = [], ok = (i: number, d: number) => l[p + i] === pcm[2 * (probe + i + d)] && r[p + i] === pcm[2 * (probe + i + d) + 1];
-  for (let i = 0; i < after_; i++) {
-    if (ok(i, jump)) continue;
-    const far = (at: number) => Math.abs(at - RATE) > 4096, next = Array.from({ length: 64 }, (_, k) => jump + 128 * (k + 1)).find((d) => far(i + jump) && far(i + d) && (i + jump < RATE) === (i + d < RATE) && [0, 1, 2, 3, 4, 5, 6, 7].every((k) => ok(i + k, d)));
-    if (next === undefined || holes.length === 3) wrong++; else { holes.push(`${next - jump} à ${i + jump - RATE} de la jonction`); jump = next; }
-  }
-  if (holes.length) console.log(`A2 : trous de l'enregistreur : ${holes.join(", ")}`);
+  let wrong = 0; for (let i = 0; i < after_; i++) if (l[p + i] !== pcm[2 * (probe + i)] || r[p + i] !== pcm[2 * (probe + i) + 1]) wrong++;
   console.log(`A2 : ${after_} échantillons autour de l'enchaînement, ${wrong} différents`); assert.equal(wrong, 0); assert.deepEqual(s.errors, []); await s.close();
 });
 

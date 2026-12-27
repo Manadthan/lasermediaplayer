@@ -41,6 +41,8 @@ before(async () => {
   stereo = await open(`${made}/s.flac`); stereoSize = (await stereo.stat()).size;
   server = createServer((q, r) => {
     if (site.down) { q.socket.destroy(); return; }
+    // enregistreur des essais, dans le fil audio : celui du fil de la page saute des blocs de 128 échantillons
+    if (q.url!.endsWith("/recorder.js")) { r.writeHead(200, { "content-type": "text/javascript" }).end('registerProcessor("recorder", class extends AudioWorkletProcessor { constructor() { super(); this.l = []; this.r = []; this.port.onmessage = () => this.port.postMessage([this.l, this.r]); } process([i]) { if (i.length) { this.l.push(i[0].slice()); this.r.push((i[1] ?? i[0]).slice()); } return true; } });'); return; }
     const name = new URL(q.url!, "http://x").pathname.replace("/p/", "") || "index.html", f = new URL(name, dist);
     if (!existsSync(f)) { r.writeHead(404).end(); return; }
     r.writeHead(200, { "content-type": TYPES[name.split(".").at(-1)!] ?? "text/plain" }).end(site.mixed && name === "main.js" ? readFileSync(f, "utf8").replaceAll(/version ([0-9a-f]{7}|local)/.exec(readFileSync(new URL("index.html", dist), "utf8"))![1]!, "0000000") : readFileSync(f));
