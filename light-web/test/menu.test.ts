@@ -9,8 +9,10 @@ import type { Decoded, Decoder } from "../src/core/decoder.ts";
 import { Demuxer } from "../src/core/demux.ts";
 import { Disc } from "../src/core/disc.ts";
 import { BROKEN, EVENT, Handoff, MenuReader, MenuSession, Navigator, type MenuButton } from "../src/core/menu.ts";
+import { MenuClock } from "../src/core/menuclock.ts";
 import { rgba } from "../src/core/yuv.ts";
 import { walk } from "./menuwalk.ts";
+import { shorten } from "./shorten.ts";
 
 const iso = process.env.LIGHT_ISO ?? "", dir = process.env.LIGHT_EXTRACTS ?? "", reference = `${process.env.LIGHT_WEB_REFERENCE ?? ""}.menus`;
 const skip = existsSync(iso) ? false : "ISO absent", skipReference = existsSync(iso) && existsSync(dir) && existsSync(reference) ? false : "ISO, extraits ou relevé de Light absents";
@@ -31,7 +33,7 @@ interface Seen { images: Decoded[]; buttons: MenuButton[]; bytes: number; to: { 
 async function visit(source: ByteSource, disc: Disc, path: number[], signal = new AbortController().signal): Promise<Seen> {
   const reader = new MenuReader(source, signal), target = await disc.targets(), images: Decoded[] = [], left = [...path]; let buttons: MenuButton[] = [], bytes = 0, page = "";
   const session = new MenuSession(nav, reader, dec, {
-    image: async (d) => { images.push({ ...d, data: d.data.slice() }); }, drawing: () => {}, wanted: (t, c) => target(t, c) !== null, unknown: () => assert.fail("titre inconnu"),
+    image: async (d) => { images.push({ ...d, data: d.data.slice() }); }, drawing: () => {}, wanted: (t, c) => target(t, c) !== null, bonus: () => assert.fail("titre inconnu"), sound: () => {}, log: () => {},
     buttons: (all) => { const now = JSON.stringify(all); bytes ||= all.length ? reader.bytes : 0; if (!all.length || now === page) return; page = now; buttons = all; const b = left.shift(); if (b) setTimeout(() => session.activate(b), 5); },
   }, signal, false);
   return { to: await session.run(), images, buttons, bytes };
@@ -56,6 +58,8 @@ test("FEAT-088 A2 : Vol. 18, chaque bouton mène au bon épisode, « tout lire �
   assert.deepEqual(all, [103, 104, 105, 106, 107, 108, 103, 103]);
   assert.deepEqual([1, 5, 6, 11, 30].map((c) => at(1, c)), [[103, 1], [103, 5], [104, 1], [105, 1], [108, 5]]);
   assert.equal(target(99, 1), null);
+  // FEAT-089 : volume de cinq épisodes, le titre 8 n'a que le générique en commun avec eux
+  await withSource(iso, async (x) => { const five = await (await Disc.open(x, "DBZ_VOL_23.iso")).targets(); assert.equal(five(8, 1), null); assert.equal(five(1, 6)!.episode.title, 4); }, [[16 * 2048 + 48, Buffer.from("23")]]);
 }));
 test("FEAT-088 A2, S6 : autres disques ; menus vides de Kai et Saint Seiya", { skip: skipReference }, async () => {
   const of = <T>(n: string, use: (d: Disc) => Promise<T>) => withSource(`${dir}/${n}.iso`, async (s) => use(await Disc.open(s, `${n}.iso`)));
@@ -115,3 +119,81 @@ test("FEAT-088 A6 : 300 ouvertures et fermetures, mémoire du moteur stable", { 
   for (let i = 0; i < 280; i++) { await nav.open(new MenuReader(source, new AbortController().signal)); await nav.next(); await nav.root(); await nav.next(); nav.close(); }       // une fuite de 30 Ko par menu se verrait
   assert.equal(nav.memory, after5);
 }));
+
+/** Son du menu racine tel que la page le jouera : blocs à leur place, sur [seconds] ; [paced] : à l'heure. */
+async function listen(name: string, seconds: number, paced: boolean, act?: (s: MenuSession, t: number) => void) {
+  return withSource(`${dir}/${name}.iso`, async (source) => {
+    const quit = new AbortController(), blocks: { sample: number; n: number; at: number }[] = [], cut: number[] = [], images: { at: number; pts: number }[] = [], left: number[] = [], right: number[] = [], t0 = performance.now(); let n = 0, reads = 0;
+    const s = new MenuSession(nav, new MenuReader({ size: source.size, read: (p, l) => { reads++; return source.read(p, l); } }, quit.signal), dec, {
+      image: async (d) => { images.push({ at: performance.now() - t0, pts: d.pts }); }, drawing: () => {}, buttons: () => {}, wanted: () => true, bonus: () => {}, log: () => {},
+      sound: (b) => { if (!b) { cut.push(performance.now() - t0); return; } blocks.push({ sample: b.sample, n: b.channels[0]!.length, at: performance.now() - t0 }); left.push(...b.channels[0]!); right.push(...(b.channels[1] ?? b.channels[0]!)); if (!paced && (n += 1536) >= seconds * 48_000) quit.abort(); },
+    }, quit.signal, paced);
+    if (paced) { s.heard(t0); setTimeout(() => quit.abort(), seconds * 1000); act?.(s, t0); }
+    await assert.rejects(s.run(), /abort/i); return { blocks, cut, images, left, right, reads };
+  });
+}
+/** Paquets AC-3 bruts du menu racine, lus par ffmpeg. */
+async function asFfmpeg(name: string, seconds: number) {
+  return withSource(`${dir}/${name}.iso`, async (source) => {
+    await nav.open(new MenuReader(source, new AbortController().signal)); let rooted = false; const es: Uint8Array[] = []; let bytes = 0;
+    while (bytes < seconds * 60_000) { const e = await nav.next(); if (e < 0) break;                                    // fin de l'extrait
+      if (!rooted && (e === EVENT.nav || e === EVENT.highlight) && !nav.buttons.length) { rooted = await nav.root(); es.length = bytes = 0; continue; }
+      const b = nav.sector; if (e === EVENT.block && b[14 + (b[13]! & 7) + 3] === 0xbd) { const o = 14 + (b[13]! & 7), p = o + 9 + b[o + 8]!; if (b[p] === 0x80) { es.push(b.slice(p + 4, o + 6 + b[o + 4]! * 256 + b[o + 5]!)); bytes += es.at(-1)!.length; } }
+      if (e === EVENT.cell && bytes > 24_000 * seconds) break; }
+    nav.close();
+    const raw = execFileSync("ffmpeg", ["-v", "fatal", "-f", "ac3", "-i", "-", "-ac", "2", "-f", "f32le", "-c:a", "pcm_f32le", "-"], { input: Buffer.concat(es), maxBuffer: 1 << 30 });
+    return new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
+  });
+}
+test("FEAT-089 A1 : musique des menus de GT, Spin City, Dragon Box US et du film 4 = ffmpeg, 10 s", { skip: skipReference }, async () => {
+  for (const name of ["DBGT_01", "SPIN_CITY_SEASON_1_DISC_1", "DRAGON_BOX_S1_D1", "DSSD10374"]) {
+    // film 4 : 10 s de silence, puis la musique
+    const s = name === "DSSD10374" ? 20 : 10, { left, right, blocks } = await listen(name, s, false), want = await asFfmpeg(name, s + 1); let worst = 0, loud = 0;
+    assert.ok(left.length >= s * 48_000 && want.length >= 2 * left.length, `${name} : ${left.length} échantillons, ffmpeg ${want.length / 2}`);
+    for (let i = 0; i < left.length; i++) { worst = Math.max(worst, Math.abs(left[i]! - want[2 * i]!), Math.abs(right[i]! - want[2 * i + 1]!)); loud = Math.max(loud, Math.abs(left[i]!)); }
+    const holes = blocks.filter((b, i) => i && b.sample !== blocks[i - 1]!.sample + blocks[i - 1]!.n).length;
+    console.log(`  ${name} : écart max ${(worst * 32768).toFixed(3)} / 32768, crête ${loud.toFixed(2)}, ${holes} trous`);
+    assert.ok(worst <= 1 / 32768 && loud > 0.01, name); assert.equal(holes, 0, name);
+  }
+});
+test("FEAT-089 S1 : musique calée sur l'image, à l'heure, sans lire plus que nécessaire", { skip: skipReference, timeout: 60_000 }, async () => {
+  for (const [name, seconds] of [["DBGT_01", 5], ["DRAGON_BOX_S1_D1", 5]] as const) {
+    const cpu = process.cpuUsage(), { blocks, images, cut } = await listen(name, seconds, true), used = process.cpuUsage(cpu);
+    // livrée avant d'être entendue, et jamais plus de 2 s d'avance
+    const early = blocks.map((b) => b.sample / 48 - b.at).slice(1); console.log(`  ${name} : avance de ${Math.min(...early).toFixed(0)} à ${Math.max(...early).toFixed(0)} ms, ${blocks.length} trames, ${images.length} images, ${Math.round((used.user + used.system) / seconds / 10_000)} % d'un cœur`);
+    assert.ok(Math.min(...early) > 40 && Math.max(...early) < 2_500); assert.ok(Math.abs(blocks.length * 32 - seconds * 1000) < 2_500); assert.ok(images.length >= 1);
+    assert.ok(blocks.every((b, i) => !i || b.sample >= blocks[i - 1]!.sample + blocks[i - 1]!.n), "superposition"); assert.equal(cut.length <= 2, true);
+  }
+});
+test("FEAT-089 S1 : Dragon Box US, une image et 76 s de musique : la boucle s'enchaîne", { skip: skipReference }, async () => {
+  const { blocks, images } = await listen("DRAGON_BOX_S1_D1", 100, false), gaps = blocks.slice(1).map((b, i) => (b.sample - blocks[i]!.sample - blocks[i]!.n) / 48).filter(Boolean);
+  console.log(`  reprise de la musique après ${gaps.map((g) => g.toFixed(1)).join(", ") || 0} ms`);
+  assert.ok(images.length >= 2 && gaps.length <= 1 && gaps.every((g) => g > 0 && g < 150));
+});
+test("FEAT-089 S2 : un titre hors de la liste se lit dans le menu, avec son son ; le menu revient, à la main ou à la fin", { skip, timeout: 60_000 }, async () => {
+  const patch = await shorten([3], 3, true);
+  await withSource(iso, async (source) => {
+    const quit = new AbortController(), trail: string[] = []; let images = 0, blocks = 0, picked = 0;
+    const s = new MenuSession(nav, new MenuReader(source, quit.signal), dec, {
+      image: async () => { images++; }, drawing: (d) => { if (d && trail.at(-1)?.startsWith("titre")) trail.push("dessin"); }, wanted: () => false, log: () => {}, sound: (b) => { if (b && ++blocks === 60 && picked === 2) s.root(); },
+      bonus: (t) => { trail.push(`titre ${t}`); images = blocks = 0; },
+      buttons: (all) => { if (!all.length) return; trail.push(`menu ${all.length}, ${images} images, ${blocks} trames`); picked++; if (picked === 1) setTimeout(() => s.activate(3), 5); else if (picked === 2) setTimeout(() => s.activate(1), 5); else if (picked === 3) setTimeout(() => s.activate(1), 5); else quit.abort(); },
+    }, quit.signal, false);
+    await assert.rejects(s.run(), /abort/i); console.log(`  ${trail.join(" → ")}`);
+    assert.equal(trail.filter((x) => x === "titre 3").length, 2, "lu deux fois : quitté à la main, puis jusqu'au bout"); assert.ok(/^menu \d/.test(trail.at(-1)!) && trail.length === 6, "retour au menu"); assert.ok(!trail.includes("dessin"));
+  }, patch);
+});
+test("FEAT-089 S4 : son illisible : le menu marche, muet, noté une seule fois", { skip: skipReference }, async () => {
+  const deaf = new Proxy(dec, { get: (d, k) => { if (k === "ac3") return () => null; const v = Reflect.get(d, k, d) as unknown; return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(d) : v; } });
+  await withSource(`${dir}/DBGT_01.iso`, async (source) => {
+    const quit = new AbortController(), said: string[] = []; let images = 0, buttons = 0;
+    const s = new MenuSession(nav, new MenuReader(source, quit.signal), deaf, { image: async () => { if (++images === 60) quit.abort(); }, drawing: () => {}, wanted: () => true, bonus: () => {}, sound: (b) => assert.equal(b, null), log: (l) => said.push(l), buttons: (all) => { buttons = Math.max(buttons, all.length); } }, quit.signal, false);
+    await assert.rejects(s.run(), /abort/i); assert.deepEqual([images, buttons, said], [60, 3, ["son du menu illisible : menu muet"]]);
+  });
+});
+test("FEAT-089 S1 : boucle sans blanc ni superposition ; un choix fait taire l'ancien menu", () => {
+  const c = new MenuClock(); c.start(30_000, 1_000); assert.equal(c.due(30_000), 1_000); c.covers(120_000); c.seam();
+  c.start(30_000, 1_900); assert.equal(c.due(30_000), 2_000, "boucle : à la fin de la précédente"); c.covers(120_000); assert.equal(c.end, 3_000); c.seam();
+  c.start(121_000, 2_900); assert.ok(Math.abs(c.due(121_000) - 3_011.1) < 0.1, "suite : même horloge"); c.covers(130_000); c.seam(); c.start(30_000, 5_000); assert.equal(c.due(30_000), 5_000, "réseau en retard");
+  c.reset(); c.start(9, 5_100); assert.equal(c.due(9), 5_100);
+});

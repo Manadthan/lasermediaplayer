@@ -126,6 +126,8 @@ class EsParser {
 
 export class Demuxer {
   badPacks = 0;
+  /** Octets d'image reçus. */
+  video = 0;
   scrambled = 0;
   private timeline: Pick<Timeline, "cellAt"> & { cells: { offset: number }[] };
   private es: EsParser;
@@ -156,7 +158,7 @@ export class Demuxer {
         if (b[o + 6]! & 0x30) this.scrambled++;
         const payload = o + 9 + b[o + 8]!;
         const pts = b[o + 7]! & 0x80 ? readPts(b, o + 9) + offset : -1;
-        if (payload < next) this.es.feed(b, payload, next, pts, ci);
+        if (payload < next) { this.video += next - payload; this.es.feed(b, payload, next, pts, ci); }
       } else if ((this.sound || this.spu) && b[o + 3] === 0xbd) {
         // sous-flux, nombre de trames, puis rang (à partir de 1) de l'octet où commence la 1re, celle que date le paquet
         const payload = o + 9 + b[o + 8]!, pts = b[o + 7]! & 0x80 ? readPts(b, o + 9) + offset : -1;
@@ -171,6 +173,8 @@ export class Demuxer {
   }
 
   flush() { this.es.flush(); }
+  /** Plus d'image pour l'instant (menu : une image, puis de la musique) : rend la dernière ; la prochaine commencera par son en-tête. */
+  settle() { this.es.flush(); this.es.resync(); }
   resync() { this.es.resync(); this.sound?.reset(); this.spu?.reset(); this.waitNav = true; }
 }
 

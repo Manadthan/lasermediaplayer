@@ -14,6 +14,7 @@ registerProcessor("lmp-sound", class extends AudioWorkletProcessor {
       if (m.run !== this.run) return;                                 // reste d'avant un saut
       if (m.type === "block") q.push(m.block);
       else if (m.type === "end") q.complete = true;
+      else if (m.type === "drop") q.drop();
       else if (m.type === "speed") { q.speed = m.speed; this.tell(); }
       else { q.playing = m.type === "play"; this.tell(); }
     };

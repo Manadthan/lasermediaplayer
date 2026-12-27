@@ -64,6 +64,8 @@ export class Sound {
   }
   push(block: SoundBlock) { this.end = Math.max(this.end, block.sample + block.channels[0]!.length); this.send({ type: "block", run: this.run, block }); }
   finish() { this.complete = true; this.send({ type: "end", run: this.run }); }
+  /** Son en attente oublié (menu quitté ou coupé) ; l'heure continue. */
+  drop() { this.send({ type: "drop", run: this.run }); }
   play() { this.send({ type: "play", run: this.run }); }
   pause() { this.send({ type: "pause", run: this.run }); }
   setSpeed(speed: number) { this.speed = speed; this.send({ type: "speed", run: this.run, speed }); }

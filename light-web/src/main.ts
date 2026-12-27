@@ -271,7 +271,7 @@ function open(f: IsoFile) {
   if (!file && !place.series && !place.box) scrolled = scrollY;
   file = f;
   scrollTo(0, 0); $("disc-images").replaceChildren(); $("disc-name").textContent = "Lecture du disque…"; $("open-menu").hidden = true; $("episodes").replaceChildren(); $("all-titles").hidden = true;
-  notice(null); home();
+  hasMenu = false; notice(null); home();
   send({ type: "open", file: f, kept: offline.away || (offline.has(f.id) && !library.files.some((x) => x.id === f.id)) });
 }
 
@@ -280,9 +280,16 @@ function open(f: IsoFile) {
 let hasMenu = false, fromMenu = false;
 const dvdMenu = new MenuView({
   $, send: (m, transfer) => send(m, transfer), log, side: () => (smpte ? SIDE_COLUMNS : 0),
+  read, write,
+  // la musique d'un menu ne manque jamais : là où il n'y en a pas, silence, et l'heure continue
+  tune: () => { const pace = sound.speed; sound.speed = 1; sound.reset(run, 0); sound.speed = pace; sound.finish(); sound.play(); },
+  zero: () => { const now = performance.now(); return sound.running && sound.playing ? performance.timeOrigin + now - sound.position(now) / 90 : null; },
+  play: (block) => (block ? sound.push(block) : sound.drop()),
   left: () => { log("menu quitté"); leaveMenu(); showTitles(allTitles); home(); hold(); vigil(); sharing.now(); },
 });
-function leaveMenu() { dvdMenu.close(); write("playing", null); journal.save(); }
+function leaveMenu() { dvdMenu.close(); sound.pause(); write("playing", null); journal.save(); }
+/** Les menus se lisent sur Drive : sans réseau, pas de bouton. */
+function offerMenu() { $("open-menu").hidden = !hasMenu || !navigator.onLine; }
 function openMenu() {
   if (!file || !hasMenu) return;
   if (!connected()) { token = null; notice("Ton accès Google a expiré."); home(); return; }
@@ -350,7 +357,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       episodes = m.episodes; subsOf = 0; discId = m.id; discNow = { name: m.name, id: m.id, label: m.label }; showImages(m.id, m.label);
       if (!m.kept || !advance.known(file!.id)) advance.learn(file!.id, m.id, keysOf(m.episodes));      // hors ligne : pas tout le disque
       if (saved?.file.id === file!.id) { const old = saved, ep = m.episodes.find((x) => x.title === old.episode.title); if (ep && old.duration === undefined) advance.adopt(m.id, keyOf(ep), { ms: Math.round(old.position / 90), track: old.track ?? "" }); }      // gardé avant FEAT-078
-      $("disc-name").textContent = m.name; hasMenu = m.menu; $("open-menu").hidden = !hasMenu; fromMenu = false;
+      $("disc-name").textContent = m.name; hasMenu = m.menu; offerMenu(); fromMenu = false;
       showTitles(false);
       if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
       if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.title === s.episode.title); autoplay = null; if (ep) play(ep, s.position, s.track); }
@@ -369,7 +376,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "menu-drawing": dvdMenu.drawing(m.image); break;
     case "menu-buttons": dvdMenu.receive(m.buttons); break;
     case "menu-title": menuTitle(m.title, m.from); break;
-    case "menu-unknown": dvdMenu.note("Ce titre se lit depuis la liste des titres."); break;
+    case "menu-sound": dvdMenu.sound(m.block); break;
     case "menu-error":
       if (m.kind === "auth") { token = null; write("token", null); leaveMenu(); showTitles(allTitles); notice("Ton accès Google a expiré. Reconnecte-toi."); home(); hold(); vigil(); }
       else dvdMenu.fail(m.kind === "network" ? `Réseau perdu (${m.message}).` : m.kind === "content" ? m.message : `Menu indisponible : ${m.message}`, m.kind !== "content");
@@ -902,10 +909,10 @@ $("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, in
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan"); if (!document.hidden) sharing.home();
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }
-  lastFrame = 0; hold(); vigil(); dvdMenu.pause(document.hidden); if (dvdMenu.opened && !document.hidden) void awake(true);
+  lastFrame = 0; hold(); vigil(); dvdMenu.pause(document.hidden); if (dvdMenu.opened && !document.hidden) { sound.unlock(); void awake(true); }
 });
 // le réseau part ou revient : l'accueil suit, une lecture en cours continue
-for (const e of ["online", "offline"]) addEventListener(e, () => { log(e === "online" ? "réseau revenu" : "réseau coupé"); offline.lost = false; if (busy() || !offline.files().length) return; if (!file) showFiles(); home(); if (e === "online" && connected()) list(); });
+for (const e of ["online", "offline"]) addEventListener(e, () => { log(e === "online" ? "réseau revenu" : "réseau coupé"); offerMenu(); offline.lost = false; if (busy() || !offline.files().length) return; if (!file) showFiles(); home(); if (e === "online" && connected()) list(); });
 addEventListener("pagehide", () => { remember(); write("playing", null); journal.save(); });
 $("video").addEventListener("webglcontextlost", () => { log("ERREUR contexte WebGL perdu"); renderer = null; failed("content", "Safari a retiré la mémoire de l'image : ferme la page puis rouvre-la."); });
 addEventListener("error", (e) => log(`ERREUR page : ${e.message}`));

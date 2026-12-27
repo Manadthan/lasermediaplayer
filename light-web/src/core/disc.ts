@@ -178,7 +178,8 @@ export class Disc {
 
   /** Un vrai menu : Kai et Saint Seiya n'ont que quelques secteurs vides (FEAT-088). */
   get hasMenu(): boolean { return [...this.files].reduce((a, [n, f]) => a + (/^(VIDEO_TS|VTS_\d\d_0)\.VOB$/.test(n) ? f.length : 0), 0) >= MENU_BYTES; }
-  /** Où mène un titre du DVD, à partir d'un chapitre : l'épisode de la liste qui a cette cellule, et le chapitre de cet épisode. « Tout lire » partage les cellules des épisodes, et les épisodes leur générique : la plus longue suite commune fait foi. */
+  /** Où mène un titre du DVD, à partir d'un chapitre : l'épisode de la liste qui a cette cellule, et le chapitre de cet épisode. « Tout lire » partage les cellules des épisodes, et les épisodes leur générique : la plus longue suite commune fait foi.
+   * Un titre hors de la liste qui n'a en commun que le générique, cellule de plusieurs épisodes, ne mène nulle part : null, un bonus (FEAT-089). */
   async targets(): Promise<(title: number, chapter: number) => { episode: Episode; chapter: number } | null> {
     const cells = async (title: number, part?: Part) => {
       const t = this.titles[title - 1]!;
@@ -186,12 +187,13 @@ export class Disc {
       catch (e) { if (e instanceof DiscError) return []; throw e; }
     };
     const own = await Promise.all(this.episodes.map(async (e) => ({ episode: e, cells: await cells(e.part?.title ?? e.title, e.part) }))), all = await Promise.all(this.titles.map((_, i) => cells(i + 1)));
+    const shared = new Map<string, number>(); for (const o of own) for (const k of new Set(o.cells.map((c) => c.key))) shared.set(k, (shared.get(k) ?? 0) + 1);
     return (title, chapter) => {
       const at = Math.max(1, chapter), mine = own.filter(({ episode: e }) => (e.part ? e.part.title === title && at >= e.part.first && at <= e.part.last : e.title === title)), list = all[title - 1] ?? [], from = list.findIndex((c) => c.chapter === at);
       let best = mine[0] ? { episode: mine[0].episode, chapter: 1 } : null, most = 0;
       if (from >= 0) for (const o of mine.length ? mine : own) o.cells.forEach((c, i) => {
-        let n = 0; while (from + n < list.length && o.cells[i + n]?.key === list[from + n]!.key) n++;
-        if (n > most) { most = n; best = { episode: o.episode, chapter: c.chapter }; }
+        let n = 0, proof = mine.length > 0; while (from + n < list.length && o.cells[i + n]?.key === list[from + n]!.key) proof = shared.get(list[from + n++]!.key) === 1 || proof;
+        if (proof && n > most) { most = n; best = { episode: o.episode, chapter: c.chapter }; }
       });
       return best;
     };

@@ -314,8 +314,11 @@ function navigation() {
   return (navigator_ = p);
 }
 /** Images du menu : deux au plus en route. */
-let sheets: ArrayBuffer[] = [], sheetsOut = 0, sheetBack: (() => void) | null = null;
+let sheets: ArrayBuffer[] = [], sheetsOut = 0, sheetBack: (() => void)[] = [];
+const freed = () => { for (const ok of sheetBack.splice(0)) ok(); };
 let menu: { run: number; session: MenuSession } | null = null;
+/** Où s'entend le début de la musique des menus, dit par la page. */
+let zero: number | null = null;
 
 async function openMenu(run: number, signal: AbortSignal) {
   if (!disc || !file) throw new DiscError("Aucun disque ouvert.");
@@ -324,12 +327,12 @@ async function openMenu(run: number, signal: AbortSignal) {
   signal.throwIfAborted();
   const reader = new MenuReader(source(file, signal), signal);
   sheets = []; sheetsOut = 0;
-  signal.addEventListener("abort", () => sheetBack?.(), { once: true });
+  signal.addEventListener("abort", freed, { once: true });
   let first = true;
   const session = new MenuSession(nav, reader, dec, {
     image: async (x, aspect) => {
       const size = x.width * x.height * 4;
-      while (sheetsOut >= 2) { await new Promise<void>((ok) => { sheetBack = ok; }); signal.throwIfAborted(); }
+      while (sheetsOut >= 2) { await new Promise<void>((ok) => { sheetBack.push(ok); }); signal.throwIfAborted(); }
       let b = sheets.pop(); if (b?.byteLength !== size) b = new ArrayBuffer(size);
       rgba(x, new Uint8ClampedArray(b)); sheetsOut++;
       if (first) { first = false; log(`menu : 1re image après ${Math.round(performance.now() - t0)} ms, ${(reader.bytes / 1e6).toFixed(1)} Mo lus`); }
@@ -338,9 +341,10 @@ async function openMenu(run: number, signal: AbortSignal) {
     drawing: (image) => post({ type: "menu-drawing", run, image }),
     buttons: (buttons, now) => { log(`menu : ${buttons.length} boutons, le ${now} en cours, ${(reader.bytes / 1e6).toFixed(1)} Mo lus`); post({ type: "menu-buttons", run, buttons }); },
     wanted: (title, chapter) => target(title, chapter) !== null,
-    unknown: (title) => { log(`menu : titre ${title}, absent de la liste`); post({ type: "menu-unknown", run }); },
+    bonus: (title) => log(`menu : titre ${title}, absent de la liste, lu dans le menu`),
+    sound: (block) => post({ type: "menu-sound", run, block }, block?.channels.map((c) => c.buffer)), log,
   }, signal);
-  menu = { run, session };
+  menu = { run, session }; session.heard(zero);
   let to: { title: number; chapter: number };
   try { to = await session.run(); }
   catch (e) { if (e instanceof WebAssembly.RuntimeError) { navigator_ = null; log(`ERREUR moteur des menus arrêté : ${e.message}`); throw new DiscError("Menu indisponible : ce disque a arrêté le moteur des menus."); } throw e; }
@@ -360,8 +364,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "recycle": pool.push(m.buffer); wake(); return;
     case "heard": heard = m; listening?.(); listening = null; return;
     case "stop": stop(); forget(); return;
-    case "menu-back": sheetsOut--; if (menu) sheets.push(m.buffer); sheetBack?.(); sheetBack = null; return;
-    case "menu-act": if (menu?.run !== m.run) return; if (m.act === "press") menu.session.activate(m.button); else if (m.act === "root") menu.session.root(); else menu.session.pause(m.on); return;
+    case "menu-back": sheetsOut--; if (menu) sheets.push(m.buffer); freed(); return;
+    case "menu-act": if (m.act === "heard") { zero = m.zero === null ? null : m.zero - performance.timeOrigin; menu?.session.heard(zero); return; } if (menu?.run !== m.run) return; if (m.act === "press") menu.session.activate(m.button); else if (m.act === "root") menu.session.root(); else menu.session.pause(m.on); return;
     case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.title, l, f); } return;
     case "list":
       try { await readShelf(m.roots); } catch (x) { fail(null, x); }

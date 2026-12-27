@@ -16,6 +16,8 @@ export class SoundQueue {
 
   reset(position: number) { this.position = position; this.playing = false; this.complete = false; this.blocks = []; this.landing = null; this.stretch = this.pace === 1 ? null : new Stretch(position, this.pace); }
   push(b: SoundBlock) { this.blocks.push(b); }
+  /** Oublie le son qui attend ; l'heure continue. */
+  drop() { this.blocks = []; }
 
   get speed() { return this.pace; }
   set speed(v: number) {
