@@ -7,6 +7,7 @@ import type { Episode } from "./core/disc.ts";
 import type { Cue, Lang } from "./core/subtitles.ts";
 import type { SpuPacket } from "./core/spu.ts";
 import type { DvdSubtitle, Sound, TrackId } from "./core/tracks.ts";
+import type { PackInfo } from "./core/packs.ts";
 import type { Steps } from "./core/timemap.ts";
 
 /**
@@ -21,7 +22,10 @@ export interface Roots { dvd: Root; cd: Root | null }
 export type ToWorker =
   | { type: "token"; token: string }
   | { type: "list"; roots: Roots }
-  | { type: "open"; file: IsoFile }
+  | { type: "open"; file: IsoFile; kept: boolean }                                // kept : sans Drive, les seuls épisodes gardés sur l'appareil
+  | { type: "keep"; file: IsoFile; disc: PackInfo["disc"]; episode: Playable }
+  | { type: "pack"; act: "resume" | "stop" | "remove"; key: string }
+  | { type: "hold"; on: boolean }                                                 // lecteur ouvert ou page cachée : pas de téléchargement
   | { type: "image"; file: IsoFile; side: number }
   | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image
   | { type: "subtitles"; title: number; files: Partial<Record<Lang, IsoFile>> }
@@ -41,7 +45,9 @@ export type FromWorker =
   | { type: "isos"; files: IsoFile[]; images: IsoFile[]; folders: [id: string, path: string][] }
   | { type: "cds"; cds: Cd[] }
   | { type: "image"; id: string; side: number; blob: Blob | null }
-  | { type: "disc"; name: string; id: string; label: string; episodes: Playable[] }
+  | { type: "disc"; name: string; id: string; label: string; episodes: Playable[]; kept: boolean }
+  | { type: "packs"; packs: PackInfo[]; free: number | null }
+  | { type: "unkept"; message: string }                                           // téléchargement refusé d'avance
   | { type: "subtitles"; title: number; lang: Lang; cues: Cue[] | null }           // null : illisible
   | { type: "start"; run: number; duration: number; aspect: number; chapters: number[]; detail: string } // chapters : débuts (90 kHz)
   | { type: "sound"; run: number; block: SoundBlock }
