@@ -4,7 +4,7 @@ import { be16, u8 } from "./bytes.ts";
 /** Paquet complet d'une piste ; [pts] : instant dans l'épisode (90 kHz). */
 export interface SpuPacket { stream: number; pts: number; data: Uint8Array }
 /** Image à montrer à sa place dans un cadre de 720 de large, de [start] à [end] (ms après le paquet). */
-export interface SpuImage { x: number; y: number; width: number; height: number; pixels: Uint8ClampedArray; start: number; end: number }
+export interface SpuImage { x: number; y: number; width: number; height: number; pixels: Uint8ClampedArray; start: number; end: number; /** N° (0 à 3) de chaque point, et sa couleur dans la palette : pour la surbrillance d'un menu. */ dots: Uint8Array; colors: number[] }
 /** Sans fin écrite sur le disque. */
 const DEFAULT_MS = 8_000;
 
@@ -76,7 +76,22 @@ export function decodeSpu(d: Uint8Array, palette: number[]): SpuImage | null {
   if (bottom >= 4 && bottom < control) field(d, bottom, control, dots, width, height, 1);
   const shades = [0, 1, 2, 3].map((i) => [...rgb(palette[colors[i]!] ?? 0xeb8080), Math.floor((alphas[i]! * 255) / 15)]), pixels = new Uint8ClampedArray(dots.length * 4);
   dots.forEach((v, i) => pixels.set(shades[v]!, i * 4));
-  return { x: x1, y: y1, width, height, pixels, start, end: end > start ? end : start + DEFAULT_MS };
+  return { x: x1, y: y1, width, height, pixels, start, end: end > start ? end : start + DEFAULT_MS, dots, colors };
+}
+
+/** Dessin d'un menu avec le bouton [b] en surbrillance (= `SpuImage.withHighlight` de Light) : ses points en couleur pleine, sinon un cadre. */
+export function highlight(image: SpuImage, b: { x1: number; y1: number; x2: number; y2: number } | undefined, palette: number[]): SpuImage {
+  if (!b) return image;
+  const { width: w, height: h, dots, colors } = image, out = image.pixels.slice(), x1 = clamp(b.x1 - image.x, 0, w), x2 = clamp(b.x2 - image.x, 0, w), y1 = clamp(b.y1 - image.y, 0, h), y2 = clamp(b.y2 - image.y, 0, h);
+  const shades = colors.map((c) => [...rgb(palette[c] ?? 0xeb8080), 0xe0]), put = (x: number, y: number, c: number[]) => { if (x >= 0 && x < w && y >= 0 && y < h) out.set(c, (y * w + x) * 4); };
+  let drawn = false;
+  for (let y = y1; y < y2; y++) for (let x = x1; x < x2; x++) { const v = dots[y * w + x]!; if (v) { drawn = true; put(x, y, shades[v]!); } }
+  const frame = [0xff, 0xd5, 0x4f, 0xcc];
+  if (!drawn && x2 > x1 + 4 && y2 > y1 + 4) for (let t = 0; t < 3; t++) {
+    for (let x = x1; x < x2; x++) { put(x, y1 + t, frame); put(x, y2 - 1 - t, frame); }
+    for (let y = y1; y < y2; y++) { put(x1 + t, y, frame); put(x2 - 1 - t, y, frame); }
+  }
+  return { ...image, pixels: out };
 }
 
 /** Une ligne sur deux, en plages de même couleur codées sur 1 à 4 demi-octets. */

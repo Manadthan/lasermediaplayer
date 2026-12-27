@@ -31,6 +31,7 @@ export interface DvdSound { stream: number | null; codec: string; lang: string }
 interface FsEntry { name: string; sector: number; length: number; dir: boolean }
 
 const HEAD = 512;
+const MENU_BYTES = 500_000;
 const FIVE = [23, 24, 25];
 const VOLUMES = 49;
 /** Titres montrés d'un DVD quelconque ; et assez longs pour s'enchaîner. */
@@ -173,6 +174,27 @@ export class Disc {
     if (!t) throw new DiscError(`Titre ${ep.title} absent du DVD.`);
     const nn = String(t.set).padStart(2, "0"), v = await this.set(t.set);
     return cellsOf(v, t.title, ep.part, this.files.get(`VTS_${nn}_1.VOB`)?.sector ?? this.files.get(`VTS_${nn}_0.IFO`)!.sector + v.vobs);
+  }
+
+  /** Un vrai menu : Kai et Saint Seiya n'ont que quelques secteurs vides (FEAT-088). */
+  get hasMenu(): boolean { return [...this.files].reduce((a, [n, f]) => a + (/^(VIDEO_TS|VTS_\d\d_0)\.VOB$/.test(n) ? f.length : 0), 0) >= MENU_BYTES; }
+  /** Où mène un titre du DVD, à partir d'un chapitre : l'épisode de la liste qui a cette cellule, et le chapitre de cet épisode. « Tout lire » partage les cellules des épisodes, et les épisodes leur générique : la plus longue suite commune fait foi. */
+  async targets(): Promise<(title: number, chapter: number) => { episode: Episode; chapter: number } | null> {
+    const cells = async (title: number, part?: Part) => {
+      const t = this.titles[title - 1]!;
+      try { const v = await this.set(t.set); return refsOf(v, t.title, part?.first, part?.last).slice(part?.skip ?? 0).map((r) => ({ key: `${t.set} ${v.pgcs[r.pgc - 1]!.cells[r.cell - 1]!.first}`, chapter: r.chapter })); }
+      catch (e) { if (e instanceof DiscError) return []; throw e; }
+    };
+    const own = await Promise.all(this.episodes.map(async (e) => ({ episode: e, cells: await cells(e.part?.title ?? e.title, e.part) }))), all = await Promise.all(this.titles.map((_, i) => cells(i + 1)));
+    return (title, chapter) => {
+      const at = Math.max(1, chapter), mine = own.filter(({ episode: e }) => (e.part ? e.part.title === title && at >= e.part.first && at <= e.part.last : e.title === title)), list = all[title - 1] ?? [], from = list.findIndex((c) => c.chapter === at);
+      let best = mine[0] ? { episode: mine[0].episode, chapter: 1 } : null, most = 0;
+      if (from >= 0) for (const o of mine.length ? mine : own) o.cells.forEach((c, i) => {
+        let n = 0; while (from + n < list.length && o.cells[i + n]?.key === list[from + n]!.key) n++;
+        if (n > most) { most = n; best = { episode: o.episode, chapter: c.chapter }; }
+      });
+      return best;
+    };
   }
 
   /** Pistes son de l'épisode, sous-titres que le DVD déclare et leur [palette], format d'image, [lines] lignes. */

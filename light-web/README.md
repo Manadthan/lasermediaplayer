@@ -1,15 +1,18 @@
-# LMP Light web (FEAT-070 à FEAT-082)
+# LMP Light web (FEAT-070 à FEAT-088)
 
 LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
 dessine en WebGL 2. Volumes Dragon Ball Z, Dragon Ball GT, films, Dragon Box US et tout autre DVD non chiffré, titre par titre ; VF ou JP TV en FLAC (VF des
 films avec ses silences), ou un des sons du DVD (le son donne l'heure), sous-titres SRT ou du DVD, titre suivant, accueil en images par série et coffret, filtres `Puriste`, `Léger` et `Anime 90s` (grain, meilleure trame, avant / après), images entrelacées comprises.
 Reprise et « Vu » par épisode (mêmes clés que Light), chapitres, « Passer l'intro », double toucher, minuteur, vitesse sans changer les voix, verrou.
 CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écran éteint ; rangement à la main, sous les mêmes clés que Light.
-**Pas encore** : partage de l'avancement et du rangement avec Light et Plus, hors-ligne, menus des DVD.
+Épisodes gardés sur l'appareil pour les regarder sans réseau. Menus des DVD : images, boutons et choix, sans leur musique.
+**Pas encore** : partage du rangement avec Light et Plus, musique des menus.
 
 | Élément | Origine |
 |---|---|
 | `decoder/` | `light/src/main/cpp/lmp_mpeg2.c`, `lmp_ac3.c` (son du DVD) et le FFmpeg épinglé de `light/ffmpeg/build.sh`, compilés par Emscripten 7.0.5 |
+| `menu/` | libdvdread et libdvdnav (GPL v2 ou plus) aux versions et correctifs de `light/dvdnav/build.sh`, compilés avec Asyncify pour attendre Drive ; chargés au premier menu ouvert |
+| `src/core/menu.ts`, `src/menuview.ts` | lecture des menus et écran ; mêmes menus que le pont de Light (`DvdMenuReferenceTest`, `test/menu.test.ts`) |
 | `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` et, pour les catalogues, `test/catalog.test.ts` (catalogues inventés de `test/catalogs/`) et `test/subtitles.test.ts` (sous-titres inventés de `test/subtitles/`), `test/discs.test.ts` (index des vrais disques, noms inventés de `test/names/`), `test/library.test.ts` (bibliothèques inventées de `test/library/`), `test/films.test.ts`, `test/spu.test.ts` |
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
 | `offsets.mjs` | décalages de la VF et de la JP TV tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |

@@ -11,6 +11,7 @@ import { ArrangeView } from "./arrangeview.ts";
 import { FolderView } from "./folderview.ts";
 import { SyncView } from "./syncview.ts";
 import { OfflineView } from "./offlineview.ts";
+import { MenuView } from "./menuview.ts";
 import { localOf } from "./core/sync.ts";
 import { Choices, type Kept } from "./core/choices.ts";
 import { CdPlayer } from "./cdplayer.ts";
@@ -71,16 +72,18 @@ let discId = "", filter: Filter | "kept" = "all", allTitles = false, discNow = {
 /** Épisodes gardés sur l'appareil (FEAT-086). */
 const offline = new OfflineView({
   element, send: (m) => send(m), log, notice, label: (e) => (e.kind === "title" ? labelEpisode(e) : `${labelEpisode(e)}${e.kind === "us" ? ` (${US_NAME})` : ""}`), connected: () => connected(),
-  changed: () => { if (offline.active) notice(null); if (!$("player").hidden) return; if (filter === "kept" && !offline.files().length) filter = "all"; if (file && episodes.length) showTitles(allTitles); else if (!file) showFiles(); home(); vigil(); },
+  changed: () => { if (offline.active) notice(null); if (busy()) return; if (filter === "kept" && !offline.files().length) filter = "all"; if (file && episodes.length) showTitles(allTitles); else if (!file) showFiles(); home(); vigil(); },
   retry: () => { offline.lost = false; notice("Lecture des dossiers…"); showFiles(); home(); list(); },
 });
 /** Disques à montrer : ceux de Drive, plus ceux qui ne sont plus qu'ici ; sans Drive, ceux d'ici seulement. */
 const stock = () => { const here = offline.files(); return offline.away ? here : [...library.files, ...here.filter((f) => !library.files.some((x) => x.id === f.id))]; };
 const fits = (id: string, f: Filter | "kept") => (f === "kept" ? offline.has(id) : advance.matches(id, f));
+/** Lecteur ou menu du DVD à l'écran. */
+const busy = () => !$("player").hidden || dvdMenu.opened;
 /** Téléchargement en cours : écran allumé, sinon l'appareil endort la page. */
-function vigil() { if ($("player").hidden) void awake(offline.active && !document.hidden); }
+function vigil() { if (!busy()) void awake(offline.active && !document.hidden); }
 /** Pas de téléchargement pendant une lecture, ni page cachée : il attend. */
-function hold() { send({ type: "hold", on: !$("player").hidden || document.hidden }); }
+function hold() { send({ type: "hold", on: busy() || document.hidden }); }
 /** « Épisode 5 », nom du film, « Titre 3 » ; un point de reprise d'avant FEAT-074 n'a que le n° d'épisode. */
 const labelEpisode = (e: Playable) => (e.kind === "title" ? e.name || `Titre ${e.title}` : `Épisode ${e.number}`);
 const logged = (e: Playable) => (e.kind === "title" ? `titre ${e.title}` : `épisode ${e.number}`);
@@ -218,7 +221,7 @@ const ranger = new ArrangeView({
 const cdDrive = new Drive(() => token?.value ?? "", { fetch: (...a) => fetch(...a), now: () => performance.now(), log, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
 /** Avancement partagé avec les autres appareils, Light et Plus (FEAT-085). */
 const sharing = new SyncView({
-  element, read, write, log, folder: () => (connected() && !offline.away ? roots()?.dvd.id ?? null : null), granted: () => (connected() ? token!.write ?? null : null), signIn, playing: () => !$("player").hidden,
+  element, read, write, log, folder: () => (connected() && !offline.away ? roots()?.dvd.id ?? null : null), granted: () => (connected() ? token!.write ?? null : null), signIn, playing: () => busy(),
   local: () => advance.all(),
   apply: (doc) => {
     if (!advance.replace(localOf(doc))) return;
@@ -264,9 +267,33 @@ function open(f: IsoFile) {
   sound.unlock();
   if (!file && !place.series && !place.box) scrolled = scrollY;
   file = f;
-  scrollTo(0, 0); $("disc-images").replaceChildren(); $("disc-name").textContent = "Lecture du disque…"; $("episodes").replaceChildren(); $("all-titles").hidden = true;
+  scrollTo(0, 0); $("disc-images").replaceChildren(); $("disc-name").textContent = "Lecture du disque…"; $("open-menu").hidden = true; $("episodes").replaceChildren(); $("all-titles").hidden = true;
   notice(null); home();
   send({ type: "open", file: f, kept: offline.away || (offline.has(f.id) && !library.files.some((x) => x.id === f.id)) });
+}
+
+// ---------------------------------------------------------------- Menu du DVD (FEAT-088)
+
+let hasMenu = false, fromMenu = false;
+const dvdMenu = new MenuView({
+  $, send: (m, transfer) => send(m, transfer), log, side: () => (smpte ? SIDE_COLUMNS : 0),
+  left: () => { log("menu quitté"); leaveMenu(); showTitles(allTitles); home(); hold(); vigil(); sharing.now(); },
+});
+function leaveMenu() { dvdMenu.close(); write("playing", null); journal.save(); }
+function openMenu() {
+  if (!file || !hasMenu) return;
+  if (!connected()) { token = null; notice("Ton accès Google a expiré."); home(); return; }
+  cds.stop(); sound.unlock(); notice(null);
+  log(`MENU de ${discNow.label}`); write("playing", { episode: "menu du DVD", since: Date.now() });
+  $("home").hidden = true; dvdMenu.open(++run); hold(); void awake(true);
+}
+/** Titre choisi dans le menu : le lecteur habituel, à la reprise ou au chapitre voulu. */
+function menuTitle(title: number, from: number | null) {
+  const ep = episodes.find((e) => e.title === title); if (!ep) return;
+  const at = advance.point(discId, keyOf(ep));
+  leaveMenu(); $("home").hidden = false; fromMenu = true;
+  play(ep, from ?? (at ? at.ms * 90 : 0), at?.track);
+  if ($("player").hidden) { fromMenu = false; home(); hold(); vigil(); }
 }
 
 const folders = new FolderView({
@@ -289,7 +316,8 @@ let autoplay: Saved | null = null;
 worker.onerror = (e) => { log(`erreur du fil de lecture : ${e.message}`); notice("La page n'a pas pu démarrer sa partie lecture."); };
 worker.onmessage = (e: MessageEvent<FromWorker>) => {
   const m = e.data;
-  if ("run" in m && m.run !== null && m.run !== run) { if (m.type === "frame") recycle(m.frame); return; }   // lecture déjà quittée
+  if (m.type.startsWith("menu-") && (!dvdMenu.opened || ("run" in m && m.run !== dvdMenu.number))) { if (m.type === "menu-image") send({ type: "menu-back", buffer: m.buffer }, [m.buffer]); return; }
+  if ("run" in m && m.run !== null && m.run !== run && !m.type.startsWith("menu-")) { if (m.type === "frame") recycle(m.frame); return; }   // lecture déjà quittée
   switch (m.type) {
     case "ready": log("décodeur prêt"); break;
     case "log": log(m.line); break;
@@ -309,7 +337,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       episodes = m.episodes; subsOf = 0; discId = m.id; discNow = { name: m.name, id: m.id, label: m.label }; showImages(m.id, m.label);
       if (!m.kept || !advance.known(file!.id)) advance.learn(file!.id, m.id, keysOf(m.episodes));      // hors ligne : pas tout le disque
       if (saved?.file.id === file!.id) { const old = saved, ep = m.episodes.find((x) => x.title === old.episode.title); if (ep && old.duration === undefined) advance.adopt(m.id, keyOf(ep), { ms: Math.round(old.position / 90), track: old.track ?? "" }); }      // gardé avant FEAT-078
-      $("disc-name").textContent = m.name;
+      $("disc-name").textContent = m.name; hasMenu = m.menu; $("open-menu").hidden = !hasMenu; fromMenu = false;
       showTitles(false);
       if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
       if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.title === s.episode.title); autoplay = null; if (ep) play(ep, s.position, s.track); }
@@ -324,6 +352,15 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
     case "sound": sound.push(m.block); break;
     case "sound-end": sound.finish(); break;
     case "progress": progress = m.progress; break;
+    case "menu-image": dvdMenu.image(m); break;
+    case "menu-drawing": dvdMenu.drawing(m.image); break;
+    case "menu-buttons": dvdMenu.receive(m.buttons); break;
+    case "menu-title": menuTitle(m.title, m.from); break;
+    case "menu-unknown": dvdMenu.note("Ce titre se lit depuis la liste des titres."); break;
+    case "menu-error":
+      if (m.kind === "auth") { token = null; write("token", null); leaveMenu(); showTitles(allTitles); notice("Ton accès Google a expiré. Reconnecte-toi."); home(); hold(); vigil(); }
+      else dvdMenu.fail(m.kind === "network" ? `Réseau perdu (${m.message}).` : m.kind === "content" ? m.message : `Menu indisponible : ${m.message}`, m.kind !== "content");
+      break;
     case "end": if (presenter) presenter.complete = true; break;
     case "error": failed(m.kind, m.message, m.track); break;
   }
@@ -418,7 +455,7 @@ function play(ep: Playable, from: number, on?: string) {
   if (episode !== ep) { duration = 0; starts = []; }
   episode = ep; track = chosen; map = new TimeMap(flac?.steps ?? null, flac?.film);
   $("track").textContent = `Piste : ${labelOf(ep, chosen)}`; $("title").textContent = labelEpisode(ep);
-  $("home").hidden = true; $("player").hidden = false; hold();
+  $("home").hidden = true; $("player").hidden = false; $("to-menu").hidden = !fromMenu; hold();
   loadSubtitles(ep); announce(ep);
   begin(from);
   void awake(true);
@@ -573,7 +610,8 @@ function finish() {
   log(`BILAN ${logged(episode)} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
   sound.pause(); presenter?.clear(); presenter = null; episode = null;
 }
-function closePlayer() {
+function closePlayer(menu = false) {
+  fromMenu = false;
   const was = !$("player").hidden;
   stopCountdown();
   finish();
@@ -581,6 +619,7 @@ function closePlayer() {
   tell(null); run++;
   write("playing", null); void awake(false); journal.save();
   $("player").hidden = true; pace(1); bolt(false); compare(null); $("skip").hidden = true; clearTimeout(tapTimer); tapTimer = undefined; $("tapped").hidden = true;
+  if (menu) { openMenu(); if (dvdMenu.opened) return; }
   if (file) showTitles(allTitles);
   home();
   if (was) { hold(); vigil(); }
@@ -815,7 +854,10 @@ $("resume-button").onclick = () => { if (saved) { sound.unlock(); autoplay = sav
 $("share").onclick = () => void journal.share();
 $("wipe").onclick = () => { if (confirm("Effacer le journal ?")) journal.clear(); };
 $("forget").onclick = () => { write("client", null); $<HTMLInputElement>("client").value = ""; write("token", null); write("library", null); write("roots", null); cds.clear(); void forgetImages(); library = { files: [], images: [], folders: [] }; token = null; file = null; home(); };
-$("quit").onclick = closePlayer;
+$("quit").onclick = () => closePlayer();
+$("to-menu").onclick = () => closePlayer(true);
+$("open-menu").onclick = openMenu;
+$("menu").addEventListener("click", () => sound.unlock());
 $("track").onclick = () => press("track", trackPanel);
 $("chapters").onclick = () => press("chapters", chapterPanel);
 $("speed").onclick = () => press("speed", speedPanel);
@@ -847,10 +889,10 @@ $("player").onclick = (e) => { if ((e.target as HTMLElement).closest("button, in
 document.addEventListener("visibilitychange", () => {
   log(document.hidden ? "page en arrière-plan" : "page au premier plan"); if (!document.hidden) sharing.home();
   if (document.hidden) { if (countdown) { stopCountdown(); closePlayer(); } pause(); sound.sleep(); journal.save(); }
-  lastFrame = 0; hold(); vigil();
+  lastFrame = 0; hold(); vigil(); dvdMenu.pause(document.hidden); if (dvdMenu.opened && !document.hidden) void awake(true);
 });
 // le réseau part ou revient : l'accueil suit, une lecture en cours continue
-for (const e of ["online", "offline"]) addEventListener(e, () => { log(e === "online" ? "réseau revenu" : "réseau coupé"); offline.lost = false; if (!$("player").hidden || !offline.files().length) return; if (!file) showFiles(); home(); if (e === "online" && connected()) list(); });
+for (const e of ["online", "offline"]) addEventListener(e, () => { log(e === "online" ? "réseau revenu" : "réseau coupé"); offline.lost = false; if (busy() || !offline.files().length) return; if (!file) showFiles(); home(); if (e === "online" && connected()) list(); });
 addEventListener("pagehide", () => { remember(); write("playing", null); journal.save(); });
 $("video").addEventListener("webglcontextlost", () => { log("ERREUR contexte WebGL perdu"); renderer = null; failed("content", "Safari a retiré la mémoire de l'image : ferme la page puis rouvre-la."); });
 addEventListener("error", (e) => log(`ERREUR page : ${e.message}`));

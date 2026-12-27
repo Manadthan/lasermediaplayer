@@ -1,6 +1,6 @@
 /* FEAT-086 — garde la page elle-même, pour l'ouvrir sans réseau. Rien de Drive ne passe par ici ; les épisodes sont gardés par le fil de lecture. */
 const VERSION = "@VERSION@", CACHE = `lmp-page-${VERSION}`, SLOW = 5000;
-const FILES = ["./", `main.js?v=${VERSION}`, `worker.js?v=${VERSION}`, `audio.js?v=${VERSION}`, `decoder.wasm?v=${VERSION}`, `style.css?v=${VERSION}`, "manifest.webmanifest", "icon-180.png", "icon-512.png", "licenses.txt"];
+const FILES = ["./", `main.js?v=${VERSION}`, `worker.js?v=${VERSION}`, `audio.js?v=${VERSION}`, `decoder.wasm?v=${VERSION}`, `menu.wasm?v=${VERSION}`, `style.css?v=${VERSION}`, "manifest.webmanifest", "icon-180.png", "icon-512.png", "licenses.txt"];
 
 /** Tout, de la même version, ou rien : pendant une publication, le serveur peut mélanger l'ancienne et la nouvelle. */
 async function keep() {

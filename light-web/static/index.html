@@ -42,6 +42,7 @@
     <button id="back">‹ Tous les disques</button>
     <h2 id="disc-name"></h2>
     <div id="disc-images"></div>
+    <button id="open-menu" hidden>Menu DVD</button>
     <ul id="episodes"></ul>
     <button id="all-titles" hidden>Afficher tous les titres</button>
     <button id="arrange-disc">Ranger ce disque</button>
@@ -83,6 +84,13 @@
 <div id="viewer" hidden></div>
 <button id="viewer-close" hidden aria-label="Fermer l'image">Fermer</button>
 
+<div id="menu" hidden>
+  <canvas id="menu-image"></canvas>
+  <canvas id="menu-drawing"></canvas>
+  <div id="menu-bar"><button id="menu-list">‹ Épisodes</button><button id="menu-root">Menu racine</button></div>
+  <div id="menu-message" role="status" hidden></div>
+</div>
+
 <div id="player" hidden>
   <canvas id="video"></canvas>
   <canvas id="dvd-subtitle" hidden></canvas>
@@ -96,6 +104,7 @@
   <button id="unlock" hidden>Déverrouiller</button>
   <div id="controls">
     <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
+    <button id="to-menu" hidden>Menu</button>
     <span id="title"></span>
     <div id="tools">
       <button id="track">Piste : VF</button>

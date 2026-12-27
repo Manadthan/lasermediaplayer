@@ -5,7 +5,8 @@ import type { Seen } from "./core/fields.ts";
 import type { Field, SoundBlock } from "./core/decoder.ts";
 import type { Episode } from "./core/disc.ts";
 import type { Cue, Lang } from "./core/subtitles.ts";
-import type { SpuPacket } from "./core/spu.ts";
+import type { SpuImage, SpuPacket } from "./core/spu.ts";
+import type { MenuButton } from "./core/menu.ts";
 import type { DvdSubtitle, Sound, TrackId } from "./core/tracks.ts";
 import type { PackInfo } from "./core/packs.ts";
 import type { Steps } from "./core/timemap.ts";
@@ -30,6 +31,9 @@ export type ToWorker =
   | { type: "play"; run: number; episode: Playable; track: TrackId; from: number } // from : instant de l'image
   | { type: "subtitles"; title: number; files: Partial<Record<Lang, IsoFile>> }
   | { type: "heard"; run: number; sample: number }                                // le son en est là : décoder la suite
+  | { type: "menu"; run: number }                                                 // menu du DVD ouvert (FEAT-088)
+  | ({ type: "menu-act"; run: number } & ({ act: "press"; button: number } | { act: "root" } | { act: "pause"; on: boolean }))
+  | { type: "menu-back"; buffer: ArrayBuffer }                                    // image du menu dessinée
   | { type: "stop" }
   | { type: "recycle"; buffer: ArrayBuffer };
 
@@ -45,7 +49,7 @@ export type FromWorker =
   | { type: "isos"; files: IsoFile[]; images: IsoFile[]; folders: [id: string, path: string][] }
   | { type: "cds"; cds: Cd[] }
   | { type: "image"; id: string; side: number; blob: Blob | null }
-  | { type: "disc"; name: string; id: string; label: string; episodes: Playable[]; kept: boolean }
+  | { type: "disc"; name: string; id: string; label: string; episodes: Playable[]; kept: boolean; menu: boolean }
   | { type: "packs"; packs: PackInfo[]; free: number | null }
   | { type: "unkept"; message: string }                                           // téléchargement refusé d'avance
   | { type: "subtitles"; title: number; lang: Lang; cues: Cue[] | null }           // null : illisible
@@ -56,6 +60,12 @@ export type FromWorker =
   | { type: "frame"; run: number; frame: Frame; decodeMs: number }
   | { type: "progress"; run: number; progress: Progress }
   | { type: "end"; run: number }
+  | { type: "menu-image"; run: number; buffer: ArrayBuffer; width: number; height: number; aspect: number }
+  | { type: "menu-drawing"; run: number; image: SpuImage | null }                 // boutons du DVD, celui en cours en surbrillance
+  | { type: "menu-buttons"; run: number; buttons: MenuButton[] }
+  | { type: "menu-title"; run: number; title: number; from: number | null }       // titre de la liste ; from : chapitre choisi (90 kHz), sinon la reprise
+  | { type: "menu-unknown"; run: number }
+  | { type: "menu-error"; run: number; kind: DriveKind | "content"; message: string }
   | { type: "error"; run: number | null; kind: DriveKind | "content"; message: string; track?: TrackId }   // track : la piste en cause
   | { type: "log"; line: string };
 

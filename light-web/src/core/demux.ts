@@ -127,7 +127,7 @@ class EsParser {
 export class Demuxer {
   badPacks = 0;
   scrambled = 0;
-  private timeline: Timeline;
+  private timeline: Pick<Timeline, "cellAt"> & { cells: { offset: number }[] };
   private es: EsParser;
   private waitNav = false;
   private stream: number;
@@ -135,7 +135,7 @@ export class Demuxer {
 
   private spu: SpuAssembler | null;
   /** [sound] : sous-flux AC-3 à rendre aussi ; [spu] : sous-titres du DVD, toutes pistes. */
-  constructor(timeline: Timeline, emit: (p: Picture) => void, sound?: { stream: number; emit: (f: Ac3Frame) => void }, spu?: SpuAssembler) {
+  constructor(timeline: Pick<Timeline, "cellAt"> & { cells: { offset: number }[] }, emit: (p: Picture) => void, sound?: { stream: number; emit: (f: Ac3Frame) => void }, spu?: SpuAssembler) {
     this.spu = spu ?? null; this.timeline = timeline; this.es = new EsParser(emit);
     this.stream = sound?.stream ?? -1; this.sound = sound ? new Ac3Parser(sound.emit) : null;
   }

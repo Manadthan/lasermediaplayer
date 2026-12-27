@@ -11,7 +11,9 @@ import { disk } from "./packdisk.ts";
 import { SpuAssembler } from "./core/spu.ts";
 import { filmOf, merge, usVoice, voiceOf, type Catalog } from "./core/catalog.ts";
 import { cdOf } from "./core/cd.ts";
-import { Disc } from "./core/disc.ts";
+import { Disc, type Episode } from "./core/disc.ts";
+import { MenuReader, MenuSession, Navigator } from "./core/menu.ts";
+import { rgba } from "./core/yuv.ts";
 import { Drive, DriveError, type FlacId, type IsoFile, type Tree } from "./core/drive.ts";
 import { Blocks, flacFrom, openFlac, type FlacInfo } from "./core/flac.ts";
 import { Store } from "./core/store.ts";
@@ -154,7 +156,7 @@ let playing: Promise<void> = Promise.resolve();
 function stop() { current?.abort(); current = null; reading = false; wake(); images.pump(); }
 
 function forget() { ready?.store.clear(); ready?.quit.abort(); ready = null; }
-async function prepare(episode: Playable, signal: AbortSignal): Promise<Ready> {
+async function prepare(episode: Pick<Episode, "title" | "part">, signal: AbortSignal): Promise<Ready> {
   if (ready?.title === episode.title) return ready;
   forget();
   const iso = file!, near: ByteSource = source(iso, signal);
@@ -304,6 +306,53 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
   } finally { clearInterval(timer); }
 }
 
+// ---- Menu du DVD (FEAT-088) : son moteur n'est chargé qu'au premier menu ouvert
+let navigator_: Promise<Navigator> | null = null;
+function navigation() {
+  const p = navigator_ ?? fetch(`menu.wasm?v=${VERSION}`).then((r) => { if (!r.ok) throw new Error(`erreur ${r.status}`); return r.arrayBuffer(); }).then((b) => Navigator.load(b))
+    .catch((e: unknown) => { navigator_ = null; throw new DriveError("network", `moteur des menus non reçu : ${(e as Error).message}`); });
+  return (navigator_ = p);
+}
+/** Images du menu : deux au plus en route. */
+let sheets: ArrayBuffer[] = [], sheetsOut = 0, sheetBack: (() => void) | null = null;
+let menu: { run: number; session: MenuSession } | null = null;
+
+async function openMenu(run: number, signal: AbortSignal) {
+  if (!disc || !file) throw new DiscError("Aucun disque ouvert.");
+  forget();
+  const t0 = performance.now(), d = disc, [dec, nav, target] = await Promise.all([decoder, navigation(), d.targets()]);
+  signal.throwIfAborted();
+  const reader = new MenuReader(source(file, signal), signal);
+  sheets = []; sheetsOut = 0;
+  signal.addEventListener("abort", () => sheetBack?.(), { once: true });
+  let first = true;
+  const session = new MenuSession(nav, reader, dec, {
+    image: async (x, aspect) => {
+      const size = x.width * x.height * 4;
+      while (sheetsOut >= 2) { await new Promise<void>((ok) => { sheetBack = ok; }); signal.throwIfAborted(); }
+      let b = sheets.pop(); if (b?.byteLength !== size) b = new ArrayBuffer(size);
+      rgba(x, new Uint8ClampedArray(b)); sheetsOut++;
+      if (first) { first = false; log(`menu : 1re image après ${Math.round(performance.now() - t0)} ms, ${(reader.bytes / 1e6).toFixed(1)} Mo lus`); }
+      post({ type: "menu-image", run, buffer: b, width: x.width, height: x.height, aspect }, [b]);
+    },
+    drawing: (image) => post({ type: "menu-drawing", run, image }),
+    buttons: (buttons, now) => { log(`menu : ${buttons.length} boutons, le ${now} en cours, ${(reader.bytes / 1e6).toFixed(1)} Mo lus`); post({ type: "menu-buttons", run, buttons }); },
+    wanted: (title, chapter) => target(title, chapter) !== null,
+    unknown: (title) => { log(`menu : titre ${title}, absent de la liste`); post({ type: "menu-unknown", run }); },
+  }, signal);
+  menu = { run, session };
+  let to: { title: number; chapter: number };
+  try { to = await session.run(); }
+  catch (e) { if (e instanceof WebAssembly.RuntimeError) { navigator_ = null; log(`ERREUR moteur des menus arrêté : ${e.message}`); throw new DiscError("Menu indisponible : ce disque a arrêté le moteur des menus."); } throw e; }
+  finally { menu = null; sheets = []; }
+  const { episode, chapter } = target(to.title, to.chapter)!;
+  let from: number | null = null;
+  if (to.chapter > 1 && chapter > 1) from = (await prepare(episode, signal)).timeline.cells.find((c) => c.cell.chapter >= chapter)?.start ?? null;
+  log(`menu : titre ${to.title}, chapitre ${to.chapter} → titre ${episode.title} de la liste${from === null ? "" : `, chapitre ${chapter}`} ; ${(reader.bytes / 1e6).toFixed(1)} Mo lus`);
+  signal.throwIfAborted();
+  post({ type: "menu-title", run, title: episode.title, from });
+}
+
 self.onmessage = async (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.type) {
@@ -311,6 +360,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "recycle": pool.push(m.buffer); wake(); return;
     case "heard": heard = m; listening?.(); listening = null; return;
     case "stop": stop(); forget(); return;
+    case "menu-back": sheetsOut--; if (menu) sheets.push(m.buffer); sheetBack?.(); sheetBack = null; return;
+    case "menu-act": if (menu?.run !== m.run) return; if (m.act === "press") menu.session.activate(m.button); else if (m.act === "root") menu.session.root(); else menu.session.pause(m.on); return;
     case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.title, l, f); } return;
     case "list":
       try { await readShelf(m.roots); } catch (x) { fail(null, x); }
@@ -327,7 +378,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
           const heads = packs.of(m.file); if (!heads.length) throw new DiscError("Cet épisode n'est plus sur l'appareil.");
           const d = await Disc.open(source(m.file), m.file.name); if (file !== m.file) return;
           disc = d; log(`disque ${d.label} ouvert hors ligne, ${heads.length} épisodes gardés`);
-          post({ type: "disc", ...heads[0]!.disc, episodes: heads.map((h) => h.episode), kept: true }); return;
+          post({ type: "disc", ...heads[0]!.disc, episodes: heads.map((h) => h.episode), kept: true, menu: false }); return;
         }
         const t = performance.now(), from = roots, [d, lib] = await Promise.all([Disc.open(source(m.file), m.file.name), library ?? readLibrary()]);
         if (from === roots) library = lib;
@@ -347,9 +398,20 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
           `son du DVD : ${[...new Set(tracks.map((t) => t.sounds.map((s) => `${s.lang || "?"} ${s.codec}`).join(" + ") || "aucun"))].join(", ")}`);
         log(`sous-titres : ${LANGS.map((l) => `${l.toUpperCase()} pour ${episodes.filter((e) => e.subtitles[l]).length}`).join(", ")} ${d.episodes[0]?.kind === "title" ? "titres" : "épisodes"} sur ${episodes.length} ; ` +
           `sur le DVD : ${[...new Set(episodes.flatMap((e) => e.dvdSubtitles.map((s) => s.label)))].join(", ") || "aucun"}`);
-        post({ type: "disc", name: d.name, id, label: d.label, episodes, kept: false });
+        post({ type: "disc", name: d.name, id, label: d.label, episodes, kept: false, menu: d.hasMenu });
       } catch (x) { if (file === m.file) fail(null, x); }
       return;
+    case "menu": {
+      stop(); reading = true;
+      const ctl = (current = new AbortController()), before = playing;
+      playing = (async () => {
+        await before;
+        if (ctl.signal.aborted) return;
+        try { await openMenu(m.run, ctl.signal); }
+        catch (x) { if (!ctl.signal.aborted) { log(`ERREUR menu : ${(x as Error).message}`); post({ type: "menu-error", run: m.run, kind: x instanceof DriveError ? x.kind : x instanceof DiscError ? "content" : "other", message: String((x as Error)?.message ?? x) }); } }
+      })();
+      return;
+    }
     case "play": {
       stop(); reading = true;
       const ctl = (current = new AbortController()), before = playing, asked = performance.now();
