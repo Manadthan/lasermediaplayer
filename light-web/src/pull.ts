@@ -1,4 +1,4 @@
-/** FEAT-088 — tirer l'accueil vers le bas pour relire Drive. Installée, la page n'a pas le geste de Safari ; dans Safari, celui-ci rechargerait tout. */
+/** FEAT-090 — tirer l'accueil vers le bas pour relire Drive. Installée, la page n'a pas le geste de Safari ; dans Safari, celui-ci rechargerait tout. */
 export interface PullHost {
   /** L'accueil est-il là, prêt à être actualisé ? */
   ready(): boolean; refresh(): void;

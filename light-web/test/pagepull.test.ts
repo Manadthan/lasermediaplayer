@@ -1,4 +1,4 @@
-/** FEAT-088 — tirer l'accueil vers le bas dans la page construite : vrais touchers de Chromium, faux Drive. */
+/** FEAT-090 — tirer l'accueil vers le bas dans la page construite : vrais touchers de Chromium, faux Drive. */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
@@ -26,7 +26,7 @@ async function opened(more: Partial<Parameters<typeof session>[0]> = {}) {
   return { ...s, net, library, asked, drag, touch, pulls, label, cards };
 }
 
-test("FEAT-088 A1 : tirer puis relâcher relit Drive ; un disque ajouté apparaît, un disque retiré disparaît, sans recharger la page", { skip, timeout: 60_000 }, async () => {
+test("FEAT-090 A1 : tirer puis relâcher relit Drive ; un disque ajouté apparaît, un disque retiré disparaît, sans recharger la page", { skip, timeout: 60_000 }, async () => {
   const s = await opened(), { page } = s; await page.evaluate(() => { (globalThis as Record<string, unknown>).same = true; });
   assert.match(await s.cards(), /2 disques/); s.library.push(disc(3)); s.asked.length = 0;
   await s.drag([200, 60], [205, 260], async () => { assert.equal(await s.label(), "Relâche pour actualiser"); if (process.env.SHOT) { await page.waitForTimeout(50); await page.screenshot({ path: process.env.SHOT }); } });
@@ -38,7 +38,7 @@ test("FEAT-088 A1 : tirer puis relâcher relit Drive ; un disque ajouté appara�
   assert.ok(await page.isHidden("#notice")); assert.ok(await page.isVisible("#isos")); assert.deepEqual(s.errors, []); await s.close();
 });
 
-test("FEAT-088 A2 : rien pour un geste court, de côté, vers le haut, à deux doigts, plus bas dans la page ou dans un disque", { skip, timeout: 60_000 }, async () => {
+test("FEAT-090 A2 : rien pour un geste court, de côté, vers le haut, à deux doigts, plus bas dans la page ou dans un disque", { skip, timeout: 60_000 }, async () => {
   const s = await opened(), { page } = s; s.asked.length = 0;
   await s.drag([200, 60], [200, 140], async () => assert.equal(await s.label(), "Tire pour actualiser")); assert.equal(await s.label(), "");
   await s.drag([200, 60], [200, 260], async () => { await s.touch("touchMove", [200, 100]); }); assert.equal(await s.label(), "");       // remonté avant de relâcher
@@ -52,7 +52,7 @@ test("FEAT-088 A2 : rien pour un geste court, de côté, vers le haut, à deux d
   await s.drag([200, 60], [200, 260]); assert.equal(await s.pulls(), 0); assert.equal(await s.label(), ""); assert.deepEqual(s.errors, []); await s.close();
 });
 
-test("FEAT-088 A3 : sans réseau ou accès expiré, l'accueil le dit et garde ses disques", { skip, timeout: 90_000 }, async () => {
+test("FEAT-090 A3 : sans réseau ou accès expiré, l'accueil le dit et garde ses disques", { skip, timeout: 90_000 }, async () => {
   const s = await opened(), { page } = s, before = await s.cards();
   s.net.down = true; await s.drag([200, 60], [200, 260]);
   await s.until("panne dite", async () => /Réseau/.test((await page.textContent("#notice")) ?? ""), 60_000); await s.until("étiquette partie", async () => (await s.label()) === ""); assert.equal(await s.cards(), before);

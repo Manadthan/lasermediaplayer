@@ -16,7 +16,7 @@ CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écra
 | `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
 | `src/cdplayer.ts`, `src/core/flacmp4.ts` | CD : FLAC mis en MP4 fragmenté, un seul flux pour tout le disque |
 | `src/core/sync.ts`, `src/syncview.ts` | avancement partagé avec Light et Plus (`lmpplus-progress.json`, seul fichier écrit sur Drive), mêmes règles que `LightProgressRules` ; éteint par défaut |
-| `src/pull.ts` | tirer l'accueil vers le bas pour relire Drive (FEAT-088) |
+| `src/pull.ts` | tirer l'accueil vers le bas pour relire Drive (FEAT-090) |
 | `src/worker.ts`, `src/main.ts` | fil de lecture (Drive, démuxage, décodage) ; page, horloge et mesures |
 
 ```bash

@@ -55,7 +55,7 @@ test("FEAT-086 A2-A3 : télécharger, arrêter, reprendre, puis tout couper", { 
   await page.click('#iso-list button[aria-label*="Vol. 18"]'); await row(103).waitFor(); seen.length = 0; await s.start(/Épisode 103/); await s.heard("copie lue en ligne"); assert.deepEqual(seen, []); await s.wake(); await s.tap("quit");
   // plus rien : ni serveur, ni Drive, ni accès Google
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => {})); site.down = net.down = true; await s.context.setOffline(true); await page.reload(); await s.until("sans réseau, connecté", async () => /Hors ligne : voici.*Réessayer avec Drive/.test(await box())); assert.ok(await page.isHidden("#connect"));
-  // tiré vers le bas sans réseau (FEAT-088) : il essaie, puis les épisodes gardés restent là
+  // tiré vers le bas sans réseau (FEAT-090) : il essaie, puis les épisodes gardés restent là
   const cdp = await page.context().newCDPSession(page), touch = (type: string, ...y: number[]) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y.map((v) => ({ x: 200, y: v })) }), pull = () => page.getAttribute("#pull", "class") as Promise<string>;
   await page.evaluate(() => scrollTo(0, 0)); await touch("touchStart", 60); for (const y of [90, 150, 220, 280]) await touch("touchMove", y); await touch("touchEnd"); assert.equal(await page.textContent("#pull"), "Actualisation…");
   await s.until("essai fini", async () => !/shown/.test(await pull()), 60_000); assert.match(await box(), /Hors ligne : voici/); assert.equal(await page.locator("#iso-list .card").count(), 1);

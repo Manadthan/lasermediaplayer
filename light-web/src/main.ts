@@ -288,7 +288,7 @@ const worker = new Worker(`worker.js?v=${VERSION}`);
 const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
 const recycle = (f: Frame) => send({ type: "recycle", buffer: f.buffer }, [f.buffer]);
 let autoplay: Saved | null = null;
-/** Tirer l'accueil vers le bas (FEAT-088) : disques, images, CD et avancement partagé relus ; une lecture déjà en cours suffit. */
+/** Tirer l'accueil vers le bas (FEAT-090) : disques, images, CD et avancement partagé relus ; une lecture déjà en cours suffit. */
 const pull = new Pull($("home"), $("pull"), {
   ready: () => !$("home").hidden && !$("isos").hidden && $("viewer").hidden,
   refresh: () => {
