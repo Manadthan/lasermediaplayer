@@ -185,7 +185,7 @@ object ProgressSyncRun {
         deviceName: String,
     ): Result {
         require(sources.isNotEmpty()) { "aucune source" }
-        var doc = ProgressMerge.stamp(baseline, current, nowMs, device, deviceName)
+        var doc = ProgressMerge.stamp(baseline, ProgressPrefs.keepForeign(baseline, current), nowMs, device, deviceName)
         var received = false
         var last: ProgressSync.Outcome? = null
         for (s in sources) {

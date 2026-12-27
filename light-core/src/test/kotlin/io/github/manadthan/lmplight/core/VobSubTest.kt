@@ -71,6 +71,15 @@ class VobSubTest {
         assertEquals(0x23, vts.spuTracks[1].streamId)
         assertEquals(0x00EB8080, vts.clutOf(1)[1])
 
+        // FEAT-083 A2 — 16:9 avec le sous-flux large n° 0 (Kai : 4:3 → 1, large → 0) : 0x20, pas 0x21
+        val kai = buf.copyOf()
+        putBe32(kai, pgc + 0x1C + 0, (0x80000000L or (1L shl 24)).toInt())
+        assertEquals(0x20, VtsIfo.parse(kai).spuTracksOf(1)[0].streamId)
+        // deux titres aux sous-flux différents : chacun les siens
+        fun pgcOf(id: Int) = Pgc(emptyList(), emptyList(), spuStreamIds = IntArray(32) { id })
+        val two = VtsIfo(0, listOf(listOf(Ptt(1, 1)), listOf(Ptt(2, 1))), listOf(pgcOf(0x20), pgcOf(0x25)), spuTracks = listOf(DvdSpuTrack(0, 0x20, "en")))
+        assertEquals(listOf(0x20, 0x25), listOf(1, 2).map { two.spuTracksOf(it).single().streamId })
+
         // Contrôle non-régression sur Vol. 18 réel (si présent)
         val mediaDir = System.getenv("MEDIA_DIR") ?: "${System.getProperty("user.home")}/lab-media"
         val iso = File(mediaDir, "dvd/DBZ_Vol18.iso")

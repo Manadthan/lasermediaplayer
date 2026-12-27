@@ -93,7 +93,7 @@ class DriveTree(
                     if (ms > slowest) slowest = ms
                     val (subs, files) = r
                     for ((name, e) in files) { val p = "$path$name"; if (seen.add(p)) out += e.copy(path = p) }
-                    if (path.count { it == '/' } < DriveClient.MAX_DEPTH) subs.forEach { next += it.id to "$path${it.name}/" }
+                    if (path.count { it == '/' } < DriveClient.MAX_DEPTH) subs.forEach { next += it.id to "$path${it.name.replace('/', '∕')}/" }   // « AC/DC » : un seul dossier
                 }
                 level = next
             }

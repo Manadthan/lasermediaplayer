@@ -87,6 +87,7 @@ import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.InsufficientSpaceException
 import io.github.manadthan.lmplight.core.JumpKind
 import io.github.manadthan.lmplight.core.Jumps
+import io.github.manadthan.lmplight.core.KaiProgress
 import io.github.manadthan.lmplight.core.KeyValueStore
 import io.github.manadthan.lmplight.core.KnownDisc
 import io.github.manadthan.lmplight.core.LightCatalog
@@ -760,6 +761,7 @@ class MainActivity : Activity() {
      */
     private fun homeData(listed: List<CloudIso>, pinned: List<PinnedVolume>, onlyPinned: Boolean): HomeData {
         val store = PrefsStore(prefs)
+        KaiProgress.convert(store)
         val listedKeys = listed.map { it.key }.toSet()
         val isos = if (!onlyPinned) listed else listed + pinned.filter { it.isoKey !in listedKeys }
             .map { CloudIso(CloudObject(it.isoKey, it.bytesTotal, null), it.isoFile.name, null, null) }
@@ -1858,7 +1860,7 @@ class MainActivity : Activity() {
             val tables = runCatching { d.seekTables(ref) }.getOrDefault(emptyList())
             tl.attach(tables)
             LightLog.i("Sauts ${ref.label} : table=${tables.sumOf { it.entries.size }} repères, segments=${tables.sumOf { it.vobus.size }}")
-            val chapters = EpisodeChapters.of(tl, d.cellChapters(ref))
+            val chapters = EpisodeChapters.of(tl, d.cellChapters(ref), ref.generic)
             LightLog.i("${ref.label} : ${tl.cells.size} cellules, chronologie${if (fromCache) " (cache disque)" else ""} en ${SystemClock.elapsedRealtime() - t0} ms" +
                 if (dvdSpu.isNotEmpty()) ", ${dvdSpu.size} piste(s) VOBSUB (${dvdSpu.joinToString { it.label }})" else "")
             Triple(tl, chapters, seq)

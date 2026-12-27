@@ -29,8 +29,13 @@ object Tv {
 
     fun init(context: Context) {
         val ui = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        on = ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        val pm = context.packageManager
+        on = isTv(ui?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION, pm::hasSystemFeature)
     }
+
+    /** Un seul indice suffit : sans le mode TV, rien ne montre à la télécommande où elle est. */
+    fun isTv(uiModeTv: Boolean, has: (String) -> Boolean): Boolean =
+        uiModeTv || has("android.software.leanback") || has("android.hardware.type.television") || !has("android.hardware.touchscreen")
 
     /** Marges de sécurité : 5 % des bords d'un écran de 960 × 540 dp. */
     const val EDGE_H = 48
@@ -87,6 +92,8 @@ class TvFocus(private val act: Activity, private val screenId: () -> String?) {
 
     /** Avant chaque touche : l'élément où est l'utilisateur ; après une flèche, celui où il arrive. */
     fun onKey(e: KeyEvent) {
+        if (e.action == KeyEvent.ACTION_DOWN && decor.isInTouchMode) { pending = true; place() }
+        (decor.findFocus() as? ListView)?.let(::chooseRow)
         remember()
         if (e.action != KeyEvent.ACTION_DOWN) return
         pending = false
@@ -116,7 +123,6 @@ class TvFocus(private val act: Activity, private val screenId: () -> String?) {
             if (id in forgetful) anchors.remove(id)
         }
         val root = content() ?: return
-        if (root.isInTouchMode) return                      // souris : le focus revient à la première flèche
         val now = decor.findFocus()?.takeIf { it.isShown }
         if (!pending && now != null) return
         val all = focusables(root)
@@ -125,14 +131,27 @@ class TvFocus(private val act: Activity, private val screenId: () -> String?) {
         val v = all[pick.index]
         if (pick.settled) pending = false
         if (pick.fromAnchor && v is ListView && anchor != null && anchor.row in 0 until v.count) v.setSelection(anchor.row)
-        if (v !== now) v.requestFocus()
+        if (v !== now || v.isInTouchMode) focus(v)
+    }
+
+    /**
+     * Après un curseur de souris (celui du navigateur, au retour de la connexion Google), Android reste en mode tactile :
+     * un bouton y refuse le focus et une liste n'a pas de ligne choisie. Une TV en sort toujours.
+     */
+    private fun focus(v: View) {
+        if (v.isInTouchMode) v.requestFocusFromTouch() else v.requestFocus()
+        (v as? ListView)?.let(::chooseRow)
+    }
+
+    private fun chooseRow(list: ListView) {
+        if (list.count > 0 && list.selectedItemPosition < 0) list.setSelection(list.firstVisiblePosition.coerceAtLeast(0))
     }
 
     /** Focus dans une carte posée sur l'image (S6) : son action principale. */
     fun enter(card: ViewGroup) {
         card.post {
             val all = focusables(card)
-            TvFocusRule.pick(all.map(::item), null)?.let { all[it.index].requestFocus() }
+            TvFocusRule.pick(all.map(::item), null)?.let { focus(all[it.index]) }
         }
     }
 

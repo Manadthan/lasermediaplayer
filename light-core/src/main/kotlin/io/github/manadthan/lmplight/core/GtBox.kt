@@ -15,11 +15,13 @@ object GtBox {
     const val BONUS_DISC = 12
     const val FIRST_TITLE = 3
     private const val CHAPTERS = 6
+    /** FEAT-083 S1 — le dernier épisode (disque 11, titre 7) n'a pas d'aperçu du suivant : 5 chapitres. */
+    private const val LAST_CHAPTERS = 5
     private val EPISODE_MS = 20 * 60_000L..30 * 60_000L
 
     private const val GT = """(?:dbgt|dragon[\s_.-]*ball[\s_.-]*gt)(?![a-z])"""
     private val ANYWHERE = Regex("(?i)(?<![a-z0-9])$GT")
-    private val DISC = Regex("""(?i)(?<![a-z0-9])$GT(?:[\s_.#-]|vol(?:ume)?|dis[ck]|disque|dvd|box)*0*(\d{1,2})(?!\d)""")
+    private val DISC = Regex("""(?i)(?<![a-z0-9])$GT(?:[\s_.#-]|vol(?:ume)?|dis[ck]|disque|dvd|box)*(?:0*(\d{1,2})(?!\d)|(sp(?:ecial)?)(?![a-z0-9]))""")
     private val FILE = Regex("""(?i)^\s*$GT""")
     private val FILE_EPISODE = Regex("""(?i)^\s*$GT[\s_.-]*(?:[eé]p(?:isode)?|e)?[\s_.-]*0*(\d{1,3})(?!\d)""")
     /** Fichier d'un titre de DVD (`DBGT_01_T07_FR.srt`) : `01` y est le disque, pas l'épisode. */
@@ -28,9 +30,13 @@ object GtBox {
     /** Vrai si [text] (étiquette ou nom d'ISO) parle de GT, même sans numéro valable : alors jamais un volume DBZ. */
     fun mentions(text: String?): Boolean = text != null && ANYWHERE.containsMatchIn(text)
 
-    /** N° de disque (1 à 12) d'une étiquette ou d'un nom d'ISO, ou null. */
+    /** N° de disque (1 à 12) d'une étiquette ou d'un nom d'ISO, ou null ; `DBGT_SP` est le disque 12 (FEAT-084 S7). */
     fun discOf(text: String?): Int? =
-        text?.let { DISC.find(it) }?.groupValues?.get(1)?.toInt()?.takeIf { it in 1..BONUS_DISC }
+        text?.let { DISC.find(it) }?.groupValues?.let { (_, n, special) -> if (special.isNotEmpty()) BONUS_DISC else n.toInt() }?.takeIf { it in 1..BONUS_DISC }
+
+    /** `dbgtsp` → `dbgt12` : nom sans ponctuation, pour qu'une image nommée d'une façon serve à l'ISO nommé de l'autre. */
+    internal fun sameDisc(plainName: String): String = SPECIAL.replace(plainName, "$1$BONUS_DISC")
+    private val SPECIAL = Regex("^(dbgt|dragonballgt)sp(?:ecial)?$")
 
     /** Épisodes du disque : 6 par disque, 5 sur les disques 10 et 11, aucun sur le 12. */
     fun episodes(disc: Int): IntRange = when (disc) {
@@ -50,9 +56,11 @@ object GtBox {
         val got = titles.filter { it.title >= FIRST_TITLE }
         val wanted = titles(disc)
         if (got.map { it.title } != wanted.toList()) return "titres ${got.map { it.title }} au lieu de ${wanted.toList()}"
-        val bad = got.firstOrNull { it.chapters != CHAPTERS || it.durationMs !in EPISODE_MS } ?: return null
+        val bad = got.firstOrNull { it.chapters != chaptersOf(disc, it.title) || it.durationMs !in EPISODE_MS } ?: return null
         return "titre ${bad.title} : ${bad.chapters} chapitres, ${bad.durationMs / 1000} s"
     }
+
+    private fun chaptersOf(disc: Int, title: Int) = if (episodes(disc).first + title - FIRST_TITLE == EPISODES) LAST_CHAPTERS else CHAPTERS
 
     /** S6 — le fichier [name] (FLAC, sous-titre) appartient à GT. */
     fun ownsFile(name: String): Boolean = FILE.containsMatchIn(name.substringAfterLast('/'))

@@ -220,6 +220,7 @@ class CdCopy(
         }
         val album = CdAlbum(
             id = toc.id, artist = st.names.artist, title = st.names.title, year = st.names.year,
+            discNumber = st.names.discNumber, discCount = st.names.discCount, discTitle = st.names.discTitle,
             tracks = toc.tracks.mapIndexed { i, t ->
                 val d = st.done.first { it.number == t.number }
                 val n = st.names.tracks.getOrNull(i)

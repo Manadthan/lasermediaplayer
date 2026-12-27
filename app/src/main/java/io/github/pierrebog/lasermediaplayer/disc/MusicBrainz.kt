@@ -160,7 +160,7 @@ object MusicBrainz {
             .replace('+', '.').replace('/', '_').replace('=', '-')
     }
 
-    private fun matchOf(root: JSONObject, discId: String, lengthsMs: List<Long>): MusicBrainzMatch? {
+    internal fun matchOf(root: JSONObject, discId: String, lengthsMs: List<Long>): MusicBrainzMatch? {
         val media = root.optJSONArray("releases").objects().flatMap { release ->
             release.optJSONArray("media").objects().map { release to it }
         }
@@ -289,12 +289,17 @@ object MusicBrainz {
             val artist = credit(track.optJSONArray("artist-credit"))
             AlbumTrack(track.text("title"), artist?.takeIf { it != albumArtist })
         }
+        /* Which disc of a set this is; nothing for a release of one disc. */
+        val position = medium.optInt("position").takeIf { it > 0 && mediaCount(release) > 1 }
         val album = AlbumInfo(
             title = release.text("title"),
             artist = albumArtist,
             year = release.text("date")?.take(4),
             tracks = tracks,
             cover = null,
+            discNumber = position,
+            discCount = position?.let { mediaCount(release) },
+            discTitle = position?.let { medium.text("title") },
         )
         val covers = listOfNotNull(
             release.text("id")?.let { "$COVERS/release/$it/front-500" },

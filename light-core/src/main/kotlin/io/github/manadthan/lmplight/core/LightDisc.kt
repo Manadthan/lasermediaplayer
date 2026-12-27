@@ -203,7 +203,7 @@ class LightDisc private constructor(
     /** FEAT-037 — pistes de sous-titres DVD natifs (VOBSUB / SPU) du VTS du titre [ref]. */
     fun dvdSpuTracks(ref: EpisodeRef): List<DvdSpuTrack> {
         val t = vmg.titles.getOrNull(ref.title - 1) ?: return emptyList()
-        return runCatching { vts(t.titleSet).spuTracks }.getOrDefault(emptyList())
+        return runCatching { vts(t.titleSet).spuTracksOf(t.vtsTitle) }.getOrDefault(emptyList())
     }
 
     /** FEAT-037 — palette CLUT 16 couleurs (YCbCr) du PGC du titre [ref]. */
@@ -284,7 +284,7 @@ class LightDisc private constructor(
         /** Volume Pony Canyon d'après l'étiquette (`DBZ_VOL_18`, `DRAGON_BALL_Z_18`) et le nombre de titres. */
         fun recognize(labels: List<String>, titles: Int): Int? {
             for (l in labels) {
-                if (!DBZ.containsMatchIn(l) || GtBox.mentions(l)) continue
+                if (!DBZ.containsMatchIn(l) || GtBox.mentions(l) || LightLibrary.isKai(l)) continue
                 val v = PonyCanyonLayout.parseVolumeNumber(l) ?: continue
                 if (titles >= PonyCanyonLayout.FIRST_EPISODE_TITLE - 1 + PonyCanyonLayout.episodesInVolume(v)) return v
             }

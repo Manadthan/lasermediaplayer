@@ -127,7 +127,8 @@ internal object DiscCopyHost {
         val limit = System.nanoTime() + LOOKUP_WAIT_NS
         while (discIn(drive)?.lookupDone == false && System.nanoTime() < limit) Thread.sleep(200)
         val album = discIn(drive)?.album
-        val names = CdNames(album?.title, album?.artist, album?.year, album?.tracks.orEmpty().map { CdNames.TrackName(it.title, it.artist) })
+        val names = CdNames(album?.title, album?.artist, album?.year, album?.tracks.orEmpty().map { CdNames.TrackName(it.title, it.artist) },
+                            album?.discNumber, album?.discCount, album?.discTitle)
         val token = DriveConnections.fd(drive) ?: throw DiscGoneException(DriveReadException(DriveReadException.LASER_ERR_NO_DEVICE))
         val drives = (app as LaserApp).drives
         drives.startPlayback(drive)
@@ -135,7 +136,7 @@ internal object DiscCopyHost {
         try {
             cd = NativeCd.open(token) ?: throw IOException("lecteur inaccessible")
             val toc = cd.toc() ?: throw IOException("table des matières illisible")
-            log(Log.INFO, "CD audio ouvert, ${toc.tracks.size} pistes, ${toc.sectors} secteurs, données=${toc.dataTracks}, titres=${album?.title != null}")
+            log(Log.INFO, "CD audio ouvert, ${toc.tracks.size} pistes, ${toc.sectors} secteurs, données=${toc.dataTracks}, titres=${album?.title != null}, disque=${album?.discNumber ?: "-"}/${album?.discCount ?: "-"}")
             val retry = NetworkRetry(log = { log(Log.WARN, "copie CD : $it") })
             val copy = CdCopy(client, File(app.filesDir, "cloud-copy"), File(app.cacheDir, "cd-copy"), toc, names, album?.cover,
                               retry = retry, log = { log(Log.INFO, "copie CD : $it") })

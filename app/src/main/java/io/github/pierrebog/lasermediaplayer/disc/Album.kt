@@ -16,6 +16,8 @@ data class AlbumTrack(val title: String?, val artist: String?)
  *
  * @param tracks in disc order; may be shorter than the disc
  * @param cover the downloaded front cover, if there is one
+ * @param discNumber this disc's position in a release of [discCount] discs,
+ *   and its own title [discTitle] if it has one; null for a single disc
  */
 data class AlbumInfo(
     val title: String?,
@@ -23,6 +25,9 @@ data class AlbumInfo(
     val year: String?,
     val tracks: List<AlbumTrack>,
     val cover: File?,
+    val discNumber: Int? = null,
+    val discCount: Int? = null,
+    val discTitle: String? = null,
 )
 
 /**
@@ -62,7 +67,9 @@ class AlbumStore(context: Context) {
                 AlbumTrack(t.stringOrNull("title"), t.stringOrNull("artist"))
             }
             AlbumInfo(o.stringOrNull("title"), o.stringOrNull("artist"), o.stringOrNull("year"),
-                      tracks, coverFile(id).takeIf { it.isFile })
+                      tracks, coverFile(id).takeIf { it.isFile },
+                      o.optInt("discNumber").takeIf { it > 0 }, o.optInt("discCount").takeIf { it > 0 },
+                      o.stringOrNull("discTitle"))
         } catch (e: Exception) {
             Log.w(LASER_TAG, "unreadable album $id", e)
             null
@@ -74,6 +81,9 @@ class AlbumStore(context: Context) {
             .put("title", album.title ?: JSONObject.NULL)
             .put("artist", album.artist ?: JSONObject.NULL)
             .put("year", album.year ?: JSONObject.NULL)
+            .putOpt("discNumber", album.discNumber)
+            .putOpt("discCount", album.discCount)
+            .putOpt("discTitle", album.discTitle)
             .put("tracks", JSONArray().apply {
                 album.tracks.forEach {
                     put(JSONObject().put("title", it.title ?: JSONObject.NULL)

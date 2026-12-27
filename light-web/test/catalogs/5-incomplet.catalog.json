@@ -1,0 +1,15 @@
+{
+ "schema_version": 1,
+ "discs": [
+  {
+   "volume_id": "NEUF",
+   "volume_number": 9,
+   "layout": "pony_canyon",
+   "episodes": [
+    {
+     "dvd_title": 3
+    }
+   ]
+  }
+ ]
+}

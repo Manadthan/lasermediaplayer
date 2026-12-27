@@ -81,7 +81,7 @@ object BackCover {
     private fun base(path: String) = path.substringAfterLast('/').substringBeforeLast('.')
     private fun folder(path: String) = path.substringBeforeLast('/', "")
     private fun ext(path: String) = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    private fun norm(s: String) = s.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+    private fun norm(s: String) = GtBox.sameDisc(s.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), ""))
 }
 
 /**

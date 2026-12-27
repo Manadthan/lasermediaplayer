@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self' blob:; media-src blob:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LMP Light web">
+<meta name="robots" content="noindex">
+<title>LMP Light web</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css?v=@VERSION@">
+</head>
+<body>
+<div id="pull" role="status"></div>
+<main id="home">
+  <header><h1>LMP Light web</h1><p>Tes DVD depuis ton Drive · version @VERSION@</p></header>
+  <p id="notice" role="status" hidden></p>
+
+  <section id="connect" hidden>
+    <p id="install" hidden>Ajoute d'abord cette page à l'écran d'accueil (Partager › Sur l'écran d'accueil), puis ouvre-la depuis son icône.</p>
+    <label for="client">ID client Google (« Application Web »)</label>
+    <input id="client" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="….apps.googleusercontent.com">
+    <button id="signin" class="primary">Se connecter à Google</button>
+  </section>
+
+  <section id="resume" hidden><button id="resume-button" class="primary"></button></section>
+
+  <section id="offline" hidden></section>
+
+  <section id="isos" hidden>
+    <input id="filter" type="search" aria-label="Chercher un disque" placeholder="Série, film, volume ou n° d'épisode" autocomplete="off">
+    <div id="chips" hidden></div>
+    <div id="filters" hidden></div>
+    <div id="iso-list"></div>
+  </section>
+
+  <section id="disc" hidden>
+    <button id="back">‹ Tous les disques</button>
+    <h2 id="disc-name"></h2>
+    <div id="disc-images"></div>
+    <button id="open-menu" hidden>Menu DVD</button>
+    <ul id="episodes"></ul>
+    <button id="all-titles" hidden>Afficher tous les titres</button>
+    <button id="arrange-disc">Ranger ce disque</button>
+  </section>
+
+  <section id="album" hidden>
+    <button id="cd-back">‹ Tous les disques</button>
+    <h2 id="cd-title"></h2>
+    <p id="cd-artist"></p>
+    <div id="cd-images"></div>
+    <ul id="cd-tracks"></ul>
+    <button id="arrange-cd">Ranger ce CD</button>
+  </section>
+
+  <section id="arrange" hidden></section>
+
+  <section id="folders" hidden></section>
+
+  <section id="sharing" hidden></section>
+
+  <footer>
+    <button id="choose-folders" hidden>Dossiers des DVD et des CD</button>
+    <button id="share">Exporter le journal</button>
+    <button id="wipe">Effacer le journal</button>
+    <button id="forget">Changer d'ID client</button>
+    <p><a href="licenses.txt">Licences</a></p>
+  </footer>
+</main>
+
+<div id="music" hidden>
+  <button id="cd-now" aria-label="Voir l'album"></button>
+  <button id="cd-previous" aria-label="Piste précédente">⏮</button>
+  <button id="cd-toggle" class="primary">Pause</button>
+  <button id="cd-next" aria-label="Piste suivante">⏭</button>
+  <input id="cd-seek" type="range" min="0" max="1000" value="0" aria-label="Position dans la piste">
+  <span id="cd-time"></span>
+  <button id="cd-stop" aria-label="Arrêter la musique">✕</button>
+</div>
+<div id="viewer" hidden></div>
+<button id="viewer-close" hidden aria-label="Fermer l'image">Fermer</button>
+
+<div id="menu" hidden>
+  <canvas id="menu-image"></canvas>
+  <canvas id="menu-drawing"></canvas>
+  <div id="menu-bar"><button id="menu-list">‹ Épisodes</button><button id="menu-sound" hidden>Son : allumé</button><button id="menu-root">Menu racine</button></div>
+  <div id="menu-message" role="status" hidden></div>
+</div>
+
+<div id="player" hidden>
+  <canvas id="video"></canvas>
+  <canvas id="dvd-subtitle" hidden></canvas>
+  <div id="split" role="slider" aria-label="Avant / Après" hidden></div>
+  <div id="subtitle"></div>
+  <pre id="stats" hidden></pre>
+  <div id="message" role="status" hidden><p></p><div></div></div>
+  <div id="caption" role="status" hidden></div>
+  <div id="tapped" role="status" hidden></div>
+  <button id="skip" class="primary" hidden></button>
+  <button id="unlock" hidden>Déverrouiller</button>
+  <div id="controls">
+    <button id="quit" aria-label="Retour aux épisodes">‹ Retour</button>
+    <button id="to-menu" hidden>Menu</button>
+    <span id="title"></span>
+    <div id="tools">
+      <button id="track">Piste : VF</button>
+      <button id="subtitles" aria-label="Sous-titres">ST : Aucun</button>
+      <button id="chapters" hidden>Chapitres</button>
+      <button id="speed" aria-label="Vitesse de lecture">1×</button>
+      <button id="sleep">Minuteur</button>
+      <button id="profile">Filtre : Puriste</button>
+      <button id="more">Réglages</button>
+      <button id="lock">Verrouiller</button>
+    </div>
+    <div id="shift" hidden>
+      <button id="sooner" aria-label="Image 10 ms plus tôt par rapport au son">Image −</button>
+      <span id="trim" aria-label="Réglage du son">0 ms</span>
+      <button id="later" aria-label="Image 10 ms plus tard par rapport au son">Image +</button>
+      <button id="toggle-stats">Mesures</button>
+    </div>
+    <div id="panel" hidden></div>
+    <div id="bar">
+      <button id="before" aria-label="Chapitre précédent" hidden>⏮</button>
+      <button id="minus" aria-label="Reculer de 10 secondes">−10 s</button>
+      <button id="toggle" class="primary">Pause</button>
+      <button id="plus" aria-label="Avancer de 10 secondes">+10 s</button>
+      <button id="after" aria-label="Chapitre suivant" hidden>⏭</button>
+      <span id="time">0:00</span>
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+      <span id="length">0:00</span>
+    </div>
+  </div>
+</div>
+<script src="main.js?v=@VERSION@"></script>
+</body>
+</html>

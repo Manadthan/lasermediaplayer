@@ -129,17 +129,17 @@ class LibraryFilterTest {
         w.mark(104)
 
         val bridge = LightProgressBridge(store, "TabS3")
-        val before = bridge.readLocalValues()[discKey]!!
-        assertEquals(setOf(103, 104), before.watched)
+        val before = bridge.readLocal()[discKey]!!
+        assertEquals(setOf(103, 104), before.seen)
 
         // Démarquer 103 → retiré du store et de LightProgressBridge
         assertFalse(w.toggle(103))
         assertFalse(w.isWatched(103))
-        val after = bridge.readLocalValues()[discKey]!!
-        assertEquals(setOf(104), after.watched)
+        val after = bridge.readLocal()[discKey]!!
+        assertEquals(setOf(104), after.seen)
 
         w.unmark(104)
         assertFalse(w.isWatched(104))
-        assertNull(bridge.readLocalValues()[discKey])
+        assertNull(bridge.readLocal()[discKey])
     }
 }

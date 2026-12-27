@@ -1,0 +1,57 @@
+L	reelle.txt
+rename	dragon ball gt	Ma GT	AUTO
+rename	dragon ball z	Les Z	VOLUME
+rename	chevaliers de bronze	Ma GT	DISC
+move	DSSD10374.iso	Films à part
+move	DRAGONBALL_Z_21.iso	Films à part
+rename	films a part	Dragon Ball, les films	FILE
+move	DSSD10375.iso	Autres DVD
+move	Un film seul.iso	Les Z
+reset	les z
+reset	ma gt
+separate	MAIRIE_CITY_SEASON_1_DISC_1.iso MAIRIE_CITY_SEASON_1_DISC_2.iso MAIRIE_CITY_SEASON_1_DISC_3.iso
+pair	MAIRIE_CITY_SEASON_1_DISC_1.iso	2	MAIRIE_CITY_SEASON_1_DISC_2.iso	1
+join	MAIRIE_CITY_SEASON_1_DISC_3.iso	m:MAIRIE_CITY_SEASON_1_DISC_2.iso	7
+join	MAIRIE_CITY_SEASON_2_DISC_2.iso	m:MAIRIE_CITY_SEASON_1_DISC_2.iso	7
+pair	DRAGONBALL_Z_18.iso	18	DRAGONBALL_Z_21.iso	21
+pair	DRAGONBALL_Z_42.iso	3	DRAGONBALL_Z_18.iso	4
+clear	MAIRIE_CITY_SEASON_1_DISC_1.iso MAIRIE_CITY_SEASON_1_DISC_2.iso MAIRIE_CITY_SEASON_1_DISC_3.iso MAIRIE_CITY_SEASON_2_DISC_2.iso
+L	cas.txt
+rename	suite	Trilogie	AUTO
+rename	trilogie	TRILOGIE	FILE
+rename	xyzw	Lettres	DISC
+move	Dragon Ball film 3.iso	Films rangés
+move	Alien 1979.iso	Films rangés
+rename	films ranges	  	DISC
+pair	Alien 1979.iso	1	Mr. Bidule 12.iso	2
+move	Mr. Bidule 12.iso	Films rangés
+pair	2 Fast.iso	1	DISC_1.iso	2
+move	2 Fast.iso	Autres DVD
+move	DISC_1.iso	Autres DVD
+move	Suite 1.iso	-
+reset	trilogie
+L	dossiers.txt
+rename	ma collection	Collection	VOLUME
+rename	mairie city	Mairie	AUTO
+move	mairie city/Bonus.iso	Collection
+move	Ma Collection/DBZ_VOL_18.iso	Dragon Ball Z
+reset	collection
+rename	dragon ball z	Z	AUTO
+L	isoles.txt
+rename	chevaliers collector	Chevaliers	AUTO
+move	CHEVALIERS_DE_BRONZE_HADES_VOL_1.iso	Hadès
+reset	chevaliers
+move	ISO/Mélange/DBZ_VOL_19.iso	Dragon Ball Z
+rename	coffrets z	Coffrets	DISC
+move	DRAGON_BOX_S1_D5.iso	À part
+reset	coffrets
+move	DRAGON_BOX_S1_D5.iso	-
+L	niveaux.txt
+rename	dragon box (japan)	Japon	VOLUME
+separate	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_01.iso
+clear	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_01.iso
+move	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_02.iso	Mairie City
+join	ISO/Dragon Box (Japan)/Livret.iso	f:dragon box the movies	9
+reset	japon
+move	ISO/Dragon Box (Japan)/Dragon Box GT/DBGT_02.iso	-
+rename	mairie city	Mairie	DISC

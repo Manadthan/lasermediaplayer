@@ -54,4 +54,13 @@ class ResumeStoreTest {
         assertEquals("1:02:03", Jumps.clock(3_723_000))
         assertEquals(1_448_781L, chapters.previewStartMs)
     }
+
+    /** FEAT-083 A3 — film de 12 chapitres : reprise gardée après le 5e, « Vu » à 95 % ; 5 chapitres ou épisode : inchangé. */
+    @Test fun feat083FilmKeepsItsResumePoint() {
+        val starts = List(12) { it * 400_000L }; val film = EpisodeChapters(starts, 4_800_000L, generic = true)
+        assertEquals(4_560_000L, film.previewStartMs)
+        assertTrue(ResumeStore.keeps(1_600_000L, film)); assertTrue(ResumeStore.keeps(4_559_999L, film)); assertFalse(ResumeStore.keeps(4_560_000L, film))
+        assertEquals(1_600_000L, EpisodeChapters(starts, 4_800_000L).previewStartMs)
+        assertEquals(1_600_000L, EpisodeChapters(starts.take(5), 2_000_000L, generic = true).previewStartMs)
+    }
 }

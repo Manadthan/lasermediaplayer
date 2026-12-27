@@ -83,18 +83,22 @@ data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, v
  */
 object LightLibrary {
     private val DBZ = Regex("""(?i)(dbz|dragon[\s_.-]*ball)""")
+    private val KAI = Regex("""(?i)(?<![a-z])(?:dbz)?kai(?![a-z])""")
+
+    /** FEAT-066 — « Dragon Ball Z Kai » (`DBZ_KAI_C1D3`) est une autre série : jamais un volume DBZ Pony Canyon. */
+    fun isKai(text: String?): Boolean = text != null && KAI.containsMatchIn(text)
 
     /** Volume d'après le nom de l'ISO (`DBZ_Vol_18.iso`, `Dragon Ball Z 18.iso`), ou null. */
     fun volumeOfName(name: String): Int? {
         val base = CloudLibrary.titleOf(name)
-        if (!DBZ.containsMatchIn(base) || GtBox.mentions(base)) return null
+        if (!DBZ.containsMatchIn(base) || GtBox.mentions(base) || isKai(base)) return null
         return PonyCanyonLayout.parseVolumeNumber(base)
     }
 
     fun build(isos: List<CloudIso>, known: (CloudIso) -> KnownDisc?): List<LibraryItem> {
         val items = isos.map { iso ->
             val title = CloudLibrary.titleOf(iso.name)
-            val k = runCatching { known(iso) }.getOrNull()
+            val k = runCatching { known(iso) }.getOrNull()?.let { if (isKai(it.label)) it.copy(volume = null) else it }
             // FEAT-052 S9 : l'étiquette gardée suffit, même si le disque a été ouvert avant que GT soit reconnu
             val gt = if (k?.plain == true) null
                 else GtBox.discOf(k?.label) ?: GtBox.discOf(title).takeIf { k?.volume == null }

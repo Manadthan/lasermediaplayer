@@ -93,6 +93,14 @@ class LastPlayedStore(private val store: KeyValueStore) {
         store.remove(DISC + isoKey)
     }
 
+    /** Remplace la lecture gardée de [isoKey] sans toucher à l'ordre ni aux dates. */
+    internal fun convert(isoKey: String, change: (LastPlayed) -> LastPlayed) {
+        for (k in listOf(KEY, DISC + isoKey)) {
+            val old = LastPlayed.decode(store.get(k))?.takeIf { it.isoKey == isoKey } ?: continue
+            store.put(k, change(old).encode())
+        }
+    }
+
     companion object {
         const val KEY = "last_played_v1"
         private const val DISC = "last_played|"

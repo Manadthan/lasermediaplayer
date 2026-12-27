@@ -1,0 +1,68 @@
+{
+ "schema_version": 1,
+ "discs": [
+  {
+   "disc_id": "aa11",
+   "volume_id": "AUTRE",
+   "volume_number": 21,
+   "episodes": [
+    {
+     "episode": 121,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 121 VF.flac",
+       "offset_ms": 500,
+       "segment_offsets": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "disc_id": "BB22",
+   "volume_id": "essai_21",
+   "volume_number": 21,
+   "episodes": [
+    {
+     "episode": 104,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "DBZ_104 - Dragon Box essai.flac",
+       "offset_ms": 600,
+       "segment_offsets": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "disc_id": null,
+   "volume_id": "SANS_FORME",
+   "volume_number": 7,
+   "episodes": [
+    {
+     "episode": 37,
+     "dvd_title": 3,
+     "external_audio_tracks": [
+      {
+       "id": "fr_vf",
+       "label": "x",
+       "lang": "fr",
+       "audio_file": "ESSAI 037 VF.flac",
+       "offset_ms": 70,
+       "segment_offsets": []
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
