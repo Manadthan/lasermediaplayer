@@ -12,12 +12,13 @@ after(() => rmSync(dir, { recursive: true }));
 const pcm = new Int16Array(total * 2);
 for (let i = 0, s = 7; i < total; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; pcm[2 * i] = Math.round(6000 * Math.sin(i / 25)) + ((s >> 16) % 2000); pcm[2 * i + 1] = Math.round(6000 * Math.sin(i / 31)) + ((s >> 15) % 2000); }
 const track = (k: number) => { const from = LENGTHS.slice(0, k).reduce((a, b) => a + b, 0), raw = `${dir}/${k}.raw`; writeFileSync(raw, new Uint8Array(pcm.buffer, from * 4, LENGTHS[k]! * 4)); execFileSync("flac", ["-s", "-f", "--endian=little", "--sign=signed", "--channels=2", "--bps=16", `--sample-rate=${RATE}`, "-o", `${dir}/${k}.flac`, raw]); return `${dir}/${k}.flac`; };
+const LONG = "THE LEGEND OF ZELDA A LINK BETWEEN WORLDS SOUND SELECTION";
 const make = () => {
   const names = ["01 - Un.flac", "02 - Deux.flac", "03 - Trois.flac"], folder = "ROOT/CD/Essai - Concert", paths = [0, 1, 2].map(track);
   const json = JSON.stringify({ format: 1, id: "essai", artist: "Essai", title: "Concert", year: "1999", tracks: [...names.map((file, k) => ({ number: k + 1, title: ["Un", "Deux", "Trois"][k], durationMs: Math.round(LENGTHS[k]! / 44.1), file })), { number: 4, title: "Perdue", durationMs: 9000, file: "absent.flac" }] });
   const front = `${dir}/front.jpg`; execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=orange:s=300x300", "-frames:v", "1", front]);
   return [{ name: "DBZ_VOL_18.iso", path: iso }, ...names.map((name, k) => ({ name, folder, path: paths[k]! })), { name: "front.jpg", folder, path: front }, { name: "album.json", folder, body: json },
-    { name: "album.json", folder: "ROOT/CD/Cassé", body: "{" }, { name: "album.json", folder: "ROOT/Ailleurs/Pas un CD", body: json }] as Fake[];
+    { name: "album.json", folder: "ROOT/CD/Cassé", body: "{" }, ...[1, 2].map((n) => ({ name: "album.json", folder: `ROOT/CD/Essai - ${LONG} (Disque ${n})`, body: JSON.stringify({ ...JSON.parse(json), id: `long${n}`, title: LONG }) })), { name: "album.json", folder: "ROOT/Ailleurs/Pas un CD", body: json }] as Fake[];
 };
 /** Garde la balise de lecture ; [record] : note tout ce qu'elle joue. */
 const spy = (page: any, record: boolean) => page.evaluate(async (on: boolean) => {
@@ -50,7 +51,11 @@ test("FEAT-081 A2 : pistes enchaînées à l'échantillon près", { skip, timeou
 
 test("FEAT-081 A3 : rangée, album, suivant, précédent, curseur, reprise, fin, épisode", { skip, timeout: 150_000 }, async () => {
   const s = await open(), { page } = s;
-  assert.equal(await page.locator("button.card[aria-label^='CD ']").count(), 2, "le CD hors de « CD » est ignoré"); assert.match(await page.locator("button.card[aria-label^='CD Cassé']").getAttribute("aria-label"), /Indisponible/);
+  assert.equal(await page.locator("button.card[aria-label^='CD ']").count(), 3, "le CD hors de « CD » est ignoré"); assert.match(await page.locator("button.card[aria-label^='CD Cassé']").getAttribute("aria-label"), /Indisponible/);
+  // un long titre, derrière la pochette, n'étire pas la case : toujours carrée, pile comprise
+  const wide = page.viewportSize(); await page.setViewportSize({ width: 393, height: 852 });
+  const sizes = await page.locator("button.card[aria-label^='CD '] .cover").evaluateAll((all: HTMLElement[]) => all.map((e) => [e.classList.contains("pile"), Math.abs(e.offsetWidth - e.offsetHeight) <= 1]));
+  assert.equal(sizes.filter(([pile]: boolean[]) => pile).length, 1); assert.ok(sizes.every(([, square]: boolean[]) => square), JSON.stringify(sizes)); await page.setViewportSize(wide);
   await s.album(); assert.match(await page.textContent("#cd-artist"), /Essai · 1999/); assert.equal(await page.locator(".cd-track").count(), 4); assert.ok(await page.locator(".cd-track").nth(3).isDisabled());
   await page.locator("#cd-images button").first().click(); assert.ok(await page.isVisible("#viewer")); await page.click("#viewer-close");
   await page.locator(".cd-track").first().click(); await s.until("piste 1", async () => /^Un · Concert/.test(await s.now()) && (await s.at()) >= 1);
