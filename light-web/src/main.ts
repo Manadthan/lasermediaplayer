@@ -23,6 +23,7 @@ import { Presenter, summary } from "./core/presenter.ts";
 import { LANGS, textAt, type Cue, type Lang } from "./core/subtitles.ts";
 import { TimeMap } from "./core/timemap.ts";
 import * as journal from "./journal.ts";
+import { Pull } from "./pull.ts";
 import { Renderer } from "./render.ts";
 import { Sound } from "./sound.ts";
 import { chooseSubtitles, subPreference, type SubId, choose as pick, isFlac, labelOf, preference, tracksOf, type TrackId } from "./core/tracks.ts";
@@ -57,7 +58,9 @@ let library = read<Library>("library") ?? { files: [], images: [], folders: [] }
 /** Dossiers choisis (FEAT-084) ; sans eux, la liste gardée d'avant venait de tout le Drive : oubliée. */
 const roots = () => read<Roots>("roots");
 if (!roots()) library = { files: [], images: [], folders: [] };
-const list = () => { const r = roots(); if (r) send({ type: "list", roots: r }); };
+/** Lectures de Drive demandées et pas encore finies. */
+let listing = 0;
+const list = () => { const r = roots(); if (r) { listing++; send({ type: "list", roots: r }); } };
 const same = (a: Library, b: Library) => JSON.stringify([a.files, a.images, a.folders]) === JSON.stringify([b.files, b.images, b.folders]);
 let shelves: Series[] = [];
 /** Ce que montre l'accueil : tout, une série, ou les disques d'un coffret. */
@@ -312,6 +315,15 @@ const worker = new Worker(`worker.js?v=${VERSION}`);
 const send = (m: ToWorker, transfer: Transferable[] = []) => worker.postMessage(m, transfer);
 const recycle = (f: Frame) => send({ type: "recycle", buffer: f.buffer }, [f.buffer]);
 let autoplay: Saved | null = null;
+/** Tirer l'accueil vers le bas (FEAT-090) : disques, images, CD et avancement partagé relus ; une lecture déjà en cours suffit. */
+const pull = new Pull($("home"), $("pull"), {
+  ready: () => !$("home").hidden && !$("isos").hidden && $("viewer").hidden,
+  refresh: () => {
+    log("accueil tiré vers le bas : liste relue");
+    if (!connected()) { token = null; write("token", null); notice("Ton accès Google a expiré. Reconnecte-toi."); if (offline.away) showFiles(); home(); return; }
+    pull.busy(); if (!listing) list(); sharing.now();
+  },
+});
 
 worker.onerror = (e) => { log(`erreur du fil de lecture : ${e.message}`); notice("La page n'a pas pu démarrer sa partie lecture."); };
 worker.onmessage = (e: MessageEvent<FromWorker>) => {
@@ -332,6 +344,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       notice(m.files.length ? null : "Aucun fichier .iso dans le dossier des DVD.");
       break;
     case "cds": if (cds.receive(m.cds) && !file && !cds.opened) showFiles(); break;
+    case "listed": if (--listing === 0) pull.done(); break;
     case "image": pictured(m.id, m.side, m.blob); break;
     case "disc":
       episodes = m.episodes; subsOf = 0; discId = m.id; discNow = { name: m.name, id: m.id, label: m.label }; showImages(m.id, m.label);

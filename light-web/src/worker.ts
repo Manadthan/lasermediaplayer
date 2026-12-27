@@ -365,6 +365,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     case "subtitles": for (const l of LANGS) { const f = m.files[l]; if (f) void readSubtitles(m.title, l, f); } return;
     case "list":
       try { await readShelf(m.roots); } catch (x) { fail(null, x); }
+      post({ type: "listed" });
       return;
     case "keep": await loaded; try { await packs.add(m.file, m.disc, m.episode); } catch (x) { log(`ERREUR téléchargement refusé : ${(x as Error).message}`); post({ type: "unkept", message: (x as Error).message }); } return;
     case "pack": await loaded; if (m.act === "resume") packs.resume(m.key); else if (m.act === "stop") packs.stop(m.key); else await packs.remove(m.key); return;

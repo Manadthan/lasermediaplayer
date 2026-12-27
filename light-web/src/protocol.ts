@@ -48,6 +48,7 @@ export type FromWorker =
   | { type: "ready" }
   | { type: "isos"; files: IsoFile[]; images: IsoFile[]; folders: [id: string, path: string][] }
   | { type: "cds"; cds: Cd[] }
+  | { type: "listed" }                                                              // « list » finie, réussie ou non
   | { type: "image"; id: string; side: number; blob: Blob | null }
   | { type: "disc"; name: string; id: string; label: string; episodes: Playable[]; kept: boolean; menu: boolean }
   | { type: "packs"; packs: PackInfo[]; free: number | null }
