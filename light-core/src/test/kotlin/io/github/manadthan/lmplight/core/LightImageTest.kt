@@ -399,4 +399,28 @@ class LightImageTest {
         ready += ns.keys
         assertTrue(t.poll().all { it.tag == 9 })
     }
+
+    /** FEAT-093 A2 — zone glScissor de la passe 2× : couvre tout l'écran (SMPTE / Brutes) avec ≥ 2 px de marge. */
+    @Test fun feat093A2UpscaleScissorRect() {
+        for ((sw, sh) in listOf(720 to 480, 720 to 576)) {
+            for (smpte in listOf(true, false)) {
+                val crop = LightSmpteCrop.sideFraction(smpte, sw, sh, 4f / 3f)
+                val r = RenderGeometry.upscaleScissorRect(sw, sh, crop)
+                val w2 = sw * 2; val h2 = sh * 2
+                val m = RenderGeometry.screenMatrix(ImageProfile.ANIME_90S, crop)
+                val uMinPx = m[12] * w2
+                val uMaxPx = (m[0] + m[12]) * w2
+                val vMinPx = m[13] * h2
+                val vMaxPx = (m[5] + m[13]) * h2
+                assertTrue("left=$r.left doit laisser ≥ 2 px avant $uMinPx", r.left <= uMinPx - 2f)
+                assertTrue("right=${r.left + r.width} doit laisser ≥ 2 px après $uMaxPx", r.left + r.width >= uMaxPx + 2f)
+                assertTrue("top=${r.top} doit laisser ≥ 2 px avant $vMinPx", r.top <= vMinPx - 2f)
+                assertTrue("bottom=${r.top + r.height} doit laisser ≥ 2 px après $vMaxPx", r.top + r.height >= vMaxPx + 2f)
+                assertTrue("borné à [0..w2]", r.left >= 0 && r.left + r.width <= w2)
+                assertTrue("borné à [0..h2]", r.top >= 0 && r.top + r.height <= h2)
+                assertTrue("économise bien des pixels 2×", r.width.toLong() * r.height < w2.toLong() * h2)
+            }
+        }
+        assertEquals(LightSmpteCrop.Rect(0, 0, 0, 0), RenderGeometry.upscaleScissorRect(0, 480, 0f))
+    }
 }

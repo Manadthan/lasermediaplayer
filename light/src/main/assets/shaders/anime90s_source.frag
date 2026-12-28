@@ -2,19 +2,17 @@
 precision mediump float;
 
 // =============================================================================
-// anime90s_source.frag — FEAT-036 S1 : passe SOURCE (720×480) du profil
-// « Anime 90s » de LMP Light, optimisée pour Adreno 530 (ALU en mediump FP16,
+// anime90s_source.frag — FEAT-036 S1 / FEAT-093 S1-S2 : passe SOURCE (720×480)
+// du profil « Anime 90s » de LMP Light, optimisée Adreno 530 (ALU en mediump FP16,
 // coordonnées de texture en highp) :
 //   1. Deblocking MPEG-2 léger aligné sur la grille 8×8 de la source
 //   2. Debanding spatial stochastique (4 taps symétriques, préserve les traits)
 //   3. Netteté chrominance 4:2:0 guidée par la luminance (réduit le bavage R/B)
-//   4. Point noir, gain RVB, gamut SMPTE-C -> sRGB, gamma et saturation
-// FEAT-064 — 2e programme, même fichier compilé avec `#define WIDE` (images entrelacées) :
-//   contre le gros grain coloré, 1 à 3 deviennent un seul lissage large. Un point suit
-//   soit le chemin « aplat » (12 voisins), soit le chemin « contour » (netteté de la
-//   couleur) : 13 lectures par point, contre 17 à 19 pour le programme d'origine.
-// FEAT-065 — 3e programme, compilé avec `#define VERTICAL` (disques mous dans le sens vertical) : accentuation
-//   verticale de la luminance (4 lectures de plus), bornée aux lignes voisines -> pas de halo.
+//   4. Point noir, gain RVB, gamut SMPTE-C -> sRGB, gamma (pow fusionné) et saturation
+//   5. Canal alpha (1 bit / 2 bits compatible RGB10_A2) : 0.0 sur aplat sûr, 1.0
+//      près d'un contour -> permet à anime90s_upscale2x de court-circuiter le Sobel.
+// FEAT-064 — `#define WIDE` (images entrelacées) : lissage large contre le grain.
+// FEAT-065 — `#define VERTICAL` (disques mous verticalement) : accentuation verticale.
 // =============================================================================
 
 uniform sampler2D uTexture;
@@ -35,6 +33,8 @@ in highp vec2 vTexCoord;
 out vec4 fragColor;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+// Seuil conservateur (< 0.035 en 2×) : garantit que tout pixel proche d'un contour reste à alpha=1.0
+const float EDGE_FLAG_THRESH = 0.015;
 
 float hash12(highp vec2 p) {
     highp vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -53,7 +53,7 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     float thresh = mix(0.035, 0.095, strength);
 
     if (nearX != 0.0) {
-        vec3 neighbor = texture(uTexture, clamp(uv + vec2(nearX * px.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+        vec3 neighbor = texture(uTexture, uv + vec2(nearX * px.x, 0.0)).rgb;
         vec3 diff = abs(outCol - neighbor);
         float maxDiff = max(diff.r, max(diff.g, diff.b));
         if (maxDiff < thresh) {
@@ -62,7 +62,7 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
         }
     }
     if (nearY != 0.0) {
-        vec3 neighbor = texture(uTexture, clamp(uv + vec2(0.0, nearY * px.y), vec2(0.0), vec2(1.0))).rgb;
+        vec3 neighbor = texture(uTexture, uv + vec2(0.0, nearY * px.y)).rgb;
         vec3 diff = abs(outCol - neighbor);
         float maxDiff = max(diff.r, max(diff.g, diff.b));
         if (maxDiff < thresh) {
@@ -73,25 +73,22 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
     return outCol;
 }
 
-// 1b. FEAT-041 S2 — débruitage bilatéral 3×3 (8 taps) sur aplats avec masque Sobel (nettoie le grain 16 mm
-//     dans les aplats/peaux/ciels tout en préservant les traits d'encre et les frontières franches, FP16 à 720×480)
-vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
-    vec3 nw = texture(uTexture, clamp(uv + vec2(-px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 n  = texture(uTexture, clamp(uv + vec2(  0.0, -px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 ne = texture(uTexture, clamp(uv + vec2( px.x, -px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 w  = texture(uTexture, clamp(uv + vec2(-px.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
-    vec3 e  = texture(uTexture, clamp(uv + vec2( px.x,   0.0), vec2(0.0), vec2(1.0))).rgb;
-    vec3 sw = texture(uTexture, clamp(uv + vec2(-px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 s  = texture(uTexture, clamp(uv + vec2(  0.0,  px.y), vec2(0.0), vec2(1.0))).rgb;
-    vec3 se = texture(uTexture, clamp(uv + vec2( px.x,  px.y), vec2(0.0), vec2(1.0))).rgb;
+// 1b. FEAT-041 S2 / FEAT-093 S2 — débruitage bilatéral 3×3 sur aplats (réutilise n, s, w, e)
+vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength,
+                      vec3 n, vec3 s, vec3 w, vec3 e, out float edgeFlag) {
+    vec3 nw = texture(uTexture, uv + vec2(-px.x, -px.y)).rgb;
+    vec3 ne = texture(uTexture, uv + vec2( px.x, -px.y)).rgb;
+    vec3 sw = texture(uTexture, uv + vec2(-px.x,  px.y)).rgb;
+    vec3 se = texture(uTexture, uv + vec2( px.x,  px.y)).rgb;
 
     // Gradient de Sobel 3×3 sur luminance : annule le grain aléatoire, reste élevé sur les vrais traits d'encre
     float lnw = dot(nw, LUMA), ln = dot(n, LUMA), lne = dot(ne, LUMA);
-    float lw  = dot(w,  LUMA),                     le  = dot(e,  LUMA);
+    float lw  = dot(w,  LUMA),                     le  = dot(e, LUMA);
     float lsw = dot(sw, LUMA), ls = dot(s, LUMA), lse = dot(se, LUMA);
     float gx = (-lnw - 2.0 * lw - lsw + lne + 2.0 * le + lse) * 0.25;
     float gy = (-lnw - 2.0 * ln - lne + lsw + 2.0 * ls + lse) * 0.25;
     float grad = sqrt(gx * gx + gy * gy);
+    edgeFlag = (grad >= EDGE_FLAG_THRESH) ? 1.0 : 0.0;
 
     float flatMask = 1.0 - smoothstep(0.065, 0.165, grad);
     if (flatMask <= 0.001) return col;
@@ -119,10 +116,10 @@ vec3 applySpatialDeband(highp vec2 uv, vec3 col, highp vec2 px, float strength) 
     highp vec2 dir = vec2(cos(angle), sin(angle)) * radius * px;
     highp vec2 ortho = vec2(-dir.y, dir.x);
 
-    vec3 s0 = texture(uTexture, clamp(uv + dir, vec2(0.0), vec2(1.0))).rgb;
-    vec3 s1 = texture(uTexture, clamp(uv - dir, vec2(0.0), vec2(1.0))).rgb;
-    vec3 s2 = texture(uTexture, clamp(uv + ortho, vec2(0.0), vec2(1.0))).rgb;
-    vec3 s3 = texture(uTexture, clamp(uv - ortho, vec2(0.0), vec2(1.0))).rgb;
+    vec3 s0 = texture(uTexture, uv + dir).rgb;
+    vec3 s1 = texture(uTexture, uv - dir).rgb;
+    vec3 s2 = texture(uTexture, uv + ortho).rgb;
+    vec3 s3 = texture(uTexture, uv - ortho).rgb;
 
     vec3 avg = 0.25 * (s0 + s1 + s2 + s3);
     vec3 diff = abs(col - avg);
@@ -148,12 +145,12 @@ vec3 ycbcrToRgb(vec3 ycc) {
     return clamp(vec3(r, g, b), 0.0, 1.0);
 }
 
-vec3 applyChromaSharpen(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
+vec3 applyChromaSharpenSamples(vec3 col, vec3 texN, vec3 texS, vec3 texW, vec3 texE, float strength) {
     vec3 yccC = rgbToYcbcr(col);
-    vec3 yccN = rgbToYcbcr(texture(uTexture, clamp(uv + vec2(0.0, -px.y), vec2(0.0), vec2(1.0))).rgb);
-    vec3 yccS = rgbToYcbcr(texture(uTexture, clamp(uv + vec2(0.0,  px.y), vec2(0.0), vec2(1.0))).rgb);
-    vec3 yccW = rgbToYcbcr(texture(uTexture, clamp(uv + vec2(-px.x, 0.0), vec2(0.0), vec2(1.0))).rgb);
-    vec3 yccE = rgbToYcbcr(texture(uTexture, clamp(uv + vec2( px.x, 0.0), vec2(0.0), vec2(1.0))).rgb);
+    vec3 yccN = rgbToYcbcr(texN);
+    vec3 yccS = rgbToYcbcr(texS);
+    vec3 yccW = rgbToYcbcr(texW);
+    vec3 yccE = rgbToYcbcr(texE);
 
     float wN = 1.0 / (0.015 + abs(yccC.x - yccN.x));
     float wS = 1.0 / (0.015 + abs(yccC.x - yccS.x));
@@ -186,13 +183,15 @@ float alike(vec3 diff) {
 
 vec3 near(highp vec2 offset) { return texture(uTexture, vTexCoord + offset * uTexelStep).rgb; }
 
-vec3 cleanWide(vec3 col) {
+vec3 cleanWide(vec3 col, out float edgeFlag) {
     // Diagonales entre quatre pixels, croix à 2 pixels
     vec3 nw = near(vec2(-1.5, -1.5)), ne = near(vec2(1.5, -1.5)), sw = near(vec2(-1.5, 1.5)), se = near(vec2(1.5, 1.5));
     vec3 n = near(vec2(0.0, -2.0)), s = near(vec2(0.0, 2.0)), w = near(vec2(-2.0, 0.0)), e = near(vec2(2.0, 0.0));
     float lnw = dot(nw, LUMA), lne = dot(ne, LUMA), lsw = dot(sw, LUMA), lse = dot(se, LUMA);
     vec2 g = 0.25 * vec2(lne + lse - lnw - lsw + 2.0 * dot(e - w, LUMA), lsw + lse - lnw - lne + 2.0 * dot(s - n, LUMA));
-    float flatMask = 1.0 - smoothstep(0.065, 0.165, length(g));
+    float grad = length(g);
+    edgeFlag = (grad >= EDGE_FLAG_THRESH) ? 1.0 : 0.0;
+    float flatMask = 1.0 - smoothstep(0.065, 0.165, grad);
 
     vec3 clean = col;
     if (flatMask > 0.0) {
@@ -203,7 +202,13 @@ vec3 cleanWide(vec3 col) {
         sum += FAR * (vec4(f0, 1.0) * alike(f0 - col) + vec4(f1, 1.0) * alike(f1 - col) + vec4(f2, 1.0) * alike(f2 - col) + vec4(f3, 1.0) * alike(f3 - col));
         clean = mix(col, sum.rgb / sum.a, 0.95 * flatMask);
     }
-    if (flatMask < 1.0) clean = mix(applyChromaSharpen(vTexCoord, clean, uTexelStep, uChromaSharpen), clean, flatMask);
+    if (flatMask < 1.0) {
+        vec3 cn = texture(uTexture, vTexCoord + vec2(0.0, -uTexelStep.y)).rgb;
+        vec3 cs = texture(uTexture, vTexCoord + vec2(0.0,  uTexelStep.y)).rgb;
+        vec3 cw = texture(uTexture, vTexCoord + vec2(-uTexelStep.x, 0.0)).rgb;
+        vec3 ce = texture(uTexture, vTexCoord + vec2( uTexelStep.x, 0.0)).rgb;
+        clean = mix(applyChromaSharpenSamples(clean, cn, cs, cw, ce, uChromaSharpen), clean, flatMask);
+    }
     return clean;
 }
 #endif
@@ -211,15 +216,14 @@ vec3 cleanWide(vec3 col) {
 #ifdef VERTICAL
 uniform float uVertical;           // 0.0 .. 1.7
 
-// [clean] : point déjà nettoyé. Écart au flou vertical des lignes -2 à +2 (sauf grain), ajouté à la luminance sans sortir
-// des valeurs de ces cinq lignes.
-vec3 sharpenVertical(float c, vec3 clean) {
-    float n1 = dot(texture(uTexture, vTexCoord - vec2(0.0, uTexelStep.y)).rgb, LUMA);
-    float s1 = dot(texture(uTexture, vTexCoord + vec2(0.0, uTexelStep.y)).rgb, LUMA);
+// [clean] : point déjà nettoyé. Réutilise n1/s1 déjà lus (FEAT-093 S2) ; n2/s2 seuls relus.
+vec3 sharpenVertical(float c, float n1, float s1, vec3 clean, inout float edgeFlag) {
     float n2 = dot(texture(uTexture, vTexCoord - vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
     float s2 = dot(texture(uTexture, vTexCoord + vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
     float d = c - 0.25 * c - 0.1875 * (n1 + s1 + n2 + s2);
-    d *= smoothstep(0.006, 0.018, abs(d));
+    float w = smoothstep(0.006, 0.018, abs(d));
+    if (w > 0.0) edgeFlag = 1.0;
+    d *= w;
     float l = dot(clean, LUMA);
     float low = min(min(n1, s1), min(n2, s2));
     float high = max(max(n1, s1), max(n2, s2));
@@ -232,27 +236,46 @@ vec3 sharpenVertical(float c, vec3 clean) {
 
 void main() {
     vec3 col = texture(uTexture, vTexCoord).rgb;
+    float edgeFlag = 1.0;
 #ifdef VERTICAL
     float raw = dot(col, LUMA);
 #endif
 
 #ifdef WIDE
-    col = cleanWide(col);
+    col = cleanWide(col, edgeFlag);
 #else
     if (uDeblockStrength > 0.001) {
         col = applyDeblock(vTexCoord, col, uTexelStep, uDeblockStrength);
     }
+    bool needCardinals = (uDebandStrength > 0.001) || (uChromaSharpen > 0.001);
+#ifdef VERTICAL
+    needCardinals = true;
+#endif
+    vec3 texN = vec3(0.0), texS = vec3(0.0), texW = vec3(0.0), texE = vec3(0.0);
+    if (needCardinals) {
+        texN = texture(uTexture, vTexCoord + vec2(0.0, -uTexelStep.y)).rgb;
+        texS = texture(uTexture, vTexCoord + vec2(0.0,  uTexelStep.y)).rgb;
+        texW = texture(uTexture, vTexCoord + vec2(-uTexelStep.x, 0.0)).rgb;
+        texE = texture(uTexture, vTexCoord + vec2( uTexelStep.x, 0.0)).rgb;
+    }
     if (uDebandStrength > 0.001) {
-        col = applyFlatDenoise(vTexCoord, col, uTexelStep, uDebandStrength);
+        col = applyFlatDenoise(vTexCoord, col, uTexelStep, uDebandStrength, texN, texS, texW, texE, edgeFlag);
         col = applySpatialDeband(vTexCoord, col, uTexelStep, uDebandStrength);
     }
     if (uChromaSharpen > 0.001) {
-        col = applyChromaSharpen(vTexCoord, col, uTexelStep, uChromaSharpen);
+        col = applyChromaSharpenSamples(col, texN, texS, texW, texE, uChromaSharpen);
     }
 #endif
 
 #ifdef VERTICAL
-    col = sharpenVertical(raw, col);
+#ifdef WIDE
+    float vN1 = dot(texture(uTexture, vTexCoord - vec2(0.0, uTexelStep.y)).rgb, LUMA);
+    float vS1 = dot(texture(uTexture, vTexCoord + vec2(0.0, uTexelStep.y)).rgb, LUMA);
+#else
+    float vN1 = dot(texN, LUMA);
+    float vS1 = dot(texS, LUMA);
+#endif
+    col = sharpenVertical(raw, vN1, vS1, col, edgeFlag);
 #endif
 
     if (uUseColor != 0) {
@@ -260,17 +283,19 @@ void main() {
         col = clamp(col * uColorGain, 0.0, 1.0);
     }
 
+    // FEAT-093 S2 : fusion pow(lin, 1/2.2) et pow(col, uGamma) en un seul pow(lin, uGamma / 2.2)
     if (uUseGamut != 0) {
         vec3 lin = pow(max(col, vec3(1e-4)), vec3(2.2));
         lin = clamp(uGamutMatrix * lin, 0.0, 1.0);
-        col = pow(max(lin, vec3(1e-4)), vec3(1.0 / 2.2));
+        col = pow(max(lin, vec3(1e-4)), vec3((uUseColor != 0 ? uGamma : 1.0) / 2.2));
+    } else if (uUseColor != 0) {
+        col = pow(max(col, vec3(1e-4)), vec3(uGamma));
     }
 
     if (uUseColor != 0) {
-        col = pow(max(col, vec3(1e-4)), vec3(uGamma));
         float luma = dot(col, LUMA);
         col = clamp(mix(vec3(luma), col, uSaturation), 0.0, 1.0);
     }
 
-    fragColor = vec4(col, 1.0);
+    fragColor = vec4(col, edgeFlag);
 }

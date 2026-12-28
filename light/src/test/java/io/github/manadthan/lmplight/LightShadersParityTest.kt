@@ -18,13 +18,15 @@ class LightShadersParityTest {
         .filter { it.isNotEmpty() }
         .joinToString("\n")
 
-    @Test fun lightFragMatchesPlusShader() {
+    /** FEAT-030e / FEAT-093 S2 — light.frag optimisé mediump + pow fusionné (sans toucher plus/). */
+    @Test fun lightFragHasExpectedUniformsAndMediump() {
         val light = findFile("light/src/main/assets/shaders/light.frag").readText()
-        val plus = findFile("plus/src/main/assets/shaders/light.frag").readText()
-            .replace(Regex("""^#extension GL_OES_EGL_image_external_essl3 : require\s*$""", RegexOption.MULTILINE), "")
-            .replace("samplerExternalOES", "sampler2D")
-        assertEquals("light.frag de Light doit être identique à celui de Plus",
-            stripCommentsAndBlank(plus), stripCommentsAndBlank(light))
+        assertTrue("light.frag doit utiliser mediump (FEAT-093 S2)", light.contains("precision mediump float;"))
+        assertTrue("coordonnées vTexCoord en highp", light.contains("in highp vec2 vTexCoord;"))
+        for (u in listOf("uTexture", "uTexelStep", "uSharpen", "uUseColor", "uColorGain", "uBlackLift", "uGamma", "uSaturation", "uUseGamut", "uGamutMatrix", "uDitherStrength")) {
+            assertTrue("uniform $u manquant dans light.frag", light.contains(u))
+        }
+        assertTrue("pow gamut+gamma fusionné (FEAT-093 S2)", light.contains("uGamma : 1.0) / 2.2"))
     }
 
     @Test fun lightScreenFragMatchesPlusShaderByteForByte() {
@@ -62,8 +64,12 @@ class LightShadersParityTest {
         for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "#ifdef WIDE", "#ifdef VERTICAL", "uVertical", "uChromaSharpen", "uGamutMatrix")) {
             assertTrue("uniform $u manquant dans anime90s_source.frag", src.contains(u))
         }
+        assertTrue("FEAT-093 S1 : drapeau d'arête dans alpha", src.contains("fragColor = vec4(col, edgeFlag);"))
+        assertTrue("FEAT-093 S2 : pow gamut+gamma fusionné", src.contains("uGamma : 1.0) / 2.2"))
         for (u in listOf("uTexture", "uSourceSize")) {
             assertTrue("uniform $u manquant dans anime90s_upscale2x.frag", up.contains(u))
         }
+        assertTrue("FEAT-093 S1 : early-out aplat 1 lecture", up.contains("if (mcSample.a < 0.01)"))
+        assertTrue("FEAT-093 S1 : pas de clamp UV redondant dans upscale2x", !up.contains("clamp(vTexCoord"))
     }
 }

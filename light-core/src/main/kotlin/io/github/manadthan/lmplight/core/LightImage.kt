@@ -210,6 +210,27 @@ object RenderGeometry {
                 LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y), crop)
         }
     }
+
+    /**
+     * FEAT-093 S1 — zone utile du FBO 2× réellement échantillonnée par la passe écran (SMPTE + overscan), élargie de
+     * [marginPx] pixels de chaque côté pour couvrir le filtrage bilinéaire de la passe écran sans bordure noire.
+     * Coordonnées OpenGL (origine en bas à gauche).
+     */
+    fun upscaleScissorRect(sw: Int, sh: Int, cropFraction: Float, marginPx: Int = 4): LightSmpteCrop.Rect {
+        val w2 = sw * 2
+        val h2 = sh * 2
+        if (w2 <= 0 || h2 <= 0) return LightSmpteCrop.Rect(0, 0, 0, 0)
+        val m = screenMatrix(ImageProfile.ANIME_90S, cropFraction)
+        val uMin = m[12]
+        val uMax = m[0] + m[12]
+        val vMin = m[13]
+        val vMax = m[5] + m[13]
+        val x0 = (kotlin.math.floor((uMin * w2).toDouble()).toInt() - marginPx).coerceIn(0, w2)
+        val x1 = (kotlin.math.ceil((uMax * w2).toDouble()).toInt() + marginPx).coerceIn(x0, w2)
+        val y0 = (kotlin.math.floor((vMin * h2).toDouble()).toInt() - marginPx).coerceIn(0, h2)
+        val y1 = (kotlin.math.ceil((vMax * h2).toDouble()).toInt() + marginPx).coerceIn(y0, h2)
+        return LightSmpteCrop.Rect(x0, y0, x1 - x0, y1 - y0)
+    }
 }
 
 /**

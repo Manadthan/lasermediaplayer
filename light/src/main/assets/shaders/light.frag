@@ -1,14 +1,14 @@
 #version 300 es
-precision highp float;
+precision mediump float;
 
 // =============================================================================
-// light.frag — FEAT-029 / FEAT-029b : profil « Anime 90s Léger », passe SOURCE
-// Copié depuis plus/src/main/assets/shaders/light.frag (FEAT-030e Q3, testé à
-// l'identique) ; sampler2D au lieu de samplerExternalOES (FBO RGBA8 de Light).
+// light.frag — FEAT-029 / FEAT-029b / FEAT-093 S2 : profil « Anime 90s Léger »,
+// passe SOURCE (sampler2D sur FBO 1× de Light, ALU en mediump FP16, coords highp,
+// pow(lin, 1/2.2) et pow(col, uGamma) fusionnés).
 // =============================================================================
 
 uniform sampler2D uTexture;
-uniform vec2 uTexelStep;       // un texel de la source en coordonnées de texture : (1/largeur, 1/hauteur)
+uniform highp vec2 uTexelStep; // un texel de la source en coordonnées de texture : (1/largeur, 1/hauteur)
 uniform float uSharpen;        // 0.0 .. 1.0 (0 = netteté coupée : une seule lecture de texture)
 uniform int uUseColor;         // 1 = point noir, gain RVB, gamma, saturation
 uniform vec3 uColorGain;       // gain RVB fin
@@ -19,13 +19,13 @@ uniform int uUseGamut;         // 1 = applique uGamutMatrix
 uniform mat3 uGamutMatrix;     // SMPTE-C / EBU -> sRGB (comme enhance.frag)
 uniform float uDitherStrength; // 0.0 .. 1.0 (bruit triangulaire anti-quantification 8 bits)
 
-in vec2 vTexCoord;
+in highp vec2 vTexCoord;
 out vec4 fragColor;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
-float hash12(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+float hash12(highp vec2 p) {
+    highp vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
 }
@@ -53,17 +53,19 @@ void main() {
         col = clamp(col * uColorGain, 0.0, 1.0);
     }
 
-    // 3. Primaires SD -> sRGB en lumière linéaire (gamma 2,2, comme enhance.frag ; l'approximation carré / racine
-    //    s'écarte jusqu'à 12/255 sur les couleurs saturées)
+    // 3-4. Primaires SD -> sRGB en lumière linéaire + gamma fusionné (FEAT-093 S2 ; plancher 1e-5 en highp dans les noirs)
     if (uUseGamut != 0) {
-        vec3 lin = pow(max(col, vec3(1e-5)), vec3(2.2));
+        highp vec3 hcol = col;
+        highp vec3 lin = pow(max(hcol, vec3(1e-5)), vec3(2.2));
         lin = clamp(uGamutMatrix * lin, 0.0, 1.0);
-        col = pow(max(lin, vec3(1e-5)), vec3(1.0 / 2.2));
+        highp float expOut = (uUseColor != 0 ? uGamma : 1.0) / 2.2;
+        col = pow(max(lin, vec3(1e-5)), vec3(expOut));
+    } else if (uUseColor != 0) {
+        highp vec3 hcol = col;
+        col = pow(max(hcol, vec3(1e-5)), vec3(uGamma));
     }
 
-    // 4. Gamma et saturation (luma Rec.709)
     if (uUseColor != 0) {
-        col = pow(max(col, vec3(1e-5)), vec3(uGamma));
         float luma = dot(col, LUMA);
         col = clamp(mix(vec3(luma), col, uSaturation), 0.0, 1.0);
     }
