@@ -72,6 +72,8 @@ highp vec2 fieldChroma(highp float x, int line, int parity) {
 
 // FEAT-095 S2 — ELA 3/5 directions pondéré en continu et borné verticalement :
 // les 4 lectures ±2 px (diagonales rasantes ~26°) ne sont faites que sur un vrai contour (d0 > 0.08).
+// Écarts et poids en highp : 0.00002 est sous le minimum garanti en mediump (6e-5) et les sommes de poids dépassent son
+// maximum (65504) ; arrondi à zéro par le GPU, un aplat mobile donnerait 0/0. Invisible au banc (calcul en 32 bits).
 float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos) {
     highp float xL = clamp(x - dx, 0.0, 1.0);
     highp float xR = clamp(x + dx, 0.0, 1.0);
@@ -81,14 +83,14 @@ float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos)
     float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
     float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
     float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
-    float d0 = abs(yUp - yDn);
-    float d1 = abs(yUR - yDL) + 0.02;
-    float d2 = abs(yUL - yDR) + 0.02;
-    float w0 = 1.0 / (0.00002 + d0 * d0);
-    float w1 = 1.0 / (0.00002 + d1 * d1);
-    float w2 = 1.0 / (0.00002 + d2 * d2);
-    float num = w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR);
-    float den = w0 + w1 + w2;
+    highp float d0 = abs(yUp - yDn);
+    highp float d1 = abs(yUR - yDL) + 0.02;
+    highp float d2 = abs(yUL - yDR) + 0.02;
+    highp float w0 = 1.0 / (0.00002 + d0 * d0);
+    highp float w1 = 1.0 / (0.00002 + d1 * d1);
+    highp float w2 = 1.0 / (0.00002 + d2 * d2);
+    highp float num = w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR);
+    highp float den = w0 + w1 + w2;
     if (d0 > 0.08) {
         highp float xL2 = clamp(x - 2.0 * dx, 0.0, 1.0);
         highp float xR2 = clamp(x + 2.0 * dx, 0.0, 1.0);
@@ -96,10 +98,10 @@ float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos)
         float yDL2 = texture(uTexY, vec2(xL2, yDnPos)).r;
         float yUL2 = texture(uTexY, vec2(xL2, yUpPos)).r;
         float yDR2 = texture(uTexY, vec2(xR2, yDnPos)).r;
-        float d3 = abs(yUR2 - yDL2) + 0.04;
-        float d4 = abs(yUL2 - yDR2) + 0.04;
-        float w3 = 1.0 / (0.00002 + d3 * d3);
-        float w4 = 1.0 / (0.00002 + d4 * d4);
+        highp float d3 = abs(yUR2 - yDL2) + 0.04;
+        highp float d4 = abs(yUL2 - yDR2) + 0.04;
+        highp float w3 = 1.0 / (0.00002 + d3 * d3);
+        highp float w4 = 1.0 / (0.00002 + d4 * d4);
         num += w3 * (yUR2 + yDL2) + w4 * (yUL2 + yDR2);
         den += w3 + w4;
     }

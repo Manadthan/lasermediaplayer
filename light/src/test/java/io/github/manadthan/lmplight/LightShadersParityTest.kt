@@ -50,6 +50,14 @@ class LightShadersParityTest {
         assertTrue("FEAT-094 S2 : alignement chroma MPEG-2 4:2:0 cosited", yuv.contains("vTexCoord.x + 0.5 / uSourceSize.x"))
     }
 
+    /** FEAT-095 — poids de l'ELA en highp : leur plancher (0.00002) n'existe pas en mediump, un GPU peut le lire comme 0 (0/0 sur un aplat). */
+    @Test fun elaWeightsAreHighp() {
+        val yuv = findFile("light/src/main/assets/shaders/yuv_render.frag").readText()
+        val ela = yuv.substringAfter("float ela(").substringBefore("\n}")
+        for (v in (0..4).flatMap { listOf("d$it", "w$it") } + listOf("num", "den"))
+            assertTrue("$v doit être highp dans ela()", ela.contains("highp float $v ="))
+    }
+
     /** FEAT-046 / FEAT-094 S4 — historique 10 bits en highp et seuils luma/chroma séparés. */
     @Test fun grainShaderReadsItsHistoryInHighp() {
         val grain = findFile("light/src/main/assets/shaders/grain_temporal.frag").readText()
