@@ -7,9 +7,8 @@ import leger from "../../light/src/main/assets/shaders/light.frag";
 import motion from "../../light/src/main/assets/shaders/yuv_motion.frag";
 import grain from "../../light/src/main/assets/shaders/grain_temporal.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
-import { FieldChooser, FieldHistory, GrainHistory, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
+import { FieldChooser, FieldHistory, GrainHistory, LumaGrid, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
 import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, PROFILES, screenMatrix, type Profile } from "./core/image.ts";
-import type { Field } from "./core/decoder.ts";
 import type { Frame } from "./protocol.ts";
 
 // = LightVideoView : BT.601 et BT.709, plage limitée, par colonnes
@@ -41,20 +40,20 @@ export class Renderer {
   private extras = new Map<Extra, Program | null>();
   /** Carte de mouvement, et les deux dernières images débruitées. */
   private motion: Target | null = null; private grains: Target[] = []; private grainShown = 0; private grainAlone = false;
-  private chooser = new FieldChooser(); private whole = new WholeFrames(); private soft = new SoftEdges(); private history = new FieldHistory(); private grain = new GrainHistory();
+  private chooser = new FieldChooser(); private whole = new WholeFrames(); private soft = new SoftEdges(); private history = new FieldHistory(); private grain = new GrainHistory(); private lumaGrid = new LumaGrid();
   /** L'image d'avant dit quelles zones de celle-ci sont fixes. */
   private comparable = false;
   /** Part de l'image montrée d'origine, à gauche (« Avant / Après ») ; null : aucune. */
   private split: number | null = null;
   private original = false; private smpte = true;
-  /** Images désentrelacées, entières malgré leur marque, trame basse, sans image d'avant : pour le journal. */
-  counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0 };
+  /** Images désentrelacées, entières malgré leur marque, trame basse, sans image d'avant, tissées : pour le journal. */
+  counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0 };
   private screen: Program | null = null;
   private targets: Target[] = [];
   private width = 0;
   private height = 0;
   private bt709 = false;
-  private field: Field = 0;
+  private field: 0 | 1 | 2 | 3 | 4 = 0;
   private wanted: Profile = "puriste";
   /** Filtre refusé par le navigateur : la page passe au suivant. */
   onRefused: (reason: string, now: Profile) => void = () => {};
@@ -108,7 +107,7 @@ export class Renderer {
     let pts = 0;
     for (const p of ["puriste", "leger", "anime90s"] as const) for (const field of [0, 1, 1] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: (pts += 3_000), duration: 0, bt709: false, field }); }
     this.extra("vertical");
-    this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0 };
+    this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0 };
     this.onRefused = tell;
     this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile);
     this.gl.flush();
@@ -178,13 +177,16 @@ export class Renderer {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, data, o);
     });
     this.width = f.width; this.height = f.height; this.bt709 = f.bt709;
-    // = `DeinterlaceRule` : trame demandée même pour une image entière
-    const bottom = f.field === 1 && this.chooser.keepBottom(f.pts), entire = f.field !== 0 && this.whole.whole(f.pts);
-    this.field = entire ? 0 : bottom ? 2 : f.field;
+    // = `DeinterlaceRule` (FEAT-095) : TFF/BFF symétrique, weave par image sans peigne (3/4), trame demandée même pour une image entière
+    const alternate = f.field !== 0 && this.chooser.keepBottom(f.pts), entire = f.field !== 0 && this.whole.whole(f.pts);
+    const keepTop = f.field === 1 ? !alternate : alternate;
+    const weave = !entire && f.field !== 0 && this.chooser.sameDrawing(f.pts);
+    this.field = f.field === 0 || entire ? 0 : weave ? (keepTop ? 3 : 4) : (keepTop ? 1 : 2);
     const luma = data.subarray(0, y);
-    if (this.field) this.comparable = this.history.follows(f.pts, f.width, f.height, luma); else { this.history.reset(); this.comparable = false; }
-    this.soft.image(!this.field); this.grain.frame(f.pts, !this.field, f.width, f.height, luma);
-    if (this.field) { this.counts.fields++; if (bottom) this.counts.bottom++; if (!this.comparable) this.counts.alone++; } else if (entire) this.counts.whole++;
+    this.lumaGrid.sample(f.width, f.height, luma);
+    if (this.field) this.comparable = this.history.followsGrid(f.pts, this.lumaGrid); else { this.history.reset(); this.comparable = false; }
+    this.soft.image(!this.field); this.grain.frameGrid(f.pts, !this.field, this.lumaGrid);
+    if (this.field) { this.counts.fields++; if (alternate) this.counts.bottom++; if (weave) this.counts.weave++; if (!this.comparable) this.counts.alone++; } else if (entire) this.counts.whole++;
     if (this.soft.strength > 0) this.counts.sharp++;
     this.redraw();
   }
@@ -218,9 +220,10 @@ export class Renderer {
     if (!this.field) { this.drawYuv(null, matrix); return; }
     this.ensureTargets(1); this.drawRgb(); this.toScreen(this.targets[0]!, matrix);
   }
-  /** Image en couleurs à la définition du DVD ; entrelacée, ses zones fixes gardent leurs deux trames. */
+  /** Image en couleurs à la définition du DVD ; entrelacée, ses zones fixes gardent leurs deux trames (sauf weave 3/4). */
   private drawRgb() {
-    const comb = this.field && this.comparable && this.extra("comb"), moving = comb && this.extra("motion"), gl = this.gl;
+    const needMotion = this.field === 1 || this.field === 2;
+    const comb = needMotion && this.comparable && this.extra("comb"), moving = comb && this.extra("motion"), gl = this.gl;
     if (comb && moving) try {
       this.motion ??= this.target((this.width + 7) >> 3, (this.height + 7) >> 3, gl.RG8, 3);
       this.pass(moving, this.motion, IDENTITY, (gl, at) => {

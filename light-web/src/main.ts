@@ -625,8 +625,8 @@ function halt() { halted = true; sound.pause(); send({ type: "stop" }); presente
 function finish() {
   if (!episode) return;
   remember(); bank();
-  const c = renderer?.counts; if (c && (c.fields || c.whole || c.sharp)) log(`images : ${c.fields} désentrelacées (${c.bottom} trame basse, ${c.alone} sans précédente), ${c.whole} entières malgré leur marque, ${c.sharp} accentuées`);
-  if (renderer) renderer.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0 };
+  const c = renderer?.counts; if (c && (c.fields || c.whole || c.sharp)) log(`images : ${c.fields} désentrelacées (${c.bottom} trame basse, ${c.alone} sans précédente${c.weave ? `, ${c.weave} tissées` : ""}), ${c.whole} entières malgré leur marque, ${c.sharp} accentuées`);
+  if (renderer) renderer.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0 };
   log(`BILAN ${logged(episode)} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
   sound.pause(); presenter?.clear(); presenter = null; episode = null;
 }
