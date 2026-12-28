@@ -133,9 +133,11 @@ void main() {
     highp float v;
 
     if (uDeinterlace == 0) {
+        // FEAT-094 S2 : placement chroma MPEG-2 4:2:0 cosited horizontalement (cx=0 aligné sur x=0)
+        highp vec2 uvChroma = vec2(vTexCoord.x + 0.5 / uSourceSize.x, vTexCoord.y);
         y = texture(uTexY, vTexCoord).r;
-        u = texture(uTexU, vTexCoord).r;
-        v = texture(uTexV, vTexCoord).r;
+        u = texture(uTexU, uvChroma).r;
+        v = texture(uTexV, uvChroma).r;
     } else if (uDeinterlace >= 3) {
         // FEAT-093 S3 — même dessin confirmé sans peigne : luminance entière directe + chroma par champ
         int line = int(floor(vTexCoord.y * uSourceSize.y));

@@ -305,11 +305,12 @@ class LightVideoView(
         private var lightOk = false
         private var animeOk = false
 
-        // FBO 1× à la définition du DVD (alloués si Léger ou Anime 90s est actif)
+        // FBO 1× à la définition du DVD (alloués si Léger ou Anime 90s est actif ; FEAT-094 S1 : RGB10_A2 avec repli RGBA8)
         private var fboW = 0
         private var fboH = 0
         private val fbos = IntArray(2)
         private val fboTex = IntArray(2)
+        private var fbo10BitOk = true
 
         // FEAT-036 — FBO 2× (ex. 1440×960) alloué uniquement en mode Anime 90s, libéré lors d'un repli
         private var fbo2xW = 0
@@ -352,6 +353,7 @@ class LightVideoView(
             val sat = GLES30.glGetUniformLocation(p, "uSaturation")
             val useGamut = GLES30.glGetUniformLocation(p, "uUseGamut")
             val gamut = GLES30.glGetUniformLocation(p, "uGamutMatrix")
+            val bt709 = GLES30.glGetUniformLocation(p, "uBt709")
             val vertical = GLES30.glGetUniformLocation(p, "uVertical")
         }
         private var uAVertical: SourceUniforms? = null
@@ -459,7 +461,7 @@ class LightVideoView(
             uploaded = null; comparable = false; history.reset()
             motionTex = 0; motionFbo = 0; motionW = 0; motionH = 0
             grainFbos.fill(0); grainTex.fill(0); grainW = 0; grainH = 0; grain.forget()
-            fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0)
+            fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0); fbo10BitOk = true
             fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0
             // Contexte GL neuf : les anciennes requêtes ont disparu avec le précédent
             val timer = GlTimerQueries.supported(GLES30.glGetString(GLES30.GL_EXTENSIONS))
@@ -614,7 +616,7 @@ class LightVideoView(
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE)
+                    drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE, buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709)
                     gpu?.end()
 
                     // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales, zone visible + marge)
@@ -949,7 +951,7 @@ class LightVideoView(
             drawQuad(quadFbo)
         }
 
-        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean) {
+        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, bt709: Boolean) {
             val wide = interlaced && animeWideProg != 0
             val sharpen = if (interlaced || animeVerticalProg == 0) 0f else fields?.softEdges?.strength ?: 0f
             val u = (if (wide) uAWide else if (sharpen > 0f) uAVertical else uASrc) ?: return
@@ -971,6 +973,7 @@ class LightVideoView(
             GLES30.glUniform1f(u.sat, Anime90sFilterParams.SATURATION)
             GLES30.glUniform1i(u.useGamut, 1)
             GLES30.glUniformMatrix3fv(u.gamut, 1, false, LightFilterParams.gamutFor(sh), 0)
+            if (u.bt709 >= 0) GLES30.glUniform1i(u.bt709, if (bt709) 1 else 0)
             drawQuad(quadFbo)
         }
 
@@ -1003,31 +1006,52 @@ class LightVideoView(
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         }
 
-        private fun ensureFbos(w: Int, h: Int): Boolean {
-            if (fbos[0] != 0 && fboW == w && fboH == h) return true
+        private fun allocFboPair(w: Int, h: Int, tenBit: Boolean): Boolean {
             if (fbos[0] != 0) {
                 GLES30.glDeleteFramebuffers(2, fbos, 0)
                 GLES30.glDeleteTextures(2, fboTex, 0)
                 fbos.fill(0); fboTex.fill(0)
             }
+            repeat(8) { GLES30.glGetError() }
             GLES30.glGenFramebuffers(2, fbos, 0)
             GLES30.glGenTextures(2, fboTex, 0)
+            var complete = true
             for (i in 0..1) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboTex[i])
-                GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0,
-                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+                if (tenBit) {
+                    GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGB10_A2, w, h)
+                } else {
+                    GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0,
+                        GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+                }
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[i])
                 GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, fboTex[i], 0)
-                if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                    return false
-                }
+                complete = complete && GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
             }
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            val err = GLES30.glGetError()
+            if (complete && err == GLES30.GL_NO_ERROR) return true
+            GLES30.glDeleteFramebuffers(2, fbos, 0)
+            GLES30.glDeleteTextures(2, fboTex, 0)
+            fbos.fill(0); fboTex.fill(0)
+            return false
+        }
+
+        private fun ensureFbos(w: Int, h: Int): Boolean {
+            if (fbos[0] != 0 && fboW == w && fboH == h) return true
+            if (fbo10BitOk && allocFboPair(w, h, tenBit = true)) {
+                fboW = w; fboH = h
+                return true
+            }
+            if (fbo10BitOk) {
+                fbo10BitOk = false
+                LightLog.w("FBO 1× : RGB10_A2 refusé, repli automatique vers RGBA8")
+            }
+            if (!allocFboPair(w, h, tenBit = false)) return false
             fboW = w; fboH = h
             return true
         }
