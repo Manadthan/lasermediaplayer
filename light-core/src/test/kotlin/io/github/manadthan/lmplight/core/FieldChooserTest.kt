@@ -83,4 +83,42 @@ class FieldChooserTest {
         repeat(300) { g.record(5.0, true) }
         assertNull("rapide : aucun repli", g.take(fieldCostMs = 5.0)!!.fallbackMessage)
     }
+
+    /** FEAT-093 A2 — symétrie BFF et modes WEAVE_TOP / WEAVE_BOTTOM dans DeinterlaceRule. */
+    @Test fun bffSymmetryAndPerFrameWeave() {
+        val tff = FrameFlags(progressiveFrame = false, topFieldFirst = true, repeatFirstField = false)
+        val bff = FrameFlags(progressiveFrame = false, topFieldFirst = false, repeatFirstField = false)
+        assertEquals(DeinterlaceAction.BOTTOM_FIELD, DeinterlaceRule.decide(bff) { false })
+        assertEquals(DeinterlaceAction.TOP_FIELD, DeinterlaceRule.decide(bff) { true })
+        assertEquals(DeinterlaceAction.WEAVE_TOP, DeinterlaceRule.decide(tff, weave = { true }) { false })
+        assertEquals(DeinterlaceAction.WEAVE_BOTTOM, DeinterlaceRule.decide(tff, weave = { true }) { true })
+        assertEquals(DeinterlaceAction.WEAVE_BOTTOM, DeinterlaceRule.decide(bff, weave = { true }) { false })
+        assertEquals(DeinterlaceAction.WEAVE_TOP, DeinterlaceRule.decide(bff, weave = { true }) { true })
+        assertTrue(DeinterlaceAction.NONE.isWeaveLuma)
+        assertTrue(DeinterlaceAction.WEAVE_TOP.isWeaveLuma)
+        assertTrue(DeinterlaceAction.WEAVE_BOTTOM.isWeaveLuma)
+        assertFalse(DeinterlaceAction.TOP_FIELD.isWeaveLuma)
+        assertFalse(DeinterlaceAction.BOTTOM_FIELD.isWeaveLuma)
+    }
+
+    /** FEAT-093 A2 — sameDrawing actif uniquement si 0 bloc à peigne et mouvement dans la même image. */
+    @Test fun sameDrawingRequiresZeroCombAndStrongInside() {
+        val c = FieldChooser()
+        val same = FieldVotes(inside = 400, across = 10, detailed = 900, moving = 100, movingInside = 95, combed = 0)
+        val combed = FieldVotes(inside = 400, across = 10, detailed = 900, moving = 100, movingInside = 95, combed = 1)
+        val across = FieldVotes(inside = 10, across = 400, detailed = 900, moving = 100, movingInside = 5, combed = 0)
+        val still = FieldVotes(inside = 400, across = 0, detailed = 900, moving = 2, movingInside = 2, combed = 0)
+        val seq = listOf(same, combed, across, still, same)
+        for (i in 0..seq.size) c.onDecoded(i * 40_000L, if (i == 0) null else seq[i - 1])
+        assertTrue("même dessin sans peigne", c.sameDrawing(0L))
+        assertTrue("stable si redessinée en pause", c.sameDrawing(0L))
+        assertFalse("1 bloc à peigne suffit à refuser le weave", c.sameDrawing(40_000L))
+        assertFalse("across : pas le même dessin", c.sameDrawing(80_000L))
+        assertFalse("scène fixe : inutile (HISTORY gère déjà)", c.sameDrawing(120_000L))
+        assertTrue("reprise sur image propre", c.sameDrawing(160_000L))
+        val line = c.take()!!
+        assertTrue("bilan mentionne tissées=2 : $line", "tissées=2" in line)
+        c.disable()
+        assertFalse("désactivé : jamais weave", c.sameDrawing(160_000L))
+    }
 }

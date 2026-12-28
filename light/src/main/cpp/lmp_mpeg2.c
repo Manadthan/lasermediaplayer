@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
@@ -33,10 +36,10 @@ struct LmpMpeg2 {
     int64_t received;   /* images sorties du décodeur (rendues ou jetées) depuis le dernier flush */
     LmpStats stats;
     LmpFrameInfo info;
-    int prev_w, prev_h;                                          /* 0 : pas d'image précédente à comparer */
-    uint8_t prev_bottom[VOTE_LINES][VOTE_COLS * VOTE_W];
+    int prev_w, prev_h, prev_tff;                                /* prev_w == 0 : pas d'image précédente à comparer */
+    uint8_t prev_second[VOTE_LINES][VOTE_COLS * VOTE_W];         /* 2e trame chronologique : basse en TFF, haute en BFF */
     int prev_inside[VOTE_ROWS][VOTE_COLS];
-    uint8_t prev_top[VOTE_LINES][VOTE_COLS * VOTE_W];            /* FEAT-064 */
+    uint8_t prev_first[VOTE_LINES][VOTE_COLS * VOTE_W];          /* 1re trame chronologique : haute en TFF, basse en BFF */
     int prev_comb[VOTE_ROWS][VOTE_COLS];
 };
 
@@ -107,44 +110,84 @@ static void fill_info(LmpMpeg2 *m) {
     m->info.bt709 = f->colorspace == AVCOL_SPC_BT709;
 }
 
-/* Écart entre une ligne basse et la moyenne des deux lignes hautes qui l'entourent, ajouté bloc par bloc. */
-static void vote_line(int *sum, const uint8_t *bottom, const uint8_t *top0, const uint8_t *top1, int cols) {
-    int b, x;
+/* FEAT-093 S4 — passe fusionnée across + diff : compare prev_second aux deux lignes first0/first1 courantes et prev_first à first0. */
+static void vote_across_diff_line(int *across_sum, int *change_sum,
+                                  const uint8_t *prev_second, const uint8_t *prev_first,
+                                  const uint8_t *first0, const uint8_t *first1, int cols) {
+    int b;
+#if defined(__aarch64__)
     for (b = 0; b < cols; b++) {
-        int s = 0;
-        for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) s += abs((int) bottom[x] - ((top0[x] + top1[x] + 1) >> 1));
-        sum[b] += s;
+        int off = b * VOTE_W;
+        uint8x16_t ps = vld1q_u8(prev_second + off);
+        uint8x16_t pf = vld1q_u8(prev_first + off);
+        uint8x16_t t0 = vld1q_u8(first0 + off);
+        uint8x16_t t1 = vld1q_u8(first1 + off);
+        uint8x16_t avg = vrhaddq_u8(t0, t1);                     /* exact (t0 + t1 + 1) >> 1 */
+        across_sum[b] += (int) vaddlvq_u8(vabdq_u8(ps, avg));
+        change_sum[b] += (int) vaddlvq_u8(vabdq_u8(pf, t0));
     }
-}
-
-/* FEAT-064 — peigne : ce que la ligne basse a de plus que le relief entre les deux lignes hautes qui l'entourent. */
-static void comb_line(int *sum, const uint8_t *bottom, const uint8_t *top0, const uint8_t *top1, int cols) {
-    int b, x;
+#else
+    int x;
     for (b = 0; b < cols; b++) {
-        int s = 0;
+        int sa = 0, sc = 0;
         for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) {
-            int d = abs(2 * bottom[x] - top0[x] - top1[x]) - abs((int) top0[x] - top1[x]);
-            s += d > 0 ? d : 0;
+            sa += abs((int) prev_second[x] - ((first0[x] + first1[x] + 1) >> 1));
+            sc += abs((int) prev_first[x] - first0[x]);
         }
-        sum[b] += s;                                             /* double du peigne */
+        across_sum[b] += sa;
+        change_sum[b] += sc;
     }
+#endif
 }
 
-static void diff_line(int *sum, const uint8_t *a, const uint8_t *c, int cols) {
-    int b, x;
+/* FEAT-093 S4 — passe fusionnée inside + comb sur la même ligne de cache : écart de la 2e trame à la 1re + peigne. */
+static void vote_inside_comb_line(int *inside_sum, int *comb_sum,
+                                  const uint8_t *second, const uint8_t *first0, const uint8_t *first1, int cols) {
+    int b;
+#if defined(__aarch64__)
+    int16x8_t zero = vdupq_n_s16(0);
     for (b = 0; b < cols; b++) {
-        int s = 0;
-        for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) s += abs((int) a[x] - c[x]);
-        sum[b] += s;
+        int off = b * VOTE_W;
+        uint8x16_t sec = vld1q_u8(second + off);
+        uint8x16_t t0 = vld1q_u8(first0 + off);
+        uint8x16_t t1 = vld1q_u8(first1 + off);
+        uint8x16_t avg = vrhaddq_u8(t0, t1);
+        inside_sum[b] += (int) vaddlvq_u8(vabdq_u8(sec, avg));
+
+        /* comb = max(0, |2*sec - t0 - t1| - |t0 - t1|) en 16 bits signés (exact) */
+        int16x8_t s_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(sec)));
+        int16x8_t s_hi = vreinterpretq_s16_u16(vmovl_high_u8(sec));
+        int16x8_t a_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(t0)));
+        int16x8_t a_hi = vreinterpretq_s16_u16(vmovl_high_u8(t0));
+        int16x8_t c_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(t1)));
+        int16x8_t c_hi = vreinterpretq_s16_u16(vmovl_high_u8(t1));
+        int16x8_t d_lo = vsubq_s16(vabdq_s16(vshlq_n_s16(s_lo, 1), vaddq_s16(a_lo, c_lo)), vabdq_s16(a_lo, c_lo));
+        int16x8_t d_hi = vsubq_s16(vabdq_s16(vshlq_n_s16(s_hi, 1), vaddq_s16(a_hi, c_hi)), vabdq_s16(a_hi, c_hi));
+        int16x8_t pos = vaddq_s16(vmaxq_s16(d_lo, zero), vmaxq_s16(d_hi, zero));
+        comb_sum[b] += (int) vaddlvq_s16(pos);
     }
+#else
+    int x;
+    for (b = 0; b < cols; b++) {
+        int si = 0, sc = 0;
+        for (x = b * VOTE_W; x < (b + 1) * VOTE_W; x++) {
+            si += abs((int) second[x] - ((first0[x] + first1[x] + 1) >> 1));
+            int d = abs(2 * second[x] - first0[x] - first1[x]) - abs((int) first0[x] - first1[x]);
+            sc += d > 0 ? d : 0;
+        }
+        inside_sum[b] += si;
+        comb_sum[b] += sc;                                       /* double du peigne */
+    }
+#endif
 }
 
-/* FEAT-045 S3 — où est le deuxième exemplaire du dessin de la trame basse précédente : dans son image ou dans celle-ci ?
+/* FEAT-045 S3 / FEAT-093 S4 — où est le deuxième exemplaire du dessin de la 2e trame précédente : dans son image ou dans celle-ci ?
+ * Symétrique TFF (1re = haute, 2e = basse) et BFF (1re = basse, 2e = haute) : y0 décale d'une ligne en BFF.
  * Le détail vertical fixe pèse autant des deux côtés : un décor immobile ne vote pas. */
 static void vote(LmpMpeg2 *m) {
     const AVFrame *f = m->frame;
     int fh = f->height / 2, cols = (f->width - 2 * VOTE_EDGE) / VOTE_W, lines = (fh - 2 * VOTE_EDGE) / 2;
-    int stride = f->linesize[0], r, b, i;
+    int stride = f->linesize[0], tff = m->info.top_field_first ? 1 : 0, y_shift = tff ? 0 : -1, r, b, i;
     int across[VOTE_ROWS][VOTE_COLS], change[VOTE_ROWS][VOTE_COLS];
     struct timespec t0, t1;
     m->info.inside = m->info.across = 0;
@@ -154,15 +197,15 @@ static void vote(LmpMpeg2 *m) {
     if (cols > VOTE_COLS) cols = VOTE_COLS;
     if (lines > VOTE_LINES) lines = VOTE_LINES;
     lines -= lines % VOTE_H;
-    if (!m->info.interlaced || !m->info.top_field_first || cols <= 0 || lines <= 0) { m->prev_w = 0; return; }
+    if (!m->info.interlaced || cols <= 0 || lines <= 0) { m->prev_w = 0; return; }
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    if (m->prev_w == f->width && m->prev_h == f->height) {
+    if (m->prev_w == f->width && m->prev_h == f->height && m->prev_tff == tff) {
         memset(across, 0, sizeof across);
         memset(change, 0, sizeof change);
         for (i = 0; i < lines; i++) {
-            const uint8_t *top = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i)) * stride + VOTE_EDGE;
-            vote_line(across[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
-            diff_line(change[i / VOTE_H], m->prev_top[i], top, cols);
+            const uint8_t *first0 = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i) + y_shift) * stride + VOTE_EDGE;
+            vote_across_diff_line(across[i / VOTE_H], change[i / VOTE_H],
+                                  m->prev_second[i], m->prev_first[i], first0, first0 + 2 * (int64_t) stride, cols);
         }
         m->info.detailed = 0;
         for (r = 0; r < lines / VOTE_H; r++) for (b = 0; b < cols; b++) {
@@ -182,13 +225,14 @@ static void vote(LmpMpeg2 *m) {
     memset(m->prev_inside, 0, sizeof m->prev_inside);
     memset(m->prev_comb, 0, sizeof m->prev_comb);
     for (i = 0; i < lines; i++) {
-        const uint8_t *top = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i)) * stride + VOTE_EDGE;
-        memcpy(m->prev_bottom[i], top + stride, (size_t) (cols * VOTE_W));
-        memcpy(m->prev_top[i], top, (size_t) (cols * VOTE_W));
-        vote_line(m->prev_inside[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
-        comb_line(m->prev_comb[i / VOTE_H], m->prev_bottom[i], top, top + 2 * (int64_t) stride, cols);
+        const uint8_t *first0 = f->data[0] + (int64_t) (2 * (VOTE_EDGE + 2 * i) + y_shift) * stride + VOTE_EDGE;
+        const uint8_t *sec = first0 + stride;
+        memcpy(m->prev_second[i], sec, (size_t) (cols * VOTE_W));
+        memcpy(m->prev_first[i], first0, (size_t) (cols * VOTE_W));
+        vote_inside_comb_line(m->prev_inside[i / VOTE_H], m->prev_comb[i / VOTE_H],
+                              sec, first0, first0 + 2 * (int64_t) stride, cols);
     }
-    m->prev_w = f->width; m->prev_h = f->height;
+    m->prev_w = f->width; m->prev_h = f->height; m->prev_tff = tff;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     m->info.vote_ns = (t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec);
 }

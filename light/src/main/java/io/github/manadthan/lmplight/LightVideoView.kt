@@ -269,6 +269,7 @@ class LightVideoView(
         private var shownSet = 0
         private var uploaded: Frame? = null
         private val history = FieldHistory()
+        private val lumaGrid = io.github.manadthan.lmplight.core.LumaGrid()
         /** L'image à l'écran peut être comparée à celle d'avant ; ne change pas si elle est redessinée (pause). */
         private var comparable = false
 
@@ -507,16 +508,21 @@ class LightVideoView(
             val t0 = System.nanoTime()
             val sw = buf.width
             val sh = buf.height
-            val action = DeinterlaceRule.decide(flags.get(buf.timeUs - streamOffsetUs), { fields?.wholeFrames?.whole(buf.timeUs) == true }) { fields?.keepBottom(buf.timeUs) == true }
+            val action = DeinterlaceRule.decide(
+                flags.get(buf.timeUs - streamOffsetUs),
+                whole = { fields?.wholeFrames?.whole(buf.timeUs) == true },
+                weave = { fields?.sameDrawing(buf.timeUs) == true },
+            ) { fields?.keepBottom(buf.timeUs) == true }
             if (uploaded !== frame) {                                    // redessinée : textures et comparaison déjà en place
                 uploaded = frame
                 shownSet = 1 - shownSet
                 uploadYuv(sw, sh, planes, strides)
                 planes[0].position(0)
-                val follows = history.onFrame(buf.timeUs, action != DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
+                lumaGrid.sample(sw, sh, planes[0], strides[0])
+                val follows = history.onFrame(buf.timeUs, action != DeinterlaceAction.NONE, lumaGrid)
                 comparable = follows && combOk && ensureMotion(sw, sh)
                 fields?.softEdges?.onImage(eligible = action == DeinterlaceAction.NONE)
-                grain.onFrame(buf.timeUs, action == DeinterlaceAction.NONE, sw, sh, planes[0], strides[0])
+                grain.onFrame(buf.timeUs, action == DeinterlaceAction.NONE, lumaGrid)
             }
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
             val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
@@ -590,9 +596,9 @@ class LightVideoView(
                 gpu?.end()
             }
 
-            // Passe 1 commune (DVD -> FBO 0) : YUV -> RVB + désentrelacement auto ELA
+            // Passe 1 commune (DVD -> FBO 0) : YUV -> RVB + désentrelacement auto ELA (ou weave luma sans drawMotion)
             fun drawYuvToFbo() {
-                val compare = comparable && action != DeinterlaceAction.NONE
+                val compare = comparable && !action.isWeaveLuma
                 if (compare) drawMotion(sw, sh)
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
                 GLES30.glViewport(0, 0, sw, sh)

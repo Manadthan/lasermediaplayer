@@ -88,4 +88,27 @@ class GrainHistoryTest {
         assertEquals("saut", GrainStep.START, x.show(10, progressive = false))
         assertEquals("changement de plan", GrainStep.START, x.show(11, p = other, progressive = false))
     }
+
+    /** FEAT-093 A1 — GrainHistory avec LumaGrid partagé produit exactement les mêmes étapes que le scan direct. */
+    @Test fun sharedLumaGridMatchesDirectScan() {
+        val direct = GrainHistory()
+        val shared = GrainHistory()
+        val grid = LumaGrid()
+        val frames = listOf(
+            Triple(0, a[0], true),
+            Triple(1, a[1], true),
+            Triple(2, a[2], false),   // transition progressif -> entrelacé
+            Triple(3, a[3], false),
+            Triple(4, other, false),  // changement de plan
+            Triple(5, other, false),
+        )
+        for ((i, buf, prog) in frames) {
+            val t = i * 41_708L
+            direct.onFrame(t, prog, w, h, buf, w)
+            grid.sample(w, h, buf, w)
+            shared.onFrame(t, prog, grid)
+            assertEquals("image $i", direct.step(true), shared.step(true))
+        }
+        assertEquals(direct.take(), shared.take())
+    }
 }

@@ -92,11 +92,18 @@ object LightSmpteCrop {
     }
 }
 
-/** FEAT-030e S2 / S3 / S5 — décision de désentrelacement pour une image décodée. */
+/** FEAT-030e S2 / S3 / S5, FEAT-093 S3 — décision de désentrelacement pour une image décodée. */
 enum class DeinterlaceAction(val uniform: Int) {
     NONE(0),
     TOP_FIELD(1),
     BOTTOM_FIELD(2),
+    /** FEAT-093 S3 — luminance entière (2 trames = même dessin, 0 peigne), chrominance par champ haut. */
+    WEAVE_TOP(3),
+    /** FEAT-093 S3 — luminance entière (2 trames = même dessin, 0 peigne), chrominance par champ bas. */
+    WEAVE_BOTTOM(4);
+
+    /** Vrai si la luminance est affichée entière (progressive ou weave même dessin) : pas de passe mouvement ni ELA. */
+    val isWeaveLuma: Boolean get() = this == NONE || this == WEAVE_TOP || this == WEAVE_BOTTOM
 }
 
 /** Drapeaux MPEG-2 utiles par image (lus par `Mpeg2EsParser` dans `VideoFrame`). */
@@ -110,17 +117,24 @@ data class FrameFlags(
  * FEAT-030e A2 — règle de désentrelacement automatique :
  * - `progressive_frame = 1` → [DeinterlaceAction.NONE] (S2 : images progressives intactes, 0 sur 35 473 au Vol. 18) ;
  * - `progressive_frame = 0` → [DeinterlaceAction.TOP_FIELD] si `top_field_first`, sinon [DeinterlaceAction.BOTTOM_FIELD] (S3).
- * FEAT-045 S3 : une image trame haute d'abord peut garder sa trame basse (`keepBottom`, [FieldChooser]).
+ * FEAT-045 S3 / FEAT-093 S4 : une image entrelacée (TFF ou BFF) peut garder sa seconde trame (`keepBottom`, [FieldChooser]).
  * FEAT-064 S1 : une image marquée entrelacée mais d'un seul instant est affichée entière (`whole`, [WholeFrames]).
- * Le shader GPU adaptatif au mouvement n'interpole que les zones où un peigne est détecté, ce qui évite tout
- * scintillement sur une séquence à drapeaux mélangés (S5).
+ * FEAT-093 S3 : sur un disque réellement entrelacé, une image dont les deux trames portent le même dessin sans peigne
+ * (`weave`, [FieldChooser.sameDrawing]) affiche sa luminance entière tout en gardant la chrominance par champ.
  */
 object DeinterlaceRule {
-    inline fun decide(flags: FrameFlags?, whole: () -> Boolean = { false }, keepBottom: () -> Boolean = { false }): DeinterlaceAction {
+    inline fun decide(
+        flags: FrameFlags?,
+        whole: () -> Boolean = { false },
+        weave: () -> Boolean = { false },
+        keepBottom: () -> Boolean = { false },
+    ): DeinterlaceAction {
         if (flags == null || flags.progressiveFrame) return DeinterlaceAction.NONE
-        val bottom = flags.topFieldFirst && keepBottom()                     // demandé même pour une image entière : bilan
+        val alternate = keepBottom()                                         // demandé même pour une image entière : bilan
         if (whole()) return DeinterlaceAction.NONE
-        return if (flags.topFieldFirst && !bottom) DeinterlaceAction.TOP_FIELD else DeinterlaceAction.BOTTOM_FIELD
+        val keepTop = if (flags.topFieldFirst) !alternate else alternate
+        if (weave()) return if (keepTop) DeinterlaceAction.WEAVE_TOP else DeinterlaceAction.WEAVE_BOTTOM
+        return if (keepTop) DeinterlaceAction.TOP_FIELD else DeinterlaceAction.BOTTOM_FIELD
     }
 }
 

@@ -19,22 +19,25 @@ out vec4 fragColor;
 void main() {
     highp vec2 px = 1.0 / uSourceSize;
     highp vec2 origin = floor(vTexCoord * uSourceSize / 8.0) * 8.0;
+    highp vec4 x = (vec4(1.0, 3.0, 5.0, 7.0) + origin.x) * px.x;
     float change = 0.0;
     float relief = 0.0;
-    vec4 above2 = vec4(0.0);
-    vec4 above1 = vec4(0.0);
-    for (int r = 0; r < 8; r++) {
-        highp float y = (origin.y + float(r) + 0.5) * px.y;
+    vec4 top0 = vec4(0.0);
+    vec4 bot0 = vec4(0.0);
+    // FEAT-093 S1 : 4 lignes sur 8 (0, 1, 4, 5 — 2 par trame) : 32 lectures au lieu de 64 par bloc 8 × 8
+    for (int i = 0; i < 4; i++) {
+        float row = (i < 2) ? float(i) : float(i + 2);
+        highp float y = (origin.y + row + 0.5) * px.y;
         // 4 lectures entre deux pixels = les 8 pixels de la ligne
-        highp vec4 x = (vec4(1.0, 3.0, 5.0, 7.0) + origin.x) * px.x;
         vec4 cur = vec4(texture(uTexY, vec2(x.x, y)).r, texture(uTexY, vec2(x.y, y)).r, texture(uTexY, vec2(x.z, y)).r, texture(uTexY, vec2(x.w, y)).r);
         vec4 prev = vec4(texture(uPrevY, vec2(x.x, y)).r, texture(uPrevY, vec2(x.y, y)).r, texture(uPrevY, vec2(x.z, y)).r, texture(uPrevY, vec2(x.w, y)).r);
         change += dot(abs(cur - prev), vec4(1.0));
         relief += dot(abs(cur.yzw - cur.xyz), vec3(1.0));
-        if (r > 1) relief += dot(abs(cur - above2), vec4(1.0));
-        above2 = above1;
-        above1 = cur;
+        if (i == 0) top0 = cur;
+        else if (i == 1) bot0 = cur;
+        else if (i == 2) relief += dot(abs(cur - top0), vec4(1.0));
+        else relief += dot(abs(cur - bot0), vec4(1.0));
     }
-    // Moyennes × 4 : 0 à 64 niveaux d'écart sur toute l'échelle de la texture
-    fragColor = vec4(4.0 * change / 32.0, 4.0 * relief / 48.0, 0.0, 1.0);
+    // Moyennes × 4 : 0 à 64 niveaux d'écart sur toute l'échelle de la texture (16 paires change, 20 écarts relief)
+    fragColor = vec4(4.0 * change / 16.0, 4.0 * relief / 20.0, 0.0, 1.0);
 }
