@@ -28,6 +28,7 @@ uniform float uGamma;
 uniform float uSaturation;
 uniform int uUseGamut;
 uniform mat3 uGamutMatrix;        // SMPTE-C -> sRGB
+uniform int uBt709;               // FEAT-094 S2 : 0 = BT.601 (SD), 1 = BT.709
 
 in highp vec2 vTexCoord;
 out vec4 fragColor;
@@ -130,8 +131,14 @@ vec3 applySpatialDeband(highp vec2 uv, vec3 col, highp vec2 px, float strength) 
     return mix(col, avg, factor * strength * 0.85);
 }
 
-// 3. Netteté chroma 4:2:0 guidée par la luminance (réduit le bavage rouge/bleu)
+// 3. Netteté chroma 4:2:0 guidée par la luminance (réduit le bavage rouge/bleu, BT.601 ou BT.709)
 vec3 rgbToYcbcr(vec3 c) {
+    if (uBt709 != 0) {
+        float y  =  0.212600 * c.r + 0.715200 * c.g + 0.072200 * c.b;
+        float cb = -0.114572 * c.r - 0.385428 * c.g + 0.500000 * c.b;
+        float cr =  0.500000 * c.r - 0.454153 * c.g - 0.045847 * c.b;
+        return vec3(y, cb, cr);
+    }
     float y  =  0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
     float cb = -0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b;
     float cr =  0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b;
@@ -139,6 +146,12 @@ vec3 rgbToYcbcr(vec3 c) {
 }
 
 vec3 ycbcrToRgb(vec3 ycc) {
+    if (uBt709 != 0) {
+        float r = ycc.x + 1.574800 * ycc.z;
+        float g = ycc.x - 0.187324 * ycc.y - 0.468124 * ycc.z;
+        float b = ycc.x + 1.855600 * ycc.y;
+        return clamp(vec3(r, g, b), 0.0, 1.0);
+    }
     float r = ycc.x + 1.402 * ycc.z;
     float g = ycc.x - 0.344136 * ycc.y - 0.714136 * ycc.z;
     float b = ycc.x + 1.772 * ycc.y;
@@ -216,18 +229,23 @@ vec3 cleanWide(vec3 col, out float edgeFlag) {
 #ifdef VERTICAL
 uniform float uVertical;           // 0.0 .. 1.7
 
-// [clean] : point déjà nettoyé. Réutilise n1/s1 déjà lus (FEAT-093 S2) ; n2/s2 seuls relus.
-vec3 sharpenVertical(float c, float n1, float s1, vec3 clean, inout float edgeFlag) {
+// FEAT-094 S3 : accentuation verticale directionnelle (pondérée par la verticalité du contour |gy| / (|gx| + |gy|)
+// pour éviter les petites marches sur les lignes presque horizontales/obliques et contenir le halo sur Kai).
+vec3 sharpenVertical(float c, float n1, float s1, float w1, float e1, vec3 clean, inout float edgeFlag) {
     float n2 = dot(texture(uTexture, vTexCoord - vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
     float s2 = dot(texture(uTexture, vTexCoord + vec2(0.0, 2.0 * uTexelStep.y)).rgb, LUMA);
     float d = c - 0.25 * c - 0.1875 * (n1 + s1 + n2 + s2);
     float w = smoothstep(0.006, 0.018, abs(d));
+    float gv = abs(s1 - n1);
+    float gh = abs(e1 - w1);
+    float dirWeight = smoothstep(0.30, 0.70, gv / max(gv + gh, 1e-4));
+    w *= dirWeight;
     if (w > 0.0) edgeFlag = 1.0;
     d *= w;
     float l = dot(clean, LUMA);
     float low = min(min(n1, s1), min(n2, s2));
     float high = max(max(n1, s1), max(n2, s2));
-    float margin = 0.08 * (high - low) + 0.012;                  // le nettoyage adoucit aussi les lignes voisines
+    float margin = 0.04 * (high - low) + 0.006;                  // marge resserrée (FEAT-094 S3) : halo ≤ 4,5 /255
     low = min(l, low + margin);
     high = max(l, high - margin);
     return clamp(clean + clamp(l + uVertical * d, low, high) - l, 0.0, 1.0);
@@ -271,11 +289,15 @@ void main() {
 #ifdef WIDE
     float vN1 = dot(texture(uTexture, vTexCoord - vec2(0.0, uTexelStep.y)).rgb, LUMA);
     float vS1 = dot(texture(uTexture, vTexCoord + vec2(0.0, uTexelStep.y)).rgb, LUMA);
+    float vW1 = dot(texture(uTexture, vTexCoord - vec2(uTexelStep.x, 0.0)).rgb, LUMA);
+    float vE1 = dot(texture(uTexture, vTexCoord + vec2(uTexelStep.x, 0.0)).rgb, LUMA);
 #else
     float vN1 = dot(texN, LUMA);
     float vS1 = dot(texS, LUMA);
+    float vW1 = dot(texW, LUMA);
+    float vE1 = dot(texE, LUMA);
 #endif
-    col = sharpenVertical(raw, vN1, vS1, col, edgeFlag);
+    col = sharpenVertical(raw, vN1, vS1, vW1, vE1, col, edgeFlag);
 #endif
 
     if (uUseColor != 0) {
