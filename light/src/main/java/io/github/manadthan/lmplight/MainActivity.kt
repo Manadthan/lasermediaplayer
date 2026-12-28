@@ -566,7 +566,8 @@ class MainActivity : Activity() {
         val folder = browse.last()
         val col = page(target.title,
             button("Décodeurs") { showDecoders() },
-            button("Exporter les journaux") { exportLogs() })
+            button("Exporter les journaux") { exportLogs() },
+            back = fromSettings || browse.size > 1)   // 1re configuration, à la racine : Retour quitterait l'appli
         col.addView(text("Dossier : " + browse.joinToString(" › ") { it.name }, 18f))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("Choisir ce dossier") {
@@ -2853,7 +2854,7 @@ class MainActivity : Activity() {
     private fun showSettings(scrollY: Int = 0) {
         screen = Screen.SETTINGS
         gen++
-        val col = page("Réglages")
+        val col = page("Réglages", back = true)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(4), 0, dp(24)) }
         val scroll = ScrollView(this).apply { addView(body) }
         col.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -3007,7 +3008,7 @@ class MainActivity : Activity() {
 
     private fun showDecoders() {
         screen = Screen.DECODERS
-        val col = page("Décodeurs")
+        val col = page("Décodeurs", back = true)
         val body = text("Lecture des décodeurs…", 16f).apply { typeface = android.graphics.Typeface.MONOSPACE }
         col.addView(ScrollView(this).apply { addView(body) })
         background({ "GPU : ${Diagnostics.gpu()}\n\n" + Diagnostics.decodersText() }) { r ->
