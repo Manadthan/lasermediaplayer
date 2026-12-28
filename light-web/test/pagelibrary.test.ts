@@ -13,13 +13,16 @@ test("FEAT-076 A2, A3, A4 : accueil par série, coffret, jaquettes, recherche, i
   const disc = (name: string, from = name, folder?: string): Fake => ({ name: `${name}.iso`, path: `${dir}/${from}.iso`, folder }), other = "DBGT_02";
   const library: Fake[] = [...[1, 2, 3, 4].map((n) => disc(`SPIN_CITY_SEASON_1_DISC_${n}`)), disc("SPIN_CITY_SEASON_2_DISC_1", other), disc("DRAGONBALL_Z_18", other), disc("DRAGONBALL_Z_21", other), disc("DSSD10374"), disc("DSSD10373"), disc("UN_FILM", other), disc("BONUS", other, "Vacances 1999"),
     { name: "SPIN_CITY_SEASON_1_DISC_1.JPG", body: red, md5: "a".repeat(32) }, { name: "SPIN_CITY_SEASON_1_DISC_1-back.jpg", body: blue, md5: "b".repeat(32) }, { name: "SPIN_CITY_SEASON_1_DISC_1-disc.png", body: disk, md5: "c".repeat(32) }, { name: "DRAGONBALL_Z_18.jpg", body: Buffer.from("pas une image"), md5: "d".repeat(32) },
-    { name: "PHOTO_PRIVEE.jpg", body: red, folder: "AILLEURS" }, { name: "IMG_0001.jpg", body: red }];
+    { name: "DSSD10373.jpg", body: image("orange", "600x590"), md5: "e".repeat(32) }, { name: "PHOTO_PRIVEE.jpg", body: red, folder: "AILLEURS" }, { name: "IMG_0001.jpg", body: red }];
   const s = await session({ mbit: 100, library, first: null, seen }), { page } = s, names = () => page.locator("#iso-list .card").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label"))) as Promise<string[]>;
   const shown = (at: string) => page.evaluate((q: string) => { const i = document.querySelector<HTMLImageElement>(q); return i?.complete && i.naturalWidth ? [i.naturalWidth, i.naturalHeight] : null; }, `${at} img`) as Promise<number[] | null>;
   await page.waitForSelector("#iso-list .card");
   assert.deepEqual(await page.locator("#iso-list h2").allTextContents(), ["Dragon Ball, les films", "Dragon Ball Z", "Spin City", "Vacances 1999", "Autres DVD"]);
   assert.deepEqual(await names(), ["Coffret Dragon Ball, les films, Dragon Ball, les films, 2 disques", "Dragon Ball Z, Vol. 18, ép. 103-108", "Dragon Ball Z, Vol. 21, ép. 121-126", "Coffret Spin City, Saison 1, 4 disques", "Spin City, Saison 2, disque 1, DVD", "Vacances 1999, Bonus, DVD", "Autres DVD, Un Film, DVD"]);
   const pile = '[aria-label^="Coffret Spin City"]'; await page.locator(pile).scrollIntoViewIfNeeded(); await s.until("jaquette", async () => (await shown(pile)) !== null); assert.deepEqual(await shown(pile), [343, 480]);
+  // la pile suit l'image : carrée pour une boîte carrée, verticale sinon
+  const shape = (at: string) => page.locator(`${at} .cover.pile`).evaluate((e: HTMLElement) => e.offsetHeight / e.offsetWidth) as Promise<number>, films = '[aria-label^="Coffret Dragon Ball, les films"]';
+  await page.locator(films).scrollIntoViewIfNeeded(); await s.until("jaquette carrée", async () => (await shown(films)) !== null); assert.ok(Math.abs((await shape(films)) - 1) < 0.02); assert.ok(Math.abs((await shape(pile)) - 1.4) < 0.02);
   await s.until("jaquette prêtée", async () => (await shown('[aria-label*="Saison 2"]')) !== null);
   await page.evaluate(() => scrollTo(0, 0));
   assert.equal(await page.textContent('[aria-label*="Vol. 18"] .name'), "Vol. 18"); assert.equal(await shown('[aria-label*="Vol. 18"]'), null);                       // image illisible : le nom reste
@@ -37,7 +40,7 @@ test("FEAT-076 A2, A3, A4 : accueil par série, coffret, jaquettes, recherche, i
   await page.fill("#filter", "105"); assert.deepEqual(await names(), ["Dragon Ball Z, Vol. 18, ép. 103-108"]); await page.fill("#filter", "spin 3"); assert.deepEqual(await names(), ["Spin City, Saison 1, disque 3, DVD"]); assert.equal(await page.textContent(".badge"), "3"); await page.fill("#filter", "zzz"); assert.match(await page.textContent("#iso-list"), /Aucun disque/); await page.fill("#filter", "");
   // la série lue en dernier vient en premier ; images et liste déjà là à la réouverture
   await page.click(pile); await page.click('[aria-label*="disque 1"]'); await s.start(/^Titre 1 /); await s.heard("lecture"); await s.tap("quit");
-  const before = seen.filter((n) => /\.(jpe?g|png)$/i.test(n)); assert.deepEqual([...new Set(before)].sort(), ["DRAGONBALL_Z_18.jpg", "SPIN_CITY_SEASON_1_DISC_1-back.jpg", "SPIN_CITY_SEASON_1_DISC_1-disc.png", "SPIN_CITY_SEASON_1_DISC_1.JPG"]);
+  const before = seen.filter((n) => /\.(jpe?g|png)$/i.test(n)); assert.deepEqual([...new Set(before)].sort(), ["DRAGONBALL_Z_18.jpg", "DSSD10373.jpg", "SPIN_CITY_SEASON_1_DISC_1-back.jpg", "SPIN_CITY_SEASON_1_DISC_1-disc.png", "SPIN_CITY_SEASON_1_DISC_1.JPG"]);
   await page.reload(); assert.equal(await page.textContent("#iso-list h2"), "Spin City"); await page.locator(pile).scrollIntoViewIfNeeded(); await s.until("jaquette gardée", async () => (await shown(pile)) !== null); await page.waitForTimeout(1_000);
   assert.equal(seen.filter((n) => n === "SPIN_CITY_SEASON_1_DISC_1.JPG").length, before.filter((n) => n === "SPIN_CITY_SEASON_1_DISC_1.JPG").length, "jaquette relue");
   const j = await s.journal(); assert.ok(!/PHOTO|IMG_|Vacances|\.jpg/i.test(j), j); assert.deepEqual(s.errors, []); await s.close();

@@ -166,7 +166,10 @@ const progressOf = ({ seen, total }: Summary) => (seen ? (seen === total ? "✓"
 function card(s: Series, { box, discs }: Entry, badge: boolean) {
   const d = discs[0]!, pile = box !== null, label = pile ? box.name : d.label, detail = pile ? `${discs.length} disques` : d.detail, b = element("button", "card") as HTMLButtonElement;
   const image = pile ? discs.map((x) => x.cover).find(Boolean) ?? coverIn(s, d) : coverIn(s, d), face = element("span", pile ? "cover pile" : "cover", "", element("span", "name", label));
-  if (image) face.append(picture(image, SMALL));
+  if (image) {
+    const img = picture(image, SMALL); face.append(img);
+    if (pile) img.addEventListener("load", () => face.classList.toggle("square", Math.abs(img.naturalWidth / img.naturalHeight - 1) < 0.1));       // boîte carrée : la pile suit l'image
+  }
   if (badge && d.box) face.append(element("b", "badge", String(d.box.number)));
   const state = sum(discs.map((x) => advance.of(x.file.id))), done = progressOf(state), last = !pile && state.resume ? advance.known(d.file.id)?.last : undefined;
   if (done) face.append(element("b", "done", done));
