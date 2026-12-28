@@ -535,7 +535,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         setOnLongClickListener(null); isLongClickable = false
         contentDescription = null
         setPadding(dp(GAP / 2), dp(4), dp(GAP / 2), dp(16))
-        val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        val image = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "Jaquette ${box.name}"
+        }
         val placeholder = label(box.name, 18f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(8), dp(8), dp(8)) }
         addView(FrameLayout(act).apply {
             background = LightStyle.coverPlaceholderBg(act)
@@ -576,8 +579,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 addView(label(content, 15f, secondary = true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
                 st.fraction?.let { f -> addView(ThinProgressBar(act).apply { progress = f }, LayoutParams(MATCH, dp(6)).apply { topMargin = dp(8) }) }
             }, LayoutParams(0, WRAP, 1f).apply { marginStart = dp(16) })
-            fun mark(res: Int, tint: Int) = addView(ImageView(act).apply { setImageResource(res); setColorFilter(tint, PorterDuff.Mode.SRC_IN) },
-                LayoutParams(dp(24), dp(24)).apply { marginStart = dp(14) })
+            fun mark(res: Int, tint: Int) = addView(ImageView(act).apply {
+                setImageResource(res)
+                setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(24), dp(24)).apply { marginStart = dp(14) })
             if (!pinned) EpisodeBadges.forVolume(false, d.downloading[key], d.partial[key])?.let { addView(LightStyle.badge(act, it), LayoutParams(WRAP, WRAP).apply { marginStart = dp(14) }) }
             if (pinned) mark(R.drawable.ic_hud_offline, LightPalette.TEXT_PRIMARY)
             if (st.seen) mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
@@ -720,7 +726,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
 
     /** Une jaquette, son état et son nom. */
     private inner class DiscHolder(inGrid: Boolean) : RecyclerView.ViewHolder(LinearLayout(act)) {
-        private val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        private val image = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         private val placeholder = label("", 20f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(12), dp(12), dp(12)); maxLines = 5 }
         private val offline = mark(R.drawable.ic_hud_offline, LightPalette.TEXT_PRIMARY)
         private val seen = mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
@@ -763,6 +772,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             setColorFilter(tint, PorterDuff.Mode.SRC_IN)
             setPadding(dp(6), dp(6), dp(6), dp(6))
             background = LightStyle.circleRipple(act, LightPalette.HUD_SCRIM)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
         fun bind(series: Series, entry: ShelfEntry, seriesName: String?, detailLines: Int) = when (entry) {
@@ -828,7 +838,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
 
     /** FEAT-061 S1 — un CD : pochette carrée, album, artiste. */
     private inner class CdHolder : RecyclerView.ViewHolder(LinearLayout(act)) {
-        private val image = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        private val image = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         private val placeholder = label("", 18f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(12), dp(12), dp(12)); maxLines = 4 }
         private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val stack: Stack
@@ -882,6 +895,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = LightStyle.coverPlaceholderBg(act)
             LightStyle.clipRounded(this, 8)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         private val pill = numberPill(18f)
         private val series = label("", 14f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }

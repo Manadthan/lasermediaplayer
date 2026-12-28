@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LMP Light</string>
+    <string name="action_back">Retour</string>
+    <string name="action_view_decoders">Voir les décodeurs</string>
+    <string name="hud_lock_screen">Verrouiller l\'écran</string>
+    <string name="err_decoders_read">Impossible de lire la liste des décodeurs.</string>
+    <string name="err_export_logs">Impossible d\'exporter les journaux.</string>
 </resources>
