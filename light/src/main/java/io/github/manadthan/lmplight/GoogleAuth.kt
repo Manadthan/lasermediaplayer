@@ -24,6 +24,7 @@ class GoogleAuth(context: Context) : GoogleToken {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var access: String? = null
     @Volatile private var expiresAt = 0L
+    @Volatile private var refreshedAt = 0L
     @Volatile private var flow: GoogleOAuth.LoopbackAuth? = null
 
     val clientId: String get() = secrets.get(K_ID)
@@ -33,21 +34,35 @@ class GoogleAuth(context: Context) : GoogleToken {
 
     fun setClient(id: String, secret: String) { secrets.put(K_ID, id); secrets.put(K_SECRET, secret) }
 
-    fun forget() { secrets.put(K_REFRESH, null); secrets.put(K_WRITE, null); access = null }
+    fun forget() { secrets.put(K_REFRESH, null); secrets.put(K_WRITE, null); access = null; expiresAt = 0L; refreshedAt = 0L }
 
     override fun get(): String = access?.takeIf { SystemClock.elapsedRealtime() < expiresAt } ?: refresh()
 
     @Synchronized override fun refresh(): String {
+        val now = SystemClock.elapsedRealtime()
+        // Un autre fil vient déjà de renouveler le jeton : le réutiliser au lieu de relancer OAuth
+        access?.takeIf { now < expiresAt && now - refreshedAt < REFRESH_COALESCE_MS }?.let { return it }
         val rt = secrets.get(K_REFRESH)
         if (rt.isEmpty()) throw DriveException(DriveException.Kind.AUTH, null, "signin", "compte Google non connecté")
         val t0 = SystemClock.elapsedRealtime()
         // FEAT-030d correction 1 : connexion 4 s + 1 nouvel essai (au lieu de 15 s : 15,7 s sur Tab S3)
-        val r = GoogleOAuth.refreshAccessToken(secrets.get(K_ID), secrets.get(K_SECRET), rt,
-            connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS, connectAttempts = DriveBrowser.CONNECT_ATTEMPTS)
+        val r = try {
+            GoogleOAuth.refreshAccessToken(secrets.get(K_ID), secrets.get(K_SECRET), rt,
+                connectTimeoutMs = DriveBrowser.CONNECT_TIMEOUT_MS, connectAttempts = DriveBrowser.CONNECT_ATTEMPTS)
+        } catch (e: DriveException) {
+            if (e.kind == DriveException.Kind.AUTH &&
+                (e.reason?.contains("invalid_grant", ignoreCase = true) == true ||
+                    e.message?.contains("invalid_grant", ignoreCase = true) == true)) {
+                LightLog.w("Google : jeton révoqué (invalid_grant), déconnexion locale")
+                forget()
+            }
+            throw e
+        }
         r.refreshToken?.takeIf { it.isNotBlank() }?.let { secrets.put(K_REFRESH, it) }
         access = r.accessToken
+        refreshedAt = SystemClock.elapsedRealtime()
         expiresAt = t0 + (r.expiresInSec - 60).coerceAtLeast(60) * 1000
-        LightLog.i("Google : jeton renouvelé en ${SystemClock.elapsedRealtime() - t0} ms")
+        LightLog.i("Google : jeton renouvelé en ${refreshedAt - t0} ms")
         return r.accessToken
     }
 
@@ -93,5 +108,6 @@ class GoogleAuth(context: Context) : GoogleToken {
         private const val K_SECRET = "client_secret"
         private const val K_REFRESH = "refresh_token"
         private const val K_WRITE = "write_scope"
+        private const val REFRESH_COALESCE_MS = 10_000L
     }
 }

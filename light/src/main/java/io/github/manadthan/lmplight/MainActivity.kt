@@ -170,8 +170,6 @@ class MainActivity : Activity() {
     private val work = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-work").apply { isDaemon = true } }
     /** FEAT-030d : jaquettes et sous-titres, hors du fil des écrans. */
     private val side = Executors.newFixedThreadPool(2) { Thread(it, "LmpLight-side").apply { isDaemon = true } }
-    /** FEAT-034 : téléchargement hors-ligne en arrière-plan (mis en pause pendant la lecture d'un épisode). */
-    private val offlineExec = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-offline").apply { isDaemon = true } }
     private lateinit var auth: GoogleAuth
     private var screen = Screen.FOLDERS
     /** Génération : un résultat d'arrière-plan d'un écran quitté est ignoré. */
@@ -220,11 +218,17 @@ class MainActivity : Activity() {
     private var playerLocked = false
     private var activePlayerBar: PlayerBar? = null
     private var activeChapters: EpisodeChapters? = null
-    @Volatile private var offlinePaused = false
-    @Volatile private var offlineCancel = false
-    @Volatile private var offlineDownloadingKey: String? = null
-    @Volatile private var offlinePercent = 0
     private var offlineStatusView: TextView? = null
+    private val offlineListener = object : OfflineDownloads.Listener {
+        override fun onOfflineProgress(isoKey: String, percent: Int) {
+            if (isFinishing || isDestroyed) return
+            if (iso?.key == isoKey) offlineStatusView?.text = "⬇ Téléchargement hors-ligne : $percent % "
+        }
+        override fun onOfflineFinished(isoKey: String, title: String, result: Result<io.github.manadthan.lmplight.core.PinnedVolume>) {
+            if (isFinishing || isDestroyed) return
+            if (screen == Screen.EPISODES && iso?.key == isoKey) showEpisodes()
+        }
+    }
 
     private companion object { const val PARALLEL_LISTING = 4 }
 
@@ -258,7 +262,8 @@ class MainActivity : Activity() {
         if (Tv.on) focus = TvFocus(this, ::focusScreen)
         LightNet.install()
         auth = GoogleAuth(this)
-        updater = LightUpdater(this, side, main, busy = { offlineDownloadingKey != null })
+        OfflineDownloads.addListener(offlineListener)
+        updater = LightUpdater(this, side, main, busy = { OfflineDownloads.activeKey != null })
         updater.flow.listener = { refreshUpdateBanner() }
         LightLog.i("Démarrage LMP Light ${Diagnostics.version(this)} — ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}${if (Tv.on) ", TV" else ""}")
         if (settings.autoCheckUpdates) updater.check()
@@ -282,12 +287,15 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        OfflineDownloads.removeListener(offlineListener)
+        OfflineDownloads.paused = false
+        if (::updater.isInitialized) updater.flow.listener = {}
+        main.removeCallbacksAndMessages(null)
         stopDvdMenu()
         backDialog?.dismiss()
-        offlineCancel = true
         player?.release(); player = null
         runCatching { source?.close() }
-        work.shutdownNow(); side.shutdownNow(); offlineExec.shutdownNow()
+        work.shutdownNow(); side.shutdownNow()
         super.onDestroy()
     }
 
@@ -521,7 +529,7 @@ class MainActivity : Activity() {
         val g = ++gen
         work.execute {
             val r = runCatching(task)
-            main.post { if (g == gen && !isFinishing) done(r) }
+            main.post { if (g == gen && !isFinishing && !isDestroyed) done(r) }
         }
     }
 
@@ -666,7 +674,7 @@ class MainActivity : Activity() {
         if (!LibraryMemory.refreshing.add(listing)) return
         side.execute {
             val r = runCatching { listing.refresh { n -> main.post { progress(n) } } }
-            main.post { LibraryMemory.refreshing.remove(listing); if (!isFinishing) done(r) }
+            main.post { LibraryMemory.refreshing.remove(listing); if (!isFinishing && !isDestroyed) done(r) }
         }
     }
 
@@ -776,7 +784,7 @@ class MainActivity : Activity() {
             series = series,
             resume = ResumeShelf.build(shown, store),
             pinned = pinnedKeys,
-            downloading = offlineDownloadingKey?.let { mapOf(it to offlinePercent) }.orEmpty(),
+            downloading = OfflineDownloads.activeKey?.let { mapOf(it to OfflineDownloads.percent) }.orEmpty(),
             partial = offline.listPartials().associate { it.isoKey to it.percent },
             progress = shown.associate { it.iso.key to VolumeProgress.compute(it, store) },
             last = shown.mapNotNull { history.get(it.iso.key) }.associateBy { it.isoKey },
@@ -1155,7 +1163,7 @@ class MainActivity : Activity() {
                 if (kind == BoxImage.DISK) BackCoverImages.decode(f, BackCoverImages.DISK_THUMB_SIDE, Bitmap.Config.ARGB_8888)
                 else BackCoverImages.decode(f, BackCoverImages.THUMB_SIDE, Bitmap.Config.RGB_565)
             }.onFailure(failed).getOrNull() ?: return@execute
-            main.post { CoverBitmaps.put(key, b); if (!isFinishing) row.show(kind, b, open) }
+            main.post { CoverBitmaps.put(key, b); if (!isFinishing && !isDestroyed) row.show(kind, b, open) }
         }
     }
 
@@ -1238,7 +1246,7 @@ class MainActivity : Activity() {
                         .onFailure(::cdImageFailed).getOrNull()
                 }?.also { CoverBitmaps.put(key(f), it) }
             }
-            main.post { if (!isFinishing) done(b) }
+            main.post { if (!isFinishing && !isDestroyed) done(b) }
         }
     }
 
@@ -1297,10 +1305,10 @@ class MainActivity : Activity() {
                     showEpisodes()
                 }
             }
-            offlineDownloadingKey == target.key -> {
-                val st = text("↓ Téléchargement : $offlinePercent %", 15f).apply { setTextColor(LightPalette.ACCENT) }.also { offlineStatusView = it }
+            OfflineDownloads.activeKey == target.key -> {
+                val st = text("↓ Téléchargement : ${OfflineDownloads.percent} %", 15f).apply { setTextColor(LightPalette.ACCENT) }.also { offlineStatusView = it }
                 actions += st
-                actions += button("Annuler") { offlineCancel = true }
+                actions += button("Annuler") { OfflineDownloads.cancel() }
             }
             partial != null -> {
                 if (auth.connected) actions += button("Reprendre (${partial.percent} %)", iconRes = R.drawable.ic_hud_offline) { startOfflineDownload(target, d) }
@@ -1578,7 +1586,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopDvdMenu() {
-        menuSession?.close()
+        menuSession?.close(waitMs = 0L)
         menuSession = null
         menuAudio?.close()
         menuAudio = null
@@ -1598,12 +1606,9 @@ class MainActivity : Activity() {
         return d.allTitles().firstOrNull { it.title == title }?.ref
     }
 
-    /** FEAT-034 — télécharge l'ISO + les FLAC/SRT/catalogues du volume dans le dossier hors-ligne (pause auto pendant la lecture). */
+    /** FEAT-034 / FEAT-092 S2 — télécharge l'ISO + les FLAC/SRT/catalogues via le service hors-ligne au premier plan. */
     private fun startOfflineDownload(target: CloudIso, d: LightDisc) {
-        if (offlineDownloadingKey != null) return
-        offlineDownloadingKey = target.key
-        offlineCancel = false
-        offlinePercent = 0
+        if (OfflineDownloads.activeKey != null) return
         val title = d.shelfName ?: target.name.substringAfterLast('/')
         val m = media
         val aux = ArrayList<Pair<String, Pair<Long, DriveRangeFetcher>>>()
@@ -1619,43 +1624,19 @@ class MainActivity : Activity() {
             aux += cf.path.substringAfterLast('/') to (cf.size to DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${cf.key}?alt=media", auth))
         }
         LightLog.i("Hors-ligne début : $title (${target.size shr 20} Mo + ${aux.size} fichiers auxiliaires)")
-        showEpisodes()
         val isoFetcher = DriveRangeFetcher("https://www.googleapis.com/drive/v3/files/${target.key}?alt=media", auth)
-        offlineExec.execute {
-            val res = runCatching {
-                offline.download(
-                    isoKey = target.key,
-                    title = title,
-                    isoName = target.name.substringAfterLast('/'),
-                    totalBytes = target.size,
-                    fetcher = isoFetcher,
-                    auxFiles = aux,
-                    paused = { offlinePaused },
-                    cancelled = { offlineCancel },
-                    version = target.obj.etag,
-                    onProgress = { done, total ->
-                        val pct = if (total > 0) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
-                        if (pct != offlinePercent) {
-                            offlinePercent = pct
-                            main.post { offlineStatusView?.text = "⬇ Téléchargement hors-ligne : $pct % " }
-                        }
-                    },
-                )
-            }
-            main.post {
-                offlineDownloadingKey = null
-                res.onSuccess {
-                    LightLog.i("Hors-ligne terminé : $title (${it.bytesTotal shr 20} Mo)")
-                }.onFailure { e ->
-                    when (e) {
-                        is DownloadCancelledException -> LightLog.i("Hors-ligne annulé (reprise gardée) : $title")
-                        is InsufficientSpaceException -> LightLog.w("Hors-ligne espace insuffisant : ${e.message}")
-                        else -> LightLog.e("Hors-ligne erreur ($title) : ${e.message}")
-                    }
-                }
-                if (!isFinishing && screen == Screen.EPISODES && iso?.key == target.key) showEpisodes()
-            }
-        }
+        OfflineDownloads.start(
+            context = this,
+            store = offline,
+            isoKey = target.key,
+            title = title,
+            isoName = target.name.substringAfterLast('/'),
+            totalBytes = target.size,
+            fetcher = isoFetcher,
+            auxFiles = aux,
+            version = target.obj.etag,
+        )
+        showEpisodes()
     }
 
     /** FEAT-035 — liste des titres d'un DVD hors catalogue DBZ (durée ≥ 60 s par défaut, bouton « Afficher tous »). */
@@ -1920,7 +1901,7 @@ class MainActivity : Activity() {
                             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
                             aspect: Float = 4f / 3f,
                             spuClut: IntArray = IntArray(16), dvdAudioIndex: Int = 0) {
-        offlinePaused = true                           // FEAT-034 S3 : zéro impact sur la lecture
+        OfflineDownloads.paused = true                 // FEAT-034 S3 : zéro impact sur la lecture
         val pinned = offline.findPinned(target.key)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         @Suppress("DEPRECATION")
@@ -2775,7 +2756,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopPlayer() {
-        offlinePaused = false                          // FEAT-034 S3 : reprise auto du téléchargement hors-ligne
+        OfflineDownloads.paused = false                // FEAT-034 S3 : reprise auto du téléchargement hors-ligne
         subtitles?.stop(); subtitles = null
         vobCanvas.release()
         splitOverlay = null
@@ -2882,7 +2863,7 @@ class MainActivity : Activity() {
         }
         if (partialList.isNotEmpty()) {
             body.addView(button("Nettoyer les partiels ($partialMb Mo)") {
-                val activeId = offlineDownloadingKey?.let { LightOfflineStore.dirId(it) }
+                val activeId = OfflineDownloads.activeKey?.let { LightOfflineStore.dirId(it) }
                 val n = offline.purgePartials(skipIds = listOfNotNull(activeId).toSet())
                 LightLog.i("Hors-ligne : $n téléchargement(s) partiel(s) nettoyé(s)")
                 showSettings()

@@ -104,7 +104,7 @@ class BlockCachedReader(
             if (seqRun >= 1) scheduleWindowLocked(idx)
         }
         var bytes = if (future != null) {
-            runCatching { future.get() }.onFailure { err ->
+            runCatching { future.get(20, java.util.concurrent.TimeUnit.SECONDS) }.onFailure { err ->
                 if (!closed.get()) {
                     val cause = (err as? java.util.concurrent.ExecutionException)?.cause ?: err
                     onWarn("Menu DVD : bloc $idx échoué (${cause.javaClass.simpleName}: ${cause.message})")
@@ -461,7 +461,7 @@ class DvdMenuSession(
                     when (handoff.onTitle(shouldHandoffToEpisode(title, part), skipIntros = !playPreMenuIntros)) {
                         MenuHandoff.Action.PLAYER -> {
                             // Titre du catalogue : fermeture immédiate et bascule vers EpisodePlayer
-                            onTitleEntered(title, part)
+                            if (!closed.get()) onTitleEntered(title, part)
                             break
                         }
                         MenuHandoff.Action.ROOT_MENU -> {
@@ -484,23 +484,26 @@ class DvdMenuSession(
                         val len = meta[0]
                         decoder.feedSector(buf, len, frameSink)
                         spuAssembler.feedSector(buf, len) { pkt ->
+                            if (closed.get()) return@feedSector
                             DvdNavNative.nativeClut(h, clut)
                             DvdSpuDecoder.decode(pkt, clut)?.let { img ->
                                 lastSpu = img
-                                onSpu(img, clut.copyOf(), currentButtons, currentHighlight)
+                                if (!closed.get()) onSpu(img, clut.copyOf(), currentButtons, currentHighlight)
                             }
                         }
-                        ac3Demuxer.feedSector(buf, len, onAc3Frame)
+                        ac3Demuxer.feedSector(buf, len) { frame ->
+                            if (!closed.get()) onAc3Frame(frame)
+                        }
                     }
                     DvdNavNative.SPU_CLUT_CHANGE -> {
                         DvdNavNative.nativeClut(h, clut)
-                        lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
+                        if (!closed.get()) lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                     }
                     DvdNavNative.NAV_PACKET, DvdNavNative.HIGHLIGHT -> {
                         currentHighlight = meta[5].coerceAtLeast(1)
                         if (refreshButtons(h)) {
                             handoff.onButtons()
-                            lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
+                            if (!closed.get()) lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                         } else if (!playPreMenuIntros && !handoff.jumpedToRoot && !handoff.menuShown) {
                             // Mode saut d'intro : saut direct au menu racine (A1/A2 ≤ 15 Mo)
                             if (DvdNavNative.nativeJumpMenu(h, DvdNavNative.MENU_ROOT) != 0 ||
@@ -514,7 +517,7 @@ class DvdMenuSession(
                         decoder.flush(frameSink)
                         resetClock()
                         if (refreshButtons(h)) handoff.onButtons()
-                        lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
+                        if (!closed.get()) lastSpu?.let { onSpu(it, clut.copyOf(), currentButtons, currentHighlight) }
                         val stillSec = meta[1]
                         if (!playPreMenuIntros && !handoff.menuShown && !handoff.jumpedToRoot) {
                             handoff.onRootJump()
@@ -577,6 +580,7 @@ class DvdMenuSession(
     }
 
     private fun refreshButtons(h: Long): Boolean {
+        if (closed.get()) return false
         val raw = DvdNavNative.nativeButtons(h)
         val list = ArrayList<DvdMenuButton>(raw.size / 5)
         var i = 0
@@ -586,17 +590,21 @@ class DvdMenuSession(
         }
         if (list != currentButtons) {
             currentButtons = list
-            onButtons(list, currentHighlight)
+            if (!closed.get()) onButtons(list, currentHighlight)
         }
         return list.isNotEmpty()
     }
 
-    override fun close() {
+    override fun close() = close(waitMs = 2000L)
+
+    /** FEAT-092 S1 — [waitMs] = 0 côté UI pour ne jamais bloquer le fil principal (les tests gardent 2000 ms). */
+    fun close(waitMs: Long) {
         if (!closed.compareAndSet(false, true)) return
         lock.withLock { wake.signalAll() }
         (reader as? AutoCloseable)?.let { runCatching { it.close() } }
         thread?.let { t ->
-            if (t !== Thread.currentThread()) runCatching { t.join(2000) }
+            t.interrupt()
+            if (waitMs > 0L && t !== Thread.currentThread()) runCatching { t.join(waitMs) }
         }
         thread = null
     }
