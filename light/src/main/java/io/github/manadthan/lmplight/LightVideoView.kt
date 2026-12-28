@@ -30,6 +30,7 @@ import io.github.manadthan.lmplight.core.GpuPassTimings
 import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.LightFilterParams
 import io.github.manadthan.lmplight.core.LightSmpteCrop
+import io.github.manadthan.lmplight.core.NextImage
 import io.github.manadthan.lmplight.core.RenderGeometry
 import io.github.manadthan.lmplight.core.RenderGovernor
 import io.github.manadthan.lmplight.core.RenderPipelineChoice
@@ -55,6 +56,8 @@ import javax.microedition.khronos.opengles.GL10
  * - FEAT-064 : images marquées entrelacées mais d'un seul instant affichées entières ([FieldChooser.wholeFrames]) ;
  * - FEAT-065 : disque mou dans le sens vertical accentué dans ce sens en `Anime 90s` ([FieldChooser.softEdges]) ;
  * - FEAT-046 : grain des images progressives réduit dans le temps en `Anime 90s` ([GrainHistory]) ;
+ * - FEAT-099 : une image est dessinée quand la suivante est arrivée ([NextImage]) ; elle dit quelles trames et quel grain compléter ;
+ * - FEAT-100 : blocs et bruit de compression nettoyés selon le quantificateur du disque, tramage de la passe 2×, budget de repli du format ;
  * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
 @UnstableApi
@@ -63,7 +66,7 @@ class LightVideoView(
     initialProfile: ImageProfile,
     aspectMode: AspectMode,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
-    diagLowBudget: Boolean = false,
+    private val diagLowBudget: Boolean = false,
     private val pacedDisplay: Boolean = true,
     private val displayAspect: Float = 4f / 3f,
     private val onFallback: (String) -> Unit = {},
@@ -74,6 +77,16 @@ class LightVideoView(
     /** Image reçue du décodeur ; [targetNs] : rafraîchissement visé (0 : aucun), [paced] : à demander pour cette heure. */
     private class Frame(val buffer: VideoDecoderOutputBuffer, val targetNs: Long, val paced: Boolean) {
         val handedNs = System.nanoTime()
+        private var reading = false
+        private var dropped = false
+
+        /** FEAT-099 — lit l'image encore en attente ; écartée entre-temps par le lecteur, elle n'est rendue au décodeur qu'après. */
+        fun read(copy: () -> Unit) {
+            synchronized(this) { if (dropped) return; reading = true }
+            try { copy() } finally { synchronized(this) { reading = false; if (dropped) buffer.release() } }
+        }
+
+        @Synchronized fun release() { if (dropped) return; dropped = true; if (!reading) buffer.release() }
     }
     /** Images pas encore dessinées : une seule sans calage, [MAX_PENDING] au plus avec. */
     private val pending = ArrayDeque<Frame>()
@@ -173,10 +186,18 @@ class LightVideoView(
             pending.addLast(frame)
             dropped
         }
-        old.forEach { it.buffer.release() }
+        old.forEach { it.release() }
         governor.recordReceived(replacedPrevious = old.isNotEmpty() && !skipReplaced)
         skipReplaced = false
-        requestRender()
+        if (headReady()) requestRender()
+        // Seule en attente : dessinée quand la suivante arrive, au plus tard à l'heure d'avant FEAT-099 (fin, pause, décodeur en retard)
+        if (frame.paced) main.postDelayed({ if (headReady()) requestRender() },
+            ((NextImage.deadlineNs(target) - System.nanoTime()) / 1_000_000 + 1).coerceAtLeast(0L))
+    }
+
+    private fun headReady(): Boolean = synchronized(pending) {
+        val head = pending.firstOrNull() ?: return false
+        NextImage.ready(pending.size, head.paced, head.targetNs, System.nanoTime())
     }
 
     /**
@@ -206,7 +227,7 @@ class LightVideoView(
 
     private fun releasePending() {
         val old = synchronized(pending) { pending.toList().also { pending.clear() } }
-        old.forEach { it.buffer.release() }
+        old.forEach { it.release() }
     }
 
     /** FEAT-044 S8 — vitesse de lecture (la fenêtre de régularité en cours est abandonnée si elle change). */
@@ -262,38 +283,76 @@ class LightVideoView(
         private var hitchEpoch = 0
         private var gpuMs = 0.0
 
-        // FEAT-045 S1 / S2 — deux jeux de textures en alternance : l'image à l'écran et celle d'avant
-        private val yuvSets = Array(2) { IntArray(3) }
-        private val setW = Array(2) { IntArray(3) }
-        private val setH = Array(2) { IntArray(3) }
-        private var shownSet = 0
+        // FEAT-045 S1 / S2, FEAT-099 — trois jeux de textures à tour de rôle : l'image à l'écran, celle d'avant et la suivante
+        private val yuvSets = Array(3) { IntArray(3) }
+        private val setW = Array(3) { IntArray(3) }
+        private val setH = Array(3) { IntArray(3) }
+        private val grids = Array(3) { io.github.manadthan.lmplight.core.LumaGrid() }
+        private var prevSet = 0
+        private var shownSet = 1
+        // FEAT-100 S1 — quantificateur de chaque macrobloc de l'image à l'écran ; absent : nettoyage uniforme
+        private var quantTex = 0
+        private var quantOk = false
+        private var nextSet = 2
         private var uploaded: Frame? = null
+        /** Image dont la copie est dans [nextSet]. */
+        private var ahead: Frame? = null
+        /** L'image suivante complète celle à l'écran ; décidé une fois, ne change pas si elle est redessinée (pause). */
+        private var nextUsable = false
+        /** Ses trames complètent aussi l'image entrelacée à l'écran. */
+        private var nextFields = false
+        private var keptFirst = true
+        private var shownAction = DeinterlaceAction.NONE
+        private val nextImage = NextImage()
         private val history = FieldHistory()
-        private val lumaGrid = io.github.manadthan.lmplight.core.LumaGrid()
         /** L'image à l'écran peut être comparée à celle d'avant ; ne change pas si elle est redessinée (pause). */
         private var comparable = false
 
         // Carte de mouvement (un point par bloc de 8 × 8 pixels) et programme qui s'en sert
         private var motionProg = 0
         private var combProg = 0
+        private var motionNextProg = 0
+        private var nextProg = 0                                         // FEAT-099 : 0 = refusé, rendu sans l'image suivante
         @Volatile private var combOk = false
         private var motionTex = 0
         private var motionFbo = 0
         private var motionW = 0
         private var motionH = 0
-        private var uMotMat = -1; private var uMotSize = -1; private var uMotY = -1; private var uMotPrev = -1
+        private inner class MotionUniforms(p: Int) {
+            val mat = GLES30.glGetUniformLocation(p, "uTexMatrix")
+            val size = GLES30.glGetUniformLocation(p, "uSourceSize")
+            val luma = GLES30.glGetUniformLocation(p, "uTexY")
+            val prev = GLES30.glGetUniformLocation(p, "uPrevY")
+            val next = GLES30.glGetUniformLocation(p, "uNextY")
+            val deinterlace = GLES30.glGetUniformLocation(p, "uDeinterlace")
+        }
+        private var uMotion: MotionUniforms? = null
+        private var uMotionNext: MotionUniforms? = null
 
         // FEAT-046 — débruitage temporel : résultat de l'image à l'écran et de celle d'avant, en alternance (10 bits par couleur)
         val grain = GrainHistory()
         private var grainProg = 0
+        private var grainNextProg = 0                                    // FEAT-099 S2 : 0 = refusé, grain réduit d'après l'image d'avant seule
         private var grainOk = false
         private val grainFbos = IntArray(2)
         private val grainTex = IntArray(2)
         private var grainW = 0
         private var grainH = 0
         private var grainShown = 0
-        private var uGrainMat = -1; private var uGrainTex = -1; private var uGrainHistory = -1
-        private var uGrainStep = -1; private var uGrainStrength = -1
+        private inner class GrainUniforms(p: Int) {
+            val mat = GLES30.glGetUniformLocation(p, "uTexMatrix")
+            val tex = GLES30.glGetUniformLocation(p, "uTexture")
+            val history = GLES30.glGetUniformLocation(p, "uHistory")
+            val step = GLES30.glGetUniformLocation(p, "uTexelStep")
+            val strength = GLES30.glGetUniformLocation(p, "uStrength")
+            val next = IntArray(3) { GLES30.glGetUniformLocation(p, arrayOf("uNextY", "uNextU", "uNextV")[it]) }
+            val color = GLES30.glGetUniformLocation(p, "uColorMatrix")
+            val row = GLES30.glGetUniformLocation(p, "uNextRow")
+            val chroma = GLES30.glGetUniformLocation(p, "uChromaShift")
+            val ahead = GLES30.glGetUniformLocation(p, "uAhead")
+        }
+        private var uGrain: GrainUniforms? = null
+        private var uGrainNext: GrainUniforms? = null
 
         private var yuvProg = 0
         private var lightProg = 0
@@ -323,6 +382,8 @@ class LightVideoView(
             val mat = GLES30.glGetUniformLocation(p, "uTexMatrix")
             val planes = IntArray(3) { GLES30.glGetUniformLocation(p, arrayOf("uTexY", "uTexU", "uTexV")[it]) }
             val prev = IntArray(3) { GLES30.glGetUniformLocation(p, arrayOf("uPrevY", "uPrevU", "uPrevV")[it]) }
+            val next = IntArray(3) { GLES30.glGetUniformLocation(p, arrayOf("uNextY", "uNextU", "uNextV")[it]) }
+            val first = GLES30.glGetUniformLocation(p, "uKeptFirst")
             val motion = GLES30.glGetUniformLocation(p, "uMotion")
             val color = GLES30.glGetUniformLocation(p, "uColorMatrix")
             val size = GLES30.glGetUniformLocation(p, "uSourceSize")
@@ -330,6 +391,7 @@ class LightVideoView(
         }
         private var uYuv: YuvUniforms? = null
         private var uComb: YuvUniforms? = null
+        private var uNext: YuvUniforms? = null
 
         // Uniforms light.frag
         private var uLightMat = -1; private var uLightTex = -1; private var uLightStep = -1
@@ -354,6 +416,9 @@ class LightVideoView(
             val useGamut = GLES30.glGetUniformLocation(p, "uUseGamut")
             val gamut = GLES30.glGetUniformLocation(p, "uGamutMatrix")
             val bt709 = GLES30.glGetUniformLocation(p, "uBt709")
+            val hasQuant = GLES30.glGetUniformLocation(p, "uHasQuant")
+            val quant = GLES30.glGetUniformLocation(p, "uQuant")
+            val quantRow = GLES30.glGetUniformLocation(p, "uQuantRow")
             val vertical = GLES30.glGetUniformLocation(p, "uVertical")
         }
         private var uAVertical: SourceUniforms? = null
@@ -397,10 +462,12 @@ class LightVideoView(
             combOk = motionProg != 0 && combProg != 0
             if (combOk) {
                 uComb = YuvUniforms(combProg)
-                uMotMat = GLES30.glGetUniformLocation(motionProg, "uTexMatrix")
-                uMotSize = GLES30.glGetUniformLocation(motionProg, "uSourceSize")
-                uMotY = GLES30.glGetUniformLocation(motionProg, "uTexY")
-                uMotPrev = GLES30.glGetUniformLocation(motionProg, "uPrevY")
+                uMotion = MotionUniforms(motionProg)
+                motionNextProg = linkProgram(vert, withDefine(loadAsset("shaders/yuv_motion.frag"), "NEXT"))
+                nextProg = if (motionNextProg == 0) 0 else
+                    linkProgram(vert, withDefine(withDefine(loadAsset("shaders/yuv_render.frag"), "NEXT"), "HISTORY"))
+                if (nextProg != 0) { uNext = YuvUniforms(nextProg); uMotionNext = MotionUniforms(motionNextProg) }
+                else LightLog.w("Image suivante : shader refusé, zones fixes d'après l'image d'avant seule")
             } else LightLog.w("Zones fixes : shader refusé, images entrelacées reconstruites depuis une seule trame")
             lightProg = linkProgram(vert, loadAsset("shaders/light.frag"))
             screenProg = linkProgram(vert, loadAsset("shaders/light_screen.frag"))
@@ -443,22 +510,22 @@ class LightVideoView(
             grainProg = linkProgram(vert, loadAsset("shaders/grain_temporal.frag"))
             grainOk = grainProg != 0
             if (grainOk) {
-                uGrainMat = GLES30.glGetUniformLocation(grainProg, "uTexMatrix")
-                uGrainTex = GLES30.glGetUniformLocation(grainProg, "uTexture")
-                uGrainHistory = GLES30.glGetUniformLocation(grainProg, "uHistory")
-                uGrainStep = GLES30.glGetUniformLocation(grainProg, "uTexelStep")
-                uGrainStrength = GLES30.glGetUniformLocation(grainProg, "uStrength")
+                uGrain = GrainUniforms(grainProg)
+                grainNextProg = linkProgram(vert, withDefine(loadAsset("shaders/grain_temporal.frag"), "NEXT"))
+                if (grainNextProg != 0) uGrainNext = GrainUniforms(grainNextProg)
+                else LightLog.w("Grain : shader de l'image suivante refusé, image d'avant seule")
             } else LightLog.w("Grain : shader refusé, Anime 90s sans débruitage temporel")
             for (set in yuvSets) GLES30.glGenTextures(3, set, 0)
-            for (i in 0..5) {
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, yuvSets[i / 3][i % 3])
+            quantTex = IntArray(1).also { GLES30.glGenTextures(1, it, 0) }[0]; quantOk = false
+            for (i in 0..9) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (i == 9) quantTex else yuvSets[i / 3][i % 3])
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
                 GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             }
-            for (i in 0..1) { setW[i].fill(0); setH[i].fill(0) }
-            uploaded = null; comparable = false; history.reset()
+            for (i in 0..2) { setW[i].fill(0); setH[i].fill(0) }
+            uploaded = null; ahead = null; nextUsable = false; comparable = false; history.reset()
             motionTex = 0; motionFbo = 0; motionW = 0; motionH = 0
             grainFbos.fill(0); grainTex.fill(0); grainW = 0; grainH = 0; grain.forget()
             fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0); fbo10BitOk = true
@@ -489,18 +556,78 @@ class LightVideoView(
             geometryLogged = false
         }
 
+        /** Nouvelle image à l'écran, et sa suivante [after] si elle est arrivée : copie, comparaisons, décisions. */
+        private fun prepare(frame: Frame, after: Frame?, sw: Int, sh: Int) {
+            val timeUs = frame.buffer.timeUs
+            uploaded = frame
+            if (!diagLowBudget) governor.setBudget(RenderGovernor.budgetFor(sh))
+            val free = prevSet
+            prevSet = shownSet
+            if (ahead === frame) { shownSet = nextSet; nextSet = free }
+            else { shownSet = free; copyFrame(frame, shownSet) }
+            uploadQuant(frame.buffer, sw, sh)
+            val following = after?.takeIf { it.paced && copyFrame(it, nextSet) }
+            ahead = following
+            val scan = flags.get(timeUs - streamOffsetUs)
+            val grid = grids[shownSet]
+            nextUsable = nextImage.follows(timeUs, grid, following?.buffer?.timeUs ?: 0L, following?.let { grids[nextSet] },
+                sameScan = following != null && flags.get(following.buffer.timeUs - streamOffsetUs)?.progressiveFrame == scan?.progressiveFrame)
+            fun decide(weave: Boolean) = DeinterlaceRule.decide(scan,
+                whole = { fields?.wholeFrames?.whole(timeUs) == true },
+                weave = { weave && fields?.sameDrawing(timeUs) == true },
+            ) { fields?.keepBottom(timeUs) == true }
+            val zones = decide(weave = false)
+            val interlaced = zones != DeinterlaceAction.NONE
+            val follows = history.onFrame(timeUs, interlaced, grid)
+            comparable = follows && combOk && ensureMotion(sw, sh)
+            nextFields = interlaced && comparable && nextUsable && nextProg != 0
+            // S4 : l'image suivante connue, chaque zone est décidée pour elle-même, plus l'image entière
+            shownAction = if (!interlaced || nextFields) zones else decide(weave = true)
+            keptFirst = (shownAction == DeinterlaceAction.TOP_FIELD) == (scan?.topFieldFirst != false)
+            if (interlaced) nextImage.detail(grid, if (follows) grids[prevSet] else null, if (nextFields) grids[nextSet] else null)
+            fields?.softEdges?.onImage(eligible = !interlaced)
+            grain.onFrame(timeUs, !interlaced, grid)
+        }
+
+        private fun uploadQuant(buf: VideoDecoderOutputBuffer, sw: Int, sh: Int) {
+            val cols = (sw + 15) / 16; val rows = (sh + 15) / 16
+            val data = buf.supplementalData
+            quantOk = data != null && data.limit() >= cols * rows
+            if (data == null || !quantOk) return
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, quantTex)
+            data.position(0)
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, cols, rows, 0, GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, data)
+        }
+
+        /** Plans de [frame] copiés dans le jeu [set] avec leur grille ; faux si l'image n'est plus là. */
+        private fun copyFrame(frame: Frame, set: Int): Boolean {
+            var done = false
+            frame.read {
+                val planes = frame.buffer.yuvPlanes ?: return@read
+                val strides = frame.buffer.yuvStrides ?: return@read
+                val w = frame.buffer.width; val h = frame.buffer.height
+                uploadYuv(set, w, h, planes, strides)
+                planes[0].position(0)
+                grids[set].sample(w, h, planes[0], strides[0])
+                done = true
+            }
+            return done
+        }
+
         override fun onDrawFrame(gl: GL10?) {
-            val (next, more) = synchronized(pending) { pending.removeFirstOrNull() to pending.isNotEmpty() }
-            if (more) requestRender()
+            // FEAT-099 : l'image en attente seule attend encore ; un dessin demandé pour autre chose refait celle à l'écran
+            val (next, after) = synchronized(pending) { (if (headReady()) pending.removeFirst() else null) to pending.firstOrNull() }
+            if (headReady()) requestRender()
             if (next != null) {
-                current?.buffer?.release()
+                current?.release()
                 current = next
                 if (next.paced) waitForSlot()
             }
             val frame = current ?: return
             val buf = frame.buffer
-            val planes = buf.yuvPlanes ?: return
-            val strides = buf.yuvStrides ?: return
+            if (buf.yuvPlanes == null || buf.yuvStrides == null) return
             if (yuvProg == 0 || viewW <= 0 || viewH <= 0) return
 
             gpu?.poll()?.forEach { governor.recordGpu(it.tag, it.passMs); gpuMs = it.totalMs }
@@ -510,22 +637,8 @@ class LightVideoView(
             val t0 = System.nanoTime()
             val sw = buf.width
             val sh = buf.height
-            val action = DeinterlaceRule.decide(
-                flags.get(buf.timeUs - streamOffsetUs),
-                whole = { fields?.wholeFrames?.whole(buf.timeUs) == true },
-                weave = { fields?.sameDrawing(buf.timeUs) == true },
-            ) { fields?.keepBottom(buf.timeUs) == true }
-            if (uploaded !== frame) {                                    // redessinée : textures et comparaison déjà en place
-                uploaded = frame
-                shownSet = 1 - shownSet
-                uploadYuv(sw, sh, planes, strides)
-                planes[0].position(0)
-                lumaGrid.sample(sw, sh, planes[0], strides[0])
-                val follows = history.onFrame(buf.timeUs, action != DeinterlaceAction.NONE, lumaGrid)
-                comparable = follows && combOk && ensureMotion(sw, sh)
-                fields?.softEdges?.onImage(eligible = action == DeinterlaceAction.NONE)
-                grain.onFrame(buf.timeUs, action == DeinterlaceAction.NONE, lumaGrid)
-            }
+            if (uploaded !== frame) prepare(frame, after, sw, sh)        // redessinée : textures et décisions déjà en place
+            val action = shownAction
             val colorMat = if (buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709) BT709 else BT601
             val crop = LightSmpteCrop.sideFraction(aspectMode == AspectMode.SMPTE, sw, sh, displayAspect)
             val rect = LightSmpteCrop.viewportRect(viewW, viewH, displayAspect)
@@ -602,7 +715,7 @@ class LightVideoView(
             fun drawYuvToFbo() {
                 val compare = comparable && !action.isWeaveLuma
                 if (compare) drawMotion(sw, sh)
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[0])
+                bindTarget(fbos[0])
                 GLES30.glViewport(0, 0, sw, sh)
                 drawYuv(RenderGeometry.IDENTITY, colorMat, sw, sh, action, compare)
             }
@@ -612,16 +725,16 @@ class LightVideoView(
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // FEAT-046 — grain réduit d'après l'image d'avant (DVD -> historique), comptée dans la passe source
-                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE)
+                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE, colorMat)
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
+                    bindTarget(fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
                     drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE, buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709)
                     gpu?.end()
 
                     // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales, zone visible + marge)
                     gpu?.begin(GpuPass.UPSCALE)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo2x)
+                    bindTarget(fbo2x)
                     GLES30.glViewport(0, 0, sw * 2, sh * 2)
                     val scissor2x = RenderGeometry.upscaleScissorRect(sw, sh, crop)
                     GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
@@ -637,7 +750,7 @@ class LightVideoView(
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // Passe 2 (DVD -> FBO 1) : light.frag (netteté, couleur, gamut)
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbos[1])
+                    bindTarget(fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
                     drawLight(fboTex[0], sw, sh)
                     gpu?.end()
@@ -781,8 +894,8 @@ class LightVideoView(
             hitches.onFrame(t, scheduler.period, speed.toDouble(), streamOffsetUs)?.let { LightLog.i(it) }
         }
 
-        private fun uploadYuv(sw: Int, sh: Int, planes: Array<ByteBuffer>, strides: IntArray) {
-            val yuvTex = yuvSets[shownSet]; val texW = setW[shownSet]; val texH = setH[shownSet]
+        private fun uploadYuv(set: Int, sw: Int, sh: Int, planes: Array<ByteBuffer>, strides: IntArray) {
+            val yuvTex = yuvSets[set]; val texW = setW[set]; val texH = setH[set]
             val widths = intArrayOf(sw, (sw + 1) / 2, (sw + 1) / 2)
             val heights = intArrayOf(sh, (sh + 1) / 2, (sh + 1) / 2)
             GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
@@ -806,14 +919,17 @@ class LightVideoView(
 
         /** [compare] : zones fixes affichées avec leurs deux trames, d'après l'image d'avant et la carte de mouvement. */
         private fun drawYuv(texMat: FloatArray, colorMat: FloatArray, sw: Int, sh: Int, action: DeinterlaceAction, compare: Boolean = false) {
-            val u = (if (compare) uComb else uYuv) ?: return
-            GLES30.glUseProgram(if (compare) combProg else yuvProg)
+            val next = compare && nextFields
+            val u = (if (next) uNext else if (compare) uComb else uYuv) ?: return
+            GLES30.glUseProgram(if (next) nextProg else if (compare) combProg else yuvProg)
             GLES30.glUniformMatrix4fv(u.mat, 1, false, texMat, 0)
             for (i in 0..2) {
                 bindUnit(i, yuvSets[shownSet][i]); GLES30.glUniform1i(u.planes[i], i)
-                if (compare) { bindUnit(3 + i, yuvSets[1 - shownSet][i]); GLES30.glUniform1i(u.prev[i], 3 + i) }
+                if (compare) { bindUnit(3 + i, yuvSets[prevSet][i]); GLES30.glUniform1i(u.prev[i], 3 + i) }
+                if (next) { bindUnit(7 + i, yuvSets[nextSet][i]); GLES30.glUniform1i(u.next[i], 7 + i) }
             }
             if (compare) { bindUnit(6, motionTex); GLES30.glUniform1i(u.motion, 6) }
+            if (next) GLES30.glUniform1i(u.first, if (keptFirst) 1 else 0)
             GLES30.glUniformMatrix3fv(u.color, 1, false, colorMat, 0)
             GLES30.glUniform2f(u.size, sw.toFloat(), sh.toFloat())
             GLES30.glUniform1i(u.deinterlace, action.uniform)
@@ -828,13 +944,18 @@ class LightVideoView(
 
         /** Carte de mouvement ; laisse le FBO d'avant en place. Ligne 0 de la carte = haut de l'image, comme les textures YUV. */
         private fun drawMotion(sw: Int, sh: Int) {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, motionFbo)
+            val u = (if (nextFields) uMotionNext else uMotion) ?: return
+            bindTarget(motionFbo)
             GLES30.glViewport(0, 0, motionW, motionH)
-            GLES30.glUseProgram(motionProg)
-            GLES30.glUniformMatrix4fv(uMotMat, 1, false, RenderGeometry.IDENTITY, 0)
-            GLES30.glUniform2f(uMotSize, sw.toFloat(), sh.toFloat())
-            bindUnit(0, yuvSets[shownSet][0]); GLES30.glUniform1i(uMotY, 0)
-            bindUnit(1, yuvSets[1 - shownSet][0]); GLES30.glUniform1i(uMotPrev, 1)
+            GLES30.glUseProgram(if (nextFields) motionNextProg else motionProg)
+            GLES30.glUniformMatrix4fv(u.mat, 1, false, RenderGeometry.IDENTITY, 0)
+            GLES30.glUniform2f(u.size, sw.toFloat(), sh.toFloat())
+            bindUnit(0, yuvSets[shownSet][0]); GLES30.glUniform1i(u.luma, 0)
+            bindUnit(1, yuvSets[prevSet][0]); GLES30.glUniform1i(u.prev, 1)
+            if (nextFields) {
+                bindUnit(2, yuvSets[nextSet][0]); GLES30.glUniform1i(u.next, 2)
+                GLES30.glUniform1i(u.deinterlace, shownAction.uniform)
+            }
             drawQuad(quadFbo)
             bindUnit(0, motionTex)
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
@@ -855,7 +976,7 @@ class LightVideoView(
             GLES30.glGenFramebuffers(1, id, 0); motionFbo = id[0]
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, motionTex)
-            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 3, GLES30.GL_RG8, w, h)
+            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 3, GLES30.GL_RGBA8, w, h)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_NEAREST)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
@@ -872,24 +993,39 @@ class LightVideoView(
             return false
         }
 
-        fun takeComb(): String? = history.take(combOk)
+        fun takeComb(): String? { val more = nextImage.take(); return history.take(combOk)?.plus(more) }
+
+        /** FEAT-100 S4 — FBO entièrement redessiné : son contenu d'avant n'a pas à être relu (GPU par tuiles). */
+        private fun bindTarget(fbo: Int) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
+            GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, COLOR_ONLY, 0)
+        }
 
         /** FEAT-046 — texture à filtrer ensuite : l'image débruitée, ou [srcTex] si le débruitage ne s'applique pas. */
-        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean): Int {
+        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, colorMat: FloatArray): Int {
             val step = grain.step(grainOk && ensureGrain(sw, sh))
             if (step == GrainStep.OFF) return srcTex
             if (step == GrainStep.REUSE) return grainTex[grainShown]
             val before = grainTex[grainShown]
             grainShown = 1 - grainShown
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, grainFbos[grainShown])
+            val next = nextUsable && grainNextProg != 0
+            val u = (if (next) uGrainNext else uGrain) ?: return srcTex
+            bindTarget(grainFbos[grainShown])
             GLES30.glViewport(0, 0, sw, sh)
-            GLES30.glUseProgram(grainProg)
-            GLES30.glUniformMatrix4fv(uGrainMat, 1, false, RenderGeometry.IDENTITY, 0)
-            bindUnit(1, before); GLES30.glUniform1i(uGrainHistory, 1)
-            bindUnit(0, srcTex); GLES30.glUniform1i(uGrainTex, 0)
-            GLES30.glUniform2f(uGrainStep, 1f / sw, 1f / sh)
+            GLES30.glUseProgram(if (next) grainNextProg else grainProg)
+            GLES30.glUniformMatrix4fv(u.mat, 1, false, RenderGeometry.IDENTITY, 0)
+            if (next) {
+                for (i in 0..2) { bindUnit(2 + i, yuvSets[nextSet][i]); GLES30.glUniform1i(u.next[i], 2 + i) }
+                GLES30.glUniformMatrix3fv(u.color, 1, false, colorMat, 0)
+                GLES30.glUniform2f(u.row, -1f, 1f)                       // 1re ligne : en haut dans le FBO, au début dans les plans YUV
+                GLES30.glUniform1f(u.chroma, if (interlaced) 0f else 0.5f)
+                GLES30.glUniform1f(u.ahead, Anime90sFilterParams.GRAIN_AHEAD)
+            }
+            bindUnit(1, before); GLES30.glUniform1i(u.history, 1)
+            bindUnit(0, srcTex); GLES30.glUniform1i(u.tex, 0)
+            GLES30.glUniform2f(u.step, 1f / sw, 1f / sh)
             val part = if (interlaced) Anime90sFilterParams.GRAIN_STRENGTH_INTERLACED else Anime90sFilterParams.GRAIN_STRENGTH
-            GLES30.glUniform1f(uGrainStrength, if (step == GrainStep.BLEND) part else 0f)
+            GLES30.glUniform1f(u.strength, if (step == GrainStep.BLEND) part else 0f)
             drawQuad(quadFbo)
             return grainTex[grainShown]
         }
@@ -974,6 +1110,10 @@ class LightVideoView(
             GLES30.glUniform1i(u.useGamut, 1)
             GLES30.glUniformMatrix3fv(u.gamut, 1, false, LightFilterParams.gamutFor(sh), 0)
             if (u.bt709 >= 0) GLES30.glUniform1i(u.bt709, if (bt709) 1 else 0)
+            GLES30.glUniform1i(u.hasQuant, if (quantOk) 1 else 0)
+            bindUnit(1, quantTex); GLES30.glUniform1i(u.quant, 1)
+            GLES30.glUniform2f(u.quantRow, -1f, 1f)                      // 1re ligne : en haut dans le FBO, au début dans la texture
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             drawQuad(quadFbo)
         }
 
@@ -1137,8 +1277,9 @@ class LightVideoView(
 
     companion object {
         private const val VSYNC_REFRESH_MS = 1000L
-        /** FEAT-045b — images remises en avance et pas encore dessinées (le décodeur en a 8). */
-        private const val MAX_PENDING = 3
+        /** FEAT-045b — images remises en avance et pas encore dessinées ([FieldChooser.OUTPUT_BUFFERS] en tout). */
+        private const val MAX_PENDING = 3 + FieldChooser.HELD
+        private val COLOR_ONLY = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0)
         private const val MAX_WAIT_MS = 40L
         /** Au-delà, une heure d'affichage toujours inconnue est abandonnée. */
         private const val MAX_SHOWN_WAIT = 6

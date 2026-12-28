@@ -6,15 +6,15 @@ interface Wasm {
   HEAPU8: Uint8Array; HEAPF32: Float32Array;
   _web_open(): number; _web_input(n: number): number; _web_decode(n: number, pts: number): number; _web_drain(): number;
   _web_flush(): void; _web_width(): number; _web_height(): number; _web_pts(): number; _web_bt709(): number; _web_field(): number;
-  _web_image(): number; _web_vote(which: number): number; _web_edges(): number; _web_errors(): number;
+  _web_image(): number; _web_vote(which: number): number; _web_edges(): number; _web_quant(): number; _web_errors(): number;
   _flac_input(): number; _flac_open(): number; _flac_feed(n: number): void; _flac_next(): number; _flac_first(): number;
   _flac_data(channel: number): number; _flac_errors(): number;
   _ac3_input(): number; _ac3_reset(): number; _ac3_decode(n: number): number; _ac3_rate(): number; _ac3_channels(): number; _ac3_data(channel: number): number;
 }
 /** Trame à garder d'une image entrelacée : 0 aucune (image progressive), 1 haute, 2 basse. */
 export type Field = 0 | 1 | 2;
-/** Image décodée dans l'ordre d'affichage ; [data] : plans Y, U, V contigus, valable jusqu'au prochain appel. */
-export interface Decoded { width: number; height: number; pts: number; bt709: boolean; field: Field; votes: Votes | null; data: Uint8Array }
+/** Image décodée dans l'ordre d'affichage ; [quant] : quantificateur de chaque macrobloc ; [data] : plans Y, U, V contigus ; valables jusqu'au prochain appel. */
+export interface Decoded { width: number; height: number; pts: number; bt709: boolean; field: Field; votes: Votes | null; quant: Uint8Array | null; data: Uint8Array }
 
 /** Échantillons d'une trame FLAC ou AC-3, une table par voie ; [sample] : numéro du premier. */
 export interface SoundBlock { sample: number; channels: Float32Array<ArrayBuffer>[] }
@@ -77,7 +77,7 @@ export class Decoder {
   private image(): Decoded | null {
     const w = this.w, p = w._web_image(), width = w._web_width(), height = w._web_height();
     if (!p) return null;
-    const c = (width + 1) >> 1;
-    return { width, height, pts: w._web_pts(), bt709: w._web_bt709() !== 0, field: w._web_field() as Field, votes: this.votes(), data: w.HEAPU8.subarray(p, p + width * height + 2 * c * ((height + 1) >> 1)) };
+    const c = (width + 1) >> 1, q = w._web_quant(), blocks = ((width + 15) >> 4) * ((height + 15) >> 4);
+    return { quant: q ? w.HEAPU8.subarray(q, q + blocks) : null, width, height, pts: w._web_pts(), bt709: w._web_bt709() !== 0, field: w._web_field() as Field, votes: this.votes(), data: w.HEAPU8.subarray(p, p + width * height + 2 * c * ((height + 1) >> 1)) };
   }
 }

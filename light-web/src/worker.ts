@@ -266,9 +266,9 @@ async function play(run: number, episode: Playable, track: TrackId, from: number
     const pts = map.toSound(d.pts);
     if (!skipper.show(pts, duration)) return;                        // palier du FLAC qui recule : = Light
     // copie avant d'attendre : la zone du décodeur ne vaut que jusqu'au prochain appel
-    const b = await buffer(d.data.length, signal);
-    new Uint8Array(b).set(d.data);
-    post({ type: "frame", run, decodeMs: ms, frame: { buffer: b, width: d.width, height: d.height, pts, duration, bt709: d.bt709, field: d.field, seen } }, [b]);
+    const quant = d.quant, b = await buffer(d.data.length + ((d.width + 15) >> 4) * ((d.height + 15) >> 4), signal);
+    new Uint8Array(b).set(d.data); if (quant) new Uint8Array(b).set(quant, d.data.length);
+    post({ type: "frame", run, decodeMs: ms, frame: { buffer: b, width: d.width, height: d.height, pts, duration, bt709: d.bt709, field: d.field, quant: !!quant, seen } }, [b]);
     seen = [];
   };
 

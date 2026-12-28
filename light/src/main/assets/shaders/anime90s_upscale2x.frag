@@ -11,6 +11,7 @@ precision mediump float;
 //     dans le canal alpha de uTexture par anime90s_source.frag (GL_LINEAR garantit
 //     que alpha < 0.01 <=> les 4 texels source voisins sont tous des aplats sûrs).
 //   - Suppression des clamp(uv, 0, 1) redondants avec GL_CLAMP_TO_EDGE.
+// FEAT-100 S2 : la source a 10 bits par couleur, la sortie 8 ; un tramage fixe d'un demi-niveau au plus évite les marches des dégradés.
 // =============================================================================
 
 uniform sampler2D uTexture;
@@ -23,13 +24,19 @@ float luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+// Bruit régulier (« interleaved gradient noise »), le même pour les trois couleurs et d'une image à l'autre ; ±0,5 niveau sur 255
+vec4 dithered(vec3 c) {
+    highp float n = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    return vec4(c + (n - 0.5) / 255.0, 1.0);
+}
+
 void main() {
     vec4 mcSample = texture(uTexture, vTexCoord);
     vec3 mc = mcSample.rgb;
 
     // FEAT-093 S1 : aplat sûr (alpha=0 sur les 4 texels source voisins) -> sortie directe en 1 lecture
     if (mcSample.a < 0.01) {
-        fragColor = vec4(mc, 1.0);
+        fragColor = dithered(mc);
         return;
     }
 
@@ -51,7 +58,7 @@ void main() {
 
     // Aplats / zones sans contour : sortie directe (0 calcul supplémentaire, 0 grain amplifié)
     if (gradLen < 0.035) {
-        fragColor = vec4(mc, 1.0);
+        fragColor = dithered(mc);
         return;
     }
 
@@ -128,5 +135,5 @@ void main() {
         outCol = clamp(outCol * (1.0 - 0.14 * edgeWeight), 0.0, 1.0);
     }
 
-    fragColor = vec4(outCol, 1.0);
+    fragColor = dithered(outCol);
 }

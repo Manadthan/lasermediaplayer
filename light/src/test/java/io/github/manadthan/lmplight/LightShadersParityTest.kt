@@ -54,8 +54,20 @@ class LightShadersParityTest {
     @Test fun elaWeightsAreHighp() {
         val yuv = findFile("light/src/main/assets/shaders/yuv_render.frag").readText()
         val ela = yuv.substringAfter("float ela(").substringBefore("\n}")
-        for (v in (0..4).flatMap { listOf("d$it", "w$it") } + listOf("num", "den"))
+        for (v in listOf("d0", "c0", "c1", "c2", "w0", "w1", "w2", "num", "den", "y"))
             assertTrue("$v doit être highp dans ela()", ela.contains("highp float $v ="))
+        assertTrue(yuv.contains("highp float weightOf(highp float cost)"))
+    }
+
+    /** FEAT-099 — l'image suivante : variantes `NEXT` des trois passes, noms lus par LightVideoView et la page web. */
+    @Test fun nextImageVariantsDeclareTheirUniforms() {
+        fun variant(name: String) = findFile("light/src/main/assets/shaders/$name").readText().also {
+            assertTrue("$name : variante NEXT absente", it.startsWith("#version 300 es\n") && it.contains("#ifdef NEXT"))
+        }
+        val yuv = variant("yuv_render.frag"); val motion = variant("yuv_motion.frag"); val grain = variant("grain_temporal.frag")
+        for (u in listOf("uNextY", "uNextU", "uNextV", "uKeptFirst")) assertTrue(u, Regex("uniform [^;]*\\b$u;").containsMatchIn(yuv))
+        for (u in listOf("uNextY", "uDeinterlace")) assertTrue(u, Regex("uniform [^;]*\\b$u;").containsMatchIn(motion))
+        for (u in listOf("uNextY", "uNextU", "uNextV", "uColorMatrix", "uNextRow", "uChromaShift", "uAhead")) assertTrue(u, Regex("uniform [^;]*\\b$u;").containsMatchIn(grain))
     }
 
     /** FEAT-046 / FEAT-094 S4 — historique 10 bits en highp et seuils luma/chroma séparés. */
@@ -70,7 +82,7 @@ class LightShadersParityTest {
         val up = findFile("light/src/main/assets/shaders/anime90s_upscale2x.frag").readText()
         assertTrue("anime90s_source.frag doit utiliser mediump", src.contains("precision mediump float;"))
         assertTrue("anime90s_upscale2x.frag doit utiliser mediump", up.contains("precision mediump float;"))
-        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "#ifdef WIDE", "#ifdef VERTICAL", "uVertical", "uChromaSharpen", "uGamutMatrix", "uBt709", "dirWeight")) {
+        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "#ifdef WIDE", "#ifdef VERTICAL", "uVertical", "uChromaSharpen", "uGamutMatrix", "uBt709", "dirWeight", "uHasQuant", "uQuant", "uQuantRow")) {
             assertTrue("uniform/symbole $u manquant dans anime90s_source.frag", src.contains(u))
         }
         assertTrue("FEAT-096 S1 : drapeau d'arête dans alpha", src.contains("fragColor = vec4(col, edgeFlag);"))

@@ -132,3 +132,50 @@ test("FEAT-080 A3 : suites de 3 images = banc de shaders (≤ 2/255) ; l'image d
   assert.deepEqual(r.problems, []); assert.ok(Object.keys(r.worst).length === 7 && Object.values(r.worst).every((x) => (x as number) <= 2)); assert.ok(Object.values(r.other).every((x) => (x as number) > 4));
   assert.deepEqual([r.split, r.again, r.error], [0, 0, 0]); assert.ok(r.differ > 20);
 });
+
+const coded = sequence && existsSync(`${bench}/${shots[0]}/sequence-quantifie.rgba`);
+test("FEAT-100 : quantificateurs = banc de shaders (≤ 2/255) ; sans eux, nettoyage uniforme", { skip: skip || (!coded && "suite du banc absente"), timeout: 60_000 }, async () => {
+  const at = `${bench}/${shots[0]}`, b64 = (f: string) => readFileSync(`${at}/sequence-${f}`, "base64"), page = await browser.newPage();
+  await page.addScriptTag({ content: bundle });
+  const r = await page.evaluate(({ yuv, wanted, plain }: any) => {
+    const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h, one, blocks] = [1440, 1080, 720 * 480 * 1.5, 45 * 30], canvas = document.createElement("canvas"), problems: string[] = [];
+    const r = new (globalThis as any).page.Renderer(canvas), gl = canvas.getContext("webgl2")!; r.onRefused = r.onReduced = (m: string) => problems.push(m); r.fit(w, h, w / h); r.setProfile("anime90s");
+    const off = (s: string) => { const a = new Uint8Array(w * h * 4), b = bytes(s); let m = 0; gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); for (let y = 0; y < h; y++) for (let x = 0; x < w * 4; x++) if (x % 4 < 3) m = Math.max(m, Math.abs(a[y * w * 4 + x]! - b[(h - 1 - y) * w * 4 + x]!)); return m; };
+    const all = bytes(yuv), run = (quant: boolean) => { r.forget(); for (let i = 0; i < 3; i++) { const b = new Uint8Array(one + blocks); b.set(all.subarray(i * one, (i + 1) * one)); for (let k = 0; k < blocks; k++) b[one + k] = 1 + (k * 7) % 45; r.draw({ buffer: b.buffer, width: 720, height: 480, pts: i * 3_600, duration: 0, bt709: false, field: 0, quant }); } };
+    run(true); const same = off(wanted), differs = off(plain); run(false);
+    return { same, differs, uniform: off(plain), problems, error: gl.getError() };
+  }, { yuv: b64("progressive.yuv"), wanted: b64("quantifie.rgba"), plain: b64("grain.rgba") });
+  await page.close();
+  console.log(`FEAT-100 : écart max ${r.same}/255 ; sans quantificateur ${r.uniform} ; entre les deux ${r.differs}`);
+  assert.ok(r.same <= 2 && r.uniform <= 2, "= banc"); assert.ok(r.differs > 4, "le quantificateur sert vraiment"); assert.deepEqual([r.problems, r.error], [[], 0]);
+});
+
+const nexts = sequence && existsSync(`${bench}/${shots[0]}/sequence-suivante-zones.rgba`);
+test("FEAT-099 : image suivante = banc de shaders (≤ 2/255) ; rien sans elle, après une coupe ou en pause", { skip: skip || (!nexts && "suites du banc absentes"), timeout: 120_000 }, async () => {
+  const at = `${bench}/${shots[0]}`, b64 = (f: string) => readFileSync(`${at}/sequence-${f}`, "base64"), names = ["suivante-zones", "suivante-basse", "suivante-large", "suivante-grain"], page = await browser.newPage();
+  await page.addScriptTag({ content: bundle });
+  const r = await page.evaluate(({ sets, wanted }: any) => {
+    const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h, one] = [1440, 1080, 720 * 480 * 1.5], canvas = document.createElement("canvas"), problems: string[] = [];
+    const r = new (globalThis as any).page.Renderer(canvas), gl = canvas.getContext("webgl2")!; r.onRefused = r.onReduced = (m: string) => problems.push(m); r.fit(w, h, w / h);
+    const read = () => { const a = new Uint8Array(w * h * 4), o = new Uint8Array(a.length); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); for (let y = 0; y < h; y++) o.set(a.subarray(y * w * 4, (y + 1) * w * 4), (h - 1 - y) * w * 4); return o; };
+    const off = (a: Uint8Array, b: Uint8Array) => { let m = 0; for (let i = 0; i < a.length; i++) if (i % 4 < 3) m = Math.max(m, Math.abs(a[i]! - b[i]!)); return m; };
+    let pts = 0; const all = Object.fromEntries(Object.entries(sets).map(([k, v]) => [k, bytes(v as string)])) as Record<string, Uint8Array>;
+    const frames = (set: string, field: number) => [0, 1, 2].map((i) => ({ buffer: all[set]!.slice(i * one, (i + 1) * one).buffer, width: 720, height: 480, pts: (pts += 3_600), duration: 0, bt709: false, field }));
+    const worst: Record<string, number> = {}, without: Record<string, number> = {}, cut: Record<string, number> = {}; let played = 0;
+    for (const [name, set, profile, field] of [["suivante-zones", "interlaced", "puriste", 1], ["suivante-basse", "interlaced", "puriste", 2], ["suivante-large", "interlaced", "anime90s", 1], ["suivante-grain", "progressive", "anime90s", 0]] as const) {
+      r.forget(); r.setProfile(profile); let [a, b, c] = frames(set, field) as [any, any, any];
+      r.draw(a, b); r.draw(b, c); const shown = read(); worst[name] = off(shown, bytes(wanted[name]));
+      r.redraw(); if (off(read(), shown)) problems.push(`${name} : l'image redessinée change`);
+      r.draw(c, null); const last = read();                                                    // c était déjà dans les textures
+      r.forget(); [a, b, c] = frames(set, field) as [any, any, any]; r.draw(a); r.draw(b); const plain = read(); without[name] = off(plain, shown); r.draw(c); played = Math.max(played, set === "interlaced" && profile === "puriste" ? off(read(), last) : 0);
+      const other = { ...c, buffer: all[set]!.slice(2 * one, 3 * one).map((v, i) => (i < 720 * 480 ? 255 - v : v)).buffer };
+      r.forget(); [a, b] = frames(set, field) as [any, any]; other.pts = b.pts + 3_600; r.draw(a); r.draw(b, other); cut[name] = off(read(), plain);
+    }
+    return { worst, without, cut, played, problems, next: r.counts.next, error: gl.getError() };
+  }, { sets: { progressive: b64("progressive.yuv"), interlaced: b64("interlaced.yuv") }, wanted: Object.fromEntries(names.map((n) => [n, b64(`${n}.rgba`)])) });
+  await page.close();
+  console.log(`FEAT-099 : écarts max ${JSON.stringify(r.worst)} sur 255 ; sans la suivante ${JSON.stringify(r.without)} ; coupe ${JSON.stringify(r.cut)}`);
+  assert.deepEqual(r.problems, []); assert.ok(Object.values(r.worst).every((x) => (x as number) <= 2), "= banc");
+  assert.ok(Object.values(r.without).every((x) => (x as number) > 4), "l'image suivante sert vraiment");
+  assert.deepEqual([Object.values(r.cut), r.played, r.error], [[0, 0, 0, 0], 0, 0]);
+});

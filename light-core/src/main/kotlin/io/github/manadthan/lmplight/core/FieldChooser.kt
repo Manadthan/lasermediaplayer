@@ -133,8 +133,10 @@ class FieldChooser {
     companion object {
         /** Images décodées après celle affichée, nécessaires pour choisir (360 ms en PAL). */
         const val AHEAD = 9
-        /** Images de sortie du décodeur : [AHEAD], celle à l'écran, celle en cours de décodage, et 3 de marge. */
-        const val OUTPUT_BUFFERS = AHEAD + 5
+        /** Images remises plus tôt pour l'image suivante (FEAT-099) : 51 ms, soit deux images de 33 ms. */
+        const val HELD = 2
+        /** Images de sortie du décodeur : [AHEAD], celle à l'écran, celle en cours de décodage, [HELD], et 3 de marge. */
+        const val OUTPUT_BUFFERS = AHEAD + HELD + 5
         /** Coût au-delà duquel le choix est accusé d'un retard (S6) : 5 % du temps d'une image PAL. */
         const val MAX_COST_MS = 2.0
         private val SMOOTH = doubleArrayOf(.1, .2, .4, .2, .1)

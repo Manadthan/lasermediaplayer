@@ -10,6 +10,7 @@ import io.github.manadthan.lmplight.core.DecodeTimes
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldVotes
 import io.github.manadthan.lmplight.core.SoftEdges
+import java.nio.ByteBuffer
 
 /** FEAT-030a2 — erreur du décodeur intégré (ouverture impossible, rendu Surface refusé). */
 @UnstableApi
@@ -47,6 +48,8 @@ class Mpeg2Decoder(
 
     private val handle: Long
     private val info = LongArray(Mpeg2Native.INFO)
+    /** FEAT-100 — quantificateurs de l'image décodée : un octet par macrobloc de 16 × 16 points (1 920 × 1 088 au plus). */
+    private val quant = ByteBuffer.allocateDirect(120 * 68)
     /** Erreurs des décodeurs précédents de la même lecture (compteur cumulé). */
     private val errorsBase = stats.errors
 
@@ -81,7 +84,10 @@ class Mpeg2Decoder(
             val w = info[0].toInt()
             val h = info[1].toInt()
             val mode = outputMode
-            outputBuffer.init(info[2], mode, null)
+            quant.clear()
+            val blocks = Mpeg2Native.nativeQuant(handle, quant)
+            quant.limit(blocks.coerceAtLeast(0))
+            outputBuffer.init(info[2], mode, quant.takeIf { blocks > 0 })
             fields?.onDecoded(info[2],
                 if (info[10] >= 0) FieldVotes(info[8].toInt(), info[9].toInt(), info[10].toInt(),
                     info[12].toInt(), info[13].toInt(), info[14].toInt()) else null, info[11] / 1e6)

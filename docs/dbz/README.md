@@ -106,6 +106,13 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Piqué vertical** (FEAT-065, `Anime 90s`) : `SoftEdges` (light-core) compare la largeur des contours dans les deux sens, mesurée par le décodeur
   (`lmp_mpeg2_edges`). Disque mou en hauteur seulement (Dragon Ball Kai) : `anime90s_source.frag` compilé avec `#define VERTICAL`, force progressive,
   bornée aux lignes voisines. Jamais sur une image désentrelacée, ni sur un générique déjà net (largeur verticale sous 2,4 px). Journal : `Piqué bilan`.
+- **Image suivante** (FEAT-099) : une image est dessinée dès que la suivante est décodée (`NextImage`, light-core), au plus tard à l'heure
+  d'avant. Variante `NEXT` de `yuv_motion.frag`, `yuv_render.frag` (l'autre trame est prise du côté où la trame gardée ne change pas, refusée si
+  elle fait une dent de peigne) et `grain_temporal.frag` (grain réduit dès la 1re image d'un dessin). Sans suivante (coupe, pause, saut,
+  fin) : rendu d'avant. Journal : `Peigne bilan … avec_suivante= détail_complet=`.
+- **Compression** (FEAT-100, `Anime 90s`, images entières) : `lmp_mpeg2_quant` donne le quantificateur de chaque macrobloc, porté par
+  `supplementalData` du tampon (page web : à la suite des plans) jusqu'à `uQuant` d'`anime90s_source.frag` : bloc fin épargné, bloc grossier plus nettoyé.
+  Tramage de la passe 2×, budget de repli de 40 ms en 576 lignes, `glInvalidateFramebuffer` avant chaque passe entière.
 - **Images entières** (FEAT-064, tous profils) : des disques sont marqués entrelacés alors que leurs deux trames viennent du même instant. `WholeFrames`
   (light-core) le reconnaît d'après la comparaison de trames du décodeur (`lmp_mpeg2.c`) : 25 images en mouvement sans peigne pour commencer, une seule
   image douteuse pour arrêter (5 en 25 images après 10 s de preuves), jamais une image douteuse ou pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.

@@ -16,6 +16,7 @@
 #include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libavutil/pixfmt.h>
+#include <libavutil/video_enc_params.h>
 
 /* FEAT-045 S3 — blocs de 16 points sur 4 lignes de trame (une sur deux), à 16 points / lignes de trame des bords. */
 #define VOTE_EDGE 16
@@ -79,6 +80,7 @@ LmpMpeg2 *lmp_mpeg2_open(int threads, const uint8_t *extradata, int extrasize, c
         return NULL;
     }
     m->ctx->thread_count = threads > 0 ? threads : 1;
+    m->ctx->export_side_data |= AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS;   /* FEAT-100 : quantificateur par macrobloc */
     m->ctx->thread_type = FF_THREAD_SLICE;   /* par tranches : pas de latence ajoutée (FEAT-030a2 Q4) */
     if (extradata && extrasize > 0) {
         m->ctx->extradata = av_mallocz((size_t) extrasize + AV_INPUT_BUFFER_PADDING_SIZE);
@@ -326,6 +328,26 @@ int lmp_mpeg2_copy(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity, int ystrid
     copy_plane(dst, ystride, f->data[0], f->linesize[0], w, h);
     copy_plane(dst + ylen, uvstride, f->data[1], f->linesize[1], cw, ch);
     copy_plane(dst + ylen + uvlen, uvstride, f->data[2], f->linesize[2], cw, ch);
+    return 0;
+}
+
+int lmp_mpeg2_quant(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity) {
+    const AVFrameSideData *sd;
+    const AVVideoEncParams *p;
+    int cols, rows;
+    unsigned i;
+    if (!m->ready || !dst) return -1;
+    cols = (m->frame->width + 15) / 16; rows = (m->frame->height + 15) / 16;
+    if (capacity < (int64_t) cols * rows) return -1;
+    sd = av_frame_get_side_data(m->frame, AV_FRAME_DATA_VIDEO_ENC_PARAMS);
+    p = sd ? (const AVVideoEncParams *) sd->data : NULL;
+    if (!p || p->type != AV_VIDEO_ENC_PARAMS_MPEG2 || p->nb_blocks < (unsigned) (cols * rows)) return -1;
+    memset(dst, 0, (size_t) cols * rows);
+    for (i = 0; i < p->nb_blocks; i++) {
+        const AVVideoBlockParams *b = av_video_enc_params_block((AVVideoEncParams *) p, i);
+        int x = b->src_x / 16, y = b->src_y / 16, q = p->qp + b->delta_qp;
+        if (x >= 0 && x < cols && y >= 0 && y < rows) dst[y * cols + x] = (uint8_t) (q < 1 ? 1 : q > 255 ? 255 : q);
+    }
     return 0;
 }
 

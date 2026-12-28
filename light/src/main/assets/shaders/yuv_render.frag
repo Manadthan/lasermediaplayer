@@ -23,6 +23,10 @@ precision mediump float;
 // - En #ifdef HISTORY, le mouvement est testé avant les diagonales ELA : en zone fixe
 //   (blend == 0), les 4 lectures diagonales ELA sont sautées.
 // - En zone mobile, l'ELA 3 directions est pondéré en continu (sans branchement).
+// FEAT-099 — 3e programme, `#define HISTORY` et `#define NEXT` : l'image suivante est connue aussi (uNext*). Une trame est prise
+//   entre deux trames gardées : si la gardée est la même avant et après elle, elle porte le même dessin. La trame prise entre la
+//   gardée et celle d'une image voisine vient donc de cette image-ci d'un côté, de la voisine de l'autre (uKeptFirst). Une ligne
+//   ajoutée qui dépasse de ses deux voisines (dent de peigne) est refusée et reconstruite.
 // =============================================================================
 
 uniform sampler2D uTexY;
@@ -47,6 +51,15 @@ const float ZONE_LOD = 2.0;
 const float ZONE_STILL = 0.45;
 const float ZONE_MOVED = 0.75;
 #endif
+#ifdef NEXT
+uniform sampler2D uNextY;
+uniform sampler2D uNextU;
+uniform sampler2D uNextV;
+uniform int uKeptFirst;            // 1 : la trame gardée est la première des deux de l'image
+// Dent de peigne : dépassement (0 à 1) d'une ligne ajoutée au-delà de ses deux voisines, admis puis refusé
+const float TOOTH_OK = 4.0 / 255.0;
+const float TOOTH_BAD = 8.0 / 255.0;
+#endif
 
 in highp vec2 vTexCoord;
 out vec4 fragColor;
@@ -70,42 +83,35 @@ highp vec2 fieldChroma(highp float x, int line, int parity) {
     return vec2(mix(texture(uTexU, a).r, texture(uTexU, b).r, w), mix(texture(uTexV, a).r, texture(uTexV, b).r, w));
 }
 
-// FEAT-095 S2 — ELA 3/5 directions pondéré en continu et borné verticalement :
-// les 4 lectures ±2 px (diagonales rasantes ~26°) ne sont faites que sur un vrai contour (d0 > 0.08).
-// Écarts et poids en highp : 0.00002 est sous le minimum garanti en mediump (6e-5) et les sommes de poids dépassent son
-// maximum (65504) ; arrondi à zéro par le GPU, un aplat mobile donnerait 0/0. Invisible au banc (calcul en 32 bits).
+// Ligne reconstruite entre deux lignes de la même trame, en highp (poids hors de la plage garantie en mediump).
+// FEAT-100 S5 — chaque direction (verticale, ±1 px) est jugée sur trois pixels voisins au lieu d'un ; la courbure des lignes à ±3
+//   est prolongée (CURVE), avec un dépassement d'au plus OVERSHOOT. Les diagonales à ±2 px de FEAT-095 sont retirées : comparées à de
+//   vraies images progressives, elles éloignaient du dessin (−0,2 dB).
+const highp float CURVE = 0.125;
+const highp float OVERSHOOT = 0.015;
+const highp float SLANT = 0.04;
+highp float weightOf(highp float cost) { return 1.0 / (0.00002 + cost * cost); }
+
 float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos) {
-    highp float xL = clamp(x - dx, 0.0, 1.0);
-    highp float xR = clamp(x + dx, 0.0, 1.0);
-    float yUp = texture(uTexY, vec2(x, yUpPos)).r;
-    float yDn = texture(uTexY, vec2(x, yDnPos)).r;
-    float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
-    float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
-    float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
-    float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
+    highp vec4 px = clamp(vec4(x - 2.0 * dx, x - dx, x + dx, x + 2.0 * dx), 0.0, 1.0);
+    highp float yUp = texture(uTexY, vec2(x, yUpPos)).r;
+    highp float yDn = texture(uTexY, vec2(x, yDnPos)).r;
+    // x à w : -2, -1, +1, +2 px
+    highp vec4 up = vec4(texture(uTexY, vec2(px.x, yUpPos)).r, texture(uTexY, vec2(px.y, yUpPos)).r, texture(uTexY, vec2(px.z, yUpPos)).r, texture(uTexY, vec2(px.w, yUpPos)).r);
+    highp vec4 dn = vec4(texture(uTexY, vec2(px.x, yDnPos)).r, texture(uTexY, vec2(px.y, yDnPos)).r, texture(uTexY, vec2(px.z, yDnPos)).r, texture(uTexY, vec2(px.w, yDnPos)).r);
     highp float d0 = abs(yUp - yDn);
-    highp float d1 = abs(yUR - yDL) + 0.02;
-    highp float d2 = abs(yUL - yDR) + 0.02;
-    highp float w0 = 1.0 / (0.00002 + d0 * d0);
-    highp float w1 = 1.0 / (0.00002 + d1 * d1);
-    highp float w2 = 1.0 / (0.00002 + d2 * d2);
-    highp float num = w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR);
+    highp float c0 = (d0 + abs(up.y - dn.y) + abs(up.z - dn.z)) / 3.0;
+    highp float c1 = (abs(up.z - dn.y) + abs(yUp - dn.x) + abs(up.w - yDn)) / 3.0 + SLANT;
+    highp float c2 = (abs(up.y - dn.z) + abs(yUp - dn.w) + abs(up.x - yDn)) / 3.0 + SLANT;
+    highp float w0 = weightOf(c0);
+    highp float w1 = weightOf(c1);
+    highp float w2 = weightOf(c2);
+    highp float num = w0 * (yUp + yDn) + w1 * (up.z + dn.y) + w2 * (up.y + dn.z);
     highp float den = w0 + w1 + w2;
-    if (d0 > 0.08) {
-        highp float xL2 = clamp(x - 2.0 * dx, 0.0, 1.0);
-        highp float xR2 = clamp(x + 2.0 * dx, 0.0, 1.0);
-        float yUR2 = texture(uTexY, vec2(xR2, yUpPos)).r;
-        float yDL2 = texture(uTexY, vec2(xL2, yDnPos)).r;
-        float yUL2 = texture(uTexY, vec2(xL2, yUpPos)).r;
-        float yDR2 = texture(uTexY, vec2(xR2, yDnPos)).r;
-        highp float d3 = abs(yUR2 - yDL2) + 0.04;
-        highp float d4 = abs(yUL2 - yDR2) + 0.04;
-        highp float w3 = 1.0 / (0.00002 + d3 * d3);
-        highp float w4 = 1.0 / (0.00002 + d4 * d4);
-        num += w3 * (yUR2 + yDL2) + w4 * (yUL2 + yDR2);
-        den += w3 + w4;
-    }
-    return clamp(num * (0.5 / den), min(yUp, yDn), max(yUp, yDn));
+    highp float gap = yDnPos - yUpPos;
+    highp float far = texture(uTexY, vec2(x, yUpPos - gap)).r + texture(uTexY, vec2(x, yDnPos + gap)).r;
+    highp float y = num * (0.5 / den) + CURVE * (yUp + yDn - far);
+    return clamp(y, min(yUp, yDn) - OVERSHOOT, max(yUp, yDn) + OVERSHOOT);
 }
 
 #ifdef HISTORY
@@ -126,6 +132,46 @@ highp vec3 frameChroma(highp float x, highp float py) {
     vec2 prev = vec2(texture(uPrevU, tc).r, texture(uPrevV, tc).r);
     vec2 d = abs(cur - prev);
     return vec3(cur, smoothstep(CHROMA_STILL, CHROMA_MOVED, max(d.x, d.y)));
+}
+#endif
+
+#ifdef NEXT
+// Trois pixels de la ligne `py`, deux par deux
+vec2 linePair(sampler2D t, highp float x, highp float py, highp float dx) {
+    return vec2(texture(t, vec2(x - 0.5 * dx, py)).r, texture(t, vec2(x + 0.5 * dx, py)).r);
+}
+float still(vec2 a, vec2 b) { vec2 d = abs(a - b); return 1.0 - smoothstep(LUMA_STILL, LUMA_MOVED, max(d.x, d.y)); }
+float still2(vec2 a, vec2 b, vec2 c, vec2 e) {
+    vec2 d = max(abs(a - b), abs(c - e));
+    return 1.0 - smoothstep(LUMA_STILL, LUMA_MOVED, max(d.x, d.y));
+}
+// 1 : la ligne `o` s'insère entre `up` et `dn` ; 0 : elle fait une dent
+float fits(vec2 o, vec2 up, vec2 dn) {
+    vec2 t = 0.5 * (abs(2.0 * o - up - dn) - abs(up - dn));
+    return 1.0 - smoothstep(TOOTH_OK, TOOTH_BAD, max(t.x, t.y));
+}
+
+// Ligne de l'autre trame : x = luminance, y = part à reconstruire
+vec2 otherLine(highp float x, highp float yPos, highp float yUpPos, highp float yDnPos, highp float dx, vec2 zones) {
+    vec2 up = linePair(uTexY, x, yUpPos, dx), dn = linePair(uTexY, x, yDnPos, dx), own = linePair(uTexY, x, yPos, dx);
+    float before = 0.0, after = 0.0, whole = 0.0;
+    vec2 old = own, next = own;
+    if (zones.x > 0.0) {
+        before = zones.x * still2(up, linePair(uPrevY, x, yUpPos, dx), dn, linePair(uPrevY, x, yDnPos, dx));
+        if (before > 0.0) { old = linePair(uPrevY, x, yPos, dx); whole = before * still(own, old); }
+    }
+    if (zones.y > 0.0 && whole < 0.999) {
+        after = zones.y * still2(up, linePair(uNextY, x, yUpPos, dx), dn, linePair(uNextY, x, yDnPos, dx));
+        if (after > 0.0) { next = linePair(uNextY, x, yPos, dx); whole = max(whole, after * still(own, next)); }
+    }
+    bool first = uKeptFirst != 0;
+    float ownPart = max(whole, (first ? after : before) * fits(own, up, dn));
+    float farPart = (1.0 - ownPart) * (first ? before : after) * fits(first ? old : next, up, dn);
+    float rebuilt = 1.0 - ownPart - farPart;
+    float y = 0.0;
+    if (ownPart > 0.0) y += ownPart * texture(uTexY, vec2(x, yPos)).r;
+    if (farPart > 0.0) y += farPart * (first ? texture(uPrevY, vec2(x, yPos)).r : texture(uNextY, vec2(x, yPos)).r);
+    return vec2(y, rebuilt);
 }
 #endif
 
@@ -150,8 +196,11 @@ void main() {
         v = uv.y;
     } else {
 #ifdef HISTORY
-        vec2 zone = textureLod(uMotion, vTexCoord, ZONE_LOD).rg;
+        vec3 zone = textureLod(uMotion, vTexCoord, ZONE_LOD).rgb;
         float zoneMoved = smoothstep(ZONE_STILL, ZONE_MOVED, zone.r / max(zone.g, 0.004));
+#ifdef NEXT
+        float zoneMoves = smoothstep(ZONE_STILL, ZONE_MOVED, zone.b / max(zone.g, 0.004));
+#endif
 #endif
         highp float dx = 1.0 / uSourceSize.x;
         highp float dy = 1.0 / uSourceSize.y;
@@ -167,6 +216,11 @@ void main() {
             highp float yDnPos = clamp((float(line + 1) + 0.5) * dy, 0.0, 1.0);
 #ifdef HISTORY
             highp float yPos = clamp((float(line) + 0.5) * dy, 0.0, 1.0);
+#ifdef NEXT
+            vec2 other = otherLine(vTexCoord.x, yPos, yUpPos, yDnPos, dx, 1.0 - vec2(zoneMoved, zoneMoves));
+            y = other.x;
+            if (other.y > 0.001) y += other.y * ela(vTexCoord.x, dx, yUpPos, yDnPos);
+#else
             float blend = zoneMoved;
             if (zoneMoved < 1.0) {
                 float change = lumaChangeAt(vTexCoord.x, yPos, dx);
@@ -181,6 +235,7 @@ void main() {
                 float yEla = ela(vTexCoord.x, dx, yUpPos, yDnPos);
                 y = (blend >= 0.999) ? yEla : mix(texture(uTexY, vec2(vTexCoord.x, yPos)).r, yEla, blend);
             }
+#endif
 #else
             y = ela(vTexCoord.x, dx, yUpPos, yDnPos);
 #endif
@@ -189,6 +244,14 @@ void main() {
         highp vec3 both = vec3(0.0, 0.0, 1.0);
         if (zoneMoved < 1.0) both = frameChroma(vTexCoord.x, (float(line) + 0.5) * dy);
         float colorMoved = max(zoneMoved, both.z);
+#ifdef NEXT
+        if (colorMoved > 0.0 && zoneMoves < 1.0) {
+            highp vec2 tc = vec2(vTexCoord.x, (float(line) + 0.5) * dy);
+            both.xy = vec2(texture(uTexU, tc).r, texture(uTexV, tc).r);
+            vec2 d = abs(vec2(both.xy) - vec2(texture(uNextU, tc).r, texture(uNextV, tc).r));
+            colorMoved = min(colorMoved, max(zoneMoves, smoothstep(CHROMA_STILL, CHROMA_MOVED, max(d.x, d.y))));
+        }
+#endif
         highp vec2 uv = both.xy;
         if (colorMoved > 0.0) uv = mix(uv, fieldChroma(vTexCoord.x, line, keptParity), colorMoved);
 #else

@@ -94,6 +94,21 @@ export class LumaGrid {
   }
 }
 
+/** Changement de plan entre deux grilles ; le contraste est celui de [grid], la plus récente. */
+function cut(grid: Uint8Array, prev: Uint8Array): boolean {
+  let sum = 0, diff = 0, contrast = 0, fixed = 0;
+  for (let i = 0; i < POINTS; i++) { const v = grid[i]!; sum += v; diff += Math.abs(v - prev[i]!); }
+  const mean = Math.floor(sum / POINTS);
+  for (let i = 0; i < POINTS; i++) contrast += Math.abs(grid[i]! - mean);
+  const still = Math.min(6, Math.max(2, Math.floor(Math.floor(contrast / POINTS) / 4)));
+  for (let i = 0; i < POINTS; i++) if (Math.abs(grid[i]! - prev[i]!) <= still) fixed++;
+  return fixed < (contrast < 8 * POINTS ? 0.5 : 0.3) * POINTS && (diff > 20 * POINTS || diff > 0.5 * contrast + POINTS);
+}
+/** FEAT-099 — = `NextImage` : l'image [next] complète-t-elle celle de [pts] ? */
+export function follows(pts: number, now: LumaGrid, nextPts: number, next: LumaGrid): boolean {
+  return nextPts > pts && nextPts - pts <= MAX_GAP && now.width === next.width && now.height === next.height && !cut(next.values, now.values);
+}
+
 /** L'image d'avant peut-elle servir ? Pas après un saut, un trou, une autre définition ni un changement de plan. */
 export class FieldHistory {
   private grid = new Uint8Array(POINTS); private prev = new Uint8Array(POINTS); private last: number | null = null; private size = "";
@@ -113,14 +128,9 @@ export class FieldHistory {
   }
   private evaluate(pts: number, width: number, height: number): boolean {
     const size = `${width}x${height}`, follows = this.last !== null && pts > this.last && pts - this.last <= MAX_GAP && size === this.size;
-    let sum = 0, diff = 0, contrast = 0, fixed = 0;
-    for (let i = 0; i < POINTS; i++) { const v = this.grid[i]!; sum += v; diff += Math.abs(v - this.prev[i]!); }
-    const mean = Math.floor(sum / POINTS);
-    for (let i = 0; i < POINTS; i++) contrast += Math.abs(this.grid[i]! - mean);
-    const still = Math.min(6, Math.max(2, Math.floor(Math.floor(contrast / POINTS) / 4)));
-    for (let i = 0; i < POINTS; i++) if (Math.abs(this.grid[i]! - this.prev[i]!) <= still) fixed++;
+    const other = cut(this.grid, this.prev);
     this.last = pts; this.size = size;
-    return follows && !(fixed < (contrast < 8 * POINTS ? 0.5 : 0.3) * POINTS && (diff > 20 * POINTS || diff > 0.5 * contrast + POINTS));
+    return follows && !other;
   }
   reset() { this.last = null; }
 }

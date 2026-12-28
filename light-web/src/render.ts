@@ -7,7 +7,7 @@ import leger from "../../light/src/main/assets/shaders/light.frag";
 import motion from "../../light/src/main/assets/shaders/yuv_motion.frag";
 import grain from "../../light/src/main/assets/shaders/grain_temporal.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
-import { FieldChooser, FieldHistory, GrainHistory, LumaGrid, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
+import { FieldChooser, FieldHistory, follows, GrainHistory, LumaGrid, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
 import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, PROFILES, screenMatrix, upscaleScissorRect, type Profile } from "./core/image.ts";
 import type { Frame } from "./protocol.ts";
 
@@ -23,6 +23,7 @@ const variant = (text: string, name: string) => text.replace("\n", `\n#define ${
 /** Compléments d'un filtre : refusés par le navigateur, l'image se fait sans eux. */
 const EXTRAS = {
   comb: ["zones fixes des images entrelacées", variant(yuv, "HISTORY")], motion: ["zones fixes des images entrelacées", motion], grain: ["réduction du grain", grain],
+  next: ["trames de l'image suivante", variant(variant(yuv, "NEXT"), "HISTORY")], motionNext: ["trames de l'image suivante", variant(motion, "NEXT")], grainNext: ["grain d'après l'image suivante", variant(grain, "NEXT")],
   wide: ["grain des images entrelacées", variant(source, "WIDE")], vertical: ["piqué vertical", variant(source, "VERTICAL")],
 } as const;
 type Extra = keyof typeof EXTRAS;
@@ -32,22 +33,26 @@ interface Target { texture: WebGLTexture; buffer: WebGLFramebuffer; width: numbe
 export class Renderer {
   private gl: WebGL2RenderingContext;
   private canvas: HTMLCanvasElement;
-  /** Plans Y, U, V de l'image à l'écran, puis de celle d'avant. */
-  private planes: WebGLTexture[]; private before: WebGLTexture[];
+  /** Plans Y, U, V de l'image à l'écran, de celle d'avant, et de la suivante. */
+  private planes: WebGLTexture[]; private before: WebGLTexture[]; private after: WebGLTexture[];
   private direct: Program;
   private anime: { source: Program; upscale: Program } | null = null;
   private light: Program | null = null;
   private extras = new Map<Extra, Program | null>();
   /** Carte de mouvement, et les deux dernières images débruitées. */
   private motion: Target | null = null; private grains: Target[] = []; private grainShown = 0; private grainAlone = false;
-  private chooser = new FieldChooser(); private whole = new WholeFrames(); private soft = new SoftEdges(); private history = new FieldHistory(); private grain = new GrainHistory(); private lumaGrid = new LumaGrid();
+  private chooser = new FieldChooser(); private whole = new WholeFrames(); private soft = new SoftEdges(); private history = new FieldHistory(); private grain = new GrainHistory(); private lumaGrid = new LumaGrid(); private aheadGrid = new LumaGrid();
+  /** FEAT-100 : quantificateur de chaque macrobloc de l'image à l'écran. */
+  private quant: WebGLTexture; private hasQuant = false;
+  /** Image dont les plans sont dans [after] ; elle complète celle à l'écran (FEAT-099), et aussi ses trames. */
+  private ahead: Frame | null = null; private nextUsable = false; private nextFields = false; private keptFirst = true;
   /** L'image d'avant dit quelles zones de celle-ci sont fixes. */
   private comparable = false;
   /** Part de l'image montrée d'origine, à gauche (« Avant / Après ») ; null : aucune. */
   private split: number | null = null;
   private original = false; private smpte = true;
-  /** Images désentrelacées, entières malgré leur marque, trame basse, sans image d'avant, tissées : pour le journal. */
-  counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0 };
+  /** Images désentrelacées, entières malgré leur marque, trame basse, sans image d'avant, tissées, avec image suivante : pour le journal. */
+  counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
   private screen: Program | null = null;
   private targets: Target[] = [];
   private width = 0;
@@ -71,7 +76,8 @@ export class Renderer {
       -1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1]), gl.STATIC_DRAW);
     for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 2, gl.FLOAT, false, 16, i * 8); }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    [this.planes, this.before] = [0, 1].map(() => [0, 1, 2].map(() => gl.createTexture()!)) as [WebGLTexture[], WebGLTexture[]];
+    this.quant = gl.createTexture()!; this.bind(0, this.quant); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth();
+    [this.planes, this.before, this.after] = [0, 1, 2].map(() => [0, 1, 2].map(() => gl.createTexture()!)) as [WebGLTexture[], WebGLTexture[], WebGLTexture[]];
   }
 
   get profile(): Profile { return this.wanted; }
@@ -105,9 +111,10 @@ export class Renderer {
     const tried = new Set<string>(), reduced = this.onReduced;
     this.onReduced = (what) => { if (!tried.has(what)) reduced(what); tried.add(what); };
     let pts = 0;
-    for (const p of ["puriste", "leger", "anime90s"] as const) for (const field of [0, 1, 1] as const) { this.wanted = p; this.draw({ buffer, width: 720, height: 480, pts: (pts += 3_000), duration: 0, bt709: false, field }); }
+    const black = (field: 0 | 1): Frame => ({ buffer, width: 720, height: 480, pts: (pts += 3_000), duration: 0, bt709: false, field });
+    for (const p of ["puriste", "leger", "anime90s"] as const) for (const field of [0, 1, 1, 1] as const) { this.wanted = p; const now = black(field); this.draw(now, field ? { ...now, pts: pts + 3_000 } : null); }
     this.extra("vertical");
-    this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0 };
+    this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
     this.onRefused = tell;
     this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile);
     this.gl.flush();
@@ -171,25 +178,42 @@ export class Renderer {
     }
   }
 
-  draw(f: Frame) {
+  /** Plans de [f] dans les textures [to], et sa grille. */
+  private upload(f: Frame, to: WebGLTexture[], grid: LumaGrid) {
     const gl = this.gl, c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1, y = f.width * f.height, data = new Uint8Array(f.buffer);
-    const fresh = f.width !== this.width || f.height !== this.height;
-    if (fresh) { this.release(); this.releaseGrain(); if (this.motion) this.drop([this.motion]); this.motion = null; }
-    [this.planes, this.before] = [this.before, this.planes];
-    ([[f.width, f.height, 0], [c, ch, y], [c, ch, y + c * ch]] as const).forEach(([w, h, o], i) => {
-      if (fresh) for (const p of [this.before, this.planes]) { this.bind(i, p[i]!); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth(); }
-      this.bind(i, this.planes[i]!);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, data, o);
-    });
+    ([[f.width, f.height, 0], [c, ch, y], [c, ch, y + c * ch]] as const).forEach(([w, h, o], i) => { this.bind(i, to[i]!); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, data, o); });
+    grid.sample(f.width, f.height, data.subarray(0, y));
+  }
+
+  /** [after] : l'image suivante si elle est déjà décodée ; elle doit rester intacte jusqu'à son tour. */
+  draw(f: Frame, after: Frame | null = null) {
+    const gl = this.gl;
+    if (f.width !== this.width || f.height !== this.height) {
+      this.release(); this.releaseGrain(); if (this.motion) this.drop([this.motion]); this.motion = null; this.ahead = null;
+      const c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1;
+      for (const set of [this.planes, this.before, this.after]) set.forEach((p, i) => { this.bind(i, p); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, i ? c : f.width, i ? ch : f.height, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth(); });
+    }
+    if (this.ahead === f) {
+      [this.before, this.planes, this.after] = [this.planes, this.after, this.before]; [this.lumaGrid, this.aheadGrid] = [this.aheadGrid, this.lumaGrid];
+    } else { [this.planes, this.before] = [this.before, this.planes]; this.upload(f, this.planes, this.lumaGrid); }
     this.width = f.width; this.height = f.height; this.bt709 = f.bt709;
+    if ((this.hasQuant = !!f.quant)) {                                                     // FEAT-100 : à la suite des plans
+      const c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1, cols = (f.width + 15) >> 4, rows = (f.height + 15) >> 4;
+      this.bind(0, this.quant); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cols, rows, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(f.buffer, f.width * f.height + 2 * c * ch, cols * rows));
+    }
+    this.ahead = after && after.width === f.width && after.height === f.height ? after : null;
+    if (this.ahead) this.upload(this.ahead, this.after, this.aheadGrid);
+    this.nextUsable = !!this.ahead && !this.ahead.field === !f.field && follows(f.pts, this.lumaGrid, this.ahead.pts, this.aheadGrid);
+    if (this.nextUsable) this.counts.next++;
     // = `DeinterlaceRule` (FEAT-095) : TFF/BFF symétrique, weave par image sans peigne (3/4), trame demandée même pour une image entière
     const alternate = f.field !== 0 && this.chooser.keepBottom(f.pts), entire = f.field !== 0 && this.whole.whole(f.pts);
-    const keepTop = f.field === 1 ? !alternate : alternate;
-    const weave = !entire && f.field !== 0 && this.chooser.sameDrawing(f.pts);
-    this.field = f.field === 0 || entire ? 0 : weave ? (keepTop ? 3 : 4) : (keepTop ? 1 : 2);
-    const luma = data.subarray(0, y);
-    this.lumaGrid.sample(f.width, f.height, luma);
-    if (this.field) this.comparable = this.history.followsGrid(f.pts, this.lumaGrid); else { this.history.reset(); this.comparable = false; }
+    const keepTop = f.field === 1 ? !alternate : alternate, fields = f.field !== 0 && !entire;
+    if (fields) this.comparable = this.history.followsGrid(f.pts, this.lumaGrid); else { this.history.reset(); this.comparable = false; }
+    // FEAT-099 S4 : l'image suivante connue, chaque zone est décidée pour elle-même, plus l'image entière
+    this.nextFields = fields && this.comparable && this.nextUsable && !!this.extra("motionNext") && !!this.extra("next");
+    const weave = fields && !this.nextFields && this.chooser.sameDrawing(f.pts);
+    this.keptFirst = !alternate;
+    this.field = !fields ? 0 : weave ? (keepTop ? 3 : 4) : (keepTop ? 1 : 2);
     this.soft.image(!this.field); this.grain.frameGrid(f.pts, !this.field, this.lumaGrid);
     if (this.field) { this.counts.fields++; if (alternate) this.counts.bottom++; if (weave) this.counts.weave++; if (!this.comparable) this.counts.alone++; } else if (entire) this.counts.whole++;
     if (this.soft.strength > 0) this.counts.sharp++;
@@ -228,16 +252,17 @@ export class Renderer {
   /** Image en couleurs à la définition du DVD ; entrelacée, ses zones fixes gardent leurs deux trames (sauf weave 3/4). */
   private drawRgb() {
     const needMotion = this.field === 1 || this.field === 2;
-    const comb = needMotion && this.comparable && this.extra("comb"), moving = comb && this.extra("motion"), gl = this.gl;
+    const next = needMotion && this.nextFields, comb = needMotion && this.comparable && this.extra(next ? "next" : "comb"), moving = comb && this.extra(next ? "motionNext" : "motion"), gl = this.gl;
     if (comb && moving) try {
-      this.motion ??= this.target((this.width + 7) >> 3, (this.height + 7) >> 3, gl.RG8, 3);
+      this.motion ??= this.target((this.width + 7) >> 3, (this.height + 7) >> 3, gl.RGBA8, 3);
       this.pass(moving, this.motion, IDENTITY, (gl, at) => {
         this.bind(0, this.planes[0]!); gl.uniform1i(at("uTexY"), 0); this.bind(1, this.before[0]!); gl.uniform1i(at("uPrevY"), 1); gl.uniform2f(at("uSourceSize"), this.width, this.height);
+        if (next) { this.bind(2, this.after[0]!); gl.uniform1i(at("uNextY"), 2); gl.uniform1i(at("uDeinterlace"), this.field); }
       });
       this.bind(0, this.motion.texture); gl.generateMipmap(gl.TEXTURE_2D);
       this.drawYuv(this.targets[0]!, IDENTITY, comb);
       return;
-    } catch (e) { this.reduce("comb", e); }
+    } catch (e) { this.nextFields = false; this.reduce("comb", e); }
     this.drawYuv(this.targets[0]!, IDENTITY);
   }
 
@@ -248,6 +273,7 @@ export class Renderer {
   private pass(p: Program, to: Target | null, matrix: number[], set: (gl: WebGL2RenderingContext, at: Program["at"]) => void) {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, to?.buffer ?? null);
+    if (to) gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);                 // entièrement redessinée : rien à relire
     gl.viewport(0, 0, to?.width ?? this.canvas.width, to?.height ?? this.canvas.height);
     gl.useProgram(p.program);
     gl.uniformMatrix4fv(p.at("uTexMatrix"), false, matrix);
@@ -259,6 +285,7 @@ export class Renderer {
     this.pass(comb ?? this.direct, to, matrix, (gl, at) => {
       ["uTexY", "uTexU", "uTexV"].forEach((name, i) => { this.bind(i, this.planes[i]!); gl.uniform1i(at(name), i); });
       if (comb) { ["uPrevY", "uPrevU", "uPrevV"].forEach((name, i) => { this.bind(3 + i, this.before[i]!); gl.uniform1i(at(name), 3 + i); }); this.bind(6, this.motion!.texture); gl.uniform1i(at("uMotion"), 6); }
+      if (comb && this.nextFields) { ["uNextY", "uNextU", "uNextV"].forEach((name, i) => { this.bind(7 + i, this.after[i]!); gl.uniform1i(at(name), 7 + i); }); gl.uniform1i(at("uKeptFirst"), this.keptFirst ? 1 : 0); }
       gl.uniformMatrix3fv(at("uColorMatrix"), false, this.bt709 ? BT709 : BT601);
       gl.uniform2f(at("uSourceSize"), this.width, this.height);
       gl.uniform1i(at("uDeinterlace"), this.field);
@@ -286,13 +313,18 @@ export class Renderer {
     const step = this.grain.step(!!p && this.grains.length === 2);
     if (step === "off") return rgb;
     if (step === "reuse") return this.grainAlone ? rgb : this.grains[this.grainShown]!;
-    // sans image d'avant, rien n'est débruité : l'image reste telle quelle, sa copie sert à la suivante
-    this.grainAlone = step === "start";
+    // sans image d'avant ni suivante, rien n'est débruité : l'image reste telle quelle, sa copie sert à la suivante
+    const next = this.nextUsable ? this.extra("grainNext") : null;
+    this.grainAlone = step === "start" && !next;
     const old = this.grains[this.grainShown]!, out = this.grains[(this.grainShown = 1 - this.grainShown)]!;
-    this.pass(p!, out, IDENTITY, (gl, at) => {
+    this.pass(next ?? p!, out, IDENTITY, (gl, at) => {
       this.bind(1, old.texture); gl.uniform1i(at("uHistory"), 1); this.bind(0, rgb.texture); gl.uniform1i(at("uTexture"), 0);
       gl.uniform2f(at("uTexelStep"), 1 / this.width, 1 / this.height);
       gl.uniform1f(at("uStrength"), step === "start" ? 0 : this.field ? ANIME_90S.GRAIN_STRENGTH_INTERLACED : ANIME_90S.GRAIN_STRENGTH);
+      if (!next) return;
+      ["uNextY", "uNextU", "uNextV"].forEach((name, i) => { this.bind(2 + i, this.after[i]!); gl.uniform1i(at(name), 2 + i); });
+      gl.uniformMatrix3fv(at("uColorMatrix"), false, this.bt709 ? BT709 : BT601); gl.uniform2f(at("uNextRow"), 1, 0);          // même sens de lignes que les plans
+      gl.uniform1f(at("uChromaShift"), this.field ? 0 : 0.5); gl.uniform1f(at("uAhead"), ANIME_90S.GRAIN_AHEAD);
     });
     return this.grainAlone ? rgb : out;
   }
@@ -307,6 +339,7 @@ export class Renderer {
       gl.uniform1f(at("uChromaSharpen"), ANIME_90S.CHROMA_SHARPEN);
       if (sharp) gl.uniform1f(at("uVertical"), this.soft.strength * ANIME_90S.VERTICAL_SHARPEN);
       gl.uniform1i(at("uBt709"), this.bt709 ? 1 : 0);
+      this.bind(1, this.quant); gl.uniform1i(at("uQuant"), 1); gl.uniform1i(at("uHasQuant"), this.hasQuant ? 1 : 0); gl.uniform2f(at("uQuantRow"), 1, 0);
       this.color(gl, at, ANIME_90S);
     });
     const [sx, sy, sw2, sh2] = upscaleScissorRect(w, h, this.smpte);
