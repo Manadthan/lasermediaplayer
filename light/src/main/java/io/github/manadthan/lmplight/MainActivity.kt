@@ -1451,7 +1451,11 @@ class MainActivity : Activity() {
         val pinned = offline.findPinned(target.key)
         val url = "https://www.googleapis.com/drive/v3/files/${target.key}?alt=media"
         val fetcher = if (pinned != null) FileRangeFetcher(pinned.isoFile) else DriveRangeFetcher(url, auth)
-        val reader = BlockCachedReader(fetcher, if (pinned != null) pinned.isoFile.length() else target.size)
+        val reader = BlockCachedReader(
+            fetcher,
+            if (pinned != null) pinned.isoFile.length() else target.size,
+            onWarn = { LightLog.w(it) },
+        )
         val audio = MenuAc3Audio().also { menuAudio = it }
         val genericMainTitles = if (d.episodes.isEmpty()) d.genericTitles().map { it.title }.toSet() else emptySet()
         val frameLock = Any()
@@ -1628,6 +1632,7 @@ class MainActivity : Activity() {
                     auxFiles = aux,
                     paused = { offlinePaused },
                     cancelled = { offlineCancel },
+                    version = target.obj.etag,
                     onProgress = { done, total ->
                         val pct = if (total > 0) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
                         if (pct != offlinePercent) {

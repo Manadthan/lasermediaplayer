@@ -137,12 +137,16 @@ JNIEXPORT jint JNICALL FN(nativeRenderSurface)(JNIEnv *env, jclass c, jobject su
     (void) c;
 #ifdef __ANDROID__
     const uint8_t *src = data ? (const uint8_t *) (*env)->GetDirectBufferAddress(env, data) : NULL;
+    jlong cap = data ? (*env)->GetDirectBufferCapacity(env, data) : 0;
     ANativeWindow *win;
     ANativeWindow_Buffer buf;
     int y, cw = (w + 1) / 2, ch = (h + 1) / 2, dys, duvs;
+    int64_t need;
     uint8_t *dst, *dv, *du;
     const uint8_t *su, *sv;
-    if (!src || !surface || w <= 0 || h <= 0) return -1;
+    if (!src || !surface || w <= 0 || h <= 0 || ystride < w || uvstride < cw) return -1;
+    need = (int64_t) ystride * h + (int64_t) uvstride * ch + (int64_t) (ch - 1) * uvstride + cw;
+    if (cap < need) return -1;
     win = ANativeWindow_fromSurface(env, surface);
     if (!win) return -2;
     if (ANativeWindow_setBuffersGeometry(win, w, h, 0x32315659 /* HAL_PIXEL_FORMAT_YV12 */) != 0) {
@@ -150,7 +154,11 @@ JNIEXPORT jint JNICALL FN(nativeRenderSurface)(JNIEnv *env, jclass c, jobject su
         return -3;
     }
     if (ANativeWindow_lock(win, &buf, NULL) != 0) { ANativeWindow_release(win); return -4; }
-    if (buf.width < w || buf.height < h) { ANativeWindow_unlockAndPost(win); ANativeWindow_release(win); return -5; }
+    if (buf.format != 0x32315659 || !buf.bits || buf.width < w || buf.height < h || buf.stride < w) {
+        ANativeWindow_unlockAndPost(win);
+        ANativeWindow_release(win);
+        return -5;
+    }
     dst = (uint8_t *) buf.bits;
     dys = buf.stride;
     duvs = ((dys / 2) + 15) & ~15;                  /* YV12 : pas de chrominance aligné sur 16 */

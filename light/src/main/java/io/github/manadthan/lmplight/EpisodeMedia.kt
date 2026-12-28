@@ -163,9 +163,23 @@ class DriveFileDataSource(
         val total = if (code == 206) c.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull() else null
         var n = c.getHeaderField("Content-Length")?.toLongOrNull() ?: total?.let { it - position } ?: C.LENGTH_UNSET.toLong()
         if (code == 200 && position > 0) {                       // plage ignorée par le serveur : sauter le début
+            val inp = c.inputStream
             var skip = position
-            while (skip > 0) { val k = c.inputStream.skip(skip); if (k <= 0) break; skip -= k }
-            if (n != C.LENGTH_UNSET.toLong()) n -= position
+            val trash = ByteArray(8192)
+            while (skip > 0) {
+                val k = inp.skip(skip)
+                if (k > 0) {
+                    skip -= k
+                } else {
+                    val r = inp.read(trash, 0, minOf(skip, trash.size.toLong()).toInt())
+                    if (r < 0) {
+                        c.disconnect()
+                        throw IOException("fin de flux avant la position demandée ($position)")
+                    }
+                    skip -= r
+                }
+            }
+            if (n != C.LENGTH_UNSET.toLong()) n = (n - position).coerceAtLeast(0L)
         }
         if (length != C.LENGTH_UNSET.toLong()) n = if (n == C.LENGTH_UNSET.toLong()) length else minOf(n, length)
         conn = c
@@ -191,7 +205,8 @@ class DriveFileDataSource(
         if (length == 0) return 0
         if (left == 0L) return C.RESULT_END_OF_INPUT
         val want = if (left == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), left).toInt()
-        val n = stream!!.read(buffer, offset, want)
+        val s = stream ?: throw IOException("flux Google Drive fermé")
+        val n = s.read(buffer, offset, want)
         if (n < 0) {
             if (left != C.LENGTH_UNSET.toLong()) throw IOException("réponse tronquée de Google Drive")
             return C.RESULT_END_OF_INPUT

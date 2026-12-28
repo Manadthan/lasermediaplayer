@@ -116,23 +116,34 @@ class LightOfflineStore(
         paused: () -> Boolean = { false },
         cancelled: () -> Boolean = { false },
         chunkBytes: Int = DEFAULT_CHUNK,
+        version: String? = null,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): PinnedVolume {
         val id = dirId(isoKey)
-        val existingPartialDir = findPartial(isoKey)?.partFile?.parentFile
+        val existingPartial = findPartial(isoKey)
+        val existingPartialDir = existingPartial?.partFile?.parentFile
         val dir = existingPartialDir ?: File(targetRoot(), id)
         dir.mkdirs()
         val safeName = isoName.substringAfterLast('/').ifBlank { "$id.iso" }
         val partName = "$safeName.part"
         val partFile = File(dir, partName)
+        val versionFile = File(dir, PARTIAL_VERSION_FILE)
         val finalIso = File(dir, safeName)
-        val already = if (partFile.isFile) partFile.length() else 0L
+        val versionMatches = version == null || (versionFile.isFile && runCatching { versionFile.readText(Charsets.UTF_8).trim() }.getOrNull() == version)
+        val sizeMatches = existingPartial == null || existingPartial.bytesTotal == totalBytes
+        val already = if (partFile.isFile && partFile.length() <= totalBytes && sizeMatches && versionMatches) {
+            partFile.length()
+        } else {
+            if (partFile.exists()) partFile.delete()
+            0L
+        }
         val auxTotal = auxFiles.sumOf { it.second.first }
         val needed = (totalBytes - already).coerceAtLeast(0L) + auxTotal + SPACE_MARGIN_BYTES
         val avail = freeBytes()
         if (avail < needed) throw InsufficientSpaceException(needed, avail)
 
         OfflineStore.writePartial(dir, isoKey, title, partName, totalBytes)
+        if (version != null) versionFile.writeText(version, Charsets.UTF_8) else if (versionFile.exists()) versionFile.delete()
         var done = already
         onProgress(done, totalBytes)
         RandomAccessFile(partFile, "rw").use { raf ->
@@ -159,28 +170,35 @@ class LightOfflineStore(
             if (out.isFile && out.length() == size) continue
             val tmp = File(mediaDir, "${out.name}.part")
             var off = 0L
-            tmp.outputStream().use { os ->
-                while (off < size) {
-                    while (paused() && !cancelled()) Thread.sleep(150)
-                    if (cancelled()) { tmp.delete(); throw DownloadCancelledException() }
-                    val want = minOf(chunkBytes.toLong(), size - off)
-                    var got = 0L
-                    auxFetcher.fetch(off, want) { b, o, len ->
-                        os.write(b, o, len)
-                        got += len
+            try {
+                tmp.outputStream().use { os ->
+                    while (off < size) {
+                        while (paused() && !cancelled()) Thread.sleep(150)
+                        if (cancelled()) throw DownloadCancelledException()
+                        val want = minOf(chunkBytes.toLong(), size - off)
+                        var got = 0L
+                        auxFetcher.fetch(off, want) { b, o, len ->
+                            os.write(b, o, len)
+                            got += len
+                        }
+                        if (got <= 0L) throw IOException("fichier auxiliaire tronqué : ${out.name} ($off / $size)")
+                        off += got
                     }
-                    if (got <= 0L) break
-                    off += got
                 }
+                if (off != size) throw IOException("fichier auxiliaire incomplet : ${out.name} ($off / $size)")
+                if (out.exists()) out.delete()
+                if (!tmp.renameTo(out)) throw IOException("impossible de finaliser ${out.name}")
+            } catch (e: Throwable) {
+                tmp.delete()
+                throw e
             }
-            if (out.exists()) out.delete()
-            tmp.renameTo(out)
         }
         // Finalisation atomique : renomme .part → .iso, écrit meta.tsv, supprime partial.tsv
         if (finalIso.exists()) finalIso.delete()
         if (!partFile.renameTo(finalIso)) throw IOException("impossible de finaliser ${finalIso.name}")
         writeMeta(dir, isoKey, title, safeName, totalBytes)
         OfflineStore.clearPartialMeta(dir)
+        if (versionFile.exists()) versionFile.delete()
         return PinnedVolume(id, isoKey, title, finalIso, mediaDir, totalBytes)
     }
 
@@ -214,12 +232,13 @@ class LightOfflineStore(
         )
         tmp.writeText(lines.joinToString("\n"), Charsets.UTF_8)
         if (target.exists()) target.delete()
-        tmp.renameTo(target)
+        if (!tmp.renameTo(target)) throw IOException("impossible d'écrire ${OfflineStore.META_FILE}")
     }
 
     companion object {
         const val DEFAULT_CHUNK = 1024 * 1024
         const val SPACE_MARGIN_BYTES = 200L * 1024 * 1024
+        const val PARTIAL_VERSION_FILE = "partial.version"
 
         fun dirId(isoKey: String): String =
             isoKey.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48).ifEmpty { "vol" } + "_" + isoKey.hashCode().toUInt().toString(16)
