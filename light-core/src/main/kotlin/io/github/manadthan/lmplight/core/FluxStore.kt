@@ -50,9 +50,10 @@ class DiskStorage internal constructor(private val cache: FlacDiskCache, val key
     private val part = File(cache.dir, "$key.part")
     private val mapFile = File(cache.dir, "$key.map")
     private val present = BitSet(blockCount)
+    private val fallback = HashMap<Long, ByteArray>()
     private var raf: RandomAccessFile
     private var complete: Boolean
-    override val memoryBytes get() = 0L
+    override val memoryBytes: Long get() = fallback.values.sumOf { it.size.toLong() }
     override val evictable get() = false
 
     init {
@@ -72,31 +73,61 @@ class DiskStorage internal constructor(private val cache: FlacDiskCache, val key
     /** Lu entièrement depuis le cache (aucune requête). */
     val wasComplete: Boolean = complete
 
-    @Synchronized override fun has(block: Long) = block in 0 until blockCount && present.get(block.toInt())
+    @Synchronized override fun has(block: Long) =
+        block in 0 until blockCount && (present.get(block.toInt()) || fallback.containsKey(block))
+
     @Synchronized override fun put(block: Long, data: ByteArray) {
         if (complete || has(block)) return
-        raf.seek(block * this.block); raf.write(data)
-        present.set(block.toInt())
-        if (present.cardinality() == blockCount) finish()
+        try {
+            raf.seek(block * this.block); raf.write(data)
+            present.set(block.toInt())
+            if (present.cardinality() == blockCount) finish()
+        } catch (_: java.io.IOException) {
+            // Repli mémoire si le disque est plein ou indisponible en cours de lecture
+            fallback[block] = data.copyOf()
+        }
     }
+
     @Synchronized override fun read(block: Long, offset: Int, out: ByteArray, at: Int, length: Int) {
+        fallback[block]?.let {
+            System.arraycopy(it, offset, out, at, length)
+            return
+        }
         raf.seek(block * this.block + offset); raf.readFully(out, at, length)
     }
+
     override fun remove(block: Long) {}
-    @Synchronized override fun blocks(): List<Long> = (0 until blockCount).filter { present.get(it) }.map { it.toLong() }
+    @Synchronized override fun blocks(): List<Long> = (0 until blockCount).filter { present.get(it) || fallback.containsKey(it.toLong()) }.map { it.toLong() }
 
     private fun finish() {
+        runCatching { raf.fd.sync() }
         raf.close()
         mapFile.delete()
-        if (!part.renameTo(done)) { part.delete(); return }
+        if (!part.renameTo(done)) {
+            // Garder part exploitable si le renommage échoue : rouvrir raf au lieu de laisser un descripteur fermé
+            raf = RandomAccessFile(part, "rw")
+            return
+        }
         complete = true
+        fallback.clear()
         raf = RandomAccessFile(done, "r")
         cache.trim(keep = key)
     }
 
     @Synchronized override fun close() {
-        runCatching { raf.close() }
-        if (!complete) runCatching { mapFile.writeBytes(present.toByteArray()) }
+        if (!complete) {
+            runCatching { raf.fd.sync() }
+            runCatching { raf.close() }
+            runCatching {
+                val tmp = File(cache.dir, "$key.map.tmp")
+                tmp.writeBytes(present.toByteArray())
+                if (mapFile.exists()) mapFile.delete()
+                if (!tmp.renameTo(mapFile)) tmp.delete()
+            }
+        } else {
+            runCatching { raf.close() }
+        }
+        fallback.clear()
         cache.trim(keep = key)
     }
 }

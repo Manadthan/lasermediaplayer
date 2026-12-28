@@ -375,4 +375,29 @@ class DvdMenuNativeTest {
             assertTrue("avertissement journalisé via onWarn", warnings.any { w -> w.contains("bloc 0") })
         }
     }
+
+    /** FEAT-092 A1 : close(waitMs = 0L) ne bloque pas le fil appelant même si le lecteur réseau est lent. */
+    @Test fun feat092CloseAsyncDoesNotBlockCallingThread() {
+        val slowReader = object : DvdNavReader, AutoCloseable {
+            @Volatile var closed = false
+            override fun readAt(offset: Long, dst: ByteArray, len: Int): Int {
+                // Simule une requête HTTP lente de 1,5 s
+                val deadline = System.nanoTime() + 1_500_000_000L
+                while (!closed && System.nanoTime() < deadline) {
+                    runCatching { Thread.sleep(20) }
+                }
+                return 0
+            }
+            override fun close() { closed = true }
+        }
+        val session = DvdMenuSession(slowReader)
+        session.start()
+        Thread.sleep(30)
+        val t0 = System.nanoTime()
+        session.close(waitMs = 0L)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue("close(0) doit rendre la main en < 100 ms (mesuré ${elapsedMs} ms)", elapsedMs < 100L)
+        // Laisser le fil de fond finir proprement
+        Thread.sleep(80)
+    }
 }
