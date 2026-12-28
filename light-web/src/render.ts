@@ -161,9 +161,14 @@ export class Renderer {
     return t;
   }
 
-  /** Les [n] premières de : image convertie, image filtrée (définition du DVD), image 2×. */
+  /** Les [n] premières de : image convertie (10 bits si supporté), image filtrée (10 bits si supporté), image 2× (RGBA8). */
   private ensureTargets(n: number) {
-    for (const k of [1, 1, 2].slice(this.targets.length, n)) this.targets.push(this.target(k * this.width, k * this.height, this.gl.RGBA8));
+    for (const k of [1, 1, 2].slice(this.targets.length, n)) {
+      if (k === 1) {
+        try { this.targets.push(this.target(this.width, this.height, this.gl.RGB10_A2)); continue; } catch { /* repli RGBA8 */ }
+      }
+      this.targets.push(this.target(k * this.width, k * this.height, this.gl.RGBA8));
+    }
   }
 
   draw(f: Frame) {
@@ -301,6 +306,7 @@ export class Renderer {
       gl.uniform1f(at("uDebandStrength"), ANIME_90S.DEBAND_STRENGTH);
       gl.uniform1f(at("uChromaSharpen"), ANIME_90S.CHROMA_SHARPEN);
       if (sharp) gl.uniform1f(at("uVertical"), this.soft.strength * ANIME_90S.VERTICAL_SHARPEN);
+      gl.uniform1i(at("uBt709"), this.bt709 ? 1 : 0);
       this.color(gl, at, ANIME_90S);
     });
     const [sx, sy, sw2, sh2] = upscaleScissorRect(w, h, this.smpte);

@@ -47,13 +47,14 @@ class LightShadersParityTest {
         for (u in listOf("uTexY", "uPrevY", "uSourceSize")) assertTrue("uniform $u manquant dans yuv_motion.frag", motion.contains(u))
         assertTrue("#version seul sur la 1re ligne : #define HISTORY est inséré après", yuv.startsWith("#version 300 es\n"))
         assertTrue("yuv_render.frag doit utiliser mediump (Adreno 530)", yuv.contains("precision mediump float;"))
+        assertTrue("FEAT-094 S2 : alignement chroma MPEG-2 4:2:0 cosited", yuv.contains("vTexCoord.x + 0.5 / uSourceSize.x"))
     }
 
-    /** FEAT-046 — l'historique est en 10 bits : une lecture lowp (défaut des sampler2D) en perdrait deux. */
+    /** FEAT-046 / FEAT-094 S4 — historique 10 bits en highp et seuils luma/chroma séparés. */
     @Test fun grainShaderReadsItsHistoryInHighp() {
         val grain = findFile("light/src/main/assets/shaders/grain_temporal.frag").readText()
         for (u in listOf("uTexture", "uHistory")) assertTrue(grain.contains("uniform highp sampler2D $u;"))
-        for (u in listOf("uTexelStep", "uStrength")) assertTrue("uniform $u manquant dans grain_temporal.frag", grain.contains(u))
+        for (u in listOf("uTexelStep", "uStrength", "ZONE_STILL_Y", "ZONE_STILL_C")) assertTrue("symbole $u manquant dans grain_temporal.frag", grain.contains(u))
     }
 
     @Test fun anime90sShadersPresentAndMediump() {
@@ -61,15 +62,15 @@ class LightShadersParityTest {
         val up = findFile("light/src/main/assets/shaders/anime90s_upscale2x.frag").readText()
         assertTrue("anime90s_source.frag doit utiliser mediump", src.contains("precision mediump float;"))
         assertTrue("anime90s_upscale2x.frag doit utiliser mediump", up.contains("precision mediump float;"))
-        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "#ifdef WIDE", "#ifdef VERTICAL", "uVertical", "uChromaSharpen", "uGamutMatrix")) {
-            assertTrue("uniform $u manquant dans anime90s_source.frag", src.contains(u))
+        for (u in listOf("uTexture", "uSourceSize", "uTexelStep", "uDeblockStrength", "uDebandStrength", "#ifdef WIDE", "#ifdef VERTICAL", "uVertical", "uChromaSharpen", "uGamutMatrix", "uBt709", "dirWeight")) {
+            assertTrue("uniform/symbole $u manquant dans anime90s_source.frag", src.contains(u))
         }
-        assertTrue("FEAT-093 S1 : drapeau d'arête dans alpha", src.contains("fragColor = vec4(col, edgeFlag);"))
-        assertTrue("FEAT-093 S2 : pow gamut+gamma fusionné", src.contains("uGamma : 1.0) / 2.2"))
+        assertTrue("FEAT-096 S1 : drapeau d'arête dans alpha", src.contains("fragColor = vec4(col, edgeFlag);"))
+        assertTrue("FEAT-096 S2 : pow gamut+gamma fusionné", src.contains("uGamma : 1.0) / 2.2"))
         for (u in listOf("uTexture", "uSourceSize")) {
             assertTrue("uniform $u manquant dans anime90s_upscale2x.frag", up.contains(u))
         }
-        assertTrue("FEAT-093 S1 : early-out aplat 1 lecture", up.contains("if (mcSample.a < 0.01)"))
-        assertTrue("FEAT-093 S1 : pas de clamp UV redondant dans upscale2x", !up.contains("clamp(vTexCoord"))
+        assertTrue("FEAT-096 S1 : early-out aplat 1 lecture", up.contains("if (mcSample.a < 0.01)"))
+        assertTrue("FEAT-096 S1 : pas de clamp UV redondant dans upscale2x", !up.contains("clamp(vTexCoord"))
     }
 }

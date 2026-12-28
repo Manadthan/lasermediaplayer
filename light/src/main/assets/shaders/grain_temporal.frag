@@ -2,14 +2,12 @@
 precision highp float;
 
 // =============================================================================
-// grain_temporal.frag — FEAT-046 : débruitage temporel du profil « Anime 90s » de
-// LMP Light, à la définition du DVD ; image entrelacée : après désentrelacement (FEAT-064).
-// L'image est mélangée à la précédente déjà débruitée, là où rien ne bouge :
-//   - écart moyen des 3×3 pixels voisins : un objet peu contrasté mais étendu ;
-//   - écart du pixel lui-même : un trait d'encre fin, que la moyenne dilue.
-// Dès que l'un des deux dépasse le grain, l'image nouvelle est gardée telle quelle.
-// 10 lectures ; highp partout : sous 1/255, le mediump (FP16) et les textures lowp
-// figeraient de petits écarts dans l'historique (RGB10_A2).
+// grain_temporal.frag — FEAT-046 / FEAT-094 S4 : débruitage temporel du profil
+// « Anime 90s » de LMP Light, à la définition du DVD ; image entrelacée : après
+// désentrelacement (FEAT-064).
+// FEAT-094 S4 : seuils séparés luminance (stricts -> 0 traînée sur traits d'encre)
+// et chrominance (légèrement plus tolérants -> meilleur nettoyage du grain coloré).
+// 10 lectures ; highp partout (historique RGB10_A2).
 // =============================================================================
 
 uniform highp sampler2D uTexture;   // image à l'instant présent (RVB)
@@ -20,10 +18,17 @@ uniform float uStrength;            // part de l'image d'avant dans une zone fix
 in vec2 vTexCoord;
 out vec4 fragColor;
 
-const float ZONE_STILL = 3.0 / 255.0;
-const float ZONE_MOVED = 8.0 / 255.0;
-const float PIXEL_STILL = 7.0 / 255.0;
-const float PIXEL_MOVED = 14.0 / 255.0;
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+const float ZONE_STILL_Y  = 3.0 / 255.0;
+const float ZONE_MOVED_Y  = 8.0 / 255.0;
+const float PIXEL_STILL_Y = 7.0 / 255.0;
+const float PIXEL_MOVED_Y = 14.0 / 255.0;
+// Seuils chrominance (écart RGB - luma) : zone 3×3 plus tolérante sur le bruit coloré des aplats,
+// pixel strict (7..14/255) pour zéro traînée sur les traits fins colorés de 1 px.
+const float ZONE_STILL_C  = 4.5 / 255.0;
+const float ZONE_MOVED_C  = 11.0 / 255.0;
+const float PIXEL_STILL_C = 7.0 / 255.0;
+const float PIXEL_MOVED_C = 14.0 / 255.0;
 
 float largest(vec3 v) { return max(v.r, max(v.g, v.b)); }
 
@@ -38,9 +43,18 @@ void main() {
     if (uStrength > 0.0) {
         vec3 old = texture(uHistory, vTexCoord).rgb;
         vec3 zone = 0.25 * (change(vec2(-0.5, -0.5)) + change(vec2(0.5, -0.5)) + change(vec2(-0.5, 0.5)) + change(vec2(0.5, 0.5)));
-        float still = (1.0 - smoothstep(ZONE_STILL, ZONE_MOVED, largest(abs(zone))))
-                    * (1.0 - smoothstep(PIXEL_STILL, PIXEL_MOVED, largest(abs(cur - old))));
-        cur = mix(cur, old, uStrength * still);
+        vec3 pix = cur - old;
+
+        float zY = dot(zone, LUMA);
+        float pY = dot(pix, LUMA);
+        float zC = largest(abs(zone - vec3(zY)));
+        float pC = largest(abs(pix - vec3(pY)));
+
+        float stillY = (1.0 - smoothstep(ZONE_STILL_Y, ZONE_MOVED_Y, abs(zY)))
+                     * (1.0 - smoothstep(PIXEL_STILL_Y, PIXEL_MOVED_Y, abs(pY)));
+        float stillC = (1.0 - smoothstep(ZONE_STILL_C, ZONE_MOVED_C, zC))
+                     * (1.0 - smoothstep(PIXEL_STILL_C, PIXEL_MOVED_C, pC));
+        cur = mix(cur, old, uStrength * stillY * stillC);
     }
     fragColor = vec4(cur, 1.0);
 }
