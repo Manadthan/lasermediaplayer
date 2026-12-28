@@ -46,6 +46,9 @@ class BlockCachedReader(
     private val maxBlocks: Int = 112, // 28 Mio max
     private val prefetchAhead: Int = 8,
     private val workers: Int = 4,
+    private val retries: Int = 2,
+    private val retryDelayMs: Long = 200L,
+    private val onWarn: (String) -> Unit = {},
 ) : DvdNavReader, AutoCloseable {
     val fetchedBytes = AtomicLong(0)
     val fetchCount = AtomicLong(0)
@@ -100,14 +103,30 @@ class BlockCachedReader(
             future = inflight[idx] ?: submitLocked(idx)
             if (seqRun >= 1) scheduleWindowLocked(idx)
         }
-        val bytes = if (future != null) {
-            runCatching { future.get() }.getOrElse { ByteArray(0) }
+        var bytes = if (future != null) {
+            runCatching { future.get() }.onFailure { err ->
+                if (!closed.get()) {
+                    val cause = (err as? java.util.concurrent.ExecutionException)?.cause ?: err
+                    onWarn("Menu DVD : bloc $idx échoué (${cause.javaClass.simpleName}: ${cause.message})")
+                }
+            }.getOrElse { ByteArray(0) }
         } else {
-            fetchBlock(idx)
+            runCatching { fetchBlock(idx) }.onFailure { err ->
+                if (!closed.get()) onWarn("Menu DVD : bloc $idx échoué (${err.javaClass.simpleName}: ${err.message})")
+            }.getOrElse { ByteArray(0) }
+        }
+        var attempt = 0
+        while (bytes.isEmpty() && attempt < retries && !closed.get()) {
+            attempt++
+            if (retryDelayMs > 0L) runCatching { Thread.sleep(retryDelayMs * attempt) }
+            if (closed.get()) break
+            bytes = runCatching { fetchBlock(idx) }.onFailure { err ->
+                if (!closed.get()) onWarn("Menu DVD : bloc $idx nouvel essai $attempt/$retries échoué (${err.javaClass.simpleName})")
+            }.getOrElse { ByteArray(0) }
         }
         synchronized(cacheLock) {
             inflight.remove(idx)
-            if (bytes.isNotEmpty()) cache[idx] = bytes
+            if (bytes.isNotEmpty() && !closed.get()) cache[idx] = bytes
         }
         return bytes
     }
@@ -128,14 +147,17 @@ class BlockCachedReader(
         if (closed.get() || idx * blockSize >= totalSize) return null
         val f = runCatching {
             prefetchExec.submit<ByteArray> {
-                val data = fetchBlock(idx)
-                if (data.isNotEmpty()) {
-                    synchronized(cacheLock) {
-                        if (!closed.get()) cache[idx] = data
-                        inflight.remove(idx)
+                try {
+                    val data = fetchBlock(idx)
+                    if (data.isNotEmpty()) {
+                        synchronized(cacheLock) {
+                            if (!closed.get()) cache[idx] = data
+                        }
                     }
+                    data
+                } finally {
+                    synchronized(cacheLock) { inflight.remove(idx) }
                 }
-                data
             }
         }.getOrNull() ?: return null
         inflight[idx] = f

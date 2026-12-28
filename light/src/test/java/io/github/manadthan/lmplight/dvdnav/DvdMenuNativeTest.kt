@@ -344,4 +344,35 @@ class DvdMenuNativeTest {
             )
         }
     }
+
+    /** FEAT-091 A2 : un bloc réseau en erreur transitoire est retenté et journalisé via onWarn au lieu de tuer la session. */
+    @Test fun feat091BlockCachedReaderRetriesTransientError() {
+        val blockSize = 4096
+        val totalSize = 2L * blockSize
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val warnings = java.util.Collections.synchronizedList(ArrayList<String>())
+        val fetcher = RangeFetcher { pos, len, sink ->
+            if (attempts.incrementAndGet() == 1) throw java.io.IOException("coupure réseau simulée")
+            val data = ByteArray(len.toInt()) { ((pos + it) and 0xFF).toByte() }
+            sink(data, 0, data.size)
+        }
+        val reader = BlockCachedReader(
+            fetcher = fetcher,
+            totalSize = totalSize,
+            blockSize = blockSize,
+            maxBlocks = 4,
+            prefetchAhead = 1,
+            workers = 1,
+            retries = 2,
+            retryDelayMs = 10L,
+            onWarn = { warnings += it },
+        )
+        reader.use {
+            val dst = ByteArray(blockSize)
+            val got = it.readAt(0L, dst, blockSize)
+            assertEquals("lecture réussie après réessai", blockSize, got)
+            assertEquals("au moins 2 tentatives effectuées", 2, attempts.get())
+            assertTrue("avertissement journalisé via onWarn", warnings.any { w -> w.contains("bloc 0") })
+        }
+    }
 }

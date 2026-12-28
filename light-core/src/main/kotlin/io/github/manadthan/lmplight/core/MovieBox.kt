@@ -36,5 +36,5 @@ object MovieBox {
 
     /** Le disque du coffret nommé par [text] (nom de fichier ou étiquette du disque), sinon null. */
     fun find(text: String?): Disc? =
-        text?.let { CODE.find(it) }?.groupValues?.get(1)?.toInt()?.let { Disc(it, FILMS[it - 1]) }
+        text?.let { CODE.find(it) }?.groupValues?.get(1)?.toIntOrNull()?.let { n -> FILMS.getOrNull(n - 1)?.let { Disc(n, it) } }
 }

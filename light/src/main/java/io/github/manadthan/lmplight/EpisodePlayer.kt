@@ -683,6 +683,7 @@ class EpisodePlayer(
      * suffisent, sinon après 3 petites lectures au plus ([LOCATE_MAX_MS] au total). Un nouveau saut remplace le précédent.
      */
     private fun locate(videoMs: Long, then: () -> Unit) {
+        if (released || locator.isShutdown) return
         val id = ++locateId
         val tl = timeline
         val t = videoMs * 90
@@ -700,16 +701,20 @@ class EpisodePlayer(
         pendingMs = videoMs
         val fetcher = navFetcher
         val count = java.util.concurrent.atomic.AtomicInteger()
-        locator.execute {
-            tl.refine(t) { sector ->
-                if (id != locateId) return@refine null
-                count.incrementAndGet()
-                val out = java.io.ByteArrayOutputStream(SECTOR)
-                runCatching { fetcher.fetch(sector * SECTOR, SECTOR.toLong()) { b, o, n -> out.write(b, o, n) } }
-                    .onFailure { LightLog.w("Saut : lecture du repère impossible (${it.javaClass.simpleName})") }
-                    .map { out.toByteArray() }.getOrNull()
+        try {
+            locator.execute {
+                tl.refine(t) { sector ->
+                    if (released || id != locateId) return@refine null
+                    count.incrementAndGet()
+                    val out = java.io.ByteArrayOutputStream(SECTOR)
+                    runCatching { fetcher.fetch(sector * SECTOR, SECTOR.toLong()) { b, o, n -> out.write(b, o, n) } }
+                        .onFailure { LightLog.w("Saut : lecture du repère impossible (${it.javaClass.simpleName})") }
+                        .map { out.toByteArray() }.getOrNull()
+                }
+                main.post { done(count.get()) }
             }
-            main.post { done(count.get()) }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            return
         }
         main.postDelayed({ done(count.get()) }, LOCATE_MAX_MS)
     }

@@ -61,6 +61,10 @@ static int cb_read(void *priv, void *buffer, int i_read) {
         if (got <= 0) break;
         if (got > chunk) got = chunk;
         (*env)->GetByteArrayRegion(env, s->tmp, 0, got, (jbyte *) (dst + total));
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            return total > 0 ? total : -1;
+        }
         s->pos += (uint64_t) got;
         total += got;
         if (got < chunk) break;
@@ -109,12 +113,26 @@ JNIEXPORT jlong JNICALL FN(nativeOpen)(JNIEnv *env, jclass c, jobject reader, jo
     s->env = env;
     s->reader = (*env)->NewGlobalRef(env, reader);
     rcls = (*env)->GetObjectClass(env, reader);
-    s->read_mid = (*env)->GetMethodID(env, rcls, "readAt", "(J[BI)I");
-    (*env)->DeleteLocalRef(env, rcls);
+    if (rcls) {
+        s->read_mid = (*env)->GetMethodID(env, rcls, "readAt", "(J[BI)I");
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            s->read_mid = NULL;
+        }
+        (*env)->DeleteLocalRef(env, rcls);
+    }
     s->tmp_cap = 65536;
-    local_tmp = (*env)->NewByteArray(env, s->tmp_cap);
-    s->tmp = (jbyteArray) (*env)->NewGlobalRef(env, local_tmp);
-    (*env)->DeleteLocalRef(env, local_tmp);
+    if (s->reader && s->read_mid) {
+        local_tmp = (*env)->NewByteArray(env, s->tmp_cap);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            local_tmp = NULL;
+        }
+        if (local_tmp) {
+            s->tmp = (jbyteArray) (*env)->NewGlobalRef(env, local_tmp);
+            (*env)->DeleteLocalRef(env, local_tmp);
+        }
+    }
 
     if (!s->reader || !s->read_mid || !s->tmp) {
         if (s->reader) (*env)->DeleteGlobalRef(env, s->reader);

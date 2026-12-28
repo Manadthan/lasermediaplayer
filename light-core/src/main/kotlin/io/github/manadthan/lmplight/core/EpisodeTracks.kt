@@ -51,7 +51,7 @@ object EpisodeTracks {
         }.distinctBy { it.id }
         val merged = TrackRules.mergeTracks(catalog, emptyList(), discovered)
         val catalogIds = catalog.map { it.id }.toSet()
-        return merged.map { t -> EpisodeTrack(t, fileOf(t.audioFile)!!, t.id in catalogIds) }
+        return merged.mapNotNull { t -> fileOf(t.audioFile)?.let { EpisodeTrack(t, it, t.id in catalogIds) } }
             .sortedBy { t -> preference.indexOf(t.id).let { if (it < 0) Int.MAX_VALUE else it } }
     }
 
