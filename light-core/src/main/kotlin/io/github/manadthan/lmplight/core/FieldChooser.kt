@@ -28,14 +28,16 @@ class FieldChooser {
     val wholeFrames = WholeFrames()
     /** FEAT-065 — finesse des contours, mesurée par le même décodeur. */
     val softEdges = SoftEdges()
-    private class Entry(val timeUs: Long) { var balance = 0.0; var activity = 0.0; var known = false }
+    private class Entry(val timeUs: Long) { var balance = 0.0; var activity = 0.0; var known = false; var sameDrawing = false }
     private val entries = ArrayList<Entry>()
     private var bottom = false
     private var lastUs = Long.MIN_VALUE
     private var lastBottom = false
+    private var lastSameUs = Long.MIN_VALUE
+    private var lastSame = false
     private var disabled = false
 
-    private var shown = 0; private var shownBottom = 0; private var changes = 0
+    private var shown = 0; private var shownBottom = 0; private var shownWeave = 0; private var changes = 0
     private val ahead = ArrayList<Int>(); private val costMs = ArrayList<Double>()
 
     /** Faux après [disable] (tablette trop lente, S6). */
@@ -43,7 +45,7 @@ class FieldChooser {
 
     /**
      * Une image vient d'être décodée ; [previous] : votes de la précédente, connus maintenant (null : la précédente ou celle-ci
-     * n'est pas entrelacée, trame haute d'abord). [costMs] : durée du calcul.
+     * n'est pas entrelacée, ou l'ordre des trames a changé). [costMs] : durée du calcul.
      */
     @Synchronized fun onDecoded(timeUs: Long, previous: FieldVotes?, costMs: Double = 0.0) {
         wholeFrames.onDecoded(timeUs, previous)
@@ -55,6 +57,11 @@ class FieldChooser {
                 e.balance = (previous.across - previous.inside) / n
                 e.activity = (previous.across + previous.inside) / n
                 e.known = true
+                // FEAT-093 S3 : 0 bloc à peigne et mouvement clairement dans la même image → luminance tissable sans peigne
+                e.sameDrawing = previous.combed == 0 &&
+                    previous.moving >= WholeFrames.MOVING &&
+                    previous.movingInside * 10 >= previous.moving * 9 &&
+                    previous.inside >= previous.across * 3
             }
             this.costMs += costMs
         } else clear()                                                           // suite rompue : rien à comparer avant
@@ -67,7 +74,7 @@ class FieldChooser {
 
     private fun clear() { entries.clear(); bottom = false }
 
-    /** Vrai : garder la trame basse de l'image [timeUs]. Même réponse si la même image est redessinée (pause). */
+    /** Vrai : garder la seconde trame de l'image [timeUs] (basse en TFF, haute en BFF). Même réponse si redessinée (pause). */
     @Synchronized fun keepBottom(timeUs: Long): Boolean {
         if (timeUs == lastUs) return lastBottom && !disabled
         val i = entries.binarySearchBy(timeUs) { it.timeUs }
@@ -80,6 +87,16 @@ class FieldChooser {
         lastUs = timeUs; lastBottom = keep
         shown++; if (keep) shownBottom++
         return keep
+    }
+
+    /** FEAT-093 S3 — vrai : les deux trames de [timeUs] portent le même dessin en mouvement, sans aucun bloc à peigne. */
+    @Synchronized fun sameDrawing(timeUs: Long): Boolean {
+        if (timeUs == lastSameUs) return lastSame && !disabled
+        val i = entries.binarySearchBy(timeUs) { it.timeUs }
+        val same = i >= 0 && !disabled && entries[i].known && entries[i].sameDrawing
+        lastSameUs = timeUs; lastSame = same
+        if (same) shownWeave++
+        return same
     }
 
     private fun decide(i: Int) {
@@ -106,8 +123,10 @@ class FieldChooser {
         val line = if (costMs.isEmpty()) null else String.format(Locale.ROOT,
             "Trame bilan images=%d basse=%d (%.1f %%) changements=%d avance_médiane=%d coût=%.2f ms choix=%s",
             shown, shownBottom, shownBottom * 100.0 / shown.coerceAtLeast(1), changes,
-            if (ahead.isEmpty()) 0 else ahead.sorted()[ahead.size / 2], medianCostMs(), if (disabled) "non" else "oui") + if (whole == 0) "" else " entières=$whole"
-        shown = 0; shownBottom = 0; changes = 0; ahead.clear(); costMs.clear()
+            if (ahead.isEmpty()) 0 else ahead.sorted()[ahead.size / 2], medianCostMs(), if (disabled) "non" else "oui") +
+            (if (whole == 0) "" else " entières=$whole") +
+            (if (shownWeave == 0) "" else " tissées=$shownWeave")
+        shown = 0; shownBottom = 0; shownWeave = 0; changes = 0; ahead.clear(); costMs.clear()
         return line
     }
 

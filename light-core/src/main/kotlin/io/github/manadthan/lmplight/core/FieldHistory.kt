@@ -13,8 +13,32 @@ import kotlin.math.abs
  *
  * Le changement de plan est cherché sur une grille de [COLS] × [ROWS] points. Images : fil de rendu ; bilan : tout fil.
  */
+/**
+ * FEAT-093 S5 — grille de luminance 48 × 36 pré-allouée, échantillonnée une seule fois par image
+ * sur le fil de rendu et partagée entre [FieldHistory] et [GrainHistory].
+ */
+class LumaGrid {
+    val values = IntArray(FieldHistory.COLS * FieldHistory.ROWS)
+    var width = 0; private set
+    var height = 0; private set
+
+    fun sample(width: Int, height: Int, luma: ByteBuffer, stride: Int) {
+        this.width = width
+        this.height = height
+        var i = 0
+        for (r in 0 until FieldHistory.ROWS) {
+            val rowOff = ((2 * r + 1) * height / (2 * FieldHistory.ROWS)) * stride
+            for (c in 0 until FieldHistory.COLS) {
+                val x = (2 * c + 1) * width / (2 * FieldHistory.COLS)
+                values[i++] = luma.get(rowOff + x).toInt() and 0xFF
+            }
+        }
+    }
+}
+
 class FieldHistory {
-    private val grid = IntArray(COLS * ROWS)
+    private var grid = IntArray(COLS * ROWS)
+    private var prevGrid = IntArray(COLS * ROWS)
     private var lastUs = NONE
     private var lastW = 0
     private var lastH = 0
@@ -24,23 +48,42 @@ class FieldHistory {
     /** Une nouvelle image arrive. Vrai : la précédente peut servir. À appeler une fois par image, pas quand elle est redessinée. */
     @Synchronized fun onFrame(timeUs: Long, interlaced: Boolean, width: Int, height: Int, luma: ByteBuffer, stride: Int): Boolean {
         if (!interlaced) { reset(); return false }
-        val follows = lastUs != NONE && timeUs - lastUs in 1..MAX_GAP_US && width == lastW && height == lastH
-        val previous = grid.copyOf()
-        var sum = 0L; var diff = 0L
-        for (r in 0 until ROWS) for (c in 0 until COLS) {
-            val x = (2 * c + 1) * width / (2 * COLS); val y = (2 * r + 1) * height / (2 * ROWS)
-            val v = luma.get(y * stride + x).toInt() and 0xFF
-            val i = r * COLS + c
-            sum += v; diff += abs(v - previous[i])
-            grid[i] = v
+        val tmp = prevGrid; prevGrid = grid; grid = tmp
+        var i = 0
+        for (r in 0 until ROWS) {
+            val rowOff = ((2 * r + 1) * height / (2 * ROWS)) * stride
+            for (c in 0 until COLS) {
+                val x = (2 * c + 1) * width / (2 * COLS)
+                grid[i++] = luma.get(rowOff + x).toInt() and 0xFF
+            }
         }
+        return evaluate(timeUs, width, height)
+    }
+
+    /** FEAT-093 S5 — variante sans relecture du plan Y : réutilise une [LumaGrid] déjà échantillonnée. */
+    @Synchronized fun onFrame(timeUs: Long, interlaced: Boolean, sampled: LumaGrid): Boolean {
+        if (!interlaced) { reset(); return false }
+        val tmp = prevGrid; prevGrid = grid; grid = tmp
+        System.arraycopy(sampled.values, 0, grid, 0, grid.size)
+        return evaluate(timeUs, sampled.width, sampled.height)
+    }
+
+    private fun evaluate(timeUs: Long, width: Int, height: Int): Boolean {
+        val follows = lastUs != NONE && timeUs - lastUs in 1..MAX_GAP_US && width == lastW && height == lastH
         val n = COLS * ROWS
+        var sum = 0L; var diff = 0L
+        for (i in 0 until n) {
+            val v = grid[i]
+            sum += v
+            diff += abs(v - prevGrid[i])
+        }
         val mean = (sum / n).toInt()
         var contrast = 0L
-        for (v in grid) contrast += abs(v - mean)
+        for (i in 0 until n) contrast += abs(grid[i] - mean)
         // Plan sombre : deux points différents se ressemblent vite, l'écart admis suit le contraste
         val still = (contrast / n / 4).toInt().coerceIn(2, STILL)
-        val fixed = grid.indices.count { abs(grid[it] - previous[it]) <= still }
+        var fixed = 0
+        for (i in 0 until n) if (abs(grid[i] - prevGrid[i]) <= still) fixed++
         lastUs = timeUs; lastW = width; lastH = height
         val cut = follows && fixed < (if (contrast < DARK * n) CUT_FIXED_DARK else CUT_FIXED) * n && (diff > CUT_LEVELS * n || diff > CUT_CONTRAST * contrast + n)
         val usable = follows && !cut

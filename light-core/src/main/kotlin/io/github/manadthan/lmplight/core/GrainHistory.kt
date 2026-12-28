@@ -43,6 +43,14 @@ class GrainHistory {
         follows = follow.onFrame(timeUs, true, width, height, luma, stride)
     }
 
+    /** FEAT-093 S5 — variante partageant la [LumaGrid] déjà échantillonnée pour [FieldHistory]. */
+    @Synchronized fun onFrame(timeUs: Long, progressive: Boolean, sampled: LumaGrid) {
+        picture++
+        if (progressive != this.progressive) follow.reset()
+        this.progressive = progressive
+        follows = follow.onFrame(timeUs, true, sampled)
+    }
+
     /** L'image à l'écran va être dessinée ; [active] : `Anime 90s` et ressources GL prêtes. */
     @Synchronized fun step(active: Boolean): GrainStep {
         if (!active) return GrainStep.OFF

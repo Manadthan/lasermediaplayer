@@ -17,6 +17,12 @@ precision mediump float;
 //   elles (haute avec haute, basse avec basse) ; si aucune n'a changé, les deux trames
 //   sont affichées ensemble (tout le détail), sinon la zone est reconstruite comme
 //   ci-dessus. L'image d'avant ne sert qu'à décider : rien d'elle n'est affiché.
+// FEAT-093 S1/S2/S3 :
+// - uDeinterlace == 3 (weave + chroma champ haut) / 4 (weave + chroma champ bas) :
+//   luminance entière directe (1 lecture, 0 ELA, 0 passe mouvement), chrominance par champ.
+// - En #ifdef HISTORY, le mouvement est testé avant les diagonales ELA : en zone fixe
+//   (blend == 0), les 4 lectures diagonales ELA sont sautées.
+// - En zone mobile, l'ELA 3 directions est pondéré en continu (sans branchement).
 // =============================================================================
 
 uniform sampler2D uTexY;
@@ -24,7 +30,7 @@ uniform sampler2D uTexU;
 uniform sampler2D uTexV;
 uniform highp mat3 uColorMatrix; // BT.601 ou BT.709 (plage limitée -> RVB)
 uniform highp vec2 uSourceSize;  // (largeur, hauteur) de la source (ex. 720, 480 ou 720, 576)
-uniform int uDeinterlace;        // 0 = aucun, 1 = champ haut, 2 = champ bas
+uniform int uDeinterlace;        // 0 = aucun, 1 = champ haut, 2 = champ bas, 3 = weave+haut, 4 = weave+bas
 
 #ifdef HISTORY
 uniform sampler2D uPrevY;
@@ -64,25 +70,35 @@ highp vec2 fieldChroma(highp float x, int line, int parity) {
     return vec2(mix(texture(uTexU, a).r, texture(uTexU, b).r, w), mix(texture(uTexV, a).r, texture(uTexV, b).r, w));
 }
 
+// FEAT-093 S2 — ELA 3 directions pondéré en continu (sans branchement ni basculement sec)
+float ela3(float yUp, float yDn, float yUL, float yUR, float yDL, float yDR) {
+    float d0 = abs(yUp - yDn);
+    float d1 = abs(yUR - yDL) + 0.02;
+    float d2 = abs(yUL - yDR) + 0.02;
+    float w0 = 1.0 / (0.00002 + d0 * d0);
+    float w1 = 1.0 / (0.00002 + d1 * d1);
+    float w2 = 1.0 / (0.00002 + d2 * d2);
+    return (w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR)) * (0.5 / (w0 + w1 + w2));
+}
+
 #ifdef HISTORY
 // Changement de la ligne de luminance à la hauteur `py`, autour de `x` : deux paires de pixels voisins (moins de bruit)
-float lumaChange(vec2 cur, highp float x, highp float py, highp float dx) {
-    vec2 prev = vec2(texture(uPrevY, vec2(x - 0.5 * dx, py)).r, texture(uPrevY, vec2(x + 0.5 * dx, py)).r);
+float lumaChangeAt(highp float x, highp float py, highp float dx) {
+    highp vec2 pL = vec2(x - 0.5 * dx, py);
+    highp vec2 pR = vec2(x + 0.5 * dx, py);
+    vec2 cur = vec2(texture(uTexY, pL).r, texture(uTexY, pR).r);
+    vec2 prev = vec2(texture(uPrevY, pL).r, texture(uPrevY, pR).r);
     vec2 d = abs(cur - prev);
     return max(d.x, d.y);
 }
 
-// Couleur des deux trames ensemble (rg) et part mobile (b) : les deux lignes de couleur voisines, une par trame
+// FEAT-093 S1 — couleur des deux trames ensemble (rg) et part mobile (b) en 4 lectures bilinéaires (au lieu de 8)
 highp vec3 frameChroma(highp float x, highp float py) {
-    highp float chromaLines = floor(uSourceSize.y * 0.5);
-    highp float k = clamp(py * chromaLines - 0.5, 0.0, chromaLines - 1.0);
-    highp float k0 = floor(k);
-    highp vec2 a = vec2(x, (k0 + 0.5) / chromaLines);
-    highp vec2 b = vec2(x, (min(k0 + 1.0, chromaLines - 1.0) + 0.5) / chromaLines);
-    vec4 cur = vec4(texture(uTexU, a).r, texture(uTexV, a).r, texture(uTexU, b).r, texture(uTexV, b).r);
-    vec4 prev = vec4(texture(uPrevU, a).r, texture(uPrevV, a).r, texture(uPrevU, b).r, texture(uPrevV, b).r);
-    vec4 d = abs(cur - prev);
-    return vec3(mix(cur.xy, cur.zw, k - k0), smoothstep(CHROMA_STILL, CHROMA_MOVED, max(max(d.x, d.y), max(d.z, d.w))));
+    highp vec2 tc = vec2(x, py);
+    vec2 cur = vec2(texture(uTexU, tc).r, texture(uTexV, tc).r);
+    vec2 prev = vec2(texture(uPrevU, tc).r, texture(uPrevV, tc).r);
+    vec2 d = abs(cur - prev);
+    return vec3(cur, smoothstep(CHROMA_STILL, CHROMA_MOVED, max(d.x, d.y)));
 }
 #endif
 
@@ -95,6 +111,14 @@ void main() {
         y = texture(uTexY, vTexCoord).r;
         u = texture(uTexU, vTexCoord).r;
         v = texture(uTexV, vTexCoord).r;
+    } else if (uDeinterlace >= 3) {
+        // FEAT-093 S3 — même dessin confirmé sans peigne : luminance entière directe + chroma par champ
+        int line = int(floor(vTexCoord.y * uSourceSize.y));
+        int keptParity = (uDeinterlace == 3) ? 0 : 1;
+        y = texture(uTexY, vTexCoord).r;
+        highp vec2 uv = fieldChroma(vTexCoord.x, line, keptParity);
+        u = uv.x;
+        v = uv.y;
     } else {
 #ifdef HISTORY
         vec2 zone = textureLod(uMotion, vTexCoord, ZONE_LOD).rg;
@@ -110,46 +134,42 @@ void main() {
             highp vec2 tcKept = vec2(vTexCoord.x, clamp((float(line) + 0.5) * dy, 0.0, 1.0));
             y = texture(uTexY, tcKept).r;
         } else {
-            // Centres exacts des deux lignes voisines appartenant au champ gardé
             highp float yUpPos = clamp((float(line - 1) + 0.5) * dy, 0.0, 1.0);
             highp float yDnPos = clamp((float(line + 1) + 0.5) * dy, 0.0, 1.0);
-            highp vec2 tcUp = vec2(vTexCoord.x, yUpPos);
-            highp vec2 tcDn = vec2(vTexCoord.x, yDnPos);
-            highp vec2 tcUR = vec2(clamp(vTexCoord.x + dx, 0.0, 1.0), yUpPos);
-            highp vec2 tcDL = vec2(clamp(vTexCoord.x - dx, 0.0, 1.0), yDnPos);
-            highp vec2 tcUL = vec2(clamp(vTexCoord.x - dx, 0.0, 1.0), yUpPos);
-            highp vec2 tcDR = vec2(clamp(vTexCoord.x + dx, 0.0, 1.0), yDnPos);
-
-            float yUp = texture(uTexY, tcUp).r;
-            float yDn = texture(uTexY, tcDn).r;
-            float yUR = texture(uTexY, tcUR).r;
-            float yDL = texture(uTexY, tcDL).r;
-            float yUL = texture(uTexY, tcUL).r;
-            float yDR = texture(uTexY, tcDR).r;
-
-            // ELA 3 directions : verticale (d0) vs diagonales ±1 px (d1, d2) avec léger biais vertical anti-bruit
-            float d0 = abs(yUp - yDn);
-            float d1 = abs(yUR - yDL) + 0.02;
-            float d2 = abs(yUL - yDR) + 0.02;
-
-            float yEla = 0.5 * (yUp + yDn);
-            if (d1 < d0 && d1 <= d2) {
-                yEla = 0.5 * (yUR + yDL);
-            } else if (d2 < d0 && d2 < d1) {
-                yEla = 0.5 * (yUL + yDR);
-            }
-
-            y = yEla;
 #ifdef HISTORY
-            if (zoneMoved < 1.0) {                                       // zone mobile : lectures inutiles
-            highp float yPos = (float(line) + 0.5) * dy;
-            vec2 mid = vec2(texture(uTexY, vec2(vTexCoord.x - 0.5 * dx, yPos)).r, texture(uTexY, vec2(vTexCoord.x + 0.5 * dx, yPos)).r);
-            float change = lumaChange(mid, vTexCoord.x, yPos, dx);
-            change = max(change, lumaChange(0.5 * vec2(yUL + yUp, yUp + yUR), vTexCoord.x, yUpPos, dx));
-            change = max(change, lumaChange(0.5 * vec2(yDL + yDn, yDn + yDR), vTexCoord.x, yDnPos, dx));
-            y = mix(texture(uTexY, vec2(vTexCoord.x, yPos)).r, yEla,
-                    max(zoneMoved, smoothstep(LUMA_STILL, LUMA_MOVED, change)));
+            highp float yPos = clamp((float(line) + 0.5) * dy, 0.0, 1.0);
+            float blend = zoneMoved;
+            if (zoneMoved < 1.0) {
+                float change = lumaChangeAt(vTexCoord.x, yPos, dx);
+                if (change < LUMA_MOVED) change = max(change, lumaChangeAt(vTexCoord.x, yUpPos, dx));
+                if (change < LUMA_MOVED) change = max(change, lumaChangeAt(vTexCoord.x, yDnPos, dx));
+                blend = max(zoneMoved, smoothstep(LUMA_STILL, LUMA_MOVED, change));
             }
+            if (blend <= 0.001) {
+                // FEAT-093 S1 — zone fixe : 0 lecture ELA, lecture directe du texel
+                y = texture(uTexY, vec2(vTexCoord.x, yPos)).r;
+            } else {
+                highp float xL = clamp(vTexCoord.x - dx, 0.0, 1.0);
+                highp float xR = clamp(vTexCoord.x + dx, 0.0, 1.0);
+                float yUp = texture(uTexY, vec2(vTexCoord.x, yUpPos)).r;
+                float yDn = texture(uTexY, vec2(vTexCoord.x, yDnPos)).r;
+                float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
+                float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
+                float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
+                float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
+                float yEla = ela3(yUp, yDn, yUL, yUR, yDL, yDR);
+                y = (blend >= 0.999) ? yEla : mix(texture(uTexY, vec2(vTexCoord.x, yPos)).r, yEla, blend);
+            }
+#else
+            highp float xL = clamp(vTexCoord.x - dx, 0.0, 1.0);
+            highp float xR = clamp(vTexCoord.x + dx, 0.0, 1.0);
+            float yUp = texture(uTexY, vec2(vTexCoord.x, yUpPos)).r;
+            float yDn = texture(uTexY, vec2(vTexCoord.x, yDnPos)).r;
+            float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
+            float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
+            float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
+            float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
+            y = ela3(yUp, yDn, yUL, yUR, yDL, yDR);
 #endif
         }
 #ifdef HISTORY

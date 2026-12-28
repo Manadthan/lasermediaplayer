@@ -65,4 +65,26 @@ class FieldHistoryTest {
             assertEquals(true, x.take(false)!!.contains("coupes=5 "))
         }
     }
+
+    /** FEAT-093 A1 — LumaGrid échantillonné une fois donne exactement les mêmes résultats et bilans que le scan direct. */
+    @Test fun sharedLumaGridMatchesDirectScan() {
+        val direct = FieldHistory()
+        val shared = FieldHistory()
+        val grid = LumaGrid()
+        val seq = listOf(
+            0 to picture(1, noise = 2.0, seed = 1),
+            1 to picture(1, noise = 2.0, shift = 4, seed = 2),
+            2 to picture(1, noise = 2.0, shift = 8, seed = 3),
+            3 to picture(2, noise = 1.0, seed = 4),       // coupe
+            4 to picture(2, noise = 1.0, seed = 5),
+            5 to picture(3, level = 8.0, noise = 1.0, seed = 6), // coupe sombre
+            6 to picture(3, level = 8.0, noise = 1.0, seed = 7),
+        )
+        for ((i, buf) in seq) {
+            val t = i * 40_000L
+            grid.sample(w, h, buf, w)
+            assertEquals("image $i", direct.onFrame(t, true, w, h, buf, w), shared.onFrame(t, true, grid))
+        }
+        assertEquals(direct.take(true), shared.take(true))
+    }
 }

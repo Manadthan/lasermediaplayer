@@ -240,5 +240,45 @@ class FieldChoiceTest {
         }
     }
 
+    /** FEAT-093 A3 — film NTSC converti en PAL encodé en BFF (trame basse d'abord) : vote() et DeinterlaceRule symétriques. */
+    @Test fun convertedBffFilmMovesRegularly() {
+        ready(); val s = scene(9); val n = 500; val next = ByteArray(w)
+        val p = ProcessBuilder(ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "${w}x$h", "-r", "25",
+            "-i", "-", "-pix_fmt", "yuv420p", "-c:v", "mpeg2video", "-b:v", "8M", "-maxrate", "9M", "-bufsize", "1835k", "-g", "12", "-bf", "2",
+            "-flags", "+ildct+ilme", "-field_order", "bb", "-top", "0", "-f", "mpeg2video", "-")
+            .redirectError(File("/dev/null")).start()
+        val feed = Thread {
+            val img = ByteArray(w * h); val row = ByteArray(w)
+            runCatching {
+                p.outputStream.buffered(1 shl 20).use { o ->
+                    for (i in 0 until n) {
+                        // BFF : la trame chronologique 2*i est la basse (y impair), 2*i+1 est la haute (y pair)
+                        for (y in 0 until h) {
+                            val k = 2 * i + if ((y and 1) == 1) 0 else 1
+                            val (d, f) = ntscDrawing(k); copy(s, y, d * 6, row)
+                            if (f > 0) {
+                                copy(s, y, (d + 1) * 6, next)
+                                for (x in row.indices) row[x] = ((row[x].toInt() and 255) * (1 - f) + (next[x].toInt() and 255) * f).toInt().toByte()
+                            }
+                            System.arraycopy(row, 0, img, y * w, w)
+                        }
+                        o.write(img)
+                    }
+                }
+            }
+        }.apply { start() }
+        val es = p.inputStream.readBytes(); feed.join()
+        assertEquals("code de sortie de ffmpeg (BFF)", 0, p.waitFor())
+        val (c, line) = choose(es)
+        assertEquals(n, c.size)
+        // En BFF : bottom=true signifie 1re trame chronologique (2*i), bottom=false signifie 2e trame (2*i+1)
+        fun at(k: Int) = ntscDrawing(k).let { it.first + it.second }
+        fun irregular(f: (Int) -> Int) = (0 until n - 1).count { abs(at(f(it + 1)) - at(f(it)) - 0.96) > 0.3 }
+        val rule = irregular { 2 * it + if (c[it].bottom) 0 else 1 }
+        val fixed = irregular { 2 * it }
+        println("FEAT-093 film NTSC converti BFF : pas irréguliers $rule en 20 s (basse fixe $fixed) ; $line")
+        assertTrue("BFF : $rule pas irréguliers (≤ 45) vs fixe $fixed", rule <= 45 && rule * 3 <= fixed)
+    }
+
     private companion object { val SOFT = intArrayOf(1, 2, 3, 2, 1) }
 }
