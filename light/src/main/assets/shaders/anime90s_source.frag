@@ -245,7 +245,7 @@ vec3 sharpenVertical(float c, float n1, float s1, float w1, float e1, vec3 clean
     float l = dot(clean, LUMA);
     float low = min(min(n1, s1), min(n2, s2));
     float high = max(max(n1, s1), max(n2, s2));
-    float margin = 0.04 * (high - low) + 0.006;                  // marge resserrée (FEAT-094 S3) : halo ≤ 4,5 /255
+    float margin = 0.08 * (high - low) + 0.012;                  // bornes vers l'intérieur : réduire la marge augmente le halo
     low = min(l, low + margin);
     high = max(l, high - margin);
     return clamp(clean + clamp(l + uVertical * d, low, high) - l, 0.0, 1.0);
