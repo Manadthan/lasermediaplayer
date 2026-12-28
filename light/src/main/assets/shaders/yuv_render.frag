@@ -70,15 +70,40 @@ highp vec2 fieldChroma(highp float x, int line, int parity) {
     return vec2(mix(texture(uTexU, a).r, texture(uTexU, b).r, w), mix(texture(uTexV, a).r, texture(uTexV, b).r, w));
 }
 
-// FEAT-093 S2 — ELA 3 directions pondéré en continu (sans branchement ni basculement sec)
-float ela3(float yUp, float yDn, float yUL, float yUR, float yDL, float yDR) {
+// FEAT-095 S2 — ELA 3/5 directions pondéré en continu et borné verticalement :
+// les 4 lectures ±2 px (diagonales rasantes ~26°) ne sont faites que sur un vrai contour (d0 > 0.08).
+float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos) {
+    highp float xL = clamp(x - dx, 0.0, 1.0);
+    highp float xR = clamp(x + dx, 0.0, 1.0);
+    float yUp = texture(uTexY, vec2(x, yUpPos)).r;
+    float yDn = texture(uTexY, vec2(x, yDnPos)).r;
+    float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
+    float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
+    float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
+    float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
     float d0 = abs(yUp - yDn);
     float d1 = abs(yUR - yDL) + 0.02;
     float d2 = abs(yUL - yDR) + 0.02;
     float w0 = 1.0 / (0.00002 + d0 * d0);
     float w1 = 1.0 / (0.00002 + d1 * d1);
     float w2 = 1.0 / (0.00002 + d2 * d2);
-    return (w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR)) * (0.5 / (w0 + w1 + w2));
+    float num = w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR);
+    float den = w0 + w1 + w2;
+    if (d0 > 0.08) {
+        highp float xL2 = clamp(x - 2.0 * dx, 0.0, 1.0);
+        highp float xR2 = clamp(x + 2.0 * dx, 0.0, 1.0);
+        float yUR2 = texture(uTexY, vec2(xR2, yUpPos)).r;
+        float yDL2 = texture(uTexY, vec2(xL2, yDnPos)).r;
+        float yUL2 = texture(uTexY, vec2(xL2, yUpPos)).r;
+        float yDR2 = texture(uTexY, vec2(xR2, yDnPos)).r;
+        float d3 = abs(yUR2 - yDL2) + 0.04;
+        float d4 = abs(yUL2 - yDR2) + 0.04;
+        float w3 = 1.0 / (0.00002 + d3 * d3);
+        float w4 = 1.0 / (0.00002 + d4 * d4);
+        num += w3 * (yUR2 + yDL2) + w4 * (yUL2 + yDR2);
+        den += w3 + w4;
+    }
+    return clamp(num * (0.5 / den), min(yUp, yDn), max(yUp, yDn));
 }
 
 #ifdef HISTORY
@@ -149,27 +174,11 @@ void main() {
                 // FEAT-093 S1 — zone fixe : 0 lecture ELA, lecture directe du texel
                 y = texture(uTexY, vec2(vTexCoord.x, yPos)).r;
             } else {
-                highp float xL = clamp(vTexCoord.x - dx, 0.0, 1.0);
-                highp float xR = clamp(vTexCoord.x + dx, 0.0, 1.0);
-                float yUp = texture(uTexY, vec2(vTexCoord.x, yUpPos)).r;
-                float yDn = texture(uTexY, vec2(vTexCoord.x, yDnPos)).r;
-                float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
-                float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
-                float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
-                float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
-                float yEla = ela3(yUp, yDn, yUL, yUR, yDL, yDR);
+                float yEla = ela(vTexCoord.x, dx, yUpPos, yDnPos);
                 y = (blend >= 0.999) ? yEla : mix(texture(uTexY, vec2(vTexCoord.x, yPos)).r, yEla, blend);
             }
 #else
-            highp float xL = clamp(vTexCoord.x - dx, 0.0, 1.0);
-            highp float xR = clamp(vTexCoord.x + dx, 0.0, 1.0);
-            float yUp = texture(uTexY, vec2(vTexCoord.x, yUpPos)).r;
-            float yDn = texture(uTexY, vec2(vTexCoord.x, yDnPos)).r;
-            float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
-            float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
-            float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
-            float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
-            y = ela3(yUp, yDn, yUL, yUR, yDL, yDR);
+            y = ela(vTexCoord.x, dx, yUpPos, yDnPos);
 #endif
         }
 #ifdef HISTORY
