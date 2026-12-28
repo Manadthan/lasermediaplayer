@@ -32,6 +32,7 @@ import io.github.manadthan.lmplight.core.BoxSet
 import io.github.manadthan.lmplight.core.BoxState
 import io.github.manadthan.lmplight.core.CdDisc
 import io.github.manadthan.lmplight.core.CdEntry
+import io.github.manadthan.lmplight.core.CoverShape
 import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.DiscState
 import io.github.manadthan.lmplight.core.EpisodeBadges
@@ -540,13 +541,17 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             contentDescription = "Jaquette ${box.name}"
         }
         val placeholder = label(box.name, 18f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        addView(FrameLayout(act).apply {
+        val frame = FrameLayout(act).apply {
             background = LightStyle.coverPlaceholderBg(act)
             LightStyle.clipRounded(this, 12)
             addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
             addView(placeholder, FrameLayout.LayoutParams(MATCH, MATCH))
-        }, LayoutParams(dp(140), dp(210)))
-        showCover(image, s, box.discs[0]) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+        }
+        addView(frame, LayoutParams(dp(140), dp(210)))
+        showCover(image, s, box.discs[0]) { missing ->
+            placeholder.visibility = if (missing) View.VISIBLE else View.GONE
+            fitCover(frame, image, 140, 210)
+        }
         addView(LinearLayout(act).apply {
             orientation = VERTICAL
             addView(label(box.name, 26f, bold = true))
@@ -603,6 +608,13 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         gravity = Gravity.CENTER
         setTextColor(LightPalette.ACCENT_ON)
         background = LightStyle.roundedBg(act, LightPalette.ACCENT, radiusDp = 10)
+    }
+
+    /** Boîte carrée : sa case [frame] (et sa pile) l'est aussi, l'image n'est pas coupée ; sinon [w] × [h]. */
+    private fun fitCover(frame: View, image: ImageView, w: Int, h: Int) {
+        val d = image.drawable
+        val px = dp(if (d != null && CoverShape.isSquare(d.intrinsicWidth, d.intrinsicHeight)) w else h)
+        frame.layoutParams.let { if (it.height != px) { it.height = px; frame.requestLayout() } }
     }
 
     /** Deux cartes qui dépassent derrière une jaquette : un coffret. */
@@ -786,7 +798,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             val st = BoxState.of(box.discs.map(d::stateOf), box.discs.map { it.isoKey in d.pinned })
             stack.show(true)
             pill.visibility = View.GONE
-            showCover(image, series, box.discs[0]) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+            showCover(image, series, box.discs[0], ::covered)
             placeholder.text = box.name
             state(st.disc, st.offline)
             transfer.removeAllViews()
@@ -797,6 +809,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             Tv.mark(itemView, "coffret|${series.key}|${box.key}")
             itemView.setOnClickListener { openBox(series, box) }
             itemView.setOnLongClickListener { cb.editBox(series, box); true }
+        }
+
+        private fun covered(missing: Boolean) {
+            placeholder.visibility = if (missing) View.VISIBLE else View.GONE
+            fitCover(stack, image, coverW, coverW * 3 / 2)
         }
 
         private fun state(st: DiscState, pinned: Boolean) {
@@ -814,7 +831,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             pill.visibility = if (disc.box != null) View.VISIBLE else View.GONE
             pill.text = disc.box?.number?.toString().orEmpty()
             val pinned = key in d.pinned
-            showCover(image, series, disc) { missing -> placeholder.visibility = if (missing) View.VISIBLE else View.GONE }
+            showCover(image, series, disc, ::covered)
             placeholder.text = disc.label
             state(st, pinned)
             transfer.removeAllViews()
@@ -902,14 +919,15 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         private val name = label("", 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val time = label("", 14f, secondary = true)
         private val bar = ThinProgressBar(act)
+        private val frame = FrameLayout(act).apply {
+            addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(pill, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(4), 0, 0, dp(4)) })
+        }
         private val card = LinearLayout(act).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = LightStyle.ripple(act, LightPalette.SURFACE, 12, strokeColor = LightPalette.BORDER)
             setPadding(dp(10), dp(10), dp(14), dp(10))
-            addView(FrameLayout(act).apply {
-                addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
-                addView(pill, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(4), 0, 0, dp(4)) })
-            }, LayoutParams(dp(70), dp(105)))
+            addView(frame, LayoutParams(dp(70), dp(105)))
             addView(LinearLayout(act).apply {
                 orientation = VERTICAL
                 addView(series)
@@ -929,7 +947,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
 
         fun bind(last: LastPlayed) {
             val (s, disc) = data?.find(last.isoKey) ?: return
-            showCover(image, s, disc) {}
+            showCover(image, s, disc) { fitCover(frame, image, 70, 105) }
             pill.visibility = if (disc.box != null) View.VISIBLE else View.GONE
             pill.text = disc.box?.number?.toString().orEmpty()
             series.text = s.name
