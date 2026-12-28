@@ -226,6 +226,8 @@ class MainActivity : Activity() {
         }
         override fun onOfflineFinished(isoKey: String, title: String, result: Result<io.github.manadthan.lmplight.core.PinnedVolume>) {
             if (isFinishing || isDestroyed) return
+            val msg = io.github.manadthan.lmplight.core.LightErrors.offlineFinishedMessage(title, result)
+            android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_LONG).show()
             if (screen == Screen.EPISODES && iso?.key == isoKey) showEpisodes()
         }
     }
@@ -1437,13 +1439,16 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val frame = AspectFrame(this, 4f / 3f)
         val sv = SurfaceView(this)
-        val spuView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        val spuView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         frame.addView(sv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         frame.addView(spuView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(frame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.argb(150, 0, 0, 0))
+            setBackgroundColor(LightPalette.MENU_INFO_SCRIM)
             if (Tv.on) setPadding(dp(Tv.EDGE_H), dp(Tv.EDGE_V), dp(Tv.EDGE_H), dp(6)) else setPadding(dp(12), dp(6), dp(12), dp(6))
         }
         val info = text("Ouverture du menu DVD…", 16f).apply { setTextColor(Color.WHITE) }
@@ -1803,7 +1808,10 @@ class MainActivity : Activity() {
             LightLog.e("${choice.message} : ${ref.label} non lu (aucun décodeur video/mpeg2 MediaCodec)")
             val col = page(ref.label)
             col.addView(text(choice.message, 20f))
-            if (Tv.on) col.addView(button("Retour") { onBackPressed() })
+            col.addView(LightStyle.scrollRow(this, listOf(
+                button(getString(R.string.action_back), accent = true) { onBackPressed() },
+                button(getString(R.string.action_view_decoders)) { showDecoders() },
+            )))
             screen = Screen.PLAYER
             return
         }
@@ -1926,7 +1934,11 @@ class MainActivity : Activity() {
         currentDisplayAspect = aspect
         frame.addView(surface, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // FEAT-037 S5 / FEAT-041 S3 : surcouche bitmap VOBSUB alignée SMPTE dans le cadre vidéo (4:3 ou 16:9)
-        val vobView = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_XY; visibility = View.GONE }
+        val vobView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         vobSubView = vobView
         lastTimedSpu = null
         frame.addView(vobView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -2364,7 +2376,17 @@ class MainActivity : Activity() {
         }
 
         init {
-            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_back, "Retour", sizeDp = 46) { onBackPressed() })
+            val baseTopPad = topBar.paddingTop
+            val baseLeftPad = topBar.paddingLeft
+            val baseRightPad = topBar.paddingRight
+            val baseBottomPad = topBar.paddingBottom
+            topBar.setOnApplyWindowInsetsListener { v, insets ->
+                @Suppress("DEPRECATION")
+                val topInset = insets.systemWindowInsetTop
+                v.setPadding(baseLeftPad, baseTopPad + topInset, baseRightPad, baseBottomPad)
+                insets
+            }
+            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_back, getString(R.string.action_back), sizeDp = 48) { onBackPressed() })
             topBar.addView(text(episodeTitle, 18f, bold = true).apply {
                 setTextColor(LightPalette.TEXT_PRIMARY)
                 maxLines = 1
@@ -2372,7 +2394,7 @@ class MainActivity : Activity() {
                 setPadding(dp(12), 0, dp(8), 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             // FEAT-068 S8 : pas d'écran tactile à verrouiller sur TV
-            if (!Tv.on) topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, "Verrouiller l'écran", sizeDp = 46) {
+            if (!Tv.on) topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, getString(R.string.hud_lock_screen), sizeDp = 48) {
                 onLockRequested?.invoke()
             })
             root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -2961,14 +2983,21 @@ class MainActivity : Activity() {
         val body = text("Lecture des décodeurs…", 16f).apply { typeface = android.graphics.Typeface.MONOSPACE }
         col.addView(ScrollView(this).apply { addView(body) })
         background({ "GPU : ${Diagnostics.gpu()}\n\n" + Diagnostics.decodersText() }) { r ->
-            body.text = r.getOrElse { "Erreur : ${it.message}" }
+            body.text = r.getOrElse { io.github.manadthan.lmplight.core.LightErrors.userMessage(it, getString(R.string.err_decoders_read)) }
             r.onSuccess { LightLog.i("Écran Décodeurs affiché") }
         }
     }
 
     private fun exportLogs() {
         background({ LogsProvider.export(this) }) { r ->
-            r.onSuccess { startActivity(it) }.onFailure { LightLog.e("Export des journaux", it) }
+            r.onSuccess { startActivity(it) }.onFailure {
+                LightLog.e("Export des journaux", it)
+                android.widget.Toast.makeText(
+                    this,
+                    io.github.manadthan.lmplight.core.LightErrors.userMessage(it, getString(R.string.err_export_logs)),
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 }

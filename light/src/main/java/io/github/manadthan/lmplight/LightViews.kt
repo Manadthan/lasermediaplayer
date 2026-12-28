@@ -163,7 +163,7 @@ class CoverFrame(context: Context) : FrameLayout(context) {
 class ChapterSeekBar(context: Context) : android.widget.SeekBar(context) {
     private var fractions: FloatArray = FloatArray(0)
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(190, 238, 242, 247)
+        color = io.github.manadthan.lmplight.core.LightPalette.CHAPTER_TICK
         strokeWidth = LightStyle.dp(context, 2).toFloat().coerceAtLeast(2f)
     }
 

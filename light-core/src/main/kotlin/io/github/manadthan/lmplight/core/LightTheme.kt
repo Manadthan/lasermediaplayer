@@ -34,6 +34,8 @@ object LightPalette {
     const val HUD_GRADIENT_EDGE: Int = 0xD90B0E14.toInt()
     const val HUD_PILL_BG: Int = 0xCC1B2330.toInt()
     const val HUD_SCRIM: Int = 0xCC0B0E14.toInt()
+    const val MENU_INFO_SCRIM: Int = 0x96000000.toInt()
+    const val CHAPTER_TICK: Int = 0xBEEEF2F7.toInt()
     const val RIPPLE_LIGHT: Int = 0x33FFFFFF
     const val RIPPLE_DARK: Int = 0x3311161F
 }

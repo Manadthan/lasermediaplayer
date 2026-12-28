@@ -100,8 +100,8 @@ object LightStyle {
             strokeColor = if (accent) null else LightPalette.BORDER,
             darkRipple = accent,
         )
-        minHeight = dp(ctx, 44)
-        minimumHeight = dp(ctx, 44)
+        minHeight = dp(ctx, 48)
+        minimumHeight = dp(ctx, 48)
         minWidth = dp(ctx, 48)
         setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
         stateListAnimator = null
@@ -129,9 +129,9 @@ object LightStyle {
             strokeColor = if (selected) LightPalette.ACCENT else LightPalette.BORDER,
             darkRipple = selected,
         )
-        minHeight = dp(ctx, 44)
-        minimumHeight = dp(ctx, 44)
-        minWidth = dp(ctx, 44)
+        minHeight = dp(ctx, 48)
+        minimumHeight = dp(ctx, 48)
+        minWidth = dp(ctx, 48)
         setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
         stateListAnimator = null
         setOnClickListener { onClick() }
@@ -177,8 +177,8 @@ object LightStyle {
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(LightPalette.TEXT_PRIMARY)
         background = ripple(ctx, LightPalette.HUD_PILL_BG, radiusDp = 22, strokeColor = LightPalette.BORDER)
-        minHeight = dp(ctx, 44)
-        minimumHeight = dp(ctx, 44)
+        minHeight = dp(ctx, 48)
+        minimumHeight = dp(ctx, 48)
         setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
         stateListAnimator = null
         if (iconRes != null) {
