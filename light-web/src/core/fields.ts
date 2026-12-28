@@ -38,17 +38,21 @@ export class WholeFrames {
 const AHEAD = 9, SMOOTH = [0.1, 0.2, 0.4, 0.2, 0.1], HALF = SMOOTH.length >> 1, ACTIVITY = 9;
 /** Trame gardée : celle qui suit le dessin quand un film converti en PAL le met à cheval sur deux images. */
 export class FieldChooser {
-  private entries: { pts: number; balance: number; activity: number; known: boolean }[] = [];
+  private entries: { pts: number; balance: number; activity: number; known: boolean; sameDrawing: boolean }[] = [];
   private bottom = false; private last: number | null = null; private lastBottom = false;
+  private lastSame: number | null = null; private lastSameVal = false;
 
   decoded(pts: number, v: Votes | null) {
     const e = this.entries.at(-1);
     if (e && pts <= e.pts) this.reset();
     if (v) {
       const p = this.entries.at(-1), n = Math.max(1, v.detailed);
-      if (p) { p.balance = (v.across - v.inside) / n; p.activity = (v.across + v.inside) / n; p.known = true; }
+      if (p) {
+        p.balance = (v.across - v.inside) / n; p.activity = (v.across + v.inside) / n; p.known = true;
+        p.sameDrawing = v.combed === 0 && v.moving >= 10 && v.movingInside * 10 >= v.moving * 9 && v.inside >= v.across * 3;
+      }
     } else this.reset();
-    this.entries.push({ pts, balance: 0, activity: 0, known: false });
+    this.entries.push({ pts, balance: 0, activity: 0, known: false, sameDrawing: false });
     if (this.entries.length > 64) this.entries.shift();
   }
   reset() { this.entries = []; this.bottom = false; }
@@ -58,6 +62,13 @@ export class FieldChooser {
     if (i >= 0) this.decide(i);
     this.last = pts;
     return (this.lastBottom = i >= 0 && this.bottom);
+  }
+  /** FEAT-095 — vrai : les deux trames de [pts] portent le même dessin en mouvement, sans aucun bloc à peigne. */
+  sameDrawing(pts: number): boolean {
+    if (pts === this.lastSame) return this.lastSameVal;
+    const i = this.entries.findIndex((e) => e.pts === pts);
+    this.lastSame = pts;
+    return (this.lastSameVal = i >= 0 && this.entries[i]!.known && this.entries[i]!.sameDrawing);
   }
   private decide(i: number) {
     const c = i + AHEAD - 1 - HALF, end = c + HALF, at = (k: number) => this.entries[Math.max(0, k)]!;
@@ -70,21 +81,44 @@ export class FieldChooser {
 }
 
 const COLS = 48, ROWS = 36, POINTS = COLS * ROWS, MAX_GAP = 8_100;
+/** FEAT-095 — grille 48 × 36 pré-allouée, échantillonnée une seule fois par image et partagée entre FieldHistory et GrainHistory. */
+export class LumaGrid {
+  readonly values = new Uint8Array(POINTS);
+  width = 0; height = 0;
+  sample(width: number, height: number, luma: Uint8Array) {
+    this.width = width; this.height = height;
+    for (let r = 0, i = 0; r < ROWS; r++) {
+      const rowOff = Math.floor(((2 * r + 1) * height) / (2 * ROWS)) * width;
+      for (let c = 0; c < COLS; c++, i++) this.values[i] = luma[rowOff + Math.floor(((2 * c + 1) * width) / (2 * COLS))]!;
+    }
+  }
+}
+
 /** L'image d'avant peut-elle servir ? Pas après un saut, un trou, une autre définition ni un changement de plan. */
 export class FieldHistory {
-  private grid = new Uint8Array(POINTS); private last: number | null = null; private size = "";
+  private grid = new Uint8Array(POINTS); private prev = new Uint8Array(POINTS); private last: number | null = null; private size = "";
 
   follows(pts: number, width: number, height: number, luma: Uint8Array): boolean {
-    const size = `${width}x${height}`, follows = this.last !== null && pts > this.last && pts - this.last <= MAX_GAP && size === this.size, before = this.grid, grid = (this.grid = new Uint8Array(POINTS));
-    let sum = 0, diff = 0, contrast = 0, fixed = 0;
-    for (let r = 0, i = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++, i++) {
-      const v = luma[Math.floor(((2 * r + 1) * height) / (2 * ROWS)) * width + Math.floor(((2 * c + 1) * width) / (2 * COLS))]!;
-      sum += v; diff += Math.abs(v - before[i]!); grid[i] = v;
+    const tmp = this.prev; this.prev = this.grid; this.grid = tmp;
+    for (let r = 0, i = 0; r < ROWS; r++) {
+      const rowOff = Math.floor(((2 * r + 1) * height) / (2 * ROWS)) * width;
+      for (let c = 0; c < COLS; c++, i++) this.grid[i] = luma[rowOff + Math.floor(((2 * c + 1) * width) / (2 * COLS))]!;
     }
+    return this.evaluate(pts, width, height);
+  }
+  followsGrid(pts: number, sampled: LumaGrid): boolean {
+    const tmp = this.prev; this.prev = this.grid; this.grid = tmp;
+    this.grid.set(sampled.values);
+    return this.evaluate(pts, sampled.width, sampled.height);
+  }
+  private evaluate(pts: number, width: number, height: number): boolean {
+    const size = `${width}x${height}`, follows = this.last !== null && pts > this.last && pts - this.last <= MAX_GAP && size === this.size;
+    let sum = 0, diff = 0, contrast = 0, fixed = 0;
+    for (let i = 0; i < POINTS; i++) { const v = this.grid[i]!; sum += v; diff += Math.abs(v - this.prev[i]!); }
     const mean = Math.floor(sum / POINTS);
-    for (const v of grid) contrast += Math.abs(v - mean);
+    for (let i = 0; i < POINTS; i++) contrast += Math.abs(this.grid[i]! - mean);
     const still = Math.min(6, Math.max(2, Math.floor(Math.floor(contrast / POINTS) / 4)));
-    grid.forEach((v, i) => { if (Math.abs(v - before[i]!) <= still) fixed++; });
+    for (let i = 0; i < POINTS; i++) if (Math.abs(this.grid[i]! - this.prev[i]!) <= still) fixed++;
     this.last = pts; this.size = size;
     return follows && !(fixed < (contrast < 8 * POINTS ? 0.5 : 0.3) * POINTS && (diff > 20 * POINTS || diff > 0.5 * contrast + POINTS));
   }
@@ -100,6 +134,12 @@ export class GrainHistory {
     if (progressive !== this.progressive) this.follow.reset();
     this.progressive = progressive;
     this.follows = this.follow.follows(pts, width, height, luma);
+  }
+  frameGrid(pts: number, progressive: boolean, sampled: LumaGrid) {
+    this.picture++;
+    if (progressive !== this.progressive) this.follow.reset();
+    this.progressive = progressive;
+    this.follows = this.follow.followsGrid(pts, sampled);
   }
   step(active: boolean): GrainStep {
     if (!active) return "off";

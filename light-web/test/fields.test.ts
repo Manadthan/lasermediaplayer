@@ -2,9 +2,33 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { FieldChooser, FieldHistory, Governor, GrainHistory, SoftEdges, WholeFrames } from "../src/core/fields.ts";
+import { FieldChooser, FieldHistory, Governor, GrainHistory, LumaGrid, SoftEdges, WholeFrames } from "../src/core/fields.ts";
 
 const reference = `${process.env.LIGHT_WEB_REFERENCE ?? ""}.fields`, skip = existsSync(reference) ? false : "référence light-core absente";
+
+test("FEAT-095 : LumaGrid partagé = scan direct et sameDrawing exige 0 peigne + inside >> across", () => {
+  const w = 96, h = 72;
+  const pic = (seed: number) => Uint8Array.from({ length: w * h }, (_, i) => ((i * 37 + seed * 91) ^ (i >> 3)) & 255);
+  const directH = new FieldHistory(), sharedH = new FieldHistory(), directG = new GrainHistory(), sharedG = new GrainHistory(), grid = new LumaGrid();
+  for (const [i, seed, prog] of [[0, 1, false], [1, 1, false], [2, 2, false], [3, 2, true], [4, 2, true]] as const) {
+    const pts = i * 3600, luma = pic(seed);
+    grid.sample(w, h, luma);
+    assert.equal(directH.follows(pts, w, h, luma), sharedH.followsGrid(pts, grid));
+    directG.frame(pts, prog, w, h, luma); sharedG.frameGrid(pts, prog, grid);
+    assert.equal(directG.step(true), sharedG.step(true));
+  }
+  const c = new FieldChooser();
+  const same = { inside: 400, across: 10, detailed: 900, moving: 100, movingInside: 95, combed: 0 };
+  const combed = { inside: 400, across: 10, detailed: 900, moving: 100, movingInside: 95, combed: 1 };
+  const across = { inside: 10, across: 400, detailed: 900, moving: 100, movingInside: 5, combed: 0 };
+  const seq = [same, combed, across, same];
+  for (let i = 0; i <= seq.length; i++) c.decoded(i * 3600, i === 0 ? null : seq[i - 1]!);
+  assert.equal(c.sameDrawing(0), true);
+  assert.equal(c.sameDrawing(0), true);
+  assert.equal(c.sameDrawing(3600), false);
+  assert.equal(c.sameDrawing(7200), false);
+  assert.equal(c.sameDrawing(10800), true);
+});
 
 test("FEAT-080 A1 : trame, image entière, image d'avant, grain et piqué = light-core", { skip }, () => {
   let c = new FieldChooser(), w = new WholeFrames(), s = new SoftEdges(), h = new FieldHistory(), g = new GrainHistory();
