@@ -617,11 +617,15 @@ class LightVideoView(
                     drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE)
                     gpu?.end()
 
-                    // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales)
+                    // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales, zone visible + marge)
                     gpu?.begin(GpuPass.UPSCALE)
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo2x)
                     GLES30.glViewport(0, 0, sw * 2, sh * 2)
+                    val scissor2x = RenderGeometry.upscaleScissorRect(sw, sh, crop)
+                    GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+                    GLES30.glScissor(scissor2x.left, scissor2x.top, scissor2x.width, scissor2x.height)
                     drawAnime90sUpscale(fboTex[1], sw, sh)
+                    GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
                     gpu?.end()
 
                     // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire + recadrage, ou glScissor avant/après)

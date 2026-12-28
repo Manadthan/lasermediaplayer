@@ -2,20 +2,15 @@
 precision mediump float;
 
 // =============================================================================
-// anime90s_upscale2x.frag — FEAT-036 S1 (V2 piqué des contours + anti-escaliers) :
+// anime90s_upscale2x.frag — FEAT-036 S1 / FEAT-093 S1 :
 // passe 2× (1440×960) du profil « Anime 90s » de LMP Light, optimisée Adreno 530
-// (ALU en mediump FP16, coordonnées de texture en highp, 15 lectures texture).
+// (ALU en mediump FP16, coordonnées de texture en highp).
 //
-// Principe :
-//   1. Direction réelle du contour par gradient de Sobel à l'échelle du texel
-//      source (1.0 / uSourceSize), sortie directe sur les aplats (0 grain).
-//   2. Lissage directionnel le long de la tangente (4 taps pondérés par
-//      cohérence symétrique ET détection d'extremum local) : élimine les
-//      escaliers sur les longs traits inclinés/courbes tout en préservant les
-//      pointes, angles vifs et hachures fines.
-//   3. Resserrage perpendiculaire ferme (double courbe en S Hermite, borné à
-//      [lMin, lMax] → 0 halo, interpolation vers le voisin normal clair/sombre
-//      pour préserver la saturation) + ancrage léger des traits d'encre sombres.
+// FEAT-093 S1 :
+//   - Early-out 1 seule lecture sur les aplats grâce au drapeau d'arête stocké
+//     dans le canal alpha de uTexture par anime90s_source.frag (GL_LINEAR garantit
+//     que alpha < 0.01 <=> les 4 texels source voisins sont tous des aplats sûrs).
+//   - Suppression des clamp(uv, 0, 1) redondants avec GL_CLAMP_TO_EDGE.
 // =============================================================================
 
 uniform sampler2D uTexture;
@@ -29,18 +24,26 @@ float luma(vec3 c) {
 }
 
 void main() {
+    vec4 mcSample = texture(uTexture, vTexCoord);
+    vec3 mc = mcSample.rgb;
+
+    // FEAT-093 S1 : aplat sûr (alpha=0 sur les 4 texels source voisins) -> sortie directe en 1 lecture
+    if (mcSample.a < 0.01) {
+        fragColor = vec4(mc, 1.0);
+        return;
+    }
+
     highp vec2 srcPx = 1.0 / max(uSourceSize, vec2(1.0));
-    vec3 mc = texture(uTexture, vTexCoord).rgb;
 
     // 1. Gradient de Sobel à l'échelle source (1 texel) : orientation macroscopique du trait
-    float ltl = luma(texture(uTexture, clamp(vTexCoord + vec2(-srcPx.x, -srcPx.y), vec2(0.0), vec2(1.0))).rgb);
-    float ltc = luma(texture(uTexture, clamp(vTexCoord + vec2(     0.0, -srcPx.y), vec2(0.0), vec2(1.0))).rgb);
-    float ltr = luma(texture(uTexture, clamp(vTexCoord + vec2( srcPx.x, -srcPx.y), vec2(0.0), vec2(1.0))).rgb);
-    float lml = luma(texture(uTexture, clamp(vTexCoord + vec2(-srcPx.x,      0.0), vec2(0.0), vec2(1.0))).rgb);
-    float lmr = luma(texture(uTexture, clamp(vTexCoord + vec2( srcPx.x,      0.0), vec2(0.0), vec2(1.0))).rgb);
-    float lbl = luma(texture(uTexture, clamp(vTexCoord + vec2(-srcPx.x,  srcPx.y), vec2(0.0), vec2(1.0))).rgb);
-    float lbc = luma(texture(uTexture, clamp(vTexCoord + vec2(     0.0,  srcPx.y), vec2(0.0), vec2(1.0))).rgb);
-    float lbr = luma(texture(uTexture, clamp(vTexCoord + vec2( srcPx.x,  srcPx.y), vec2(0.0), vec2(1.0))).rgb);
+    float ltl = luma(texture(uTexture, vTexCoord + vec2(-srcPx.x, -srcPx.y)).rgb);
+    float ltc = luma(texture(uTexture, vTexCoord + vec2(     0.0, -srcPx.y)).rgb);
+    float ltr = luma(texture(uTexture, vTexCoord + vec2( srcPx.x, -srcPx.y)).rgb);
+    float lml = luma(texture(uTexture, vTexCoord + vec2(-srcPx.x,      0.0)).rgb);
+    float lmr = luma(texture(uTexture, vTexCoord + vec2( srcPx.x,      0.0)).rgb);
+    float lbl = luma(texture(uTexture, vTexCoord + vec2(-srcPx.x,  srcPx.y)).rgb);
+    float lbc = luma(texture(uTexture, vTexCoord + vec2(     0.0,  srcPx.y)).rgb);
+    float lbr = luma(texture(uTexture, vTexCoord + vec2( srcPx.x,  srcPx.y)).rgb);
 
     float gx = (-ltl - 2.0 * lml - lbl + ltr + 2.0 * lmr + lbr) * 0.25;
     float gy = (-ltl - 2.0 * ltc - ltr + lbl + 2.0 * lbc + lbr) * 0.25;
@@ -59,10 +62,10 @@ void main() {
     highp vec2 nStep = normal * srcPx;
 
     // 2. Lissage directionnel le long de la tangente (anti-escaliers, préserve pointes/hachures)
-    vec3 t1a = texture(uTexture, clamp(vTexCoord + tStep * 0.65, vec2(0.0), vec2(1.0))).rgb;
-    vec3 t1b = texture(uTexture, clamp(vTexCoord - tStep * 0.65, vec2(0.0), vec2(1.0))).rgb;
-    vec3 t2a = texture(uTexture, clamp(vTexCoord + tStep * 1.35, vec2(0.0), vec2(1.0))).rgb;
-    vec3 t2b = texture(uTexture, clamp(vTexCoord - tStep * 1.35, vec2(0.0), vec2(1.0))).rgb;
+    vec3 t1a = texture(uTexture, vTexCoord + tStep * 0.65).rgb;
+    vec3 t1b = texture(uTexture, vTexCoord - tStep * 0.65).rgb;
+    vec3 t2a = texture(uTexture, vTexCoord + tStep * 1.35).rgb;
+    vec3 t2b = texture(uTexture, vTexCoord - tStep * 1.35).rgb;
 
     float l1a = luma(t1a), l1b = luma(t1b);
     float l2a = luma(t2a), l2b = luma(t2b);
@@ -80,8 +83,8 @@ void main() {
     vec3 aa = mix(mc, smoothEdge, edgeWeight * 0.90);
 
     // 3. Resserrage perpendiculaire ferme (double courbe en S Hermite, couleurs préservées, 0 halo)
-    vec3 n1 = texture(uTexture, clamp(vTexCoord + nStep, vec2(0.0), vec2(1.0))).rgb;
-    vec3 n2 = texture(uTexture, clamp(vTexCoord - nStep, vec2(0.0), vec2(1.0))).rgb;
+    vec3 n1 = texture(uTexture, vTexCoord + nStep).rgb;
+    vec3 n2 = texture(uTexture, vTexCoord - nStep).rgb;
     float lAA = luma(aa);
     float lN1 = luma(n1);
     float lN2 = luma(n2);

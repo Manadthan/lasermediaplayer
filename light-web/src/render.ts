@@ -8,7 +8,7 @@ import motion from "../../light/src/main/assets/shaders/yuv_motion.frag";
 import grain from "../../light/src/main/assets/shaders/grain_temporal.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
 import { FieldChooser, FieldHistory, GrainHistory, LumaGrid, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
-import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, PROFILES, screenMatrix, type Profile } from "./core/image.ts";
+import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, PROFILES, screenMatrix, upscaleScissorRect, type Profile } from "./core/image.ts";
 import type { Frame } from "./protocol.ts";
 
 // = LightVideoView : BT.601 et BT.709, plage limitée, par colonnes
@@ -303,9 +303,13 @@ export class Renderer {
       if (sharp) gl.uniform1f(at("uVertical"), this.soft.strength * ANIME_90S.VERTICAL_SHARPEN);
       this.color(gl, at, ANIME_90S);
     });
+    const [sx, sy, sw2, sh2] = upscaleScissorRect(w, h, this.smpte);
+    this.gl.enable(this.gl.SCISSOR_TEST);
+    this.gl.scissor(sx, sy, sw2, sh2);
     this.pass(p.upscale, twice, IDENTITY, (gl, at) => {
       this.bind(0, clean.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uSourceSize"), w, h);
     });
+    this.gl.disable(this.gl.SCISSOR_TEST);
     return twice;
   }
 

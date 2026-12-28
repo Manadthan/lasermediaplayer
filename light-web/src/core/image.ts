@@ -24,3 +24,16 @@ export function screenMatrix(profile: Profile, width: number, smpte = true): num
   const kx = 1 - 2 * ox, ky = 1 - 2 * oy;
   return [kx * (1 - 2 * f), 0, 0, 0, 0, ky, 0, 0, 0, 0, 1, 0, kx * f + ox, oy, 0, 1];
 }
+
+/** FEAT-093 S1 — zone utile du FBO 2× réellement échantillonnée par la passe écran (`RenderGeometry.upscaleScissorRect`). */
+export function upscaleScissorRect(sw: number, sh: number, smpte = true, marginPx = 4): [number, number, number, number] {
+  const w2 = sw * 2, h2 = sh * 2;
+  if (w2 <= 0 || h2 <= 0) return [0, 0, 0, 0];
+  const m = screenMatrix("anime90s", sw, smpte);
+  const uMin = m[12]!, uMax = m[0]! + uMin, vMin = m[13]!, vMax = m[5]! + vMin;
+  const x0 = Math.max(0, Math.min(w2, Math.floor(uMin * w2) - marginPx));
+  const x1 = Math.max(x0, Math.min(w2, Math.ceil(uMax * w2) + marginPx));
+  const y0 = Math.max(0, Math.min(h2, Math.floor(vMin * h2) - marginPx));
+  const y1 = Math.max(y0, Math.min(h2, Math.ceil(vMax * h2) + marginPx));
+  return [x0, y0, x1 - x0, y1 - y0];
+}
