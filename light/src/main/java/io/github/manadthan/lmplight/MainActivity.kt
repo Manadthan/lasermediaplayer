@@ -170,6 +170,8 @@ class MainActivity : Activity() {
     private val work = Executors.newSingleThreadExecutor { Thread(it, "LmpLight-work").apply { isDaemon = true } }
     /** FEAT-030d : jaquettes et sous-titres, hors du fil des écrans. */
     private val side = Executors.newFixedThreadPool(2) { Thread(it, "LmpLight-side").apply { isDaemon = true } }
+    /** FEAT-096 S2 : lectures parallèles des album.json CD, réutilisées sans créer de pool jetable. */
+    private val cdPool = Executors.newFixedThreadPool(PARALLEL_LISTING) { Thread(it, "LmpLight-cd").apply { isDaemon = true } }
     private lateinit var auth: GoogleAuth
     private var screen = Screen.FOLDERS
     /** Génération : un résultat d'arrière-plan d'un écran quitté est ignoré. */
@@ -271,8 +273,18 @@ class MainActivity : Activity() {
         if (settings.autoCheckUpdates) updater.check()
         isoPath += DriveFolder("root", "Mon Drive")
         prefs.getString("folder_path", null)?.split('\u0001')?.chunked(2)?.forEach { if (it.size == 2 && it[0] != "root") isoPath += DriveFolder(it[0], it[1]) }
-        if ((auth.connected && prefs.getString("folder_id", null) != null) || offline.listPinned().isNotEmpty()) showLibrary()
-        else showFolders(FolderTarget.ISO, fromSettings = false)
+        if (auth.connected && prefs.getString("folder_id", null) != null) {
+            showLibrary()
+        } else {
+            work.execute {
+                val hasPinned = runCatching { offline.listPinned().isNotEmpty() }.getOrDefault(false)
+                main.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (hasPinned) showLibrary()
+                    else showFolders(FolderTarget.ISO, fromSettings = false)
+                }
+            }
+        }
         openPlayingCd(intent)
     }
 
@@ -297,7 +309,7 @@ class MainActivity : Activity() {
         backDialog?.dismiss()
         player?.release(); player = null
         runCatching { source?.close() }
-        work.shutdownNow(); side.shutdownNow()
+        work.shutdownNow(); side.shutdownNow(); cdPool.shutdownNow()
         super.onDestroy()
     }
 
@@ -1218,21 +1230,19 @@ class MainActivity : Activity() {
             LibraryMemory.cds = cds
             home?.takeIf { !offlineOnly && auth.connected }?.showCds(cds)
         }
-        Thread({
+        side.execute {
             val folders = CdLibrary.folders(l, chosen)
             fun cached(f: io.github.manadthan.lmplight.core.CdFolder) = texts.cached(f.json)?.let { runCatching { it.readText() }.getOrNull() }
             val known = folders.associateWith(::cached)
             publish(known.filterValues { it != null }.map { (f, t) -> CdLibrary.disc(f, t) })
             val missing = known.filterValues { it == null }.keys
-            if (missing.isEmpty()) return@Thread
-            val pool = Executors.newFixedThreadPool(PARALLEL_LISTING)
-            val read = try {
-                missing.map { f -> f to pool.submit(java.util.concurrent.Callable { texts.fetch(f.json, CdAlbum.MAX_BYTES).readText() }) }
-                    .associate { (f, r) -> f to runCatching { r.get() }.getOrNull() }
-            } finally { pool.shutdown() }
+            if (missing.isEmpty()) return@execute
+            val read = missing.mapNotNull { f ->
+                runCatching { f to cdPool.submit(java.util.concurrent.Callable { texts.fetch(f.json, CdAlbum.MAX_BYTES).readText() }) }.getOrNull()
+            }.associate { (f, r) -> f to runCatching { r.get() }.getOrNull() }
             LightLog.i("CD audio : ${folders.size} dossiers, ${missing.size} lus sur Drive, ${read.count { it.value == null }} illisibles")
             publish(folders.map { CdLibrary.disc(it, known[it] ?: read[it]) })
-        }, "LmpLight-cd").apply { isDaemon = true }.start()
+        }
     }
 
     /** S9 — image [kind] de [d] en [side] px au plus : le premier fichier lisible parmi ses candidats ; hors du fil principal. */
@@ -2261,10 +2271,16 @@ class MainActivity : Activity() {
         private val vobTick = object : Runnable {
             override fun run() {
                 val pl = p ?: return
-                if (player !== pl) return
+                if (player !== pl || playing?.activeVobSub == null) return
                 renderVobSub(pl)
                 main.postDelayed(this, 150)
             }
+        }
+
+        private fun syncVobTick() {
+            main.removeCallbacks(vobTick)
+            val pl = p ?: return
+            if (player === pl && playing?.activeVobSub != null) main.post(vobTick)
         }
         private val update = object : Runnable {
             override fun run() {
@@ -2486,7 +2502,7 @@ class MainActivity : Activity() {
                 }
             })
             main.post(update)
-            main.post(vobTick)
+            syncVobTick()
         }
 
         private fun addChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -2663,6 +2679,7 @@ class MainActivity : Activity() {
                 addChoiceChip(EpisodeSubtitles.label(lang), active) {
                     choicesScroll.visibility = View.GONE
                     now.activeVobSub = null
+                    syncVobTick()
                     lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
                     now.subtitleLang = lang
                     settings.subtitleLang = lang
@@ -2683,7 +2700,7 @@ class MainActivity : Activity() {
                     now.activeVobSub = spu
                     if (spu.lang.isNotEmpty()) settings.subtitleLang = spu.lang
                     lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
-                    p?.let { renderVobSub(it) }
+                    syncVobTick()
                     LightLog.i("Sous-titres DVD choisis : ${spu.label} (flux 0x${spu.streamId.toString(16)})")
                     show()
                 }
@@ -2693,6 +2710,7 @@ class MainActivity : Activity() {
                 choicesScroll.visibility = View.GONE
                 now.subtitleLang = null
                 now.activeVobSub = null
+                syncVobTick()
                 settings.subtitleLang = null
                 subtitles?.show(null)
                 lastTimedSpu = null; vobSubView?.setImageBitmap(null); vobSubView?.visibility = View.GONE
