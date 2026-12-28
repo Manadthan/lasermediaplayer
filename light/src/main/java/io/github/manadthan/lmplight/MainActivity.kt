@@ -1360,33 +1360,43 @@ class MainActivity : Activity() {
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val row = rows[position]
-                val card = (convertView as? LinearLayout) ?: LightStyle.card(this@MainActivity, clickable = false).apply {
-                    minimumHeight = dp(68)
-                    addView(TextView(this@MainActivity).apply {
-                        textSize = 18f
+                val card: LinearLayout
+                val holder: EpisodeCardHolder
+                if (convertView is LinearLayout && convertView.tag is EpisodeCardHolder) {
+                    card = convertView
+                    holder = convertView.tag as EpisodeCardHolder
+                } else {
+                    val titleView = TextView(this@MainActivity).apply {
+                        textSize = LightType.SUBTITLE
                         setTextColor(LightPalette.TEXT_PRIMARY)
                         setTypeface(typeface, android.graphics.Typeface.BOLD)
-                    })
-                    addView(LinearLayout(this@MainActivity).apply {
+                    }
+                    val badgeRowView = LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = dp(6)
-                    })
-                    addView(ThinProgressBar(this@MainActivity), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)).apply {
-                        topMargin = dp(8)
-                    })
+                    }
+                    val progressView = ThinProgressBar(this@MainActivity)
+                    holder = EpisodeCardHolder(titleView, badgeRowView, progressView)
+                    card = LightStyle.card(this@MainActivity, clickable = false).apply {
+                        minimumHeight = dp(68)
+                        tag = holder
+                        addView(titleView)
+                        addView(badgeRowView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = dp(6)
+                        })
+                        addView(progressView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(LightType.PROGRESS_HEIGHT_DP)).apply {
+                            topMargin = dp(8)
+                        })
+                    }
                 }
-                (card.getChildAt(0) as TextView).text = row.title
-                val badgeRow = card.getChildAt(1) as LinearLayout
-                badgeRow.removeAllViews()
+                holder.title.text = row.title
+                holder.badgeRow.removeAllViews()
                 EpisodeBadges.forEpisode(row).forEachIndexed { idx, b ->
                     val v = LightStyle.badge(this@MainActivity, b)
                     val lpBadge = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     if (idx > 0) lpBadge.marginStart = dp(6)
-                    badgeRow.addView(v, lpBadge)
+                    holder.badgeRow.addView(v, lpBadge)
                 }
-                val prog = card.getChildAt(2) as ThinProgressBar
                 val frac = when {
                     row.resume != null -> {
                         val estDur = if (lp != null && lp.discId == d.discId && lp.episode == row.ref.episode && lp.durationMs > 0L) lp.durationMs else 24L * 60_000L
@@ -1395,8 +1405,8 @@ class MainActivity : Activity() {
                     row.watched -> 1f
                     else -> 0f
                 }
-                prog.progress = frac
-                prog.visibility = if (frac > 0f) View.VISIBLE else View.GONE
+                holder.progress.progress = frac
+                holder.progress.visibility = if (frac > 0f) View.VISIBLE else View.GONE
                 return card
             }
         }
@@ -2402,15 +2412,15 @@ class MainActivity : Activity() {
                 v.setPadding(baseLeftPad, baseTopPad + topInset, baseRightPad, baseBottomPad)
                 insets
             }
-            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_back, getString(R.string.action_back), sizeDp = 48) { onBackPressed() })
-            topBar.addView(text(episodeTitle, 18f, bold = true).apply {
+            topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_back, getString(R.string.action_back), sizeDp = LightType.HUD_ICON_DP) { onBackPressed() })
+            topBar.addView(text(episodeTitle, LightType.SUBTITLE, bold = true).apply {
                 setTextColor(LightPalette.TEXT_PRIMARY)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(12), 0, dp(8), 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             // FEAT-068 S8 : pas d'écran tactile à verrouiller sur TV
-            if (!Tv.on) topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, getString(R.string.hud_lock_screen), sizeDp = 48) {
+            if (!Tv.on) topBar.addView(LightStyle.hudIconButton(this@MainActivity, R.drawable.ic_hud_lock, getString(R.string.hud_lock_screen), sizeDp = LightType.HUD_ICON_DP) {
                 onLockRequested?.invoke()
             })
             root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -3017,77 +3027,5 @@ class MainActivity : Activity() {
                 ).show()
             }
         }
-    }
-}
-
-/**
- * FEAT-030d S1 / S4 — ce qui reste en mémoire tant que le processus vit : la liste des ISO (bibliothèque affichée sans
- * attendre Drive), les caches de fichiers auxiliaires par dossier, les médias du dossier des FLAC (relus après 60 s).
- */
-object LibraryMemory {
-    var media: FolderMedia? = null
-    val caches = HashMap<String, CloudMediaCache>()
-    /** FEAT-030d corrections 2 et 3 : contenu des dossiers (mémoire + disque), relectures en cours. */
-    val listings = HashMap<String, CachedListing>()
-    val refreshing: MutableSet<CachedListing> = java.util.Collections.synchronizedSet(HashSet())
-    /** FEAT-061 : CD du dossier, montrés tout de suite au retour sur l'accueil. */
-    var cds: List<CdDisc> = emptyList()
-    var cdLoad = 0
-
-    fun clear() { media = null; cds = emptyList(); cdLoad++; caches.values.forEach { it.invalidateList() }; listings.values.forEach { it.expire() } }
-}
-
-/**
- * FEAT-030b / 030d — catalogues fusionnés et FLAC du dossier des FLAC ([files] : la liste lue), sous-titres du leur
- * (FEAT-057 ; [subtitleFiles] : sa liste, [subtitlesError] : pourquoi elle n'a pas pu être lue).
- */
-class FolderMedia(val catalog: DvdCatalog, val flacs: List<FlacFile>, val subtitles: List<CloudFile>, val files: List<CloudFile>,
-                  val folderId: String, val subtitleFiles: List<CloudFile> = files, val subtitlesError: Throwable? = null)
-
-/** FEAT-030b / 030d / 037 — l'épisode en cours : reprise, pistes, sous-titres SRT et VOBSUB DVD. */
-class Playing(
-    val ref: EpisodeRef,
-    val tracks: List<EpisodeTrack>,
-    val subtitleFiles: Map<String, CloudFile>,
-    val dvdSpuTracks: List<io.github.manadthan.lmplight.core.DvdSpuTrack> = emptyList(),
-) {
-    var chapters: EpisodeChapters? = null
-    val failed = HashSet<String>()
-    var lastSave = 0L
-    var subtitleLang: String? = null
-    var activeVobSub: io.github.manadthan.lmplight.core.DvdSpuTrack? = null
-    val loaded = HashMap<String, SubtitleTrack>()
-    val failedSubs = HashSet<String>()
-
-    /** FEAT-056 : film avec une VF FLAC. */
-    val isFilm: Boolean get() = tracks.any { it.film }
-    /** Pistes du DVD proposées à côté des FLAC d'un film ou d'un épisode (FEAT-058) ; vide sans FLAC, sauf disque US (FEAT-062 : langue gardée). */
-    fun dvdChoices(p: EpisodePlayer?): List<io.github.manadthan.lmplight.core.DvdAudioTrack> =
-        if (tracks.isNotEmpty() || ref.us != null) p?.dvdAudioTracks.orEmpty() else emptyList()
-}
-
-/** Préférences Android vues comme [KeyValueStore] (points de reprise). */
-class PrefsStore(private val p: android.content.SharedPreferences) : KeyValueStore {
-    override fun get(key: String): String? = p.getString(key, null)
-    override fun put(key: String, value: String) { p.edit().putString(key, value).apply() }
-    override fun remove(key: String) { p.edit().remove(key).apply() }
-    override fun keys(): Set<String> = p.all.keys.toSet()
-}
-
-/** Cadre au rapport largeur / hauteur contraint (4:3 par défaut, adaptable 16:9). */
-class AspectFrame(context: Context, initialRatio: Float) : FrameLayout(context) {
-    var ratio: Float = initialRatio
-        set(value) {
-            if (value != field && value in 0.5f..3.0f) {
-                field = value
-                requestLayout()
-            }
-        }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val w = MeasureSpec.getSize(widthMeasureSpec)
-        val h = MeasureSpec.getSize(heightMeasureSpec)
-        val (tw, th) = if (w > h * ratio) (h * ratio).toInt() to h else w to (w / ratio).toInt()
-        super.onMeasure(MeasureSpec.makeMeasureSpec(tw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(th, MeasureSpec.EXACTLY))
     }
 }

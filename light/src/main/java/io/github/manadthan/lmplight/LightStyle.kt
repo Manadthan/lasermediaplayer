@@ -90,7 +90,7 @@ object LightStyle {
     ): Button = Button(ctx).apply {
         text = label
         isAllCaps = false
-        textSize = 15.5f
+        textSize = LightType.BUTTON
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(if (accent) LightPalette.ACCENT_ON else LightPalette.TEXT_PRIMARY)
         background = ripple(
@@ -100,9 +100,9 @@ object LightStyle {
             strokeColor = if (accent) null else LightPalette.BORDER,
             darkRipple = accent,
         )
-        minHeight = dp(ctx, 48)
-        minimumHeight = dp(ctx, 48)
-        minWidth = dp(ctx, 48)
+        minHeight = dp(ctx, LightType.HUD_ICON_DP)
+        minimumHeight = dp(ctx, LightType.HUD_ICON_DP)
+        minWidth = dp(ctx, LightType.HUD_ICON_DP)
         setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10))
         stateListAnimator = null
         if (iconRes != null) {
@@ -119,7 +119,7 @@ object LightStyle {
     fun chip(ctx: Context, label: String, selected: Boolean, onClick: () -> Unit): Button = Button(ctx).apply {
         text = label
         isAllCaps = false
-        textSize = 14.5f
+        textSize = LightType.CHIP
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(if (selected) LightPalette.ACCENT_ON else LightPalette.TEXT_PRIMARY)
         background = ripple(
@@ -129,9 +129,9 @@ object LightStyle {
             strokeColor = if (selected) LightPalette.ACCENT else LightPalette.BORDER,
             darkRipple = selected,
         )
-        minHeight = dp(ctx, 48)
-        minimumHeight = dp(ctx, 48)
-        minWidth = dp(ctx, 48)
+        minHeight = dp(ctx, LightType.HUD_ICON_DP)
+        minimumHeight = dp(ctx, LightType.HUD_ICON_DP)
+        minWidth = dp(ctx, LightType.HUD_ICON_DP)
         setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
         stateListAnimator = null
         setOnClickListener { onClick() }
@@ -141,7 +141,7 @@ object LightStyle {
         ctx: Context,
         iconRes: Int,
         description: String,
-        sizeDp: Int = 48,
+        sizeDp: Int = LightType.HUD_ICON_DP,
         accent: Boolean = false,
         onClick: () -> Unit,
     ): ImageButton = ImageButton(ctx).apply {
@@ -155,7 +155,7 @@ object LightStyle {
             strokeColor = if (accent) null else LightPalette.BORDER,
             darkRipple = accent,
         )
-        val pad = dp(ctx, if (sizeDp >= 56) 14 else 11)
+        val pad = dp(ctx, if (sizeDp >= LightType.HUD_PRIMARY_DP) 14 else 11)
         setPadding(pad, pad, pad, pad)
         val px = dp(ctx, sizeDp)
         layoutParams = LinearLayout.LayoutParams(px, px).apply {
@@ -173,12 +173,12 @@ object LightStyle {
     ): Button = Button(ctx).apply {
         text = label
         isAllCaps = false
-        textSize = 14f
+        textSize = LightType.HUD_PILL
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(LightPalette.TEXT_PRIMARY)
         background = ripple(ctx, LightPalette.HUD_PILL_BG, radiusDp = 22, strokeColor = LightPalette.BORDER)
-        minHeight = dp(ctx, 48)
-        minimumHeight = dp(ctx, 48)
+        minHeight = dp(ctx, LightType.HUD_ICON_DP)
+        minimumHeight = dp(ctx, LightType.HUD_ICON_DP)
         setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
         stateListAnimator = null
         if (iconRes != null) {
@@ -198,7 +198,7 @@ object LightStyle {
 
     fun badge(ctx: Context, b: UiBadge): TextView = TextView(ctx).apply {
         text = b.label
-        textSize = 12.5f
+        textSize = LightType.CAPTION
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         val (bg, fg) = when (b.kind) {
             BadgeKind.RESUME -> LightPalette.ACCENT_SOFT to LightPalette.ACCENT
@@ -241,7 +241,7 @@ object LightStyle {
     fun styleEditText(ctx: Context, edit: EditText): EditText = edit.apply {
         setTextColor(LightPalette.TEXT_PRIMARY)
         setHintTextColor(LightPalette.TEXT_SECONDARY)
-        textSize = 16f
+        textSize = LightType.BODY
         background = roundedBg(ctx, LightPalette.SURFACE_ELEVATED, radiusDp = 10, strokeColor = LightPalette.BORDER)
         setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
     }
@@ -252,4 +252,19 @@ object LightStyle {
         else roundedBg(ctx, LightPalette.SURFACE, radiusDp = 12, strokeColor = LightPalette.BORDER)
         setPadding(dp(ctx, 16), dp(ctx, 12), dp(ctx, 16), dp(ctx, 12))
     }
+}
+
+/** FEAT-097 S1 — échelle typographique et dimensions partagées de LMP Light. */
+object LightType {
+    const val TITLE = 20f
+    const val SUBTITLE = 18f
+    const val BODY = 16f
+    const val BUTTON = 15.5f
+    const val CHIP = 14.5f
+    const val HUD_PILL = 14f
+    const val CAPTION = 12.5f
+
+    const val HUD_ICON_DP = 48
+    const val HUD_PRIMARY_DP = 56
+    const val PROGRESS_HEIGHT_DP = 6
 }
