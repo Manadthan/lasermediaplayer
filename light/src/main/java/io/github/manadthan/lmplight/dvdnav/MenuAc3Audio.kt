@@ -5,7 +5,11 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import io.github.manadthan.lmplight.LightLog
+import io.github.manadthan.lmplight.ac3.Ac3FrameDecoder
+import io.github.manadthan.lmplight.core.Ac3Framer
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * FEAT-031b — décodeur audio AC-3 léger pour les menus DVD et les bonus, via MediaCodec (`OMX.dolby.ac3.decoder` sur
  * Tab S3) → [AudioTrack] sur son propre fil dédié (non bloquant pour le fil vidéo/cadencement `LmpLight-dvdmenu`).
+ * FEAT-105 : sans décodeur AC-3 sur l'appareil, le décodeur intégré.
  * Libéré immédiatement à la fermeture de la session menu (0 impact sur `EpisodePlayer`).
  */
 class MenuAc3Audio : AutoCloseable {
@@ -20,6 +25,9 @@ class MenuAc3Audio : AutoCloseable {
     private val closed = AtomicBoolean(false)
     private var worker: Thread? = null
     private var codec: MediaCodec? = null
+    /** FEAT-105 — ouvert et fermé par le fil du son seulement. */
+    private var integrated: Ac3FrameDecoder? = null
+    private val integratedPcm = ByteBuffer.allocateDirect(Ac3FrameDecoder.PCM_BYTES).order(ByteOrder.nativeOrder())
     private var track: AudioTrack? = null
     private var failed = false
     private val info = MediaCodec.BufferInfo()
@@ -53,11 +61,12 @@ class MenuAc3Audio : AutoCloseable {
             // arrêt normal
         } finally {
             releaseResources()
+            integrated?.close(); integrated = null
         }
     }
 
     private fun decodeFrame(ac3Frame: ByteArray) {
-        val c = ensureCodec() ?: return
+        val c = ensureCodec() ?: return decodeIntegrated(ac3Frame)
         runCatching {
             val inIdx = c.dequeueInputBuffer(5_000)
             if (inIdx >= 0) {
@@ -91,21 +100,42 @@ class MenuAc3Audio : AutoCloseable {
         }
     }
 
+    private fun decodeIntegrated(ac3Frame: ByteArray) {
+        val d = integrated ?: return
+        runCatching {
+            d.decode(ac3Frame, integratedPcm, 0)
+            integratedPcm.clear()
+            ensureTrack(Ac3Framer.SAMPLE_RATE, Ac3FrameDecoder.CHANNELS)?.write(integratedPcm, Ac3FrameDecoder.PCM_BYTES, AudioTrack.WRITE_BLOCKING)
+        }.onFailure {
+            failed = true
+            releaseResources()
+        }
+    }
+
     private fun ensureCodec(): MediaCodec? {
         codec?.let { return it }
+        if (integrated != null) return null
         return runCatching {
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AC3, 48_000, 2)
             MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AC3).apply {
                 configure(fmt, null, null, 0)
                 start()
             }.also { codec = it }
-        }.onFailure { failed = true }.getOrNull()
+        }.onSuccess { LightLog.i("Son du menu décodeur=${it.name}") }.onFailure {
+            integrated = Ac3FrameDecoder().takeIf { it.opened }
+            failed = integrated == null
+            if (failed) LightLog.w("Son du menu : aucun décodeur AC-3") else LightLog.i("Son du menu décodeur=${Ac3FrameDecoder.NAME}")
+        }.getOrNull()
     }
 
     private fun ensureTrack(fmt: MediaFormat): AudioTrack? {
-        track?.let { return it }
         val sr = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 48_000
         val ch = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+        return ensureTrack(sr, ch)
+    }
+
+    private fun ensureTrack(sr: Int, ch: Int): AudioTrack? {
+        track?.let { return it }
         val mask = if (ch == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
         val minBuf = AudioTrack.getMinBufferSize(sr, mask, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(8192)
         return runCatching {

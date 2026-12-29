@@ -20,7 +20,7 @@ class Mpeg2RobustnessTest {
     @Test fun libraryIsReducedLgplMpeg2() {
         Mpeg2Host.ensureLoaded()
         val s = Mpeg2Native.status
-        assertEquals("mpeg2video", s.decoders)
+        assertEquals("mpeg2video,ac3", s.decoders)
         assertTrue(s.license, s.license!!.startsWith("LGPL version 2.1"))
         val cfg = Mpeg2Native.nativeConfiguration()
         assertTrue(cfg, "--disable-everything" in cfg && "--enable-decoder=mpeg2video" in cfg)
