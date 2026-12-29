@@ -103,7 +103,7 @@
  },
  {
   "name": "Essai - Album (Disque 3) (AB12cd34)",
-  "json": "{\"id\": \"b3\", \"artist\": \"essai\", \"title\": \"Album (Disque 3)\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "json": "{\"id\": \"AB12cd34-b3\", \"artist\": \"essai\", \"title\": \"Album (Disque 3)\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
   "files": [
    {
     "id": "2-0",
@@ -476,6 +476,214 @@
     "id": "9-8",
     "name": "cover.jpg",
     "size": 9
+   }
+  ]
+ },
+ {
+  "name": "Divers - Le jeu 3DS_Wii U (Disque 2)",
+  "json": "{\"id\": \"j2\", \"title\": \"Le jeu / la suite : sélection\", \"discNumber\": 2, \"discTitle\": \"BLUE\", \"artist\": \"Divers\", \"discCount\": 2, \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r1a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r1b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Divers - Le jeu 3DS_Wii U (Disque 1)",
+  "json": "{\"id\": \"j1\", \"title\": \"Le jeu : musiques choisies\", \"discNumber\": 1, \"discTitle\": \"RED\", \"artist\": \"Divers\", \"discCount\": 2, \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r2a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r2b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "divers - Autre nom",
+  "json": "{\"id\": \"j3\", \"title\": \"Titre d'origine\", \"discNumber\": 3, \"artist\": \"Divers\", \"discCount\": 2, \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r3a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r3b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Divers - Titre_ gardé (Disque 5)",
+  "json": "{\"id\": \"j4\", \"title\": \"Titre: gardé\", \"discNumber\": 4, \"artist\": \"Divers\", \"discCount\": 2, \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r4a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r4b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Quelqu'un - Titre à moi (Original)",
+  "json": "{\"id\": \"j5\", \"title\": \"Titre\", \"artist\": \"Divers\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r5a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r5b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "CD inconnu AB12cd34",
+  "json": "{\"id\": \"AB_12cd.34xyz\", \"title\": \"Retrouvé depuis\", \"artist\": \"Divers\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r6a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r6b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "CD inconnu ZZ12cd34",
+  "json": "{\"id\": \"AB_12cd.34xyy\", \"title\": \"Pas le sien\", \"artist\": \"Divers\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r7a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r7b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Divers - Un∕deux",
+  "json": "{\"id\": \"j6\", \"title\": \"Un\", \"artist\": \"Divers\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r8a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r8b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "A.C. - Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre T",
+  "json": "{\"id\": \"j7\", \"title\": \"Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre \", \"artist\": \"A.C.\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r9a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r9b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "A.C. - Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très l (Disque 1)",
+  "json": "{\"id\": \"j8\", \"title\": \"Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre Très long titre \", \"artist\": \"A.C.\", \"discNumber\": 2, \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r10a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r10b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Mon nom",
+  "json": "{\"id\": \"j9\", \"title\": \"Une Édition\", \"artist\": null, \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r11a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r11b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Une Édition (Disque 1)",
+  "json": "{\"id\": \"j10\", \"title\": \"Une Édition\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r12a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r12b",
+    "name": "01 - Un.flac",
+    "size": 5000
+   }
+  ]
+ },
+ {
+  "name": "Renommé (j11)",
+  "json": "{\"id\": \"j11\", \"title\": null, \"artist\": \"Divers\", \"tracks\": [{\"number\": 1, \"title\": \"Un\", \"durationMs\": 60000, \"file\": \"01 - Un.flac\"}]}",
+  "files": [
+   {
+    "id": "r13a",
+    "name": "album.json",
+    "size": 100
+   },
+   {
+    "id": "r13b",
+    "name": "01 - Un.flac",
+    "size": 5000
    }
   ]
  }

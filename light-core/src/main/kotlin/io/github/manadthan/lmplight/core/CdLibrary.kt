@@ -2,6 +2,7 @@ package io.github.manadthan.lmplight.core
 
 import io.github.manadthan.lmpplus.cd.CdAlbum
 import io.github.manadthan.lmpplus.cd.CdFiles
+import io.github.manadthan.lmpplus.cd.CdNames
 import io.github.manadthan.lmpplus.stream.CloudFile
 import io.github.manadthan.lmpplus.stream.CloudMediaCache
 import io.github.manadthan.lmpplus.stream.DriveException
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.text.Normalizer
 import java.util.Locale
 
 /** FEAT-061 — une piste d'un CD copié ; [file] null : absente du dossier (S7, sautée). */
@@ -37,7 +39,7 @@ data class CdDisc(
     val tracks: List<CdTrack>,
     /** Fichiers à essayer dans l'ordre, par image : `front` puis `cover.jpg` pour la pochette. */
     val images: Map<CdImage, List<CloudFile>>,
-    /** FEAT-066 : numéro dans un coffret, d'après `album.json` (FEAT-067) sinon la fin du nom du dossier ; titre propre du disque. */
+    /** FEAT-066 : numéro dans un coffret, d'après `album.json` (FEAT-067) sinon la fin du nom du dossier (d'abord elle, s'il a été renommé : FEAT-104) ; titre propre du disque. */
     val discNumber: Int? = null,
     val discTitle: String? = null,
 ) {
@@ -67,10 +69,13 @@ object CdLibrary {
         val album = json?.let { runCatching { CdAlbum.fromJson(it) }.getOrNull() }?.takeIf { it.tracks.isNotEmpty() }
         fun String?.clean() = this?.trim()?.takeIf { it.isNotEmpty() }
         val artist = album?.artist.clean()
+        val written = field(json, "discNumber")?.toIntOrNull()?.takeIf { it > 0 }
+        val name = album?.let { FolderName(f.name, it, written) }
+        val numbered = CdShelf.numberOf(f.name)
         return CdDisc(
             folder = f.path,
             id = album?.id.clean() ?: f.path,
-            title = album?.title.clean() ?: f.name,
+            title = name?.title ?: album?.title.clean() ?: f.name,
             artist = artist,
             year = album?.year.clean(),
             readable = album != null,
@@ -79,9 +84,35 @@ object CdLibrary {
                     f.files[t.file]?.takeIf { it.size > 0 })
             },
             images = CdImage.entries.associateWith { images(f, it) }.filterValues { it.isNotEmpty() },
-            discNumber = field(json, "discNumber")?.toIntOrNull()?.takeIf { it > 0 } ?: CdShelf.numberOf(f.name),
+            discNumber = if (name?.changed == true) numbered ?: written else written ?: numbered,
             discTitle = field(json, "discTitle").clean(),
         )
+    }
+
+    /**
+     * FEAT-104 — nom [folder] d'un dossier de CD, comparé à celui que la copie lui a donné (`CdNames.folder`). [changed] : ce n'est plus
+     * lui. [title] : le titre choisi par l'utilisateur ; null si seul un numéro de disque a changé, ou un caractère remplacé par la copie.
+     */
+    private class FolderName(folder: String, album: CdAlbum, number: Int?) {
+        val changed: Boolean
+        val title: String?
+
+        init {
+            val id = CdNames.shortId(album.id)
+            val name = Normalizer.normalize(folder, Normalizer.Form.NFC).trim().replace('∕', '/')      // « / » : voir `DriveTree`
+            fun safe(s: String) = CdFiles.safe(Normalizer.normalize(s, Normalizer.Form.NFC))
+            fun bare(s: String) = s.removeSuffix(" ($id)")
+            val plain = safe(CdNames(album.title, album.artist).folder(album.id))
+            val numbered = safe(CdNames(album.title, album.artist, discNumber = number).folder(album.id))
+            val given = listOf(plain, numbered).flatMap { listOf(it, safe("$it ($id)")) } + safe("CD inconnu $id")
+            changed = safe(name) !in given
+            // un nom coupé à 120 caractères l'est plus tôt avec un numéro
+            val same = !changed || CdShelf.albumOf(bare(safe(name))).let { it == plain || (number != null && it == CdShelf.albumOf(numbered)) }
+            val by = album.artist?.trim()?.takeIf { it.isNotEmpty() }?.let { safe("$it - x").dropLast(1) }
+            val own = bare(name)
+            val rest = if (by != null && safe(own.take(by.length) + "x").dropLast(1).equals(by, ignoreCase = true)) own.drop(by.length).trim() else own
+            title = if (same) null else rest.ifEmpty { own }.ifEmpty { null }
+        }
     }
 
     /** Champ simple facultatif d'`album.json` (FEAT-067), absent des CD copiés avant. */

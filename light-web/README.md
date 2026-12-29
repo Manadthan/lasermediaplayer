@@ -1,10 +1,10 @@
-# LMP Light web (FEAT-070 à FEAT-100)
+# LMP Light web (FEAT-070 à FEAT-104)
 
 LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
 dessine en WebGL 2. Volumes Dragon Ball Z, Dragon Ball GT, films, Dragon Box US et tout autre DVD non chiffré, titre par titre ; VF ou JP TV en FLAC (VF des
 films avec ses silences), ou un des sons du DVD (le son donne l'heure), sous-titres SRT ou du DVD, titre suivant, accueil en images par série et coffret, filtres `Puriste`, `Léger`, `Anime 90s` et `Anime4K` (grain, meilleure trame, avant / après), images entrelacées comprises.
 Reprise et « Vu » par épisode (mêmes clés que Light), chapitres, « Passer l'intro », double toucher, minuteur, vitesse sans changer les voix, verrou.
-CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écran éteint ; rangement à la main, sous les mêmes clés que Light.
+CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écran éteint, au nom de leur dossier s'il a été renommé ; rangement à la main, sous les mêmes clés que Light.
 Épisodes gardés sur l'appareil pour les regarder sans réseau. Menus des DVD : images, musique, boutons et choix ; un titre hors de la liste (bonus) se lit dans le menu.
 **Pas encore** : partage du rangement avec Light et Plus.
 

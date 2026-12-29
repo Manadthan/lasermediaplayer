@@ -311,38 +311,47 @@ class BoxSetsTest {
     }
 
     @Test fun a2CdBoxes() {
-        assertEquals(listOf("Album[1, 2]", "Autre"), cds(cd("A - B (Disque 2)"), cd("A - C", "Autre"), cd("A - B (Disque 1)")))
-        assertEquals("sans numéro : deux éditions", listOf("Album", "Album"), cds(cd("A - B"), cd("A - B (a1b2c3d4)")))
-        assertEquals("autre artiste", 2, cds(cd("A - B (Disque 1)"), cd("X - B (Disque 2)", artist = "X")).size)
-        assertEquals("titre et numéro ensemble", listOf("Album[1, 2]"), cds(cd("1", "Album (Disc 1)", extra = """"discNumber":1"""), cd("2", "ALBUM (disc 2)", extra = """"discNumber":2""")))
-        assertEquals("même numéro : séparés", 2, cds(cd("A - B (Disque 1)"), cd("A - B (CD 1)")).size)
+        assertEquals(listOf("Album[1, 2]", "Autre"), cds(cd("Artiste - Album (Disque 2)"), cd("Artiste - Autre", "Autre"), cd("Artiste - Album (Disque 1)")))
+        assertEquals("sans numéro : deux éditions", listOf("Album", "Album"), cds(cd("Artiste - Album"), cd("Artiste - Album (a1b2c3d4)", id = "a1b2c3d4e5")))
+        assertEquals("autre artiste", 2, cds(cd("Artiste - Album (Disque 1)"), cd("X - Album (Disque 2)", artist = "X")).size)
+        assertEquals("titre et numéro ensemble", listOf("Album[1, 2]"), cds(cd("Artiste - Album (Disc 1) (Disque 1)", "Album (Disc 1)", extra = """"discNumber":1"""), cd("Artiste - ALBUM (disc 2) (Disque 2)", "ALBUM (disc 2)", extra = """"discNumber":2""")))
+        assertEquals("même numéro : séparés", 2, cds(cd("Artiste - Album (Disque 1)"), cd("Artiste - Album (CD 1)")).size)
     }
 
     @Test fun a2NumberOfAlbumJsonFirst() {
-        val d = cd("A - B (Disque 9)", extra = """"discNumber":2,"discCount":2,"discTitle":"Le concert"""")
+        val d = cd("Artiste - Album (Disque 2)", extra = """"discNumber":2,"discCount":2,"discTitle":"Le concert"""")
         assertEquals(2, d.discNumber); assertEquals("Le concert", d.discTitle)
         assertEquals("Disque 2 · Le concert", BoxCd(2, d).label)
         assertTrue(d.playable)
-        val old = cd("A - B")
+        val old = cd("Artiste - Album")
         assertNull(old.discNumber); assertNull(old.discTitle); assertTrue(old.playable)
         for (bad in listOf("\"discNumber\":\"x\"", "\"discNumber\":null", "\"discNumber\":[1]", "\"discNumber\":0")) {
-            val b = cd("A - B", extra = bad)
+            val b = cd("Artiste - Album", extra = bad)
             assertNull(bad, b.discNumber); assertTrue(bad, b.playable)
         }
     }
 
     @Test fun a2UnreadableCdStaysVisible() {
-        val f = CdLibrary.folders(FolderListing(listOf(DriveEntry("j", "CD/A - B (Disque 2)/album.json", 1, null)))).single()
+        val f = CdLibrary.folders(FolderListing(listOf(DriveEntry("j", "CD/Artiste - Album (Disque 2)/album.json", 1, null)))).single()
         val bad = CdLibrary.disc(f, null)
         assertFalse(bad.readable)
-        assertEquals(2, cds(cd("A - B (Disque 1)"), bad).size)
+        assertEquals(2, cds(cd("Artiste - Album (Disque 1)"), bad).size)
+    }
+
+    @Test fun `FEAT-104 S1 - deux dossiers renommes pareil, une case`() {
+        val red = cd("Divers - Le jeu 3DS_Wii U (Disque 1)", "Le jeu : musiques choisies", "Divers", extra = """"discNumber":1,"discCount":2,"discTitle":"RED"""")
+        val blue = cd("Divers - Le jeu 3DS_Wii U (Disque 2)", "Le jeu / la suite : sélection", "Divers", extra = """"discNumber":2,"discCount":2,"discTitle":"BLUE"""")
+        assertEquals(listOf("Le jeu 3DS_Wii U[1, 2]"), cds(blue, red))
+        assertEquals("Disque 2 · BLUE", (CdShelf.arrange(listOf(red, blue), store).single() as CdEntry.Box).discs[1].label)
+        assertEquals("numéros échangés par leurs dossiers", listOf(9, 2), listOf(
+            cd("Artiste - Album (Disque 9)", extra = """"discNumber":2""").discNumber, cd("Artiste - Neuf", extra = """"discNumber":2""").discNumber))
     }
 
     @Test fun a5CdByHand() {
         val s = BoxStore(store, BoxStore.CDS)
         s.pair("two", 2, "one", 1)
-        assertEquals(listOf("Album[1, 2]"), cds(cd("A - B", id = "one"), cd("Renommé", "Autre", id = "two")))
+        assertEquals(listOf("Album[1, 2]"), cds(cd("Artiste - Album", id = "one"), cd("Artiste - Autre", "Autre", id = "two")))
         s.separate(listOf("one", "two"))
-        assertEquals(2, cds(cd("A - B (Disque 1)", id = "one"), cd("A - B (Disque 2)", id = "two")).size)
+        assertEquals(2, cds(cd("Artiste - Album (Disque 1)", id = "one"), cd("Artiste - Album (Disque 2)", id = "two")).size)
     }
 }
