@@ -99,6 +99,17 @@ class FieldChooser {
         return same
     }
 
+    /**
+     * FEAT-099 S4 — vrai : [sameDrawing] pour [timeUs] et pour une image voisine au moins. Une image entière isolée entre deux images
+     * reconstruites se verrait : l'image suivante connue, elle est décidée zone par zone. Une suite d'images entières reste entière.
+     */
+    @Synchronized fun sameRun(timeUs: Long): Boolean {
+        val i = entries.binarySearchBy(timeUs) { it.timeUs }
+        if (i < 0) return timeUs == lastSameUs && lastSame && !disabled
+        fun same(k: Int) = entries.getOrNull(k)?.let { it.known && it.sameDrawing } == true
+        return (same(i - 1) || same(i + 1)) && sameDrawing(timeUs)
+    }
+
     private fun decide(i: Int) {
         val c = i + AHEAD - 1 - SMOOTH.size / 2                                  // centre du lissage : image la plus lointaine connue
         if (c + SMOOTH.size / 2 >= entries.size || !entries[c + SMOOTH.size / 2].known) return

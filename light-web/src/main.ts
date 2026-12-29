@@ -362,7 +362,7 @@ worker.onmessage = (e: MessageEvent<FromWorker>) => {
       if (saved?.file.id === file!.id) { const old = saved, ep = m.episodes.find((x) => x.title === old.episode.title); if (ep && old.duration === undefined) advance.adopt(m.id, keyOf(ep), { ms: Math.round(old.position / 90), track: old.track ?? "" }); }      // gardé avant FEAT-078
       $("disc-name").textContent = m.name; hasMenu = m.menu; offerMenu(); fromMenu = false;
       showTitles(false);
-      if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log("filtres préparés"); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
+      if (!renderer) try { renderer = screenRenderer(); renderer.prepare(); log(`filtres préparés, image suivante ${renderer.affordsNext ? "" : "non "}utilisée (${renderer.nextMs.toFixed(0)} ms)`); } catch (e) { log(`filtres non préparés : ${(e as Error).message}`); }
       if (autoplay) { const s = autoplay, ep = m.episodes.find((x) => x.title === s.episode.title); autoplay = null; if (ep) play(ep, s.position, s.track); }
       break;
     case "subtitles": received(m.title, m.lang, m.cues); break;
@@ -794,7 +794,7 @@ function frame(now: number) {
   if (sleep.over(Date.now())) { log("minuteur : pause"); sleep.set(null, 0); labelSleep(); bolt(false); if (countdown) { closePlayer(); return; } pause(); caption("Minuteur : lecture en pause."); }
   if (p.state === "buffering" && !halted) {
     const still = p.still();
-    if (still) { renderer!.draw(still, p.following); imageAt = map.toVideo(still.pts) + still.duration / 2; subtitle(); }
+    if (still) { renderer!.draw(still, renderer!.affordsNext ? p.following : null); imageAt = map.toVideo(still.pts) + still.duration / 2; subtitle(); } else if (p.following && renderer!.affordsNext) renderer!.expect(p.following);
     const enough = p.complete || (p.queued >= START_FRAMES && progress !== null && (progress.complete || progress.ahead >= (p.rebuffers ? REBUFFER_AHEAD : fast() ? FAST_AHEAD : START_AHEAD))) && sound.ahead(p.position) >= SOUND_AHEAD;
     if (enough && p.queued && !sound.running) {
       if (now - asked > 1_500) tell("iOS retient le son.", ["Lancer le son", () => { asked = performance.now(); sound.unlock(); }]);
@@ -808,7 +808,7 @@ function frame(now: number) {
   const f = p.tick(sound.position(t) + later, vsync * 45 * sound.speed);
   if (f) {
     const before = performance.now();
-    renderer!.draw(f, p.following);
+    renderer!.draw(f, renderer!.affordsNext ? p.following : null);
     drawMs.push(performance.now() - before);
     imageAt = map.toVideo(f.pts) + f.duration / 2; subtitle();
     if (sound.playing) drift.push((f.pts - sound.raw(t) - later) / 90 / sound.speed);

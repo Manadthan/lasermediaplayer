@@ -51,6 +51,10 @@ export class Renderer {
   /** Part de l'image montrée d'origine, à gauche (« Avant / Après ») ; null : aucune. */
   private split: number | null = null;
   private original = false; private smpte = true;
+  /** Dessin d'une image entrelacée complétée par la suivante, mesuré par [prepare] (ms) ; 0 : pas mesuré. */
+  nextMs = 0;
+  /** FEAT-099 : l'appareil dessine ce chemin en une demi-image PAL au plus. Sinon la page s'en passe : mieux vaut le rendu d'avant que des images perdues. */
+  get affordsNext() { return this.nextMs <= 20; }
   /** Images désentrelacées, entières malgré leur marque, trame basse, sans image d'avant, tissées, avec image suivante : pour le journal. */
   counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
   private screen: Program | null = null;
@@ -116,6 +120,11 @@ export class Renderer {
       this.wanted = p; const now = black(field); this.draw(now, next ? { ...now, pts: pts + 3_000 } : null);   // sans suivante aussi : avant un changement de plan
     }
     this.extra("vertical");
+    this.wanted = "puriste"; this.nextMs = Infinity;
+    for (let i = 0; i < 3; i++) {                                                            // la plus courte de trois ; la lecture d'un point attend le GPU
+      const now = black(1), from = performance.now(); this.draw(now, { ...now, pts: pts + 3_000 });
+      this.gl.readPixels(0, 0, 1, 1, this.gl.RGBA, this.gl.UNSIGNED_BYTE, new Uint8Array(4)); this.nextMs = Math.min(this.nextMs, performance.now() - from);
+    }
     this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
     this.onRefused = tell;
     this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile);
@@ -187,6 +196,12 @@ export class Renderer {
     grid.sample(f.width, f.height, data.subarray(0, y));
   }
 
+  /** Pendant l'image fixe du départ : envoie la suivante dès son arrivée. Sinon la 1re image jouée en enverrait deux. L'image montrée ne change pas. */
+  expect(after: Frame) {
+    if (this.ahead || after.width !== this.width || after.height !== this.height) return;
+    this.ahead = after; this.upload(after, this.after, this.aheadGrid);
+  }
+
   /** [after] : l'image suivante si elle est déjà décodée ; elle doit rester intacte jusqu'à son tour. */
   draw(f: Frame, after: Frame | null = null) {
     const gl = this.gl;
@@ -211,9 +226,10 @@ export class Renderer {
     const alternate = f.field !== 0 && this.chooser.keepBottom(f.pts), entire = f.field !== 0 && this.whole.whole(f.pts);
     const keepTop = f.field === 1 ? !alternate : alternate, fields = f.field !== 0 && !entire;
     if (fields) this.comparable = this.history.followsGrid(f.pts, this.lumaGrid); else { this.history.reset(); this.comparable = false; }
-    // FEAT-099 S4 : l'image suivante connue, chaque zone est décidée pour elle-même, plus l'image entière
+    // FEAT-099 S4 : l'image suivante connue, une image entière isolée est décidée zone par zone ; une suite d'images entières le reste
     this.nextFields = fields && this.comparable && this.nextUsable && !!this.extra("motionNext") && !!this.extra("next");
-    const weave = fields && !this.nextFields && this.chooser.sameDrawing(f.pts);
+    const weave = fields && (this.nextFields ? this.chooser.sameRun(f.pts) : this.chooser.sameDrawing(f.pts));
+    if (weave) this.nextFields = false;
     this.keptFirst = !alternate;
     this.field = !fields ? 0 : weave ? (keepTop ? 3 : 4) : (keepTop ? 1 : 2);
     this.soft.image(!this.field); this.grain.frameGrid(f.pts, !this.field, this.lumaGrid);

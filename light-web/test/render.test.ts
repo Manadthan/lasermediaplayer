@@ -192,7 +192,7 @@ test("FEAT-099 : après la préparation, aucun shader compilé pendant la lectur
       for (const next of [true, true, false, true, false, false]) { const now = image((pts += 3600), field); r.draw(now, next ? image(pts + 3600, field) : null); }
       out[`${profile} ${field}`] = links - n;
     }
-    p.linkProgram = link; return { late: out, first: links > 5, counts: r.counts };
+    p.linkProgram = link; return { late: out, first: links > 5, counts: r.counts, ms: r.nextMs, affords: r.affordsNext };
   });
-  await page.close(); assert.ok(late.first && late.counts.next > 0 && late.counts.alone < late.counts.fields); assert.deepEqual([...new Set(Object.values(late.late))], [0], JSON.stringify(late));
+  await page.close(); assert.ok(late.ms > 0 && late.ms < 5_000 && late.affords === late.ms <= 20, "coût de l'image suivante mesuré"); assert.ok(late.first && late.counts.next > 0 && late.counts.alone < late.counts.fields); assert.deepEqual([...new Set(Object.values(late.late))], [0], JSON.stringify(late));
 });

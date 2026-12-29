@@ -60,6 +60,12 @@ test("FEAT-080 A5 : repli après 25 s à plus de 2 % d'images perdues, jamais po
   assert.deepEqual(run(0.08), [25_000, 8]); assert.equal(run(0), null); assert.equal(run(0.08, 20_000), null);
 });
 
+test("FEAT-099 A5 : image suivante connue, une image entière isolée ne l'est plus, une suite le reste", () => {
+  const c = new FieldChooser(), v = (combed: number) => ({ inside: 400, across: 10, detailed: 900, moving: 300, movingInside: 290, combed });
+  [null, v(1), v(0), v(1), v(0), v(0), v(0), v(1)].forEach((x, i) => c.decoded(i * 3600, x));
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((i) => c.sameRun(i * 3600)), [false, false, false, true, true, true, false]); assert.equal(c.sameDrawing(3600), true);
+});
+
 const dir = process.env.LIGHT_EXTRACTS ?? "";
 /** Recalcul indépendant de `vote` : mêmes blocs de 32 × 16, écrit depuis sa description et non depuis le C. */
 function votesOf(a: Uint8Array, b: Uint8Array, w: number, h: number, K: { W: number; H: number; EDGE: number; ROWS: number; COLS: number; LINES: number }) {

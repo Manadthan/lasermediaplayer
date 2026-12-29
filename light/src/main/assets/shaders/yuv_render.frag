@@ -83,36 +83,78 @@ highp vec2 fieldChroma(highp float x, int line, int parity) {
     return vec2(mix(texture(uTexU, a).r, texture(uTexU, b).r, w), mix(texture(uTexV, a).r, texture(uTexV, b).r, w));
 }
 
+#ifdef NEXT
 // Ligne reconstruite entre deux lignes de la même trame, en highp (poids hors de la plage garantie en mediump).
-// FEAT-100 S5 — chaque direction (verticale, ±1 px) est jugée sur trois pixels voisins au lieu d'un ; la courbure des lignes à ±3
-//   est prolongée (CURVE), avec un dépassement d'au plus OVERSHOOT. Les diagonales à ±2 px de FEAT-095 sont retirées : comparées à de
+// FEAT-100 S5 — réservée au programme de l'image suivante : plus de lectures, trop pour un appareil qui se passe déjà d'elle.
+//   Chaque direction (verticale, ±1 px) est jugée sur trois pixels voisins au lieu d'un ; la courbure des lignes à ±3 est prolongée (CURVE), avec un dépassement d'au plus OVERSHOOT. Les diagonales à ±2 px de FEAT-095 sont retirées : comparées à de
 //   vraies images progressives, elles éloignaient du dessin (−0,2 dB).
 const highp float CURVE = 0.125;
 const highp float OVERSHOOT = 0.015;
 const highp float SLANT = 0.04;
 highp float weightOf(highp float cost) { return 1.0 / (0.00002 + cost * cost); }
 
-float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos) {
-    highp vec4 px = clamp(vec4(x - 2.0 * dx, x - dx, x + dx, x + 2.0 * dx), 0.0, 1.0);
-    highp float yUp = texture(uTexY, vec2(x, yUpPos)).r;
-    highp float yDn = texture(uTexY, vec2(x, yDnPos)).r;
-    // x à w : -2, -1, +1, +2 px
-    highp vec4 up = vec4(texture(uTexY, vec2(px.x, yUpPos)).r, texture(uTexY, vec2(px.y, yUpPos)).r, texture(uTexY, vec2(px.z, yUpPos)).r, texture(uTexY, vec2(px.w, yUpPos)).r);
-    highp vec4 dn = vec4(texture(uTexY, vec2(px.x, yDnPos)).r, texture(uTexY, vec2(px.y, yDnPos)).r, texture(uTexY, vec2(px.z, yDnPos)).r, texture(uTexY, vec2(px.w, yDnPos)).r);
+// `up` et `dn` : pixels -1, 0 et +1 des lignes du dessus et du dessous
+highp vec3 lineOf(highp float x, highp float py, highp float dx) {
+    return vec3(texture(uTexY, vec2(clamp(x - dx, 0.0, 1.0), py)).r, texture(uTexY, vec2(x, py)).r, texture(uTexY, vec2(clamp(x + dx, 0.0, 1.0), py)).r);
+}
+float ela(highp vec3 up, highp vec3 dn, highp float x, highp float dx, highp float yUpPos, highp float yDnPos) {
+    highp float yUp = up.y;
+    highp float yDn = dn.y;
+    highp float xl = clamp(x - 2.0 * dx, 0.0, 1.0);
+    highp float xr = clamp(x + 2.0 * dx, 0.0, 1.0);
     highp float d0 = abs(yUp - yDn);
-    highp float c0 = (d0 + abs(up.y - dn.y) + abs(up.z - dn.z)) / 3.0;
-    highp float c1 = (abs(up.z - dn.y) + abs(yUp - dn.x) + abs(up.w - yDn)) / 3.0 + SLANT;
-    highp float c2 = (abs(up.y - dn.z) + abs(yUp - dn.w) + abs(up.x - yDn)) / 3.0 + SLANT;
+    highp float c0 = (d0 + abs(up.x - dn.x) + abs(up.z - dn.z)) / 3.0;
+    highp float c1 = (abs(up.z - dn.x) + abs(yUp - texture(uTexY, vec2(xl, yDnPos)).r) + abs(texture(uTexY, vec2(xr, yUpPos)).r - yDn)) / 3.0 + SLANT;
+    highp float c2 = (abs(up.x - dn.z) + abs(yUp - texture(uTexY, vec2(xr, yDnPos)).r) + abs(texture(uTexY, vec2(xl, yUpPos)).r - yDn)) / 3.0 + SLANT;
     highp float w0 = weightOf(c0);
     highp float w1 = weightOf(c1);
     highp float w2 = weightOf(c2);
-    highp float num = w0 * (yUp + yDn) + w1 * (up.z + dn.y) + w2 * (up.y + dn.z);
+    highp float num = w0 * (yUp + yDn) + w1 * (up.z + dn.x) + w2 * (up.x + dn.z);
     highp float den = w0 + w1 + w2;
     highp float gap = yDnPos - yUpPos;
     highp float far = texture(uTexY, vec2(x, yUpPos - gap)).r + texture(uTexY, vec2(x, yDnPos + gap)).r;
     highp float y = num * (0.5 / den) + CURVE * (yUp + yDn - far);
     return clamp(y, min(yUp, yDn) - OVERSHOOT, max(yUp, yDn) + OVERSHOOT);
 }
+#else
+// FEAT-095 S2 — ELA 3/5 directions pondéré en continu et borné verticalement :
+// les 4 lectures ±2 px (diagonales rasantes ~26°) ne sont faites que sur un vrai contour (d0 > 0.08).
+// Écarts et poids en highp : 0.00002 est sous le minimum garanti en mediump (6e-5) et les sommes de poids dépassent son
+// maximum (65504) ; arrondi à zéro par le GPU, un aplat mobile donnerait 0/0. Invisible au banc (calcul en 32 bits).
+float ela(highp float x, highp float dx, highp float yUpPos, highp float yDnPos) {
+    highp float xL = clamp(x - dx, 0.0, 1.0);
+    highp float xR = clamp(x + dx, 0.0, 1.0);
+    float yUp = texture(uTexY, vec2(x, yUpPos)).r;
+    float yDn = texture(uTexY, vec2(x, yDnPos)).r;
+    float yUR = texture(uTexY, vec2(xR, yUpPos)).r;
+    float yDL = texture(uTexY, vec2(xL, yDnPos)).r;
+    float yUL = texture(uTexY, vec2(xL, yUpPos)).r;
+    float yDR = texture(uTexY, vec2(xR, yDnPos)).r;
+    highp float d0 = abs(yUp - yDn);
+    highp float d1 = abs(yUR - yDL) + 0.02;
+    highp float d2 = abs(yUL - yDR) + 0.02;
+    highp float w0 = 1.0 / (0.00002 + d0 * d0);
+    highp float w1 = 1.0 / (0.00002 + d1 * d1);
+    highp float w2 = 1.0 / (0.00002 + d2 * d2);
+    highp float num = w0 * (yUp + yDn) + w1 * (yUR + yDL) + w2 * (yUL + yDR);
+    highp float den = w0 + w1 + w2;
+    if (d0 > 0.08) {
+        highp float xL2 = clamp(x - 2.0 * dx, 0.0, 1.0);
+        highp float xR2 = clamp(x + 2.0 * dx, 0.0, 1.0);
+        float yUR2 = texture(uTexY, vec2(xR2, yUpPos)).r;
+        float yDL2 = texture(uTexY, vec2(xL2, yDnPos)).r;
+        float yUL2 = texture(uTexY, vec2(xL2, yUpPos)).r;
+        float yDR2 = texture(uTexY, vec2(xR2, yDnPos)).r;
+        highp float d3 = abs(yUR2 - yDL2) + 0.04;
+        highp float d4 = abs(yUL2 - yDR2) + 0.04;
+        highp float w3 = 1.0 / (0.00002 + d3 * d3);
+        highp float w4 = 1.0 / (0.00002 + d4 * d4);
+        num += w3 * (yUR2 + yDL2) + w4 * (yUL2 + yDR2);
+        den += w3 + w4;
+    }
+    return clamp(num * (0.5 / den), min(yUp, yDn), max(yUp, yDn));
+}
+#endif
 
 #ifdef HISTORY
 // Changement de la ligne de luminance à la hauteur `py`, autour de `x` : deux paires de pixels voisins (moins de bruit)
@@ -152,8 +194,10 @@ float fits(vec2 o, vec2 up, vec2 dn) {
 }
 
 // Ligne de l'autre trame : x = luminance, y = part à reconstruire
-vec2 otherLine(highp float x, highp float yPos, highp float yUpPos, highp float yDnPos, highp float dx, vec2 zones) {
-    vec2 up = linePair(uTexY, x, yUpPos, dx), dn = linePair(uTexY, x, yDnPos, dx), own = linePair(uTexY, x, yPos, dx);
+vec2 otherLine(highp vec3 above, highp vec3 below, highp float x, highp float yPos, highp float yUpPos, highp float yDnPos, highp float dx, vec2 zones) {
+    if (max(zones.x, zones.y) <= 0.0) return vec2(0.0, 1.0);             // mobile des deux côtés : rien à comparer
+    // mêmes demi-pixels que linePair, d'après les pixels déjà lus
+    vec2 up = 0.5 * (above.xy + above.yz), dn = 0.5 * (below.xy + below.yz), own = linePair(uTexY, x, yPos, dx);
     float before = 0.0, after = 0.0, whole = 0.0;
     vec2 old = own, next = own;
     if (zones.x > 0.0) {
@@ -217,9 +261,10 @@ void main() {
 #ifdef HISTORY
             highp float yPos = clamp((float(line) + 0.5) * dy, 0.0, 1.0);
 #ifdef NEXT
-            vec2 other = otherLine(vTexCoord.x, yPos, yUpPos, yDnPos, dx, 1.0 - vec2(zoneMoved, zoneMoves));
+            highp vec3 up = lineOf(vTexCoord.x, yUpPos, dx), dn = lineOf(vTexCoord.x, yDnPos, dx);
+            vec2 other = otherLine(up, dn, vTexCoord.x, yPos, yUpPos, yDnPos, dx, 1.0 - vec2(zoneMoved, zoneMoves));
             y = other.x;
-            if (other.y > 0.001) y += other.y * ela(vTexCoord.x, dx, yUpPos, yDnPos);
+            if (other.y > 0.001) y += other.y * ela(up, dn, vTexCoord.x, dx, yUpPos, yDnPos);
 #else
             float blend = zoneMoved;
             if (zoneMoved < 1.0) {

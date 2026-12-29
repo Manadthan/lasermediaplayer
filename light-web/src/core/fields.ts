@@ -70,6 +70,11 @@ export class FieldChooser {
     this.lastSame = pts;
     return (this.lastSameVal = i >= 0 && this.entries[i]!.known && this.entries[i]!.sameDrawing);
   }
+  /** FEAT-099 S4 — [sameDrawing] pour [pts] et une voisine au moins : une image entière isolée se verrait, une suite reste entière (= `FieldChooser.sameRun`). */
+  sameRun(pts: number): boolean {
+    const i = this.entries.findIndex((e) => e.pts === pts), same = (k: number) => !!this.entries[k]?.known && this.entries[k]!.sameDrawing;
+    return i < 0 ? pts === this.lastSame && this.lastSameVal : (same(i - 1) || same(i + 1)) && this.sameDrawing(pts);
+  }
   private decide(i: number) {
     const c = i + AHEAD - 1 - HALF, end = c + HALF, at = (k: number) => this.entries[Math.max(0, k)]!;
     if (end >= this.entries.length || !at(end).known) return;

@@ -109,7 +109,8 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Image suivante** (FEAT-099) : une image est dessinée dès que la suivante est décodée (`NextImage`, light-core), au plus tard à l'heure
   d'avant. Variante `NEXT` de `yuv_motion.frag`, `yuv_render.frag` (l'autre trame est prise du côté où la trame gardée ne change pas, refusée si
   elle fait une dent de peigne) et `grain_temporal.frag` (grain réduit dès la 1re image d'un dessin). Sans suivante (coupe, pause, saut,
-  fin) : rendu d'avant. Journal : `Peigne bilan … avec_suivante= détail_complet=`.
+  fin) : rendu d'avant. Une image entière (« même dessin ») isolée est décidée zone par zone, une suite le reste (`FieldChooser.sameRun`). La page
+  web chronomètre ce chemin à la préparation et s'en passe au-delà de 20 ms (`affordsNext`). Journal : `Peigne bilan … avec_suivante= détail_complet=`.
 - **Compression** (FEAT-100, `Anime 90s`, images entières) : `lmp_mpeg2_quant` donne le quantificateur de chaque macrobloc, porté par
   `supplementalData` du tampon (page web : à la suite des plans) jusqu'à `uQuant` d'`anime90s_source.frag` : bloc fin épargné, bloc grossier plus nettoyé.
   Tramage de la passe 2×, budget de repli de 40 ms en 576 lignes, `glInvalidateFramebuffer` avant chaque passe entière.

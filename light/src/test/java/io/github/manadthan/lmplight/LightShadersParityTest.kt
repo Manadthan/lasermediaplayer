@@ -53,9 +53,10 @@ class LightShadersParityTest {
     /** FEAT-095 — poids de l'ELA en highp : leur plancher (0.00002) n'existe pas en mediump, un GPU peut le lire comme 0 (0/0 sur un aplat). */
     @Test fun elaWeightsAreHighp() {
         val yuv = findFile("light/src/main/assets/shaders/yuv_render.frag").readText()
-        val ela = yuv.substringAfter("float ela(").substringBefore("\n}")
-        for (v in listOf("d0", "c0", "c1", "c2", "w0", "w1", "w2", "num", "den", "y"))
-            assertTrue("$v doit être highp dans ela()", ela.contains("highp float $v ="))
+        // deux reconstructions : celle de l'image suivante, puis celle des autres programmes
+        val (next, plain) = yuv.split("float ela(").drop(1).map { it.substringBefore("\n}") }
+        for (v in listOf("d0", "c0", "c1", "c2", "w0", "w1", "w2", "num", "den", "y")) assertTrue("$v doit être highp dans ela() NEXT", next.contains("highp float $v ="))
+        for (v in listOf("d0", "d1", "d2", "d3", "d4", "w0", "w1", "w2", "w3", "w4", "num", "den")) assertTrue("$v doit être highp dans ela()", plain.contains("highp float $v ="))
         assertTrue(yuv.contains("highp float weightOf(highp float cost)"))
     }
 

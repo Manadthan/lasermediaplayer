@@ -572,17 +572,18 @@ class LightVideoView(
             val grid = grids[shownSet]
             nextUsable = nextImage.follows(timeUs, grid, following?.buffer?.timeUs ?: 0L, following?.let { grids[nextSet] },
                 sameScan = following != null && flags.get(following.buffer.timeUs - streamOffsetUs)?.progressiveFrame == scan?.progressiveFrame)
-            fun decide(weave: Boolean) = DeinterlaceRule.decide(scan,
+            fun decide(weave: () -> Boolean) = DeinterlaceRule.decide(scan,
                 whole = { fields?.wholeFrames?.whole(timeUs) == true },
-                weave = { weave && fields?.sameDrawing(timeUs) == true },
+                weave = weave,
             ) { fields?.keepBottom(timeUs) == true }
-            val zones = decide(weave = false)
+            val zones = decide { false }
             val interlaced = zones != DeinterlaceAction.NONE
             val follows = history.onFrame(timeUs, interlaced, grid)
             comparable = follows && combOk && ensureMotion(sw, sh)
             nextFields = interlaced && comparable && nextUsable && nextProg != 0
-            // S4 : l'image suivante connue, chaque zone est décidée pour elle-même, plus l'image entière
-            shownAction = if (!interlaced || nextFields) zones else decide(weave = true)
+            // S4 : l'image suivante connue, une image entière isolée est décidée zone par zone ; une suite d'images entières le reste
+            shownAction = if (!interlaced) zones else decide { (if (nextFields) fields?.sameRun(timeUs) else fields?.sameDrawing(timeUs)) == true }
+            nextFields = nextFields && !shownAction.isWeaveLuma
             keptFirst = (shownAction == DeinterlaceAction.TOP_FIELD) == (scan?.topFieldFirst != false)
             if (interlaced) nextImage.detail(grid, if (follows) grids[prevSet] else null, if (nextFields) grids[nextSet] else null)
             fields?.softEdges?.onImage(eligible = !interlaced)
