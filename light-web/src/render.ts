@@ -40,10 +40,11 @@ export class Renderer {
   private light: Program | null = null;
   private extras = new Map<Extra, Program | null>();
   /** Carte de mouvement, et les deux dernières images débruitées. */
-  private motion: Target | null = null; private grains: Target[] = []; private grainShown = 0; private grainAlone = false;
+  /** Cartes de mouvement : sans, puis avec l'image suivante (deux canaux suffisent à la première, lue à chaque point). */
+  private motions: (Target | null)[] = [null, null]; private map: Target | null = null; private grains: Target[] = []; private grainShown = 0; private grainAlone = false;
   private chooser = new FieldChooser(); private whole = new WholeFrames(); private soft = new SoftEdges(); private history = new FieldHistory(); private grain = new GrainHistory(); private lumaGrid = new LumaGrid(); private aheadGrid = new LumaGrid();
   /** FEAT-100 : quantificateur de chaque macrobloc de l'image à l'écran. */
-  private quant: WebGLTexture; private hasQuant = false;
+  private quant: WebGLTexture; private quants: Uint8Array | null = null; private quantSent = false;
   /** Image dont les plans sont dans [after] ; elle complète celle à l'écran (FEAT-099), et aussi ses trames. */
   private ahead: Frame | null = null; private nextUsable = false; private nextFields = false; private keptFirst = true;
   /** L'image d'avant dit quelles zones de celle-ci sont fixes. */
@@ -206,7 +207,7 @@ export class Renderer {
   draw(f: Frame, after: Frame | null = null) {
     const gl = this.gl;
     if (f.width !== this.width || f.height !== this.height) {
-      this.release(); this.releaseGrain(); if (this.motion) this.drop([this.motion]); this.motion = null; this.ahead = null;
+      this.release(); this.releaseGrain(); this.drop(this.motions.filter((x) => x !== null)); this.motions = [null, null]; this.ahead = null;
       const c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1;
       for (const set of [this.planes, this.before, this.after]) set.forEach((p, i) => { this.bind(i, p); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, i ? c : f.width, i ? ch : f.height, 0, gl.RED, gl.UNSIGNED_BYTE, null); this.smooth(); });
     }
@@ -214,10 +215,8 @@ export class Renderer {
       [this.before, this.planes, this.after] = [this.planes, this.after, this.before]; [this.lumaGrid, this.aheadGrid] = [this.aheadGrid, this.lumaGrid];
     } else { [this.planes, this.before] = [this.before, this.planes]; this.upload(f, this.planes, this.lumaGrid); }
     this.width = f.width; this.height = f.height; this.bt709 = f.bt709;
-    if ((this.hasQuant = !!f.quant)) {                                                     // FEAT-100 : à la suite des plans
-      const c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1, cols = (f.width + 15) >> 4, rows = (f.height + 15) >> 4;
-      this.bind(0, this.quant); gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cols, rows, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(f.buffer, f.width * f.height + 2 * c * ch, cols * rows));
-    }
+    const c = (f.width + 1) >> 1, ch = (f.height + 1) >> 1;                                  // FEAT-100 : à la suite des plans ; envoyé par `Anime 90s` seul
+    this.quants = f.quant ? new Uint8Array(f.buffer).slice(f.width * f.height + 2 * c * ch) : null; this.quantSent = false;
     this.ahead = after && after.width === f.width && after.height === f.height ? after : null;
     if (this.ahead) this.upload(this.ahead, this.after, this.aheadGrid);
     this.nextUsable = !!this.ahead && !this.ahead.field === !f.field && follows(f.pts, this.lumaGrid, this.ahead.pts, this.aheadGrid);
@@ -272,12 +271,12 @@ export class Renderer {
     const needMotion = this.field === 1 || this.field === 2;
     const next = needMotion && this.nextFields, comb = needMotion && this.comparable && this.extra(next ? "next" : "comb"), moving = comb && this.extra(next ? "motionNext" : "motion"), gl = this.gl;
     if (comb && moving) try {
-      this.motion ??= this.target((this.width + 7) >> 3, (this.height + 7) >> 3, gl.RGBA8, 3);
-      this.pass(moving, this.motion, IDENTITY, (gl, at) => {
+      const map = (this.motions[next ? 1 : 0] ??= this.target((this.width + 7) >> 3, (this.height + 7) >> 3, next ? gl.RGBA8 : gl.RG8, 3));
+      this.map = map; this.pass(moving, map, IDENTITY, (gl, at) => {
         this.bind(0, this.planes[0]!); gl.uniform1i(at("uTexY"), 0); this.bind(1, this.before[0]!); gl.uniform1i(at("uPrevY"), 1); gl.uniform2f(at("uSourceSize"), this.width, this.height);
         if (next) { this.bind(2, this.after[0]!); gl.uniform1i(at("uNextY"), 2); gl.uniform1i(at("uDeinterlace"), this.field); }
       });
-      this.bind(0, this.motion.texture); gl.generateMipmap(gl.TEXTURE_2D);
+      this.bind(0, map.texture); gl.generateMipmap(gl.TEXTURE_2D);
       this.drawYuv(this.targets[0]!, IDENTITY, comb);
       return;
     } catch (e) { this.nextFields = false; this.reduce("comb", e); }
@@ -302,7 +301,7 @@ export class Renderer {
   private drawYuv(to: Target | null, matrix: number[], comb: Program | null = null) {
     this.pass(comb ?? this.direct, to, matrix, (gl, at) => {
       ["uTexY", "uTexU", "uTexV"].forEach((name, i) => { this.bind(i, this.planes[i]!); gl.uniform1i(at(name), i); });
-      if (comb) { ["uPrevY", "uPrevU", "uPrevV"].forEach((name, i) => { this.bind(3 + i, this.before[i]!); gl.uniform1i(at(name), 3 + i); }); this.bind(6, this.motion!.texture); gl.uniform1i(at("uMotion"), 6); }
+      if (comb) { ["uPrevY", "uPrevU", "uPrevV"].forEach((name, i) => { this.bind(3 + i, this.before[i]!); gl.uniform1i(at(name), 3 + i); }); this.bind(6, this.map!.texture); gl.uniform1i(at("uMotion"), 6); }
       if (comb && this.nextFields) { ["uNextY", "uNextU", "uNextV"].forEach((name, i) => { this.bind(7 + i, this.after[i]!); gl.uniform1i(at(name), 7 + i); }); gl.uniform1i(at("uKeptFirst"), this.keptFirst ? 1 : 0); }
       gl.uniformMatrix3fv(at("uColorMatrix"), false, this.bt709 ? BT709 : BT601);
       gl.uniform2f(at("uSourceSize"), this.width, this.height);
@@ -348,6 +347,9 @@ export class Renderer {
   }
   private drawAnime90s(p: NonNullable<Renderer["anime"]>): Target {
     const [rgb, clean, twice] = this.targets as [Target, Target, Target], w = this.width, h = this.height, from = this.drawGrain(rgb);
+    if (this.quants && !this.quantSent) {
+      this.bind(0, this.quant); this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.R8, (w + 15) >> 4, (h + 15) >> 4, 0, this.gl.RED, this.gl.UNSIGNED_BYTE, this.quants); this.quantSent = true;
+    }
     const sharp = !this.field && this.soft.strength > 0 ? this.extra("vertical") : null, wide = this.field ? this.extra("wide") : null;
     this.pass(wide ?? sharp ?? p.source, clean, IDENTITY, (gl, at) => {
       this.bind(0, from.texture); gl.uniform1i(at("uTexture"), 0);
@@ -357,7 +359,7 @@ export class Renderer {
       gl.uniform1f(at("uChromaSharpen"), ANIME_90S.CHROMA_SHARPEN);
       if (sharp) gl.uniform1f(at("uVertical"), this.soft.strength * ANIME_90S.VERTICAL_SHARPEN);
       gl.uniform1i(at("uBt709"), this.bt709 ? 1 : 0);
-      this.bind(1, this.quant); gl.uniform1i(at("uQuant"), 1); gl.uniform1i(at("uHasQuant"), this.hasQuant ? 1 : 0); gl.uniform2f(at("uQuantRow"), 1, 0);
+      this.bind(1, this.quant); gl.uniform1i(at("uQuant"), 1); gl.uniform1i(at("uHasQuant"), this.quants ? 1 : 0); gl.uniform2f(at("uQuantRow"), 1, 0);
       this.color(gl, at, ANIME_90S);
     });
     const [sx, sy, sw2, sh2] = upscaleScissorRect(w, h, this.smpte);
