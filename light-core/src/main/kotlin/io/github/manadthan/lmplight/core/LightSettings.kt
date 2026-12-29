@@ -38,6 +38,16 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(IMAGE_PROFILE)?.let { s -> ImageProfile.values().firstOrNull { it.name == s } } ?: ImageProfile.PURIST
         set(v) { store.put(IMAGE_PROFILE, v.name) }
 
+    /** FEAT-102 — niveau d'Anime4K : moyen par défaut. */
+    var anime4kLevel: Anime4kLevel
+        get() = store.get(ANIME4K_LEVEL)?.let { s -> Anime4kLevel.entries.firstOrNull { it.name == s } } ?: Anime4kLevel.MEDIUM
+        set(v) { store.put(ANIME4K_LEVEL, v.name) }
+
+    /** FEAT-101 — grain d'Anime 90s : fort par défaut. */
+    var strongGrain: Boolean
+        get() = store.get(STRONG_GRAIN) != "0"
+        set(v) { store.put(STRONG_GRAIN, if (v) "1" else "0") }
+
     /** FEAT-030e Q1 — proportions : SMPTE par défaut, ou Brutes. */
     var aspectMode: AspectMode
         get() = store.get(ASPECT_MODE)?.let { s -> AspectMode.values().firstOrNull { it.name == s } } ?: AspectMode.SMPTE
@@ -121,6 +131,8 @@ class LightSettings(private val store: KeyValueStore) {
         const val SIZE = "subtitle_size"
         const val AUTOPLAY = "autoplay"
         const val IMAGE_PROFILE = "image_profile"
+        const val ANIME4K_LEVEL = "anime4k_level"
+        const val STRONG_GRAIN = "strong_grain"
         const val ASPECT_MODE = "aspect_mode"
         const val SHADERS_ENABLED = "shaders_enabled"
         const val DIAG_PACED = "diag_paced_display"

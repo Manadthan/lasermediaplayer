@@ -83,6 +83,7 @@ import io.github.manadthan.lmplight.core.FilmTracks
 import io.github.manadthan.lmplight.core.OfflineFiles
 import io.github.manadthan.lmplight.core.FileRangeFetcher
 import io.github.manadthan.lmplight.core.FlacFile
+import io.github.manadthan.lmplight.core.Anime4kLevel
 import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.InsufficientSpaceException
 import io.github.manadthan.lmplight.core.JumpKind
@@ -1946,7 +1947,9 @@ class MainActivity : Activity() {
         }
         // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger / Anime 90s) si shaders GPU activés
         val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
-            LightVideoView(this, settings.imageProfile, settings.aspectMode, diagLowBudget = settings.diagLowBudget, pacedDisplay = settings.pacedDisplay, displayAspect = aspect) { msg ->
+            LightVideoView(this, settings.imageProfile, settings.aspectMode, settings.anime4kLevel, settings.strongGrain, diagLowBudget = settings.diagLowBudget, pacedDisplay = settings.pacedDisplay, displayAspect = aspect) { msg ->
+                // FEAT-102 S4 : le niveau qui tient sur cet appareil est gardé pour les lectures suivantes
+                (glView as? LightVideoView)?.let { settings.anime4kLevel = it.activeLevel }
                 notice.text = msg
                 notice.visibility = View.VISIBLE
                 main.postDelayed({ notice.visibility = View.GONE }, 5_000)
@@ -2593,7 +2596,28 @@ class MainActivity : Activity() {
                     lv.setImageProfile(prof)
                     splitOverlay?.rightLabel = prof.label
                     imageButton?.text = prof.label
+                    // Grain baissé par un appareil trop lent : choisir le profil le réessaie
+                    lv.setAnime4kLevel(settings.anime4kLevel); lv.setStrongGrain(settings.strongGrain)
                     LightLog.i("Image à chaud : profil=${prof.label}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+            }
+            // FEAT-102 S3 : niveau d'Anime4K ; FEAT-101 S2 : grain d'Anime 90s
+            if (lv.activeProfile == ImageProfile.ANIME4K) for (level in Anime4kLevel.entries) {
+                addChoiceChip("Niveau : ${level.label}", level == lv.activeLevel) {
+                    settings.anime4kLevel = level
+                    lv.setAnime4kLevel(level)
+                    LightLog.i("Image à chaud : Anime4K ${level.label.lowercase()}")
+                    choicesScroll.visibility = View.GONE
+                    show()
+                }
+            }
+            if (lv.activeProfile == ImageProfile.ANIME_90S) for (strong in listOf(false, true)) {
+                addChoiceChip(if (strong) "Grain : Fort" else "Grain : Normal", strong == lv.activeStrongGrain) {
+                    settings.strongGrain = strong
+                    lv.setStrongGrain(strong)
+                    LightLog.i("Image à chaud : débruitage ${if (strong) "fort" else "normal"}")
                     choicesScroll.visibility = View.GONE
                     show()
                 }
@@ -2890,6 +2914,14 @@ class MainActivity : Activity() {
         }
         choices(*ImageProfile.values().map { it.label to (it == settings.imageProfile) }.toTypedArray()) { i ->
             settings.imageProfile = ImageProfile.values()[i]; LightLog.i("Réglage image : ${settings.imageProfile.label}")
+        }
+        body.addView(text("Grain avec Anime 90s :", 16f))
+        choices("Normal" to !settings.strongGrain, "Fort" to settings.strongGrain) { i ->
+            settings.strongGrain = i == 1; LightLog.i("Réglage débruitage : ${if (i == 1) "fort" else "normal"}")
+        }
+        body.addView(text("Niveau d'Anime4K (appareils puissants) :", 16f))
+        choices(*Anime4kLevel.entries.map { it.label to (it == settings.anime4kLevel) }.toTypedArray()) { i ->
+            settings.anime4kLevel = Anime4kLevel.entries[i]; LightLog.i("Réglage Anime4K : ${settings.anime4kLevel.label.lowercase()}")
         }
         section("Proportions")
         choices(*AspectMode.values().map { it.label to (it == settings.aspectMode) }.toTypedArray()) { i ->

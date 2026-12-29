@@ -120,6 +120,8 @@ androidComponents {
         v.sources.assets?.addGeneratedSourceDirectory(dvdnavLicenseAssets, DvdnavLicenses::outputDir)
         // FEAT-030b Q2 : catalogue embarqué de Plus (Vol. 1 et 18), copié au build — une seule source
         v.sources.assets?.addGeneratedSourceDirectory(plusCatalogAsset, PlusCatalog::outputDir)
+        // FEAT-102 : réseaux d'Anime4K de Plus (taille M) et de la page web (taille VL), copiés au build — une seule source
+        v.sources.assets?.addGeneratedSourceDirectory(anime4kAssets, Anime4kAssets::outputDir)
         v.outputs.forEach { out ->
             (out as? com.android.build.api.variant.impl.VariantOutputImpl)?.outputFileName?.set(out.versionName.map { "LMPLight-$it.apk" })
         }
@@ -185,6 +187,24 @@ abstract class PlusCatalog : DefaultTask() {
 }
 val plusCatalogAsset = tasks.register<PlusCatalog>("plusCatalogAsset") {
     catalog.set(rootProject.file("plus/src/main/assets/default_catalog.json"))
+}
+
+/* FEAT-102 — shaders d'Anime4K (bloc97, licence MIT jointe). */
+abstract class Anime4kAssets : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val folders: ConfigurableFileCollection
+    @get:InputFile abstract val license: RegularFileProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @TaskAction fun copy() {
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        folders.files.forEach { it.copyRecursively(File(out, "shaders/${it.name}")) }
+        license.get().asFile.copyTo(File(out, "licenses/${license.get().asFile.name}"))
+    }
+}
+val anime4kAssets = tasks.register<Anime4kAssets>("anime4kAssets") {
+    val plusShaders = rootProject.file("plus/src/main/assets/shaders"); val webShaders = rootProject.file("light-web/shaders")
+    folders.from(File(plusShaders, "anime4k_restore_cnn"), File(plusShaders, "anime4k_cnn"), File(webShaders, "anime4k_restore_vl"), File(webShaders, "anime4k_cnn_vl"))
+    license.set(File(webShaders, "Anime4K-LICENSE.txt"))
 }
 
 /* FEAT-030a2 + 031a — bibliothèque hôte des tests JVM : FFmpeg hôte + libdvdnav hôte + le même CMakeLists. */
