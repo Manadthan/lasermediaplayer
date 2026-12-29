@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LMP Light (FEAT-030a2) — FFmpeg réduit au seul décodeur MPEG-2 vidéo, pour le décodeur intégré de Light.
+# LMP Light (FEAT-030a2, FEAT-104) — FFmpeg réduit aux décodeurs MPEG-2 vidéo et AC-3, pour les décodeurs intégrés de Light.
 #
 #   build.sh <android-arm64|host> <préfixe>
 #
@@ -31,16 +31,16 @@ if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$self" ]; then
   exit 0
 fi
 
-# Composants : le strict nécessaire au décodage MPEG-2 (libavcodec + libavutil). --disable-autodetect : aucune
+# Composants : le strict nécessaire au décodage MPEG-2 et AC-3 (libavcodec + libavutil). --disable-autodetect : aucune
 # bibliothèque du système détectée (zlib, vaapi…) → même résultat partout.
 common=(
-  --disable-everything --enable-decoder=mpeg2video
+  --disable-everything --enable-decoder=mpeg2video --enable-decoder=ac3
   --disable-programs --disable-doc --disable-network
   --disable-avformat --disable-avdevice --disable-avfilter --disable-swscale --disable-swresample
   --disable-autodetect --disable-iconv --disable-debug
   --enable-pic --enable-static --disable-shared --enable-pthreads
-  # une section par fonction / donnée : l'édition de liens de liblmplight.so (--gc-sections) ne garde que ce que le
-  # décodeur MPEG-2 atteint (mpeg12dec.c définit aussi les décodeurs MPEG-1 et IPU, non enregistrés : éliminés)
+  # une section par fonction / donnée : l'édition de liens de liblmplight.so (--gc-sections) ne garde que ce que les
+  # décodeurs atteignent (mpeg12dec.c définit aussi les décodeurs MPEG-1 et IPU, non enregistrés : éliminés)
   --extra-cflags="-ffunction-sections -fdata-sections"
 )
 

@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -481,15 +482,16 @@ class EpisodePlayer(
              startMs: Long, openMs: Long, initialSequence: SequenceInfo? = null,
              dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
              localIsoFile: File? = null, localMediaDir: File? = null,
-             spuClut: IntArray = IntArray(16), hasDvdSpu: Boolean = false, dvdAudioIndex: Int = 0) {
+             spuClut: IntArray = IntArray(16), hasDvdSpu: Boolean = false, dvdAudioIndex: Int? = null) {
         this.timeline = timeline
         this.chapters = chapters
         this.isoUrl = mediaUrl
         this.token = token
         this.videoSequence = initialSequence
         this.dvdAudioTracks = dvdAudioTracks.filter { it.codec.supported }
-        this.dvdAudioIndex = dvdAudioIndex
-        pendingDvd = track == null && dvdAudioIndex > 0
+        this.dvdAudioIndex = dvdAudioIndex ?: 0
+        // FEAT-104 : une piste choisie est toujours imposée, la première aussi (Android 13 : Media3 peut écarter une piste 5.1) ; null : au choix de Media3
+        pendingDvd = track == null && dvdAudioIndex != null
         this.localIsoFile = localIsoFile
         this.localMediaDir = localMediaDir
         this.vobSubCollector = if (hasDvdSpu) io.github.manadthan.lmplight.core.VobSubCollector(spuClut) else null
@@ -513,6 +515,10 @@ class EpisodePlayer(
         } else {
             player.setVideoSurfaceView(surface)
         }
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) =
+                LightLog.i("Son décodeur=$decoderName")
+        })
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 if (pendingDvd && this@EpisodePlayer.track == null && selectDvdAudio(this@EpisodePlayer.dvdAudioIndex)) pendingDvd = false
@@ -569,15 +575,24 @@ class EpisodePlayer(
 
     private var noSoundTold = false
 
-    /** FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). */
+    /**
+     * FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). FEAT-104 : une piste que
+     * l'appareil ne sait pas lire n'est jamais imposée à Media3 (lecture arrêtée sinon) ; sans autre piste, `onNoSound` prévient.
+     */
     fun selectDvdAudio(index: Int): Boolean {
         val wanted = dvdAudioTracks.getOrNull(index) ?: return false
+        val before = dvdAudioIndex
         dvdAudioIndex = index
         val targetId = "dvd-${wanted.streamId}"
         for (group in player.currentTracks.groups) {
             if (group.type != C.TRACK_TYPE_AUDIO) continue
             for (i in 0 until group.length) {
                 if (group.getTrackFormat(i).id == targetId) {
+                    if (!group.isTrackSupported(i)) {
+                        dvdAudioIndex = before
+                        LightLog.w("Piste audio DVD illisible sur cet appareil : ${wanted.label}")
+                        return true
+                    }
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                         .addOverride(androidx.media3.common.TrackSelectionOverride(group.mediaTrackGroup, i))

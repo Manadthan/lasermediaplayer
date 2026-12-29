@@ -7,6 +7,7 @@ import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES20
 import android.os.Build
+import io.github.manadthan.lmplight.core.Ac3Rule
 import io.github.manadthan.lmplight.core.DecoderInfo
 import io.github.manadthan.lmplight.core.DecoderRule
 import io.github.manadthan.lmplight.core.VideoDecoderRule
@@ -42,7 +43,7 @@ object Diagnostics {
     fun decodersText(): String {
         val list = decoders()
         return DecoderRule.render(list) + "\n" +
-            VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS, Tv.on) +
+            VideoDecoderRule.render(list, Mpeg2Native.status, EpisodePlayer.THREADS, Tv.on) + Ac3Rule.render(list, Mpeg2Native.status) +
             "\nMenus DVD : ${DvdNavNative.version()} (assets/licenses/DVDNAV-SOURCES.txt)\n"
     }
 

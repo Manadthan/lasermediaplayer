@@ -1,17 +1,19 @@
 package io.github.manadthan.lmplight.core
 
 /**
- * FEAT-030a2 — état du décodeur intégré (bibliothèque native de Light : FFmpeg réduit au décodeur `mpeg2video`).
+ * FEAT-030a2 — état du décodeur intégré (bibliothèque native de Light : FFmpeg réduit aux décodeurs `mpeg2video` et `ac3`).
  * [version] = `av_version_info()` (« 9.1 ») si la bibliothèque est chargée, sinon [error] dit pourquoi (S4).
  */
 data class IntegratedDecoder(
     val version: String?,
     val error: String?,
-    /** Décodeurs présents dans la bibliothèque (`av_codec_iterate`) : « mpeg2video » attendu seul (A4). */
+    /** Décodeurs présents dans la bibliothèque (`av_codec_iterate`) : « mpeg2video,ac3 » attendus seuls (A4, FEAT-104). */
     val decoders: String? = null,
     val license: String? = null,
 ) {
     val available: Boolean get() = version != null && error == null
+    /** FEAT-104 — décodeur AC-3 présent. */
+    val hasAc3: Boolean get() = available && decoders.orEmpty().split(',').contains("ac3")
 
     companion object {
         const val NAME = "ffmpeg-mpeg2video"
@@ -83,5 +85,17 @@ object VideoDecoderRule {
                 is VideoDecoderChoice.Integrated -> if (tv) "décodeur intégré (TV)" else "décodeur intégré (aucun décodeur video/mpeg2 MediaCodec)"
                 is VideoDecoderChoice.Unavailable -> "aucun décodeur — ${choice.message}"
             }).append('\n')
+    }
+}
+
+/** FEAT-104 — son AC-3 du DVD : décodeur MediaCodec de l'appareil s'il en a un, sinon le décodeur intégré. */
+object Ac3Rule {
+    fun render(decoders: List<DecoderInfo>, integrated: IntegratedDecoder): String {
+        val mc = DecoderRule.sorted(decoders).firstOrNull { it.mime == "audio/ac3" }
+        return "son AC-3 : " + when {
+            mc != null -> "MediaCodec ${mc.name}"
+            integrated.hasAc3 -> "décodeur intégré (aucun décodeur audio/ac3 MediaCodec)"
+            else -> "aucun décodeur"
+        } + "\n"
     }
 }

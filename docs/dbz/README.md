@@ -179,14 +179,23 @@ Même APK que la tablette ; tout dépend de `Tv.on` (`UI_MODE_TYPE_TELEVISION`),
   désigne son contenu principal et le retrouve au retour. `LightHome.nextRow` : haut / bas entre rangées (RecyclerView seul perd le focus).
 - Lecteur : `MainActivity.playerKey`. Verrouillage et gestes masqués ; appui long = OK maintenu.
 - Vidéo : décodeur intégré même si l'appareil a un décodeur MPEG-2 (sinon ni désentrelacement ni profils).
-- Son : `onNoSound` prévient si l'appareil ne sait lire aucune piste (AC-3 : décodeur de l'appareil). DVD quelconque : piste française d'abord.
+- Son : `onNoSound` prévient si l'appareil ne sait lire aucune piste (MPEG : décodeur de l'appareil ; AC-3 : ci-dessous). DVD quelconque : piste française d'abord.
 - Bannière vectorielle `drawable/banner.xml` (pas de PNG dans Light, `LightThemeResourcesTest`).
+
+### Décodeur AC-3 intégré (FEAT-104, 2026-12-29)
+La Retroid Pocket 6 n'a aucun décodeur `audio/ac3` MediaCodec : le son des DVD arrêtait la lecture (`ERROR_CODE_DECODER_INIT_FAILED`).
+MediaCodec garde la priorité ; sinon `Ac3AudioRenderer` (Media3 `DecoderAudioRenderer`, après `MediaCodecAudioRenderer` dans `LightRenderersFactory`).
+- `Ac3Framer` (light-core) : trames entières et datées, car les paquets du DVD les coupent n'importe où. `lmp_ac3.c` : une trame → 1 536 instants
+  stéréo 16 bits, 5.1 réduit avec les niveaux du disque, silence si elle est illisible (la durée du son ne change jamais).
+- Menus DVD : `MenuAc3Audio` passe au même décodeur quand MediaCodec échoue.
+- `EpisodePlayer.selectDvdAudio` n'impose jamais à Media3 une piste illisible ; une piste choisie est toujours imposée, la première aussi.
+- Journal : `Son décodeur=…`, `Son du menu décodeur=…` ; ligne `son AC-3 : …` dans `info.txt`. Essais : `Ac3Test`, `Ac3DecoderTest`.
 
 ### Décodeur MPEG-2 intégré (FEAT-030a2, 2026-12-19)
 La Galaxy Tab S3 n'a aucun décodeur `video/mpeg2` MediaCodec. Light choisit (`VideoDecoderRule`, light-core) : MediaCodec
 s'il existe (chemin de FEAT-030a), sinon le **décodeur intégré**, sinon le message « Décodeur intégré indisponible (cause) ».
 - `light/ffmpeg/build.sh` : FFmpeg **9.1** depuis l'archive officielle épinglée par SHA-256, configuré
-  `--disable-everything --enable-decoder=mpeg2video` (sans programmes, réseau, avformat, swscale ; ni GPL ni nonfree),
+  `--disable-everything --enable-decoder=mpeg2video --enable-decoder=ac3` (sans programmes, réseau, avformat, swscale ; ni GPL ni nonfree),
   statique PIC, pour `android-arm64` (NDK 29.0.14206865) et l'hôte ; cache hors Git `$LMP_FFMPEG_CACHE`
   (défaut `~/.cache/lmplight-ffmpeg`, mis en cache par la CI). Appelé par Gradle (tâches `ffmpegAndroid`, `ffmpegHost`).
 - `light/src/main/cpp/` : `lmp_mpeg2.c` (cœur C, sans JNI) + `lmp_jni.c` → **`liblmplight.so`**, seule bibliothèque

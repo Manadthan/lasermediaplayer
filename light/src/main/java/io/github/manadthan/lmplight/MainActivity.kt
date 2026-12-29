@@ -1890,7 +1890,7 @@ class MainActivity : Activity() {
                 }
                 playing = now
                 startPlayer(ref, tl, chapters, chosen, Jumps.resume(resume, chapters), target, choice, SystemClock.elapsedRealtime() - t0, seq, dvdAudio, aspect, spuClut,
-                    startAudio?.dvdIndex ?: 0)
+                    startAudio?.dvdIndex)
             }.onFailure { e ->
                 LightLog.e("Préparation de ${ref.label} : ${DriveBrowser.message(e)}")
                 val c = page(ref.label)
@@ -1930,7 +1930,7 @@ class MainActivity : Activity() {
                             target: CloudIso, choice: VideoDecoderChoice, openMs: Long, initialSequence: SequenceInfo? = null,
                             dvdAudioTracks: List<io.github.manadthan.lmplight.core.DvdAudioTrack> = emptyList(),
                             aspect: Float = 4f / 3f,
-                            spuClut: IntArray = IntArray(16), dvdAudioIndex: Int = 0) {
+                            spuClut: IntArray = IntArray(16), dvdAudioIndex: Int? = null) {
         OfflineDownloads.paused = true                 // FEAT-034 S3 : zéro impact sur la lecture
         val pinned = offline.findPinned(target.key)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
