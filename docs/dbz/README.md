@@ -119,6 +119,8 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Anime4K dans l'appli** (FEAT-102) : profil après `Anime 90s`, pour appareils plus puissants que la Tab S3. `Anime4kNets` (light-core) décrit les réseaux, `Anime4kChain` les
   dessine ; shaders de Plus et de la page web copiés au build (`anime4kAssets`), licence MIT dans `assets/licenses/`. Un programme préparé par image, derrière `Anime 90s`.
   Moyen → allégé → `Anime 90s` si l'appareil ne suit pas, niveau gardé ; « Complet » reste, même trop lent.
+- **Repli automatique** (FEAT-103, appli Android) : un temps de calcul long ne suffit plus, car le GPU ralentit de lui-même quand il a le temps ; il faut aussi que des images manquent
+  (plus de 2 % remplacées ou plus de 5 % d'intervalles irréguliers, hors préparation du filtre et curseur « Avant / Après »). Réglage « Repli automatique : Non » : le filtre choisi reste toujours.
 - **Anime4K dans la page web** (FEAT-098, `light-web/` seul) : filtre proposé après `Anime 90s`, dont il reprend le débruitage, le nettoyage et les couleurs.
   Trois niveaux : moyen au départ (Restore + ×2, taille M, shaders de Plus), allégé (Restore M seul) puis `Anime 90s` si l'appareil ne suit pas ; complet
   (taille VL, `light-web/shaders/`) gardé même trop lent. Niveau au choix dans « Filtre ». Préparé un programme par image affichée, derrière le filtre d'avant ; le niveau qui a tenu est gardé par appareil.

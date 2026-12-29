@@ -28,6 +28,7 @@ import io.github.manadthan.lmplight.core.HitchLog
 import io.github.manadthan.lmplight.core.GpuPass
 import io.github.manadthan.lmplight.core.GpuPassTimings
 import io.github.manadthan.lmplight.core.Anime4kLevel
+import io.github.manadthan.lmplight.core.CadenceReport
 import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.LightFilterParams
 import io.github.manadthan.lmplight.core.LightSmpteCrop
@@ -69,6 +70,7 @@ class LightVideoView(
     aspectMode: AspectMode,
     anime4kLevel: Anime4kLevel = Anime4kLevel.MEDIUM,
     strongGrain: Boolean = false,
+    autoFallback: Boolean = true,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
     private val diagLowBudget: Boolean = false,
     private val pacedDisplay: Boolean = true,
@@ -100,7 +102,7 @@ class LightVideoView(
         budgetMs = if (diagLowBudget) RenderGovernor.DIAGNOSTIC_LOW_BUDGET_MS else RenderGovernor.DEFAULT_BUDGET_MS,
         level = anime4kLevel,
         strongGrain = strongGrain,
-    )
+    ).also { it.autoFallback = autoFallback }
     private val renderer = Renderer()
 
     // FEAT-044 S8 — régularité d'affichage ; grille de rafraîchissement relevée ~1 fois par seconde de lecture
@@ -130,6 +132,12 @@ class LightVideoView(
     val activeAspectMode: AspectMode get() = aspectMode
     val activeLevel: Anime4kLevel get() = governor.level
     val activeStrongGrain: Boolean get() = governor.strongGrain
+    /** FEAT-103 S2 — faux : le filtre choisi reste, même trop lent. */
+    var autoFallback: Boolean
+        get() = governor.autoFallback
+        set(v) { governor.autoFallback = v }
+    /** FEAT-103 — filtre en préparation : les images manquées pendant ce temps ne le jugent pas. */
+    @Volatile private var filterPreparing = false
 
     @Volatile private var splitActive: Boolean = false
     @Volatile private var splitFraction: Float = 0.5f
@@ -199,7 +207,7 @@ class LightVideoView(
             dropped
         }
         old.forEach { it.release() }
-        governor.recordReceived(replacedPrevious = old.isNotEmpty() && !skipReplaced)
+        governor.recordReceived(replacedPrevious = old.isNotEmpty() && !skipReplaced, preparing = filterPreparing)
         skipReplaced = false
         if (headReady()) requestRender()
         // Seule en attente : dessinée quand la suivante arrive, au plus tard à l'heure d'avant FEAT-099 (fin, pause, décodeur en retard)
@@ -811,6 +819,8 @@ class LightVideoView(
             }
 
             val t1 = System.nanoTime()
+            filterPreparing = preparing
+            if (preparing || epoch != cadenceEpoch) { cadenceClean = false; cadenceEpoch = epoch }
             if (preparing) {
                 // En pause, plus aucune image n'arrive : la préparation se redessine elle-même
                 val seen = drawn
@@ -834,9 +844,10 @@ class LightVideoView(
             val now = SystemClock.elapsedRealtime()
             if (now - lastReportAt >= RenderGovernor.WINDOW_S * 1000L) {
                 lastReportAt = now
-                logCadence()
+                val irregular = logCadence()?.irregularPct?.takeIf { cadenceClean }
+                cadenceClean = true
                 val f = fields
-                governor.take(fieldCostMs = if (f?.enabled == true) f.medianCostMs() else 0.0)?.let { report ->
+                governor.take(fieldCostMs = if (f?.enabled == true) f.medianCostMs() else 0.0, irregularPct = irregular)?.let { report ->
                     LightLog.i(report.line)
                     f?.take()?.let { LightLog.i(it) }
                     f?.softEdges?.take()?.let { LightLog.i(it) }
@@ -882,9 +893,11 @@ class LightVideoView(
 
         private fun clearTrial() { shown.clear(); good = 0; pendingLost = 0; unknown = 0; refused = 0 }
 
-        private fun logCadence() {
-            cadence.take()?.let { LightLog.i("${it.line} à-coups=${hitches.count} recalages_son=${scheduler.resyncs}") }
+        private fun logCadence(): CadenceReport? {
+            val report = cadence.take()
+            report?.let { LightLog.i("${it.line} à-coups=${hitches.count} recalages_son=${scheduler.resyncs}") }
             hitches.window()
+            return report
         }
 
         /**
@@ -1054,6 +1067,9 @@ class LightVideoView(
             }
         }
         private var readyLevel: Anime4kLevel? = null
+        // FEAT-103 — la fenêtre de régularité ne juge le filtre que s'il n'a pas changé depuis son début
+        private var cadenceEpoch = -1
+        private var cadenceClean = false
 
         /** FEAT-046 — texture à filtrer ensuite : l'image débruitée, ou [srcTex] si le débruitage ne s'applique pas. */
         private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, colorMat: FloatArray, strong: Boolean): Int {
