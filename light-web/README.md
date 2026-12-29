@@ -17,7 +17,7 @@ CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écra
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
 | `offsets.mjs` | décalages de la VF et de la JP TV tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
 | `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
-| `src/anime4k.ts`, `shaders/` | filtre `Anime4K` (FEAT-098) en trois niveaux : complet (taille VL, `shaders/`, convertie de bloc97/Anime4K, MIT), moyen et allégé (taille M de LMP Plus, reprise au build) ; préparé un programme à la fois, départ au moyen, complet au choix dans « Filtre » (`Niveau : Complet`, gardé même trop lent), niveau qui a tenu gardé par appareil |
+| `src/anime4k.ts`, `shaders/` | filtre `Anime4K` (FEAT-098) en trois niveaux : complet (taille VL, `shaders/`, convertie de bloc97/Anime4K, MIT), moyen et allégé (taille M de LMP Plus, reprise au build) ; préparé un programme à la fois, départ au moyen, allégé ou complet au choix dans « Filtre » (`Niveau`, complet gardé même trop lent), niveau qui a tenu gardé par appareil |
 | `src/cdplayer.ts`, `src/core/flacmp4.ts` | CD : FLAC mis en MP4 fragmenté, un seul flux pour tout le disque |
 | `src/core/sync.ts`, `src/syncview.ts` | avancement partagé avec Light et Plus (`lmpplus-progress.json`, seul fichier écrit sur Drive), mêmes règles que `LightProgressRules` ; éteint par défaut |
 | `src/pull.ts` | tirer l'accueil vers le bas pour relire Drive (FEAT-090) |
