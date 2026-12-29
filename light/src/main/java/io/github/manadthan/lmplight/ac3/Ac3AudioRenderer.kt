@@ -21,7 +21,7 @@ import io.github.manadthan.lmplight.core.Ac3Framer
 class Ac3DecoderException(message: String, cause: Throwable? = null) : DecoderException(message, cause)
 
 /**
- * FEAT-104 — décodeur Media3 (`SimpleDecoder`, fil propre) : un échantillon = un paquet de son du DVD, dont les trames AC-3 sont
+ * FEAT-105 — décodeur Media3 (`SimpleDecoder`, fil propre) : un échantillon = un paquet de son du DVD, dont les trames AC-3 sont
  * reconstituées par [Ac3Framer]. En cours de lecture, un paquet qui n'en termine aucune donne un tampon vide, pas un tampon « sauté » :
  * Media3 y verrait une coupure du son.
  */
@@ -72,7 +72,7 @@ class Ac3Decoder : SimpleDecoder<DecoderInputBuffer, SimpleDecoderOutputBuffer, 
     }
 }
 
-/** FEAT-104 — son AC-3 du DVD sur un appareil sans décodeur `audio/ac3` ; proposé à Media3 après MediaCodec, qui garde la priorité. */
+/** FEAT-105 — son AC-3 du DVD sur un appareil sans décodeur `audio/ac3` ; proposé à Media3 après MediaCodec, qui garde la priorité. */
 @UnstableApi
 class Ac3AudioRenderer(handler: Handler?, listener: AudioRendererEventListener?, sink: AudioSink) :
     DecoderAudioRenderer<Ac3Decoder>(handler, listener, sink) {

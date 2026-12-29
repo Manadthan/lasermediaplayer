@@ -4,7 +4,7 @@ import io.github.manadthan.lmplight.core.Ac3Framer
 import io.github.manadthan.lmplight.mpeg2.Mpeg2Native
 import java.nio.ByteBuffer
 
-/** FEAT-104 — décodeur AC-3 de `liblmplight.so` (FFmpeg réduit, `lmp_ac3.c`), chargée par [Mpeg2Native.status]. */
+/** FEAT-105 — décodeur AC-3 de `liblmplight.so` (FFmpeg réduit, `lmp_ac3.c`), chargée par [Mpeg2Native.status]. */
 object Ac3Native {
     val available: Boolean get() = Mpeg2Native.status.hasAc3
 
@@ -17,7 +17,7 @@ object Ac3Native {
 }
 
 /**
- * FEAT-104 — une trame AC-3 entière → 1 536 instants à 48 kHz, stéréo, 16 bits ; silence si elle est illisible.
+ * FEAT-105 — une trame AC-3 entière → 1 536 instants à 48 kHz, stéréo, 16 bits ; silence si elle est illisible.
  * À fermer par le fil qui s'en sert, une fois fini : la mémoire native est libérée tout de suite.
  */
 class Ac3FrameDecoder : AutoCloseable {

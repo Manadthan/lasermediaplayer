@@ -490,7 +490,7 @@ class EpisodePlayer(
         this.videoSequence = initialSequence
         this.dvdAudioTracks = dvdAudioTracks.filter { it.codec.supported }
         this.dvdAudioIndex = dvdAudioIndex ?: 0
-        // FEAT-104 : une piste choisie est toujours imposée, la première aussi (Android 13 : Media3 peut écarter une piste 5.1) ; null : au choix de Media3
+        // FEAT-105 : une piste choisie est toujours imposée, la première aussi (Android 13 : Media3 peut écarter une piste 5.1) ; null : au choix de Media3
         pendingDvd = track == null && dvdAudioIndex != null
         this.localIsoFile = localIsoFile
         this.localMediaDir = localMediaDir
@@ -576,7 +576,7 @@ class EpisodePlayer(
     private var noSoundTold = false
 
     /**
-     * FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). FEAT-104 : une piste que
+     * FEAT-035 — sélectionne une piste audio intégrée au DVD sans relire le réseau (TrackSelectionOverride). FEAT-105 : une piste que
      * l'appareil ne sait pas lire n'est jamais imposée à Media3 (lecture arrêtée sinon) ; sans autre piste, `onNoSound` prévient.
      */
     fun selectDvdAudio(index: Int): Boolean {

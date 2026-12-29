@@ -91,7 +91,7 @@ class LightVideoRenderer(
  * FEAT-030b — renderers de Light : son par défaut de Media3 (`MediaCodecAudioRenderer` → `AudioTrack`, horloge de la
  * lecture : décodage `audio/flac` MediaCodec) ; vidéo MediaCodec ([LightVideoRenderer]) ou décodeur intégré
  * ([Mpeg2VideoRenderer], FEAT-030a2). Pas de sous-titres, métadonnées ni images (FEAT-030d).
- * FEAT-104 — puis [Ac3AudioRenderer] : son AC-3 du DVD quand MediaCodec ne sait pas le lire.
+ * FEAT-105 — puis [Ac3AudioRenderer] : son AC-3 du DVD quand MediaCodec ne sait pas le lire.
  */
 @UnstableApi
 class LightRenderersFactory(

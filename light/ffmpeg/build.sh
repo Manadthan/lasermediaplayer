@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LMP Light (FEAT-030a2, FEAT-104) — FFmpeg réduit aux décodeurs MPEG-2 vidéo et AC-3, pour les décodeurs intégrés de Light.
+# LMP Light (FEAT-030a2, FEAT-105) — FFmpeg réduit aux décodeurs MPEG-2 vidéo et AC-3, pour les décodeurs intégrés de Light.
 #
 #   build.sh <android-arm64|host> <préfixe>
 #

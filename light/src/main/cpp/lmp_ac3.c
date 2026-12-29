@@ -1,5 +1,5 @@
 /*
- * LMP Light (FEAT-104) — décodeur AC-3 intégré : son du DVD et des menus quand l'appareil n'a pas de décodeur audio/ac3
+ * LMP Light (FEAT-105) — décodeur AC-3 intégré : son du DVD et des menus quand l'appareil n'a pas de décodeur audio/ac3
  * (Retroid Pocket 6). JNI de io.github.manadthan.lmplight.ac3.Ac3Native autour de FFmpeg (décodeur ac3).
  *
  * Une trame entière (1 536 échantillons par voie, 48 kHz) donne toujours 1 536 instants en stéréo 16 bits : 5.1 réduit par FFmpeg

@@ -1,10 +1,10 @@
 package io.github.manadthan.lmplight.core
 
-/** FEAT-104 — une trame AC-3 entière dans [data] ; [timeUs] : instant de son premier échantillon. */
+/** FEAT-105 — une trame AC-3 entière dans [data] ; [timeUs] : instant de son premier échantillon. */
 class Ac3Frame(val data: ByteArray, val timeUs: Long)
 
 /**
- * FEAT-104 — trames AC-3 entières et datées, à partir des paquets de son du DVD, qui les coupent n'importe où : le décodeur AC-3
+ * FEAT-105 — trames AC-3 entières et datées, à partir des paquets de son du DVD, qui les coupent n'importe où : le décodeur AC-3
  * intégré (FFmpeg) veut des trames entières. L'instant d'un paquet est celui de la première trame qui y commence ; les suivantes
  * durent 32 ms chacune. Au départ et après une coupure, une trame n'est retenue que si une autre la suit exactement.
  */

@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
-/** FEAT-104 A1, A5 — trames AC-3 reconstituées et datées à partir des paquets du DVD ; décodeur annoncé. */
+/** FEAT-105 A1, A5 — trames AC-3 reconstituées et datées à partir des paquets du DVD ; décodeur annoncé. */
 class Ac3Test {
     /** En-têtes d'un DVD à 48 kHz : code de taille 8 = 384 octets (96 kbit/s, piste japonaise de la Dragon Box), 28 = 1 536 octets (384 kbit/s). */
     private fun frame(code: Int, seed: Int): ByteArray {

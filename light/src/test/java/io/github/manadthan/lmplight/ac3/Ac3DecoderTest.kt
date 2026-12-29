@@ -24,7 +24,7 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * FEAT-104 A2, A3 — décodeur AC-3 intégré compilé pour l'hôte (même code C que l'APK). A2 : sons synthétiques, trames abîmées, mémoire.
+ * FEAT-105 A2, A3 — décodeur AC-3 intégré compilé pour l'hôte (même code C que l'APK). A2 : sons synthétiques, trames abîmées, mémoire.
  * A3 : paquets de vrais disques passés dans [Ac3Decoder], comme le fait Media3, comparés au `ffmpeg` du labo : épisode 103 du Vol. 18
  * (`-Plight.iso`) et épisode 1 de la Dragon Box US (`LIGHT_EXTRACTS`), l'un des disques refusés par la Retroid Pocket 6.
  */
@@ -158,7 +158,7 @@ class Ac3DecoderTest {
                 }
                 assertTrue("$name : son présent", sqrt(energy / n) > 100)
                 assertTrue("$name %x : écart maximal $worst".format(id), worst <= 1)
-                Mpeg2Host.report("FEAT-104 A3 $name %x".format(id), "$n instants, écart maximal $worst / 32768")
+                Mpeg2Host.report("FEAT-105 A3 $name %x".format(id), "$n instants, écart maximal $worst / 32768")
             } finally { es.delete(); raw.delete() }
         }
         assertEquals("décodeurs fermés", 0, Ac3Native.nativeOpenCount())

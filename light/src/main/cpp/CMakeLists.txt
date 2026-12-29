@@ -1,4 +1,4 @@
-# LMP Light (FEAT-030a2) — liblmplight.so : décodeurs intégrés MPEG-2 (lmp_mpeg2.c + JNI) et AC-3 (lmp_ac3.c, FEAT-104) liés à FFmpeg réduit
+# LMP Light (FEAT-030a2) — liblmplight.so : décodeurs intégrés MPEG-2 (lmp_mpeg2.c + JNI) et AC-3 (lmp_ac3.c, FEAT-105) liés à FFmpeg réduit
 # (libavcodec.a + libavutil.a de light/ffmpeg/build.sh, statiques PIC). Seule bibliothèque native de Light.
 # Android (arm64-v8a) : construit par AGP (externalNativeBuild). Hôte (tests JVM A1 / A2) : tâche :light:hostNative.
 cmake_minimum_required(VERSION 3.22)

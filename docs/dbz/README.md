@@ -182,7 +182,7 @@ Même APK que la tablette ; tout dépend de `Tv.on` (`UI_MODE_TYPE_TELEVISION`),
 - Son : `onNoSound` prévient si l'appareil ne sait lire aucune piste (MPEG : décodeur de l'appareil ; AC-3 : ci-dessous). DVD quelconque : piste française d'abord.
 - Bannière vectorielle `drawable/banner.xml` (pas de PNG dans Light, `LightThemeResourcesTest`).
 
-### Décodeur AC-3 intégré (FEAT-104, 2026-12-29)
+### Décodeur AC-3 intégré (FEAT-105, 2026-12-29)
 La Retroid Pocket 6 n'a aucun décodeur `audio/ac3` MediaCodec : le son des DVD arrêtait la lecture (`ERROR_CODE_DECODER_INIT_FAILED`).
 MediaCodec garde la priorité ; sinon `Ac3AudioRenderer` (Media3 `DecoderAudioRenderer`, après `MediaCodecAudioRenderer` dans `LightRenderersFactory`).
 - `Ac3Framer` (light-core) : trames entières et datées, car les paquets du DVD les coupent n'importe où. `lmp_ac3.c` : une trame → 1 536 instants

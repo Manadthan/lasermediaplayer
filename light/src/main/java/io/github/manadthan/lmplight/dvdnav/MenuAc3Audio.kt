@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * FEAT-031b — décodeur audio AC-3 léger pour les menus DVD et les bonus, via MediaCodec (`OMX.dolby.ac3.decoder` sur
  * Tab S3) → [AudioTrack] sur son propre fil dédié (non bloquant pour le fil vidéo/cadencement `LmpLight-dvdmenu`).
- * FEAT-104 : sans décodeur AC-3 sur l'appareil, le décodeur intégré.
+ * FEAT-105 : sans décodeur AC-3 sur l'appareil, le décodeur intégré.
  * Libéré immédiatement à la fermeture de la session menu (0 impact sur `EpisodePlayer`).
  */
 class MenuAc3Audio : AutoCloseable {
@@ -25,7 +25,7 @@ class MenuAc3Audio : AutoCloseable {
     private val closed = AtomicBoolean(false)
     private var worker: Thread? = null
     private var codec: MediaCodec? = null
-    /** FEAT-104 — ouvert et fermé par le fil du son seulement. */
+    /** FEAT-105 — ouvert et fermé par le fil du son seulement. */
     private var integrated: Ac3FrameDecoder? = null
     private val integratedPcm = ByteBuffer.allocateDirect(Ac3FrameDecoder.PCM_BYTES).order(ByteOrder.nativeOrder())
     private var track: AudioTrack? = null

@@ -7,12 +7,12 @@ package io.github.manadthan.lmplight.core
 data class IntegratedDecoder(
     val version: String?,
     val error: String?,
-    /** Décodeurs présents dans la bibliothèque (`av_codec_iterate`) : « mpeg2video,ac3 » attendus seuls (A4, FEAT-104). */
+    /** Décodeurs présents dans la bibliothèque (`av_codec_iterate`) : « mpeg2video,ac3 » attendus seuls (A4, FEAT-105). */
     val decoders: String? = null,
     val license: String? = null,
 ) {
     val available: Boolean get() = version != null && error == null
-    /** FEAT-104 — décodeur AC-3 présent. */
+    /** FEAT-105 — décodeur AC-3 présent. */
     val hasAc3: Boolean get() = available && decoders.orEmpty().split(',').contains("ac3")
 
     companion object {
@@ -88,7 +88,7 @@ object VideoDecoderRule {
     }
 }
 
-/** FEAT-104 — son AC-3 du DVD : décodeur MediaCodec de l'appareil s'il en a un, sinon le décodeur intégré. */
+/** FEAT-105 — son AC-3 du DVD : décodeur MediaCodec de l'appareil s'il en a un, sinon le décodeur intégré. */
 object Ac3Rule {
     fun render(decoders: List<DecoderInfo>, integrated: IntegratedDecoder): String {
         val mc = DecoderRule.sorted(decoders).firstOrNull { it.mime == "audio/ac3" }
