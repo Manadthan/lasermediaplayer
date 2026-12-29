@@ -29,8 +29,10 @@ export class SoundClock {
   /** Échantillon entendu à [now], sans lissage. */
   raw(now: number, o: Output): number {
     if (!this.anchor.playing) return this.anchor.sample;
-    const stamped = o.performanceTime > 0 && Math.abs(now - o.performanceTime) < 1000;
-    let heard = stamped ? o.contextTime + (now - o.performanceTime) / 1000 : o.currentTime - o.latency;
+    // relevé écarté s'il est resté à zéro (iPad, Safari 17 : l'heure n'avançait plus) ou à plus d'une seconde de currentTime
+    const told = o.contextTime + (now - o.performanceTime) / 1000;
+    const stamped = o.performanceTime > 0 && o.contextTime > 0 && Math.abs(now - o.performanceTime) < 1000 && Math.abs(o.currentTime - told) < 1;
+    let heard = stamped ? told : o.currentTime - o.latency;
     if (stamped) {
       // relevé qui oublie le retard du haut-parleur : ajouter ce qui manque, lissé (currentTime avance par blocs)
       const lack = o.latency - (o.currentTime - heard);
