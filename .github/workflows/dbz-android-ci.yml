@@ -235,7 +235,7 @@ jobs:
           notes="LMP Light $ver (FEAT-030a, FEAT-030a2), lasermediaplayer@${GITHUB_SHA:0:7} (dbz/main).
           APK debug (io.github.manadthan.lmplight.debug) et APK release R8 (io.github.manadthan.lmplight), signés avec la clé
           de debug stable : s'installent par-dessus les versions précédentes.
-          Décodeur intégré : FFmpeg (mpeg2video seul), LGPL 2.1 ; sources : https://ffmpeg.org/releases/ (version et SHA-256
+          Décodeurs intégrés : FFmpeg (mpeg2video et ac3 seuls), LGPL 2.1 ; sources : https://ffmpeg.org/releases/ (version et SHA-256
           dans light/ffmpeg/build.sh et assets/licenses/FFmpeg-SOURCES.txt de l'APK).
           $(sha256sum LMPLight-*.apk)"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

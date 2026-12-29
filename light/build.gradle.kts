@@ -131,7 +131,7 @@ androidComponents {
 /* FEAT-030a2 — FFmpeg pour l'APK (arm64), avant la configuration CMake d'AGP. */
 val ffmpegAndroid = tasks.register<Exec>("ffmpegAndroid") {
     group = "build"
-    description = "FFmpeg réduit (mpeg2video) pour arm64-v8a — light/ffmpeg/build.sh"
+    description = "FFmpeg réduit (mpeg2video, ac3) pour arm64-v8a — light/ffmpeg/build.sh"
     inputs.file(ffmpegScript)
     commandLine("bash", ffmpegScript.absolutePath, "android-arm64", ffmpegPrefix("android-arm64"))
     environment("ANDROID_NDK_HOME", "$sdkDir/ndk/$ndkVersionLight")
@@ -210,7 +210,7 @@ val anime4kAssets = tasks.register<Anime4kAssets>("anime4kAssets") {
 /* FEAT-030a2 + 031a — bibliothèque hôte des tests JVM : FFmpeg hôte + libdvdnav hôte + le même CMakeLists. */
 val ffmpegHost = tasks.register<Exec>("ffmpegHost") {
     group = "build"
-    description = "FFmpeg réduit (mpeg2video) pour l'hôte — tests JVM A1 / A2"
+    description = "FFmpeg réduit (mpeg2video, ac3) pour l'hôte — tests JVM A1 / A2"
     inputs.file(ffmpegScript)
     commandLine("bash", ffmpegScript.absolutePath, "host", ffmpegPrefix("host"))
 }

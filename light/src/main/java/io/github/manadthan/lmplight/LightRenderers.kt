@@ -7,12 +7,14 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import io.github.manadthan.lmplight.ac3.Ac3AudioRenderer
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FrameFlagMap
 import io.github.manadthan.lmplight.core.FrameSkips
@@ -89,6 +91,7 @@ class LightVideoRenderer(
  * FEAT-030b — renderers de Light : son par défaut de Media3 (`MediaCodecAudioRenderer` → `AudioTrack`, horloge de la
  * lecture : décodage `audio/flac` MediaCodec) ; vidéo MediaCodec ([LightVideoRenderer]) ou décodeur intégré
  * ([Mpeg2VideoRenderer], FEAT-030a2). Pas de sous-titres, métadonnées ni images (FEAT-030d).
+ * FEAT-105 — puis [Ac3AudioRenderer] : son AC-3 du DVD quand MediaCodec ne sait pas le lire.
  */
 @UnstableApi
 class LightRenderersFactory(
@@ -108,6 +111,14 @@ class LightRenderersFactory(
             .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
             .setAudioProcessors(arrayOf(silenceEdges))
             .build()
+
+    override fun buildAudioRenderers(
+        context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
+        audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>,
+    ) {
+        super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, audioSink, eventHandler, eventListener, out)
+        out += Ac3AudioRenderer(eventHandler, eventListener, audioSink)
+    }
 
     override fun buildVideoRenderers(
         context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
