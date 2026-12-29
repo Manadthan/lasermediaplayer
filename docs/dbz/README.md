@@ -115,8 +115,8 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   `supplementalData` du tampon (page web : à la suite des plans) jusqu'à `uQuant` d'`anime90s_source.frag` : bloc fin épargné, bloc grossier plus nettoyé.
   Tramage de la passe 2×, budget de repli de 40 ms en 576 lignes, `glInvalidateFramebuffer` avant chaque passe entière.
 - **Anime4K dans la page web** (FEAT-098, `light-web/` seul) : filtre proposé après `Anime 90s`, dont il reprend le débruitage, le nettoyage et les couleurs.
-  Trois niveaux, essayés du plus lourd au plus léger puis `Anime 90s` : complet (Restore + ×2, taille VL, `light-web/shaders/`), moyen (taille M,
-  shaders de Plus) et allégé (Restore M seul). Préparé un programme par image affichée, derrière le filtre d'avant ; le niveau qui a tenu est gardé par appareil.
+  Trois niveaux : moyen au départ (Restore + ×2, taille M, shaders de Plus), allégé (Restore M seul) puis `Anime 90s` si l'appareil ne suit pas ; complet
+  (taille VL, `light-web/shaders/`) au choix dans « Filtre », gardé même trop lent. Préparé un programme par image affichée, derrière le filtre d'avant ; le niveau qui a tenu est gardé par appareil.
 - **Images entières** (FEAT-064, tous profils) : des disques sont marqués entrelacés alors que leurs deux trames viennent du même instant. `WholeFrames`
   (light-core) le reconnaît d'après la comparaison de trames du décodeur (`lmp_mpeg2.c`) : 25 images en mouvement sans peigne pour commencer, une seule
   image douteuse pour arrêter (5 en 25 images après 10 s de preuves), jamais une image douteuse ou pas encore comparée. Journal : `entières=N` à la fin de `Trame bilan`.

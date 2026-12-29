@@ -14,9 +14,12 @@ export function lower(r: Rung): Rung | null {
   const level = LEVELS[LEVELS.indexOf(r.level) + 1], profile = PROFILES[PROFILES.indexOf(r.profile) - 1];
   return r.profile === "anime4k" && level ? { profile: "anime4k", level } : profile ? { profile, level: "complet" } : null;
 }
-/** Cran où commence un épisode : le choix gardé ; pour `Anime4K`, le cran [held] qui a tenu sur cet appareil. */
-export function firstRung(chosen: Profile, held: Rung | null): Rung {
-  return chosen === "anime4k" && held && PROFILES.includes(held.profile) && LEVELS.includes(held.level) ? held : { profile: chosen, level: "complet" };
+/** Niveau d'un filtre qu'on choisit : `Anime4K` part du moyen, ou du complet si le réglage le force ([full]). L'iPhone 13 est deux fois trop lent pour le complet. */
+export const firstLevel = (p: Profile, full: boolean): Level => (p === "anime4k" && !full ? "moyen" : "complet");
+/** Cran où commence un épisode : le choix gardé ; pour `Anime4K`, le complet s'il est forcé, sinon le cran [held] qui a tenu sur cet appareil. */
+export function firstRung(chosen: Profile, held: Rung | null, full: boolean): Rung {
+  const kept = chosen === "anime4k" && !full && held && PROFILES.includes(held.profile) && LEVELS.includes(held.level);
+  return kept ? held : { profile: chosen, level: firstLevel(chosen, full) };
 }
 
 export const ANIME_90S = {
