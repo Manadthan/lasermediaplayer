@@ -54,6 +54,10 @@ const LmpFrameInfo *lmp_mpeg2_info(const LmpMpeg2 *m);
  * 0 si copiée, -1 sinon. */
 int lmp_mpeg2_copy(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity, int ystride, int uvstride);
 
+/* FEAT-100 S1 — quantificateur de chaque macrobloc (16 × 16 points) de l'image prête, ligne par ligne : 1 (fin) à 112 (grossier).
+ * dst : (largeur + 15) / 16 × (hauteur + 15) / 16 octets. 0 si copié, -1 si absent (rien n'est écrit). */
+int lmp_mpeg2_quant(const LmpMpeg2 *m, uint8_t *dst, int64_t capacity);
+
 /* FEAT-065 — largeur des contours de l'image prête (amplitude sur 8 points / pente maximale), en dixièmes de pixel, ajoutée aux
  * tableaux : contours vus de haut en bas (vertical), puis de gauche à droite. Une colonne et une ligne sur seize. Durée en ns, -1 sans image. */
 #define LMP_EDGE_BUCKETS 60

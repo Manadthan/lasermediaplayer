@@ -28,7 +28,7 @@ test("FEAT-080 A4 : filtres, proportions, avant / après, original, pause ; choi
   await s.tap("toggle"); await s.heard("reprise"); await page.waitForTimeout(8_000); await s.tap("toggle"); await pick("Anime 90s"); await s.tap("quit");
   let j = await s.journal(); assert.ok(!/ERREUR|refusé|trop lent/.test(j), j); { const [, shown, lost] = /BILAN.*?(\d+) images affichées, (\d+) perdues/.exec(j)!.map(Number); console.log(`A4 : ${lost} images perdues sur ${shown! + lost!}`); assert.ok(shown! > 200 && lost! <= 0.01 * shown!); }
   // compléments refusés par le navigateur : la lecture continue
-  await page.addInitScript(() => { const make = WebGL2RenderingContext.prototype.shaderSource; WebGL2RenderingContext.prototype.shaderSource = function (sh, text) { make.call(this, sh, /^uniform .*uHistory;|^#define (HISTORY|WIDE|VERTICAL)$/m.test(text) ? "refusé" : text); }; });
+  await page.addInitScript(() => { const make = WebGL2RenderingContext.prototype.shaderSource; WebGL2RenderingContext.prototype.shaderSource = function (sh, text) { make.call(this, sh, /^uniform .*uHistory;|^#define (HISTORY|NEXT|WIDE|VERTICAL)$/m.test(text) ? "refusé" : text); }; });
   await page.reload(); await page.click('#iso-list button[aria-label*="Vol. 18"]'); await s.start(/^Épisode 103/); await s.heard("103 sans compléments"); assert.equal(await page.textContent("#profile"), "Filtre : Anime 90s");
-  j = await s.journal(); assert.equal((j.match(/filtre sans un complément/g) ?? []).length, 4, j); assert.ok(!/ERREUR/.test(j), j); assert.deepEqual(s.errors, []); await s.close();
+  j = await s.journal(); assert.equal((j.match(/filtre sans un complément/g) ?? []).length, 5, j); assert.ok(!/ERREUR/.test(j), j); assert.deepEqual(s.errors, []); await s.close();
 });

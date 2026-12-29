@@ -20,6 +20,8 @@ export class Presenter<F extends Timed> {
   constructor(position: number, release: (f: F) => void) { this.position = position; this.release = release; }
 
   get queued() { return this.queue.length; }
+  /** Image qui suit celle à l'écran, si elle est arrivée. */
+  get following(): F | null { return this.queue[1] ?? null; }
   push(f: F) { this.queue.push(f); }
 
   /** Démarre ou repart à la position courante. */

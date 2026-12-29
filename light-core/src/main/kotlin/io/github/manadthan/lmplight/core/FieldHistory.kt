@@ -71,25 +71,13 @@ class FieldHistory {
     private fun evaluate(timeUs: Long, width: Int, height: Int): Boolean {
         val follows = lastUs != NONE && timeUs - lastUs in 1..MAX_GAP_US && width == lastW && height == lastH
         val n = COLS * ROWS
-        var sum = 0L; var diff = 0L
-        for (i in 0 until n) {
-            val v = grid[i]
-            sum += v
-            diff += abs(v - prevGrid[i])
-        }
-        val mean = (sum / n).toInt()
-        var contrast = 0L
-        for (i in 0 until n) contrast += abs(grid[i] - mean)
-        // Plan sombre : deux points différents se ressemblent vite, l'écart admis suit le contraste
-        val still = (contrast / n / 4).toInt().coerceIn(2, STILL)
-        var fixed = 0
-        for (i in 0 until n) if (abs(grid[i] - prevGrid[i]) <= still) fixed++
+        val seen = compare(grid, prevGrid)
         lastUs = timeUs; lastW = width; lastH = height
-        val cut = follows && fixed < (if (contrast < DARK * n) CUT_FIXED_DARK else CUT_FIXED) * n && (diff > CUT_LEVELS * n || diff > CUT_CONTRAST * contrast + n)
+        val cut = follows && seen.cut
         val usable = follows && !cut
         images++
         if (cut) cuts++
-        if (usable) { fixedPoints += fixed; points += n } else alone++
+        if (usable) { fixedPoints += seen.fixed; points += n } else alone++
         return usable
     }
 
@@ -120,5 +108,27 @@ class FieldHistory {
         private const val CUT_FIXED_DARK = 0.5
         private const val STILL = 6
         private const val NONE = Long.MIN_VALUE
+
+        class Compared(val fixed: Int, val cut: Boolean)
+
+        /** Points fixes entre deux grilles, et changement de plan ; le contraste est celui de [grid], la plus récente. */
+        fun compare(grid: IntArray, prevGrid: IntArray): Compared {
+            val n = COLS * ROWS
+            var sum = 0L; var diff = 0L
+            for (i in 0 until n) {
+                val v = grid[i]
+                sum += v
+                diff += abs(v - prevGrid[i])
+            }
+            val mean = (sum / n).toInt()
+            var contrast = 0L
+            for (i in 0 until n) contrast += abs(grid[i] - mean)
+            // Plan sombre : deux points différents se ressemblent vite, l'écart admis suit le contraste
+            val still = (contrast / n / 4).toInt().coerceIn(2, STILL)
+            var fixed = 0
+            for (i in 0 until n) if (abs(grid[i] - prevGrid[i]) <= still) fixed++
+            return Compared(fixed, fixed < (if (contrast < DARK * n) CUT_FIXED_DARK else CUT_FIXED) * n &&
+                (diff > CUT_LEVELS * n || diff > CUT_CONTRAST * contrast + n))
+        }
     }
 }

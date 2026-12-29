@@ -5,7 +5,7 @@ precision mediump float;
 // anime90s_source.frag — FEAT-036 S1 / FEAT-093 S1-S2 : passe SOURCE (720×480)
 // du profil « Anime 90s » de LMP Light, optimisée Adreno 530 (ALU en mediump FP16,
 // coordonnées de texture en highp) :
-//   1. Deblocking MPEG-2 léger aligné sur la grille 8×8 de la source
+//   1. Deblocking MPEG-2 léger aligné sur la grille 8×8 de la source, dosé par le quantificateur (FEAT-100 S1)
 //   2. Debanding spatial stochastique (4 taps symétriques, préserve les traits)
 //   3. Netteté chrominance 4:2:0 guidée par la luminance (réduit le bavage R/B)
 //   4. Point noir, gain RVB, gamut SMPTE-C -> sRGB, gamma (pow fusionné) et saturation
@@ -29,6 +29,9 @@ uniform float uSaturation;
 uniform int uUseGamut;
 uniform mat3 uGamutMatrix;        // SMPTE-C -> sRGB
 uniform int uBt709;               // FEAT-094 S2 : 0 = BT.601 (SD), 1 = BT.709
+uniform int uHasQuant;            // FEAT-100 S1 : 1 = uQuant est renseignée
+uniform sampler2D uQuant;         // un point par macrobloc : quantificateur MPEG-2 (1 fin .. 112 grossier)
+uniform highp vec2 uQuantRow;     // hauteur dans uQuant = x × hauteur ici + y (sens des lignes de la texture)
 
 in highp vec2 vTexCoord;
 out vec4 fragColor;
@@ -75,7 +78,16 @@ vec3 applyDeblock(highp vec2 uv, vec3 col, highp vec2 px, float strength) {
 }
 
 // 1b. FEAT-041 S2 / FEAT-093 S2 — débruitage bilatéral 3×3 sur aplats (réutilise n, s, w, e)
-vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength,
+// FEAT-100 S1 — ce que la compression a abîmé, d'après le quantificateur : sous Q_FINE le bloc est presque intact (ni bord de bloc
+// à effacer, ni bruit autour des traits : le lissage y épargne le dessin), au-delà de Q_COARSE il est grossier (bords plus effacés).
+const float Q_FINE = 6.0;
+const float Q_COARSE = 20.0;
+const float DEBLOCK_COARSE = 2.0;
+const float KEEP = 85.0;            // sélectivité du lissage : un voisin différent compte peu
+const float KEEP_FINE = 3000.0;     // la même près d'un trait (pente LINE_FROM à LINE_TO) dans un bloc fin
+const float LINE_FROM = 0.004;
+const float LINE_TO = 0.03;
+vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength, float fine,
                       vec3 n, vec3 s, vec3 w, vec3 e, out float edgeFlag) {
     vec3 nw = texture(uTexture, uv + vec2(-px.x, -px.y)).rgb;
     vec3 ne = texture(uTexture, uv + vec2( px.x, -px.y)).rgb;
@@ -93,15 +105,16 @@ vec3 applyFlatDenoise(highp vec2 uv, vec3 col, highp vec2 px, float strength,
 
     float flatMask = 1.0 - smoothstep(0.065, 0.165, grad);
     if (flatMask <= 0.001) return col;
+    float keep = mix(KEEP, KEEP_FINE, fine * smoothstep(LINE_FROM, LINE_TO, grad));
 
-    vec3 dn  = n  - col; float wn  = 1.0 / (1.0 + dot(dn,  dn)  * 85.0);
-    vec3 ds  = s  - col; float ws  = 1.0 / (1.0 + dot(ds,  ds)  * 85.0);
-    vec3 dw  = w  - col; float ww  = 1.0 / (1.0 + dot(dw,  dw)  * 85.0);
-    vec3 de  = e  - col; float we  = 1.0 / (1.0 + dot(de,  de)  * 85.0);
-    vec3 dnw = nw - col; float wnw = 0.7 / (1.0 + dot(dnw, dnw) * 85.0);
-    vec3 dne = ne - col; float wne = 0.7 / (1.0 + dot(dne, dne) * 85.0);
-    vec3 dsw = sw - col; float wsw = 0.7 / (1.0 + dot(dsw, dsw) * 85.0);
-    vec3 dse = se - col; float wse = 0.7 / (1.0 + dot(dse, dse) * 85.0);
+    vec3 dn  = n  - col; float wn  = 1.0 / (1.0 + dot(dn,  dn)  * keep);
+    vec3 ds  = s  - col; float ws  = 1.0 / (1.0 + dot(ds,  ds)  * keep);
+    vec3 dw  = w  - col; float ww  = 1.0 / (1.0 + dot(dw,  dw)  * keep);
+    vec3 de  = e  - col; float we  = 1.0 / (1.0 + dot(de,  de)  * keep);
+    vec3 dnw = nw - col; float wnw = 0.7 / (1.0 + dot(dnw, dnw) * keep);
+    vec3 dne = ne - col; float wne = 0.7 / (1.0 + dot(dne, dne) * keep);
+    vec3 dsw = sw - col; float wsw = 0.7 / (1.0 + dot(dsw, dsw) * keep);
+    vec3 dse = se - col; float wse = 0.7 / (1.0 + dot(dse, dse) * keep);
 
     float wSum = 1.0 + wn + ws + ww + we + wnw + wne + wsw + wse;
     vec3 bilat = (col + n * wn + s * ws + w * ww + e * we + nw * wnw + ne * wne + sw * wsw + se * wse) / wSum;
@@ -262,8 +275,15 @@ void main() {
 #ifdef WIDE
     col = cleanWide(col, edgeFlag);
 #else
-    if (uDeblockStrength > 0.001) {
-        col = applyDeblock(vTexCoord, col, uTexelStep, uDeblockStrength);
+    float deblock = uDeblockStrength;
+    float fine = 0.0;
+    if (uHasQuant != 0) {
+        float coarse = smoothstep(Q_FINE, Q_COARSE, 255.0 * texture(uQuant, vec2(vTexCoord.x, vTexCoord.y * uQuantRow.x + uQuantRow.y)).r);
+        fine = 1.0 - coarse;
+        deblock *= DEBLOCK_COARSE * coarse;
+    }
+    if (deblock > 0.001) {
+        col = applyDeblock(vTexCoord, col, uTexelStep, deblock);
     }
     bool needCardinals = (uDebandStrength > 0.001) || (uChromaSharpen > 0.001);
 #ifdef VERTICAL
@@ -277,7 +297,7 @@ void main() {
         texE = texture(uTexture, vTexCoord + vec2( uTexelStep.x, 0.0)).rgb;
     }
     if (uDebandStrength > 0.001) {
-        col = applyFlatDenoise(vTexCoord, col, uTexelStep, uDebandStrength, texN, texS, texW, texE, edgeFlag);
+        col = applyFlatDenoise(vTexCoord, col, uTexelStep, uDebandStrength, fine, texN, texS, texW, texE, edgeFlag);
         col = applySpatialDeband(vTexCoord, col, uTexelStep, uDebandStrength);
     }
     if (uChromaSharpen > 0.001) {

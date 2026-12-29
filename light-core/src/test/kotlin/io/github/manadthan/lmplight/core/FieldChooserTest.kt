@@ -121,4 +121,15 @@ class FieldChooserTest {
         c.disable()
         assertFalse("désactivé : jamais weave", c.sameDrawing(160_000L))
     }
+
+    /** FEAT-099 A5 — image suivante connue : une image entière isolée ne l'est plus, une suite le reste. */
+    @Test fun aLoneWholeImageIsNotKeptWhole() {
+        val c = FieldChooser()
+        val same = FieldVotes(inside = 400, across = 10, detailed = 900, moving = 300, movingInside = 290, combed = 0)
+        val combed = same.copy(combed = 1)
+        val seq = listOf(combed, same, combed, same, same, same, combed)
+        for (i in 0..seq.size) c.onDecoded(i * 40_000L, if (i == 0) null else seq[i - 1])
+        assertEquals(listOf(false, false, false, true, true, true, false), seq.indices.map { c.sameRun(it * 40_000L) })
+        assertTrue("sans image suivante : inchangé", c.sameDrawing(40_000L))
+    }
 }

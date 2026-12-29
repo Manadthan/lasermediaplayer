@@ -37,8 +37,8 @@ export type ToWorker =
   | { type: "stop" }
   | { type: "recycle"; buffer: ArrayBuffer };
 
-/** [pts] : instant du FLAC où montrer l'image (90 kHz) ; [seen] : mesures de cette image et de celles décodées avant elle sans être montrées. */
-export interface Frame { buffer: ArrayBuffer; width: number; height: number; pts: number; duration: number; bt709: boolean; field: Field; seen?: Seen[] }
+/** [pts] : instant du FLAC où montrer l'image (90 kHz) ; [quant] : ses quantificateurs suivent les plans dans [buffer] ; [seen] : mesures de cette image et de celles décodées avant elle sans être montrées. */
+export interface Frame { buffer: ArrayBuffer; width: number; height: number; pts: number; duration: number; bt709: boolean; field: Field; quant?: boolean; seen?: Seen[] }
 export interface Progress {
   /** Avance reçue mais pas encore décodée, en secondes de vidéo ; tout est-il reçu ? */
   ahead: number; complete: boolean;

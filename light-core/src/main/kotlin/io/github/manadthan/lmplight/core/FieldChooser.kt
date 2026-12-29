@@ -99,6 +99,17 @@ class FieldChooser {
         return same
     }
 
+    /**
+     * FEAT-099 S4 — vrai : [sameDrawing] pour [timeUs] et pour une image voisine au moins. Une image entière isolée entre deux images
+     * reconstruites se verrait : l'image suivante connue, elle est décidée zone par zone. Une suite d'images entières reste entière.
+     */
+    @Synchronized fun sameRun(timeUs: Long): Boolean {
+        val i = entries.binarySearchBy(timeUs) { it.timeUs }
+        if (i < 0) return timeUs == lastSameUs && lastSame && !disabled
+        fun same(k: Int) = entries.getOrNull(k)?.let { it.known && it.sameDrawing } == true
+        return (same(i - 1) || same(i + 1)) && sameDrawing(timeUs)
+    }
+
     private fun decide(i: Int) {
         val c = i + AHEAD - 1 - SMOOTH.size / 2                                  // centre du lissage : image la plus lointaine connue
         if (c + SMOOTH.size / 2 >= entries.size || !entries[c + SMOOTH.size / 2].known) return
@@ -133,8 +144,10 @@ class FieldChooser {
     companion object {
         /** Images décodées après celle affichée, nécessaires pour choisir (360 ms en PAL). */
         const val AHEAD = 9
-        /** Images de sortie du décodeur : [AHEAD], celle à l'écran, celle en cours de décodage, et 3 de marge. */
-        const val OUTPUT_BUFFERS = AHEAD + 5
+        /** Images remises plus tôt pour l'image suivante (FEAT-099) : 51 ms, soit deux images de 33 ms. */
+        const val HELD = 2
+        /** Images de sortie du décodeur : [AHEAD], celle à l'écran, celle en cours de décodage, [HELD], et 3 de marge. */
+        const val OUTPUT_BUFFERS = AHEAD + HELD + 5
         /** Coût au-delà duquel le choix est accusé d'un retard (S6) : 5 % du temps d'une image PAL. */
         const val MAX_COST_MS = 2.0
         private val SMOOTH = doubleArrayOf(.1, .2, .4, .2, .1)

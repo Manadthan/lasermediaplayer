@@ -111,12 +111,15 @@ class VsyncScheduler(nominalHz: Double = 60.0) {
          */
         fun presentationNs(targetNs: Long, periodNs: Double): Long = targetNs - (periodNs * 0.8).toLong()
 
-        /** Le lecteur remet l'image au plus 75 ms (réelles) avant son heure : rendu, GPU et composition compris. */
+        /** L'image est dessinée au plus 75 ms (réelles) avant son heure : rendu, GPU et composition compris. */
         const val HANDOFF_US = 75_000L
         /** Media3 (`DecoderVideoRenderer`) remet une image dès qu'elle est à moins de 30 ms (de vidéo) de sa position. */
         const val MEDIA3_WINDOW_US = 30_000L
 
-        /** Avance (µs de vidéo) à ajouter à la position vue par le rendu pour tenir [HANDOFF_US] à la vitesse [speed]. */
-        fun renderLeadUs(speed: Double): Long = (HANDOFF_US * speed).toLong() - MEDIA3_WINDOW_US
+        /** FEAT-099 — image remise plus tôt encore, d'une durée d'image (de vidéo ; 50 ms au plus), pour être connue quand la précédente est dessinée. */
+        const val NEXT_IMAGE_US = 51_000L
+
+        /** Avance (µs de vidéo) à ajouter à la position vue par le rendu pour tenir [HANDOFF_US] à la vitesse [speed], image suivante comprise. */
+        fun renderLeadUs(speed: Double): Long = (HANDOFF_US * speed).toLong() + NEXT_IMAGE_US - MEDIA3_WINDOW_US
     }
 }

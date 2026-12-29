@@ -37,8 +37,10 @@ class VsyncSchedulerTest {
             }
             val position = (loop - 1e9) * speed / 1000 + (r.nextDouble() - 0.5) * 4_000
             val target = s.plan(pts.toLong(), position.toLong(), loop.toLong())!!
+            // FEAT-099 : dessinée quand la suivante est remise (tour de boucle suivant son avance), au plus tard à l'heure limite ;
             // au plus deux images d'avance : le dessin attend l'heure de l'avant-dernière (comme LightVideoView)
-            val start = maxOf(loop, targets.getOrNull(i - 2)?.toDouble() ?: 0.0); targets += target
+            val next = due + deltas[i % deltas.size] * 1000 / speed - lead + (8 + 4 * r.nextDouble()) * 1e6
+            val start = maxOf(loop, minOf(next, NextImage.deadlineNs(target).toDouble()), targets.getOrNull(i - 2)?.toDouble() ?: 0.0); targets += target
             val done = start + (23 + 10 * r.nextDouble() + late(i)) * 1e6
             val asked = VsyncScheduler.presentationNs(target, s.period).toDouble()
             val shown = maxOf(ceilVsync(asked), ceilVsync(done) + period)

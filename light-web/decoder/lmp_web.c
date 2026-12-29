@@ -48,6 +48,11 @@ EMSCRIPTEN_KEEPALIVE int *web_edges(void) {
     memset(edges, 0, sizeof edges);
     return lmp_mpeg2_edges(dec, edges, edges + LMP_EDGE_BUCKETS) < 0 ? 0 : edges;
 }
+/* FEAT-100 — quantificateur de chaque macrobloc de l'image prête ; 0 sans mesure. */
+EMSCRIPTEN_KEEPALIVE uint8_t *web_quant(void) {
+    static uint8_t quant[45 * 36];
+    return lmp_mpeg2_quant(dec, quant, sizeof quant) == 0 ? quant : 0;
+}
 EMSCRIPTEN_KEEPALIVE int web_bt709(void) { return lmp_mpeg2_info(dec)->bt709; }
 
 /* Image prête : plans Y, U, V contigus sans remplissage ; 0 en cas d'échec. */

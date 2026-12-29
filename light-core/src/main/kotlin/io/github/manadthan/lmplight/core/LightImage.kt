@@ -249,6 +249,8 @@ object Anime90sFilterParams {
     const val GRAIN_STRENGTH = 0.60f
     /** FEAT-064 — la même part pour une image désentrelacée : le grain des DVD PAL y gênait davantage. */
     const val GRAIN_STRENGTH_INTERLACED = 0.70f
+    /** FEAT-099 S2 — part de l'image suivante là où le dessin vient d'apparaître : deux grains à parts égales. */
+    const val GRAIN_AHEAD = 0.50f
     /** FEAT-065 Q2 — accentuation verticale d'un disque mou dans ce seul sens (Dragon Ball Kai) ; 1,7 sur 5 lignes = 1,5 sur les 7 de l'essai. */
     const val VERTICAL_SHARPEN = 1.7f
 }
@@ -338,8 +340,10 @@ data class RenderReport(
 class RenderGovernor(
     initialProfile: ImageProfile,
     aspectMode: AspectMode,
-    val budgetMs: Double = DEFAULT_BUDGET_MS,
+    budgetMs: Double = DEFAULT_BUDGET_MS,
 ) {
+    /** Temps permis par image ; suit le format du disque ([setBudget]). */
+    @Volatile var budgetMs: Double = budgetMs; private set
     @Volatile var profile: ImageProfile = initialProfile; private set
     @Volatile var aspectMode: AspectMode = aspectMode; private set
     /** Numéro de la période de mesure : change avec le profil. */
@@ -409,6 +413,14 @@ class RenderGovernor(
     /** FEAT-039 S3 / A2 — changement de proportions (SMPTE / Brutes) à chaud. */
     @Synchronized fun setAspectMode(newMode: AspectMode) {
         aspectMode = newMode
+    }
+
+    /** FEAT-100 S3 — autre format de disque : mesures reprises à zéro. */
+    @Synchronized fun setBudget(ms: Double) {
+        if (ms == budgetMs) return
+        budgetMs = ms
+        epoch++
+        clearWindow()
     }
 
     /** FEAT-036 S5 / A3 — repli immédiat sur erreur shader ou FBO ; renvoie un message si le profil a changé. */
@@ -481,6 +493,9 @@ class RenderGovernor(
     companion object {
         /** Budget par image (33,3 ms = 30 i/s / télécinéma ; Q4 : retard > 2 % → repli). */
         const val DEFAULT_BUDGET_MS = 33.3
+        /** FEAT-100 S3 — disque PAL : 25 images/s, 40 ms chacune. */
+        const val PAL_BUDGET_MS = 40.0
+        fun budgetFor(height: Int): Double = if (height == 576 || height == 288) PAL_BUDGET_MS else DEFAULT_BUDGET_MS
         /** Seuil bas de diagnostic (A8/A9 : vérifier le retour automatique sur l'appareil). */
         const val DIAGNOSTIC_LOW_BUDGET_MS = 0.5
         const val FALLBACK_LATE_PCT = 2.0

@@ -110,6 +110,17 @@ JNIEXPORT jint JNICALL FN(nativeCopy)(JNIEnv *env, jclass c, jlong h, jobject ds
     return lmp_mpeg2_copy(m, p, (*env)->GetDirectBufferCapacity(env, dst), ystride, uvstride);
 }
 
+/* FEAT-100 — quantificateurs de l'image prête dans le tampon direct dst ; nombre d'octets, -1 sans mesure. */
+JNIEXPORT jint JNICALL FN(nativeQuant)(JNIEnv *env, jclass c, jlong h, jobject dst) {
+    LmpMpeg2 *m = (LmpMpeg2 *) (intptr_t) h;
+    const LmpFrameInfo *f;
+    (void) c;
+    if (!m || !dst) return -1;
+    if (lmp_mpeg2_quant(m, (uint8_t *) (*env)->GetDirectBufferAddress(env, dst), (*env)->GetDirectBufferCapacity(env, dst)) != 0) return -1;
+    f = lmp_mpeg2_info(m);
+    return ((f->width + 15) / 16) * ((f->height + 15) / 16);
+}
+
 JNIEXPORT jlong JNICALL FN(nativeEdges)(JNIEnv *env, jclass c, jlong h, jintArray edges) {
     int v[2 * LMP_EDGE_BUCKETS] = {0};
     jlong ns;
