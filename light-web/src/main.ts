@@ -18,7 +18,7 @@ import { CdPlayer } from "./cdplayer.ts";
 import { CdView } from "./cdview.ts";
 import { Drive, type IsoFile } from "./core/drive.ts";
 import { Governor } from "./core/fields.ts";
-import { firstRung, LABELS, lower, PROFILES, rungName, SIDE_COLUMNS, splitAt, type Level, type Profile, type Rung } from "./core/image.ts";
+import { firstRung, firstLevel, LABELS, lower, PROFILES, rungName, SIDE_COLUMNS, splitAt, type Level, type Profile, type Rung } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
 import { LANGS, textAt, type Cue, type Lang } from "./core/subtitles.ts";
 import { TimeMap } from "./core/timemap.ts";
@@ -413,7 +413,11 @@ let renderer: Renderer | null = null;
 const savedProfile = (): Profile => { const p = read<Profile>("profile"); return p && PROFILES.includes(p) ? p : "puriste"; };
 /** FEAT-098 S5 : cran d'`Anime4K` qui tient sur cet appareil ; null : pas encore essayé, ou choisi de nouveau. */
 let held = read<Rung>("anime4k");
-const start4k = (): Rung => firstRung(savedProfile(), held);
+/** Réglage « Niveau : Complet » d'Anime4K : gardé même s'il est trop lent ; seul un refus du navigateur l'enlève. */
+let full = read<boolean>("anime4k-full") === true;
+/** Sa lenteur a été annoncée : une fois suffit. */
+let warned = false;
+const start4k = (): Rung => firstRung(savedProfile(), held, full);
 let { profile, level } = start4k();
 let askedFilter = 0;               // Anime4K demandé, pas encore à l'écran
 let smpte = read<boolean>("smpte") !== false, split: number | null = null;
@@ -658,15 +662,15 @@ const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).repl
 
 function screenRenderer() {
   const r = new Renderer($<HTMLCanvasElement>("video"));
-  r.onRefused = (reason, now) => { log(`ERREUR filtre refusé : ${reason}`); if (PROFILES.indexOf(now) < PROFILES.indexOf(profile)) { const was = profile; if (was === "anime4k") hold4k({ profile: now, level: "complet" }); choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
-  r.onLevel = (reason, now) => { log(`ERREUR niveau refusé : ${reason}`); const to: Rung = { profile: "anime4k", level: now }, was = rungName({ profile, level }); hold4k(to); level = now; (episode ? caption : notice)(`${was} indisponible ici : ${rungName(to)}.`); };
+  r.onRefused = (reason, now) => { log(`ERREUR filtre refusé : ${reason}`); if (PROFILES.indexOf(now) < PROFILES.indexOf(profile)) { const was = profile; if (was === "anime4k") { force4k(false); hold4k({ profile: now, level: "complet" }); } choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
+  r.onLevel = (reason, now) => { log(`ERREUR niveau refusé : ${reason}`); const to: Rung = { profile: "anime4k", level: now }, was = rungName({ profile, level }); force4k(false); hold4k(to); level = now; (episode ? caption : notice)(`${was} indisponible ici : ${rungName(to)}.`); };
   r.onReady = (now) => { used.add(rungName({ profile: "anime4k", level: now })); governor.reset(); log(`filtre ${rungName({ profile: "anime4k", level: now })} à l'écran${askedFilter ? ` après ${Math.round(performance.now() - askedFilter)} ms` : ""}`); askedFilter = 0; };
   r.onReduced = (what) => log(`filtre sans un complément, refusé par le navigateur : ${what}`);
   r.setSmpte(smpte); r.setProfile(profile, level);
   return r;
 }
 /** Filtre d'image, sans toucher au son ; [keep] : choix gardé pour la prochaine fois. */
-function choose(p: Profile, keep: boolean, at: Level = "complet") {
+function choose(p: Profile, keep: boolean, at: Level = firstLevel(p, full)) {
   const same = p === profile && at === level;
   profile = p; level = at;
   if (keep) { write("profile", p); if (p === "anime4k") hold4k(null); }
@@ -678,6 +682,7 @@ function choose(p: Profile, keep: boolean, at: Level = "complet") {
   if (opened() === "image") imagePanel();
 }
 function hold4k(r: Rung | null) { held = r; write("anime4k", r); }
+function force4k(on: boolean) { full = on; warned = false; write("anime4k-full", on); }
 /** « Avant / Après » : part de l'image d'origine, à gauche ; null : éteint. */
 function compare(at: number | null) { split = at === null ? null : splitAt(at); renderer?.setSplit(split); placeSplit(); }
 function placeSplit() {
@@ -687,6 +692,7 @@ function placeSplit() {
 function imagePanel() {
   unfold("image");
   row(...PROFILES.map((p): Item => [LABELS[p], p === profile, () => { choose(p, true); controls(true); }]));
+  if (profile === "anime4k") row(...([["Moyen", "moyen", false], ["Complet", "complet", true]] as const).map(([l, at, on]): Item => [`Niveau : ${l}`, at === level, () => { force4k(on); log(`Anime4K : niveau ${at}${on ? " forcé" : ""}`); choose("anime4k", true); controls(true); }]));
   if (profile !== "puriste") {
     row(["Avant / Après", split !== null, () => { compare(split === null ? 0.5 : null); log(`avant / après ${split === null ? "éteint" : "allumé"}`); imagePanel(); }], ["Maintenir : Original", false, () => {}]);
     const hold = $("panel").lastElementChild!.lastElementChild as HTMLButtonElement, show = (on: boolean) => () => { renderer?.setOriginal(on); $("split").hidden = on || split === null; };
@@ -828,7 +834,10 @@ function frame(now: number) {
   if (f || p.state !== "playing") renderer!.advance();
   if (renderer!.preparing) governor.reset();
   const slow = governor.tick(now, p.state === "playing" && !document.hidden, p.lost, p.shown), was: Rung = { profile, level }, down = slow === null ? null : lower(was);
-  if (slow !== null && down) {
+  if (slow !== null && profile === "anime4k" && full) {
+    if (!warned) { log(`filtre ${rungName(was)} trop lent (${slow.toFixed(1)} % d'images perdues en 25 s), gardé : niveau forcé`); caption(`${rungName(was)} trop lent ici. Pour une image fluide : « Filtre », « Niveau : Moyen ».`); }
+    warned = true;
+  } else if (slow !== null && down) {
     log(`filtre ${rungName(was)} trop lent (${slow.toFixed(1)} % d'images perdues en 25 s)`); caption(`${rungName(was)} trop lent ici : image en ${rungName(down)}.`);
     if (savedProfile() === "anime4k") hold4k(down);
     choose(down.profile, false, down.level);
