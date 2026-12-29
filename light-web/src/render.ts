@@ -112,7 +112,9 @@ export class Renderer {
     this.onReduced = (what) => { if (!tried.has(what)) reduced(what); tried.add(what); };
     let pts = 0;
     const black = (field: 0 | 1): Frame => ({ buffer, width: 720, height: 480, pts: (pts += 3_000), duration: 0, bt709: false, field });
-    for (const p of ["puriste", "leger", "anime90s"] as const) for (const field of [0, 1, 1, 1] as const) { this.wanted = p; const now = black(field); this.draw(now, field ? { ...now, pts: pts + 3_000 } : null); }
+    for (const p of ["puriste", "leger", "anime90s"] as const) for (const [field, next] of [[0, false], [0, true], [1, true], [1, true], [1, true], [1, false]] as const) {
+      this.wanted = p; const now = black(field); this.draw(now, next ? { ...now, pts: pts + 3_000 } : null);   // sans suivante aussi : avant un changement de plan
+    }
     this.extra("vertical");
     this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
     this.onRefused = tell;

@@ -91,14 +91,19 @@ export async function session(net: { mbit: number; /** Écran tactile. */ touch?
   });
   // relève chaque image envoyée à WebGL (son instant, tel que le fil de lecture l'a donné) et le texte montré avec elle
   if (net.probe) await page.addInitScript(() => {
-    const g = globalThis as any, of = new WeakMap<ArrayBuffer, number>(), W = Worker, gl = WebGL2RenderingContext.prototype as any, up = gl.texSubImage2D;
+    // image dessinée = celle dont le plan Y est sur l'unité 0 au dessin ; la suivante est envoyée une image plus tôt (FEAT-099)
+    const g = globalThis as any, of = new WeakMap<ArrayBuffer, number>(), holds = new WeakMap<WebGLTexture, number>(), W = Worker, gl = WebGL2RenderingContext.prototype as any;
+    const { texSubImage2D, activeTexture, bindTexture, drawArrays } = gl, units: (WebGLTexture | null)[] = []; let unit = 0;
     g.images = [];
     g.Worker = class extends W { constructor(u: string) { super(u); this.addEventListener("message", (e) => { if (e.data.type === "frame") of.set(e.data.frame.buffer, e.data.frame.pts); }); } };
+    gl.activeTexture = function (u: number) { unit = u - 0x84c0; activeTexture.call(this, u); };
+    gl.bindTexture = function (t: number, x: WebGLTexture | null) { units[unit] = x; bindTexture.call(this, t, x); };
+    gl.texSubImage2D = function (...a: any[]) { const pts = of.get(a.at(-2)?.buffer); if (pts !== undefined && units[unit]) holds.set(units[unit]!, pts); return texSubImage2D.apply(this, a); };
     let last = NaN;
-    gl.texSubImage2D = function (...a: any[]) {
-      const pts = of.get(a.at(-2)?.buffer);
+    gl.drawArrays = function (...a: any[]) {
+      const pts = units[0] ? holds.get(units[0]) : undefined;
       if (pts !== undefined && pts !== last) { last = pts; queueMicrotask(() => g.images.push([pts, document.getElementById("subtitle")!.textContent, document.getElementById("track")!.textContent])); }
-      return up.apply(this, a);
+      return drawArrays.apply(this, a);
     };
   });
   await page.addInitScript(() => { const A = Audio; (globalThis as any).Audio = function () { return ((globalThis as any).audio = new A()); }; });       // balise des CD, pour l'écouter

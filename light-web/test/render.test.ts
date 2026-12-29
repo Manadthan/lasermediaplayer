@@ -179,3 +179,20 @@ test("FEAT-099 : image suivante = banc de shaders (≤ 2/255) ; rien sans elle, 
   assert.ok(Object.values(r.without).every((x) => (x as number) > 4), "l'image suivante sert vraiment");
   assert.deepEqual([Object.values(r.cut), r.played, r.error], [[0, 0, 0, 0], 0, 0]);
 });
+
+test("FEAT-099 : après la préparation, aucun shader compilé pendant la lecture, avec ou sans image suivante", { skip }, async () => {
+  const page = await browser.newPage(); await page.addScriptTag({ content: bundle });
+  const late = await page.evaluate(() => {
+    let links = 0; const p = WebGL2RenderingContext.prototype, link = p.linkProgram; p.linkProgram = function (x) { links++; link.call(this, x); };
+    const canvas = document.createElement("canvas"), r = new (globalThis as any).page.Renderer(canvas), out: Record<string, number> = {}; r.fit(720, 540, 4 / 3); r.setProfile("anime90s"); r.prepare();
+    const image = (pts: number, field: number) => { const b = new Uint8Array(720 * 576 * 1.5).fill(128); for (let i = 0; i < 720 * 576; i++) b[i] = 40 + ((i % 720) >> 3); return { buffer: b.buffer, width: 720, height: 576, pts, duration: 3600, bt709: false, field }; };
+    let pts = 0;
+    for (const profile of ["puriste", "leger", "anime90s"]) for (const field of [0, 1, 2]) {
+      const n = links; r.setProfile(profile);
+      for (const next of [true, true, false, true, false, false]) { const now = image((pts += 3600), field); r.draw(now, next ? image(pts + 3600, field) : null); }
+      out[`${profile} ${field}`] = links - n;
+    }
+    p.linkProgram = link; return { late: out, first: links > 5, counts: r.counts };
+  });
+  await page.close(); assert.ok(late.first && late.counts.next > 0 && late.counts.alone < late.counts.fields); assert.deepEqual([...new Set(Object.values(late.late))], [0], JSON.stringify(late));
+});
