@@ -68,7 +68,7 @@ test("FEAT-099 A5 : image suivante connue, une image entière isolée ne l'est p
 });
 
 test("FEAT-098 A5 : cran par cran, dans l'ordre ; le cran qui a tenu est repris, un nouveau choix repart du moyen, ou du complet s'il est forcé", () => {
-  const order: string[] = []; let r: Rung | null = firstRung("anime4k", null, false);
+  const order: string[] = []; let r: Rung | null = firstRung("anime4k", null, "moyen");
   // l'appareil perd 8 % d'images jusqu'à Léger, puis tient
   for (let g = new Governor(), lost = 0, shown = 0, t = 0; t <= 200_000 && r; t += 40) {
     const slow = r.profile !== "leger" && r.profile !== "puriste"; if (slow && t % 1000 < 80) lost++; else shown++;
@@ -78,12 +78,14 @@ test("FEAT-098 A5 : cran par cran, dans l'ordre ; le cran qui a tenu est repris,
   assert.deepEqual(order, ["Anime4K (moyen)", "Anime4K (allégé)", "Anime 90s", "Léger"]);
   assert.equal(lower({ profile: "puriste", level: "complet" }), null); assert.deepEqual(lower({ profile: "leger", level: "complet" }), { profile: "puriste", level: "complet" });
   const held: Rung = JSON.parse(JSON.stringify({ profile: "anime4k", level: "moyen" }));
-  assert.deepEqual(firstRung("anime4k", held, false), held); assert.equal(firstRung("anime4k", { profile: "leger", level: "complet" }, false).profile, "leger");
-  assert.deepEqual(firstRung("anime4k", null, false), { profile: "anime4k", level: "moyen" }); assert.deepEqual(firstRung("anime90s", held, false), { profile: "anime90s", level: "complet" });
-  assert.deepEqual(firstRung("anime4k", { profile: "x", level: "y" } as unknown as Rung, false), { profile: "anime4k", level: "moyen" });
+  assert.deepEqual(firstRung("anime4k", held, "moyen"), held); assert.equal(firstRung("anime4k", { profile: "leger", level: "complet" }, "moyen").profile, "leger");
+  assert.deepEqual(firstRung("anime4k", null, "moyen"), { profile: "anime4k", level: "moyen" }); assert.deepEqual(firstRung("anime90s", held, "moyen"), { profile: "anime90s", level: "complet" });
+  assert.deepEqual(firstRung("anime4k", { profile: "x", level: "y" } as unknown as Rung, "moyen"), { profile: "anime4k", level: "moyen" });
   // forcé : le complet, quoi qu'ait tenu l'appareil ; sans effet sur les autres filtres ; refusé par le navigateur, il laisse la place au moyen
-  assert.deepEqual(firstRung("anime4k", held, true), { profile: "anime4k", level: "complet" }); assert.deepEqual(firstRung("leger", held, true), { profile: "leger", level: "complet" });
+  assert.deepEqual(firstRung("anime4k", held, "complet"), { profile: "anime4k", level: "complet" }); assert.deepEqual(firstRung("leger", held, "complet"), { profile: "leger", level: "complet" });
   assert.deepEqual(lower({ profile: "anime4k", level: "complet" }), held);
+  // allégé réglé : départ à ce niveau, et le cran d'en dessous est gardé s'il ne tient pas
+  assert.deepEqual(firstRung("anime4k", null, "allege"), { profile: "anime4k", level: "allege" }); assert.equal(firstRung("anime4k", lower({ profile: "anime4k", level: "allege" }), "allege").profile, "anime90s");
 });
 
 const dir = process.env.LIGHT_EXTRACTS ?? "";
