@@ -1,7 +1,23 @@
 /** FEAT-070 — réglages d'image de LMP Light (`LightImage.kt`) ; égalité vérifiée par `test/unit.test.ts`. */
-export type Profile = "puriste" | "leger" | "anime90s";
-export const PROFILES: Profile[] = ["puriste", "leger", "anime90s"];
-export const LABELS: Record<Profile, string> = { puriste: "Puriste", leger: "Léger", anime90s: "Anime 90s" };
+export type Profile = "puriste" | "leger" | "anime90s" | "anime4k";
+export const PROFILES: Profile[] = ["puriste", "leger", "anime90s", "anime4k"];
+export const LABELS: Record<Profile, string> = { puriste: "Puriste", leger: "Léger", anime90s: "Anime 90s", anime4k: "Anime4K" };
+/** FEAT-098 — niveaux d'`Anime4K`, du plus beau au plus léger. */
+export type Level = "complet" | "moyen" | "allege";
+export const LEVELS: Level[] = ["complet", "moyen", "allege"];
+const LEVEL_LABELS: Record<Level, string> = { complet: "complet", moyen: "moyen", allege: "allégé" };
+/** Filtre et, pour `Anime4K`, son niveau : un cran. */
+export interface Rung { profile: Profile; level: Level }
+export const rungName = (r: Rung) => (r.profile === "anime4k" ? `${LABELS.anime4k} (${LEVEL_LABELS[r.level]})` : LABELS[r.profile]);
+/** Cran d'en dessous, quand l'appareil ne suit pas ; null : plus rien à alléger. */
+export function lower(r: Rung): Rung | null {
+  const level = LEVELS[LEVELS.indexOf(r.level) + 1], profile = PROFILES[PROFILES.indexOf(r.profile) - 1];
+  return r.profile === "anime4k" && level ? { profile: "anime4k", level } : profile ? { profile, level: "complet" } : null;
+}
+/** Cran où commence un épisode : le choix gardé ; pour `Anime4K`, le cran [held] qui a tenu sur cet appareil. */
+export function firstRung(chosen: Profile, held: Rung | null): Rung {
+  return chosen === "anime4k" && held && PROFILES.includes(held.profile) && LEVELS.includes(held.level) ? held : { profile: chosen, level: "complet" };
+}
 
 export const ANIME_90S = {
   DEBLOCK_STRENGTH: 0.5, DEBAND_STRENGTH: 0.65, CHROMA_SHARPEN: 0.75, BLACK_LIFT: -0.01, GAMMA: 1.02, SATURATION: 1.04,

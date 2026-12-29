@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { firstRung, lower, rungName, type Rung } from "../src/core/image.ts";
 import { FieldChooser, FieldHistory, Governor, GrainHistory, LumaGrid, SoftEdges, WholeFrames } from "../src/core/fields.ts";
 
 const reference = `${process.env.LIGHT_WEB_REFERENCE ?? ""}.fields`, skip = existsSync(reference) ? false : "référence light-core absente";
@@ -64,6 +65,22 @@ test("FEAT-099 A5 : image suivante connue, une image entière isolée ne l'est p
   const c = new FieldChooser(), v = (combed: number) => ({ inside: 400, across: 10, detailed: 900, moving: 300, movingInside: 290, combed });
   [null, v(1), v(0), v(1), v(0), v(0), v(0), v(1)].forEach((x, i) => c.decoded(i * 3600, x));
   assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((i) => c.sameRun(i * 3600)), [false, false, false, true, true, true, false]); assert.equal(c.sameDrawing(3600), true);
+});
+
+test("FEAT-098 A5 : cran par cran, dans l'ordre ; le cran qui a tenu est repris, un nouveau choix repart du complet", () => {
+  const order: string[] = []; let r: Rung | null = firstRung("anime4k", null);
+  // l'appareil perd 8 % d'images jusqu'à Léger, puis tient
+  for (let g = new Governor(), lost = 0, shown = 0, t = 0; t <= 200_000 && r; t += 40) {
+    const slow = r.profile !== "leger" && r.profile !== "puriste"; if (slow && t % 1000 < 80) lost++; else shown++;
+    if (order.at(-1) !== rungName(r)) order.push(rungName(r));
+    if (g.tick(t, true, lost, shown) !== null) r = lower(r);
+  }
+  assert.deepEqual(order, ["Anime4K (complet)", "Anime4K (moyen)", "Anime4K (allégé)", "Anime 90s", "Léger"]);
+  assert.equal(lower({ profile: "puriste", level: "complet" }), null); assert.deepEqual(lower({ profile: "leger", level: "complet" }), { profile: "puriste", level: "complet" });
+  const held: Rung = JSON.parse(JSON.stringify({ profile: "anime4k", level: "moyen" }));
+  assert.deepEqual(firstRung("anime4k", held), held); assert.deepEqual(firstRung("anime4k", { profile: "leger", level: "complet" }).profile, "leger");
+  assert.deepEqual(firstRung("anime4k", null), { profile: "anime4k", level: "complet" }); assert.deepEqual(firstRung("anime90s", held), { profile: "anime90s", level: "complet" });
+  assert.deepEqual(firstRung("anime4k", { profile: "x", level: "y" } as unknown as Rung), { profile: "anime4k", level: "complet" });
 });
 
 const dir = process.env.LIGHT_EXTRACTS ?? "";
