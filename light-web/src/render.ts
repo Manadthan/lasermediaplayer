@@ -8,7 +8,8 @@ import motion from "../../light/src/main/assets/shaders/yuv_motion.frag";
 import grain from "../../light/src/main/assets/shaders/grain_temporal.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
 import { FieldChooser, FieldHistory, follows, GrainHistory, LumaGrid, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
-import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, PROFILES, screenMatrix, upscaleScissorRect, type Profile } from "./core/image.ts";
+import { Anime4k, type Pass as Program, type Surface as Target } from "./anime4k.ts";
+import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, LEVELS, PROFILES, rungName, screenMatrix, upscaleScissorRect, type Level, type Profile } from "./core/image.ts";
 import type { Frame } from "./protocol.ts";
 
 // = LightVideoView : BT.601 et BT.709, plage limitée, par colonnes
@@ -17,7 +18,6 @@ const BT709 = [1.164, 1.164, 1.164, 0, -0.213, 2.112, 1.793, -0.533, 0];
 /** 1er sommet du rectangle : vers l'écran, la 1re ligne de l'image est en haut ; vers une texture, elle est en bas. */
 const TO_SCREEN = 0, TO_TEXTURE = 4;
 
-interface Program { program: WebGLProgram; at: (name: string) => WebGLUniformLocation | null }
 /** Même shader, compilé avec une variante (`#define` juste après `#version`). */
 const variant = (text: string, name: string) => text.replace("\n", `\n#define ${name}\n`);
 /** Compléments d'un filtre : refusés par le navigateur, l'image se fait sans eux. */
@@ -28,7 +28,8 @@ const EXTRAS = {
 } as const;
 type Extra = keyof typeof EXTRAS;
 
-interface Target { texture: WebGLTexture; buffer: WebGLFramebuffer; width: number; height: number }
+/** Filtres qui partent de l'image nettoyée d'`Anime 90s`. */
+const rich = (p: Profile) => p === "anime90s" || p === "anime4k";
 
 export class Renderer {
   private gl: WebGL2RenderingContext;
@@ -38,6 +39,8 @@ export class Renderer {
   private direct: Program;
   private anime: { source: Program; upscale: Program } | null = null;
   private light: Program | null = null;
+  /** FEAT-098 : moteur d'Anime4K, créé au premier usage ; niveau montré ; niveau en préparation, le filtre d'avant restant à l'écran. */
+  private engine: Anime4k | null = null; private level: Level = "complet"; private next: Level | null = null;
   private extras = new Map<Extra, Program | null>();
   /** Carte de mouvement, et les deux dernières images débruitées. */
   /** Cartes de mouvement : sans, puis avec l'image suivante (deux canaux suffisent à la première, lue à chaque point). */
@@ -67,6 +70,10 @@ export class Renderer {
   private wanted: Profile = "puriste";
   /** Filtre refusé par le navigateur : la page passe au suivant. */
   onRefused: (reason: string, now: Profile) => void = () => {};
+  /** Niveau d'Anime4K refusé : [now] est essayé. */
+  onLevel: (reason: string, now: Level) => void = () => {};
+  /** Anime4K vient d'arriver à l'écran. */
+  onReady: (level: Level) => void = () => {};
   /** Complément refusé : le filtre continue sans lui. */
   onReduced: (what: string) => void = () => {};
 
@@ -85,17 +92,50 @@ export class Renderer {
     [this.planes, this.before, this.after] = [0, 1, 2].map(() => [0, 1, 2].map(() => gl.createTexture()!)) as [WebGLTexture[], WebGLTexture[], WebGLTexture[]];
   }
 
-  get profile(): Profile { return this.wanted; }
+  /** Filtre demandé ; [preparing] : pas encore à l'écran. */
+  get profile(): Profile { return this.next ? "anime4k" : this.wanted; }
+  get preparing(): boolean { return this.next !== null; }
 
-  /** Change de profil et redessine l'image affichée. */
-  setProfile(p: Profile) {
+  /** Change de profil et redessine l'image affichée. `Anime4K` pas encore compilé : [advance] l'amène, image par image. */
+  setProfile(p: Profile, level: Level = "complet") {
+    this.next = null; this.engine?.abandon();
+    if (p === "anime4k") {
+      if (!this.anime4k().compiled(level)) { this.next = level; return; }
+      this.level = level; if (this.width) this.trim();
+    } else this.engine?.release();
     this.wanted = p;
     if (p === "puriste") { this.release(); this.split = null; }
-    if (p !== "anime90s") this.releaseGrain();
+    if (!rich(p)) this.releaseGrain();
     this.redraw();
   }
+  private anime4k() {
+    return (this.engine ??= new Anime4k({ gl: this.gl, compile: (text) => this.compile(text), drop: (all) => this.drop(all), bind: (unit, texture) => this.bind(unit, texture),
+      target: (width, height, format) => this.target(width, height, format), pass: (p, to, set) => this.pass(p, to, IDENTITY, set) }));
+  }
+  private trim() { try { this.engine!.hold(this.level, this.width, this.height, true); } catch { /* refusé de nouveau, et dit, par redraw */ } }
+  /** FEAT-098 S3 — un pas de la préparation d'`Anime4K` : au plus un programme par appel ; [wait] : tout, page figée. */
+  advance(wait = false) {
+    if (!this.next || !this.width) return;
+    const level = this.next, gl = this.gl;
+    try {
+      this.anime ??= { source: this.build(source), upscale: this.build(upscale) }; this.ensureTargets(3);
+      const [, clean, twice] = this.targets as [Target, Target, Target];
+      if (wait) this.anime4k().prepareNow(level, clean, twice); else if (!this.anime4k().prepare(level, clean, twice)) return;
+    } catch (e) { if (!gl.isContextLost()) { this.refuse(level, e); if (wait) this.advance(true); } return; }
+    this.next = null; this.wanted = "anime4k"; this.level = level;
+    this.trim(); this.engine!.forget(level);
+    this.redraw(); this.onReady(level);
+  }
+  /** Niveau refusé (S7) : le suivant se prépare derrière `Anime 90s`, ou `Anime 90s` reste. */
+  private refuse(level: Level, e: unknown) {
+    const reason = `${rungName({ profile: "anime4k", level })} : ${(e as Error).message}`, lower = LEVELS[LEVELS.indexOf(level) + 1] ?? null;
+    this.engine?.abandon(); this.engine?.release();
+    if (this.wanted === "anime4k" || !lower) this.wanted = "anime90s";
+    this.next = lower;
+    if (lower) this.onLevel(reason, lower); else { this.redraw(); this.onRefused(reason, "anime90s"); }
+  }
   /** « Avant / Après », « Maintenir : Original », proportions. */
-  setSplit(at: number | null) { this.split = this.wanted === "puriste" ? null : at; this.redraw(); }
+  setSplit(at: number | null) { this.split = this.profile === "puriste" ? null : at; this.redraw(); }
   setOriginal(on: boolean) { this.original = on; this.redraw(); }
   setSmpte(on: boolean) { this.smpte = on; this.redraw(); }
 
@@ -108,9 +148,9 @@ export class Renderer {
 
   /** Dessine une image noire par toutes les passes : la 1re compilation fige l'image ≈ 1 s sur iPhone, autant que ce soit avant la lecture. */
   prepare() {
-    const profile = this.wanted, y = 720 * 480, buffer = new ArrayBuffer(y * 1.5);
+    const profile = this.profile, level = this.next ?? this.level, y = 720 * 480, buffer = new ArrayBuffer(y * 1.5);
     new Uint8Array(buffer).fill(16, 0, y).fill(128, y);
-    let refused: Profile | null = null;
+    this.next = null; let refused: Profile | null = null;
     const tell = this.onRefused;
     this.onRefused = (reason, now) => { refused = now; tell(reason, now); };
     const tried = new Set<string>(), reduced = this.onReduced;
@@ -128,7 +168,7 @@ export class Renderer {
     }
     this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
     this.onRefused = tell;
-    this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile);
+    this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile, level); this.advance(true);
     this.gl.flush();
   }
 
@@ -143,18 +183,25 @@ export class Renderer {
   }
   private reduce(name: Extra, e: unknown) { this.extras.set(name, null); if (!this.gl.isContextLost()) this.onReduced(`${EXTRAS[name][0]} : ${(e as Error).message}`); }
 
-  private build(fragment: string): Program {
-    const gl = this.gl, program = gl.createProgram()!;
+  private build(fragment: string): Program { return this.compile(fragment).finish(); }
+  /** Lance la compilation ; `finish` l'attend. */
+  private compile(fragment: string) {
+    const gl = this.gl, program = gl.createProgram()!, shaders: WebGLShader[] = [];
     for (const [type, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
       const s = gl.createShader(type)!;
       gl.shaderSource(s, text); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`filtre d'image : ${gl.getShaderInfoLog(s)}`);
-      gl.attachShader(program, s); gl.deleteShader(s);
+      gl.attachShader(program, s); shaders.push(s);
     }
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`filtre d'image : ${gl.getProgramInfoLog(program)}`);
-    const known = new Map<string, WebGLUniformLocation | null>();
-    return { program, at: (name) => { let l = known.get(name); if (l === undefined) known.set(name, l = gl.getUniformLocation(program, name)); return l; } };
+    const finish = (): Program => {
+      const linked = gl.getProgramParameter(program, gl.LINK_STATUS), wrong = linked ? undefined : shaders.find((s) => !gl.getShaderParameter(s, gl.COMPILE_STATUS));
+      const said = linked ? "" : wrong ? gl.getShaderInfoLog(wrong) : gl.getProgramInfoLog(program);
+      for (const s of shaders) gl.deleteShader(s);
+      if (!linked) { gl.deleteProgram(program); throw new Error(`filtre d'image : ${said}`); }
+      const known = new Map<string, WebGLUniformLocation | null>();
+      return { program, at: (name) => { let l = known.get(name); if (l === undefined) known.set(name, l = gl.getUniformLocation(program, name)); return l; } };
+    };
+    return { program, finish };
   }
 
   private bind(unit: number, texture: WebGLTexture) { this.gl.activeTexture(this.gl.TEXTURE0 + unit); this.gl.bindTexture(this.gl.TEXTURE_2D, texture); }
@@ -241,9 +288,14 @@ export class Renderer {
   redraw() {
     if (!this.width) return;
     while (this.wanted !== "puriste") {
-      try { if (this.wanted === "anime90s") this.anime ??= { source: this.build(source), upscale: this.build(upscale) }; else this.light ??= this.build(leger); this.ensureTargets(this.wanted === "anime90s" ? 3 : 2); break; }
+      try {
+        if (rich(this.wanted)) this.anime ??= { source: this.build(source), upscale: this.build(upscale) }; else this.light ??= this.build(leger);
+        this.ensureTargets(rich(this.wanted) ? 3 : 2); if (this.wanted === "anime4k") this.anime4k().hold(this.level, this.width, this.height);
+        break;
+      }
       catch (e) {
         if (this.gl.isContextLost()) return;                                            // la page le dit déjà
+        if (this.wanted === "anime4k") { this.refuse(this.level, e); if (this.next) continue; return; }
         const refused = this.wanted; this.wanted = refused === "anime90s" ? "leger" : "puriste"; this.release(); this.releaseGrain();
         if (this.wanted === "puriste") this.split = null;
         this.onRefused(`${LABELS[refused]} : ${(e as Error).message}`, this.wanted);
@@ -252,7 +304,7 @@ export class Renderer {
     const matrix = screenMatrix(this.wanted, this.width, this.smpte);
     if (this.wanted === "puriste" || this.original) { this.drawOriginal(matrix); return; }
     this.drawRgb();
-    const out = this.wanted === "anime90s" ? this.drawAnime90s(this.anime!) : this.drawLight(this.light!);
+    const out = rich(this.wanted) ? this.drawAnime90s(this.anime!) : this.drawLight(this.light!);
     if (this.split === null) { this.toScreen(out, matrix); return; }
     const gl = this.gl, x = Math.floor(this.canvas.width * this.split);
     gl.enable(gl.SCISSOR_TEST);
@@ -362,6 +414,7 @@ export class Renderer {
       this.bind(1, this.quant); gl.uniform1i(at("uQuant"), 1); gl.uniform1i(at("uHasQuant"), this.quants ? 1 : 0); gl.uniform2f(at("uQuantRow"), 1, 0);
       this.color(gl, at, ANIME_90S);
     });
+    if (this.wanted === "anime4k") return this.anime4k().draw(this.level, clean, twice);
     const [sx, sy, sw2, sh2] = upscaleScissorRect(w, h, this.smpte);
     this.gl.enable(this.gl.SCISSOR_TEST);
     this.gl.scissor(sx, sy, sw2, sh2);

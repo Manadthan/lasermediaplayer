@@ -196,3 +196,41 @@ test("FEAT-099 : après la préparation, aucun shader compilé pendant la lectur
   });
   await page.close(); assert.ok(late.ms > 0 && late.ms < 5_000 && late.affords === late.ms <= 20, "coût de l'image suivante mesuré"); assert.ok(late.first && late.counts.next > 0 && late.counts.alone < late.counts.fields); assert.deepEqual([...new Set(Object.values(late.late))], [0], JSON.stringify(late));
 });
+
+const four = shots.length > 0 && existsSync(`${bench}/${shots[0]}/anime4k-complet.rgba`);
+test("FEAT-098 A1, A4, A6 : Anime4K = banc de shaders à chaque niveau (≤ 2/255), préparé un programme à la fois, textures rendues", { skip: skip || (!four && "références d'Anime4K absentes"), timeout: 300_000 }, async () => {
+  const jobs = shots.flatMap((shot, i) => [{ shot, yuv: "anime90s.yuv", suffix: "", height: 480, field: 0 }, ...(i ? [] : [{ shot, yuv: "interlaced.yuv", suffix: "-entrelace", height: 480, field: 1 }, { shot, yuv: "pal.yuv", suffix: "-pal", height: 576, field: 0 }])]);
+  const one = async ({ shot, yuv, suffix, height, field }: (typeof jobs)[number]) => {
+    const page = await browser.newPage(), b64 = (f: string) => readFileSync(`${bench}/${shot}/${f}`, "base64"); await page.addScriptTag({ content: bundle });
+    const r = await page.evaluate(({ yuv, wanted, height, field }: any) => {
+      const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h] = [1440, 1080], canvas = document.createElement("canvas"), problems: string[] = [];
+      // octets des textures vivantes, programmes liés
+      const p = WebGL2RenderingContext.prototype, sizes = new Map<WebGLTexture, number>(); let bound: WebGLTexture | null = null, links = 0;
+      const { bindTexture, texStorage2D, deleteTexture, linkProgram } = p;
+      p.bindTexture = function (t, x) { bound = x; bindTexture.call(this, t, x); };
+      p.texStorage2D = function (...a) { sizes.set(bound!, a[3] * a[4] * (a[2] === this.RGBA16F ? 8 : 4)); texStorage2D.apply(this, a); };
+      p.deleteTexture = function (x) { if (x) sizes.delete(x); deleteTexture.call(this, x); };
+      p.linkProgram = function (x) { links++; linkProgram.call(this, x); };
+      const held = () => [...sizes.values()].reduce((a, b) => a + b, 0) / 1e6;
+      const r = new (globalThis as any).page.Renderer(canvas), gl = canvas.getContext("webgl2")!; r.onRefused = r.onReduced = r.onLevel = (m: string) => problems.push(m); r.fit(w, h, w / h);
+      const read = () => { const a = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+      const same = (a: Uint8Array, b: Uint8Array) => a.every((v, i) => v === b[i]);
+      r.setProfile("anime90s"); r.draw({ buffer: bytes(yuv).buffer, width: 720, height, pts: 0, duration: 0, bt709: false, field }); const before = read(), base = held();
+      const worst: Record<string, number> = {}, memory: Record<string, number> = {}; let most = 0, moved = 0;
+      for (const level of Object.keys(wanted)) {
+        const old = read(); r.setProfile("anime4k", level); let steps = 0;
+        while (r.preparing) { const n = links; r.advance(); most = Math.max(most, links - n); if (r.preparing && steps++ % 9 === 0) { r.redraw(); if (!same(read(), old)) moved++; } }
+        r.redraw(); const a = read(), b = bytes(wanted[level]); let m = 0;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w * 4; x++) if (x % 4 < 3) m = Math.max(m, Math.abs(a[(h - 1 - y) * w * 4 + x]! - b[y * w * 4 + x]!));
+        worst[level] = m; memory[level] = +(held() - base).toFixed(1);
+      }
+      r.setProfile("anime90s"); const after = +(held() - base).toFixed(3), back = same(read(), before);
+      const e = gl.getError(); Object.assign(p, { bindTexture, texStorage2D, deleteTexture, linkProgram });
+      return { worst, memory, after, back, most, moved, problems, error: e };
+    }, { yuv: b64(yuv), wanted: Object.fromEntries(["complet", "moyen", "allege"].map((l) => [l, b64(`anime4k-${l}${suffix}.rgba`)])), height, field });
+    await page.close(); console.log(`FEAT-098 ${shot}${suffix} : écarts max ${JSON.stringify(r.worst)} sur 255 ; Mo de textures en plus ${JSON.stringify(r.memory)}, ${r.after} après`);
+    assert.ok(Object.values(r.worst).every((x) => (x as number) <= 2), "= banc"); assert.ok(Object.values(r.memory).every((x) => (x as number) <= 60), "≤ 60 Mo");
+    assert.ok(r.memory.moyen < r.memory.complet / 2, "textures de trop rendues"); assert.deepEqual([r.after, r.back, r.most, r.moved, r.problems, r.error], [0, true, 1, 0, [], 0]);
+  };
+  for (let i = 0; i < jobs.length; i += 2) await Promise.all(jobs.slice(i, i + 2).map(one));
+});

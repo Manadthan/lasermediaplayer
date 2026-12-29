@@ -18,7 +18,7 @@ import { CdPlayer } from "./cdplayer.ts";
 import { CdView } from "./cdview.ts";
 import { Drive, type IsoFile } from "./core/drive.ts";
 import { Governor } from "./core/fields.ts";
-import { LABELS, PROFILES, SIDE_COLUMNS, splitAt, type Profile } from "./core/image.ts";
+import { firstRung, LABELS, lower, PROFILES, rungName, SIDE_COLUMNS, splitAt, type Level, type Profile, type Rung } from "./core/image.ts";
 import { Presenter, summary } from "./core/presenter.ts";
 import { LANGS, textAt, type Cue, type Lang } from "./core/subtitles.ts";
 import { TimeMap } from "./core/timemap.ts";
@@ -411,10 +411,14 @@ function failed(kind: string, message: string, culprit?: TrackId) {
 
 let renderer: Renderer | null = null;
 const savedProfile = (): Profile => { const p = read<Profile>("profile"); return p && PROFILES.includes(p) ? p : "puriste"; };
-let profile = savedProfile();
+/** FEAT-098 S5 : cran d'`Anime4K` qui tient sur cet appareil ; null : pas encore essayé, ou choisi de nouveau. */
+let held = read<Rung>("anime4k");
+const start4k = (): Rung => firstRung(savedProfile(), held);
+let { profile, level } = start4k();
+let askedFilter = 0;               // Anime4K demandé, pas encore à l'écran
 let smpte = read<boolean>("smpte") !== false, split: number | null = null;
 const governor = new Governor();
-let used = new Set<Profile>();     // filtres vus pendant l'épisode
+let used = new Set<string>();      // filtres vus pendant l'épisode
 let presenter: Presenter<Frame> | null = null;
 let episode: Playable | null = null;
 let track: TrackId = "fr_vf";
@@ -468,10 +472,10 @@ function play(ep: Playable, from: number, on?: string) {
     return;
   }
   try { renderer ??= screenRenderer(); } catch (e) { failed("content", (e as Error).message); return; }
-  if (episode !== ep) { renderer.forget(); if (profile !== savedProfile()) choose(savedProfile(), false); }   // repli de l'épisode d'avant : réessayé
+  if (episode !== ep) { renderer.forget(); const r = start4k(); if (profile !== r.profile || level !== r.level) choose(r.profile, false, r.level); }   // repli de l'épisode d'avant : réessayé
   if (!episode) {
-    total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set([profile]);
-    log(`LECTURE ${logged(ep)} depuis ${clock(from)}, piste ${labelOf(ep, chosen)}${flac ? `, ${flac.steps.length} paliers` : ""}, filtre ${LABELS[profile]}`);
+    total = { shown: 0, lost: 0, rebuffers: 0 }; line = ""; drifts = []; reports = 0; used = new Set(renderer.preparing ? [] : [rungName({ profile, level })]);
+    log(`LECTURE ${logged(ep)} depuis ${clock(from)}, piste ${labelOf(ep, chosen)}${flac ? `, ${flac.steps.length} paliers` : ""}, filtre ${rungName({ profile, level })}`);
     write("playing", { episode: logged(ep), since: Date.now() });
     if (file) write("played", { ...read<Record<string, number>>("played"), [file.id]: Date.now() });
   }
@@ -630,7 +634,7 @@ function finish() {
   remember(); bank();
   const c = renderer?.counts; if (c && (c.fields || c.whole || c.sharp)) log(`images : ${c.fields} désentrelacées (${c.bottom} trame basse, ${c.alone} sans précédente${c.weave ? `, ${c.weave} tissées` : ""}, ${c.next} avec image suivante), ${c.whole} entières malgré leur marque, ${c.sharp} accentuées`);
   if (renderer) renderer.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
-  log(`BILAN ${logged(episode)} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].map((p) => LABELS[p]).join(" puis ")}${gaps(summary(drifts))}`);
+  log(`BILAN ${logged(episode)} : ${total.shown} images affichées, ${total.lost} perdues (${percent(total.lost, total.shown + total.lost)}), ${total.rebuffers} mises en mémoire, filtre ${[...used].join(" puis ")}${gaps(summary(drifts))}`);
   sound.pause(); presenter?.clear(); presenter = null; episode = null;
 }
 function closePlayer(menu = false) {
@@ -654,21 +658,26 @@ const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).repl
 
 function screenRenderer() {
   const r = new Renderer($<HTMLCanvasElement>("video"));
-  r.onRefused = (reason, now) => { log(`ERREUR filtre refusé : ${reason}`); if (PROFILES.indexOf(now) < PROFILES.indexOf(profile)) { const was = profile; choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
+  r.onRefused = (reason, now) => { log(`ERREUR filtre refusé : ${reason}`); if (PROFILES.indexOf(now) < PROFILES.indexOf(profile)) { const was = profile; if (was === "anime4k") hold4k({ profile: now, level: "complet" }); choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
+  r.onLevel = (reason, now) => { log(`ERREUR niveau refusé : ${reason}`); const to: Rung = { profile: "anime4k", level: now }, was = rungName({ profile, level }); hold4k(to); level = now; (episode ? caption : notice)(`${was} indisponible ici : ${rungName(to)}.`); };
+  r.onReady = (now) => { used.add(rungName({ profile: "anime4k", level: now })); governor.reset(); log(`filtre ${rungName({ profile: "anime4k", level: now })} à l'écran${askedFilter ? ` après ${Math.round(performance.now() - askedFilter)} ms` : ""}`); askedFilter = 0; };
   r.onReduced = (what) => log(`filtre sans un complément, refusé par le navigateur : ${what}`);
-  r.setSmpte(smpte); r.setProfile(profile);
+  r.setSmpte(smpte); r.setProfile(profile, level);
   return r;
 }
 /** Filtre d'image, sans toucher au son ; [keep] : choix gardé pour la prochaine fois. */
-function choose(p: Profile, keep: boolean) {
-  profile = p; used.add(p);
-  if (keep) write("profile", p);
+function choose(p: Profile, keep: boolean, at: Level = "complet") {
+  const same = p === profile && at === level;
+  profile = p; level = at;
+  if (keep) { write("profile", p); if (p === "anime4k") hold4k(null); }
   $("profile").textContent = `Filtre : ${LABELS[p]}`;
-  log(`filtre ${LABELS[p]}`);
-  if (renderer && renderer.profile !== p) renderer.setProfile(p);
+  if (renderer && (!same || renderer.profile !== p)) { askedFilter = performance.now(); renderer.setProfile(p, at); }
+  const later = renderer?.preparing === true; if (!later) { askedFilter = 0; used.add(rungName({ profile, level })); }
+  log(`filtre ${rungName({ profile, level })}${later ? ", en préparation" : ""}`);
   if (p === "puriste") compare(null);
   if (opened() === "image") imagePanel();
 }
+function hold4k(r: Rung | null) { held = r; write("anime4k", r); }
 /** « Avant / Après » : part de l'image d'origine, à gauche ; null : éteint. */
 function compare(at: number | null) { split = at === null ? null : splitAt(at); renderer?.setSplit(split); placeSplit(); }
 function placeSplit() {
@@ -816,8 +825,14 @@ function frame(now: number) {
   if (p.state !== "playing" && sound.playing) sound.pause();
   if (now - heardAt > 250) { heardAt = now; send({ type: "heard", run, sample: Math.round((p.position * 48) / 90) }); }
   if (p.state === "buffering" && !halted && !asked) { asked = now; log(`mise en mémoire à ${clock(map.toVideo(p.position))}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`); }
-  const slow = governor.tick(now, p.state === "playing" && !document.hidden, p.lost, p.shown), lower = PROFILES[PROFILES.indexOf(profile) - 1];
-  if (slow !== null && lower) { log(`filtre ${LABELS[profile]} trop lent (${slow.toFixed(1)} % d'images perdues en 25 s)`); caption(`${LABELS[profile]} trop lent ici : image en ${LABELS[lower]}.`); choose(lower, false); }
+  if (f || p.state !== "playing") renderer!.advance();
+  if (renderer!.preparing) governor.reset();
+  const slow = governor.tick(now, p.state === "playing" && !document.hidden, p.lost, p.shown), was: Rung = { profile, level }, down = slow === null ? null : lower(was);
+  if (slow !== null && down) {
+    log(`filtre ${rungName(was)} trop lent (${slow.toFixed(1)} % d'images perdues en 25 s)`); caption(`${rungName(was)} trop lent ici : image en ${rungName(down)}.`);
+    if (savedProfile() === "anime4k") hold4k(down);
+    choose(down.profile, false, down.level);
+  }
   if (p.state === "ended" && wanted) ended();
   if (now - windowAt >= 10_000) report(now);
   if (wanted && now > hideAt && p.state === "playing" && !seeking) controls(false);
@@ -848,13 +863,13 @@ function report(now: number) {
   const long = intervals.filter((x) => x > 1.5 * i.median).length;
   line = `image / son    ${signed.toFixed(1)} ms (p95 ${sync.p95.toFixed(1)}, max ${sync.max.toFixed(0)}), réglage ${read<number>("trim") ?? 0}\n` +
     `décodage       ${d.median.toFixed(1)} ms (p95 ${d.p95.toFixed(1)}, max ${d.max.toFixed(0)})\n` +
-    `filtre         ${LABELS[profile]}, dessin ${g.median.toFixed(1)} ms (p95 ${g.p95.toFixed(1)})\n` +
+    `filtre         ${rungName({ profile, level })}, dessin ${g.median.toFixed(1)} ms (p95 ${g.p95.toFixed(1)})\n` +
     `débit          ${rate.toFixed(0)} Mbit/s, ${progress?.retries ?? 0} nouveaux essais\n` +
     `écran          ${(1000 / (i.median || vsync)).toFixed(0)} Hz, ${long} retards, max ${i.max.toFixed(0)} ms\n` +
     `mémoire        ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo`;
   if (p.state === "playing")
     log(`10 s à ${clock(map.toVideo(p.position))} : affichées ${p.shown - windowShown}, perdues ${p.lost - windowLost}, décodage méd ${d.median.toFixed(2)} p95 ${d.p95.toFixed(2)} max ${d.max.toFixed(1)} ms, ` +
-      `filtre ${LABELS[profile]}, dessin méd ${g.median.toFixed(2)} p95 ${g.p95.toFixed(2)} max ${g.max.toFixed(1)} ms, ` +
+      `filtre ${rungName({ profile, level })}, dessin méd ${g.median.toFixed(2)} p95 ${g.p95.toFixed(2)} max ${g.max.toFixed(1)} ms, ` +
       `débit ${rate.toFixed(1)} Mbit/s, avance ${(progress?.ahead ?? 0).toFixed(1)} s, écran méd ${i.median.toFixed(2)} max ${i.max.toFixed(0)} ms, retards ${long}, ` +
       `mémoire ${((progress?.memory ?? 0) / 1e6).toFixed(0)} Mo, essais ${progress?.retries ?? 0}, images illisibles ${progress?.decodeErrors ?? 0}, trames de son illisibles ${progress?.soundErrors ?? 0}` +
       `${gaps(sync)} signé ${signed.toFixed(1)}, son ${Math.min(sound.ahead(p.position), 99).toFixed(1)} s d'avance`);
