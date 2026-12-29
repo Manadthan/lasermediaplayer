@@ -3,14 +3,16 @@ package io.github.manadthan.lmplight.core
 import java.util.Locale
 import kotlin.math.abs
 
-/** FEAT-030e Q5 / FEAT-036 Q1-Q2 — profil d'image de LMP Light : Puriste (défaut), Léger (FEAT-029b), Anime 90s (FEAT-036). */
+/** Profil d'image de LMP Light, du plus simple au plus lourd : Puriste (défaut), Léger (FEAT-029b), Anime 90s (FEAT-036), Anime4K (FEAT-102). */
 enum class ImageProfile(val label: String) {
     PURIST("Puriste"),
     LIGHT("Léger"),
-    ANIME_90S("Anime 90s");
+    ANIME_90S("Anime 90s"),
+    ANIME4K("Anime4K");
 
     /** FEAT-036 Q4 — profil inférieur immédiat lors d'un repli automatique (`Anime 90s → Léger → Puriste`). */
     fun stepDown(): ImageProfile? = when (this) {
+        ANIME4K -> ANIME_90S
         ANIME_90S -> LIGHT
         LIGHT -> PURIST
         PURIST -> null
@@ -206,7 +208,7 @@ object RenderGeometry {
             ImageProfile.PURIST -> crop
             ImageProfile.LIGHT -> LightSmpteCrop.multiply(
                 LightSmpteCrop.overscanMatrix(LightFilterParams.OVERSCAN_X, LightFilterParams.OVERSCAN_Y), crop)
-            ImageProfile.ANIME_90S -> LightSmpteCrop.multiply(
+            ImageProfile.ANIME_90S, ImageProfile.ANIME4K -> LightSmpteCrop.multiply(
                 LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y), crop)
         }
     }
@@ -249,6 +251,8 @@ object Anime90sFilterParams {
     const val GRAIN_STRENGTH = 0.60f
     /** FEAT-064 — la même part pour une image désentrelacée : le grain des DVD PAL y gênait davantage. */
     const val GRAIN_STRENGTH_INTERLACED = 0.70f
+    /** FEAT-101 — grain « Fort », image entière : au-delà, un trait en mouvement laisse une traînée de plus de 3/255. */
+    const val GRAIN_STRENGTH_STRONG = 0.68f
     /** FEAT-099 S2 — part de l'image suivante là où le dessin vient d'apparaître : deux grains à parts égales. */
     const val GRAIN_AHEAD = 0.50f
     /** FEAT-065 Q2 — accentuation verticale d'un disque mou dans ce seul sens (Dragon Ball Kai) ; 1,7 sur 5 lignes = 1,5 sur les 7 de l'essai. */
@@ -268,6 +272,8 @@ object RenderPipelineChoice {
         fbo1xOk: Boolean,
         fbo2xOk: Boolean,
     ): ImageProfile = when (requested) {
+        // les réseaux d'Anime4K ont leur propre repli ; il part de la même image nettoyée qu'Anime 90s, montré en attendant
+        ImageProfile.ANIME4K -> if (anime90sOk && fbo1xOk && fbo2xOk) ImageProfile.ANIME4K else resolve(ImageProfile.ANIME_90S, lightOk, anime90sOk, fbo1xOk, fbo2xOk)
         ImageProfile.ANIME_90S -> when {
             anime90sOk && fbo1xOk && fbo2xOk -> ImageProfile.ANIME_90S
             lightOk && fbo1xOk -> ImageProfile.LIGHT
@@ -329,7 +335,7 @@ data class RenderReport(
 
 /**
  * FEAT-030e S4 / S6 / Q4, FEAT-036 S4 / A1 & FEAT-044 S5-S7 — mesure du rendu et gouverneur de repli automatique par
- * palier (`Anime 90s → Léger → Puriste`) :
+ * palier (`Anime4K moyen → allégé → Anime 90s, grain fort → normal → Léger → Puriste`) :
  * - si > 2 % des images dépassent le budget sur une fenêtre de 25 s (au moins [MIN_FRAMES] mesures), en temps de rendu
  *   du fil GL ([record]) **ou** en temps GPU ([recordGpu]), descente d'un cran avec un message (une fois par palier) ;
  * - ligne `Rendu bilan` au format lu par `./lab.sh rp6-report` (`RENDER_RE`, `GPU_RE`, `CPU_RE`).
@@ -341,11 +347,16 @@ class RenderGovernor(
     initialProfile: ImageProfile,
     aspectMode: AspectMode,
     budgetMs: Double = DEFAULT_BUDGET_MS,
+    level: Anime4kLevel = Anime4kLevel.MEDIUM,
+    strongGrain: Boolean = false,
 ) {
     /** Temps permis par image ; suit le format du disque ([setBudget]). */
     @Volatile var budgetMs: Double = budgetMs; private set
     @Volatile var profile: ImageProfile = initialProfile; private set
     @Volatile var aspectMode: AspectMode = aspectMode; private set
+    /** FEAT-102 — niveau d'Anime4K ; FEAT-101 — grain « Fort » d'Anime 90s. Baissés avant le profil si l'appareil ne suit pas. */
+    @Volatile var level: Anime4kLevel = level; private set
+    @Volatile var strongGrain: Boolean = strongGrain; private set
     /** Numéro de la période de mesure : change avec le profil. */
     @Volatile var epoch: Int = 0; private set
     /** S7 — `false` si l'appareil n'a pas `GL_EXT_disjoint_timer_query`. */
@@ -403,6 +414,34 @@ class RenderGovernor(
         epoch++
     }
 
+    /** Ce qui est à l'écran, pour le journal et les messages. */
+    private fun name() = when (profile) {
+        ImageProfile.ANIME4K -> "${profile.label} ${level.label.lowercase()}"
+        ImageProfile.ANIME_90S -> profile.label + if (strongGrain) " grain fort" else ""
+        else -> profile.label
+    }
+
+    /** Un cran de moins ; faux s'il n'y en a plus. */
+    private fun descend(): Boolean {
+        val lower = level.lower()
+        if (profile == ImageProfile.ANIME4K && lower != null) { level = lower; epoch++; return true }
+        if (profile == ImageProfile.ANIME_90S && strongGrain) { strongGrain = false; epoch++; return true }
+        switchTo(profile.stepDown() ?: return false)
+        return true
+    }
+
+    /** FEAT-102 — autre niveau d'Anime4K, FEAT-101 — autre force du grain : fenêtre de mesure remise à zéro. */
+    @Synchronized fun setLevel(newLevel: Anime4kLevel) { if (level != newLevel) { level = newLevel; epoch++; clearWindow() } }
+    @Synchronized fun setStrongGrain(strong: Boolean) { if (strongGrain != strong) { strongGrain = strong; epoch++; clearWindow() } }
+
+    /** FEAT-102 S5 — ce cran est refusé par l'appareil : le suivant, avec un message. */
+    @Synchronized fun refuse(reason: String): String? {
+        val before = name()
+        if (!descend()) return null
+        clearWindow()
+        return "Profil $before indisponible ($reason) : bascule vers ${name()}."
+    }
+
     /** FEAT-039 S3 / A2 — changement de profil à chaud : bascule immédiate et remise à zéro de la fenêtre de mesure. */
     @Synchronized fun setProfile(newProfile: ImageProfile) {
         if (profile == newProfile) return
@@ -458,7 +497,7 @@ class RenderGovernor(
         val cpuStr = if (cpuMs.isEmpty()) "" else String.format(Locale.ROOT, " cpu_gl=%.1f ms", q(cpuMs, 0.5))
         val gpuLateStr = if (gpuTotals.isEmpty()) "" else
             String.format(Locale.ROOT, " gpu_retard=%d/%d (%.1f %%)", gpuLate, gpuTotals.size, gpuLatePct)
-        val label = String.format(Locale.ROOT, "%s (%s, désentrelacées=%.1f %%)", profile.label, aspectMode.label, deiPct)
+        val label = String.format(Locale.ROOT, "%s (%s, désentrelacées=%.1f %%)", name(), aspectMode.label, deiPct)
         val line = String.format(
             Locale.ROOT,
             "Rendu bilan %s images=%d retard=%d (%.1f %%) rendu_médian=%.1f ms rendu_p95=%.1f ms budget=%.1f ms%s%s%s remplacées=%d/%d%s",
@@ -466,21 +505,21 @@ class RenderGovernor(
             if (redrawn == 0) "" else " redessinées=$redrawn",
         )
         var fallback: String? = null
-        val next = profile.stepDown()
         val renderSlow = n >= minFramesForFallback && latePct > FALLBACK_LATE_PCT
         val gpuSlow = gpuTotals.size >= minFramesForFallback && gpuLatePct > FALLBACK_LATE_PCT
         // FEAT-045 S6 : un choix de trame trop lent est arrêté d'abord ; le profil n'est jugé qu'à la fenêtre suivante
         val fieldsOff = (renderSlow || gpuSlow) && fieldCostMs > FieldChooser.MAX_COST_MS
         if (fieldsOff) {
             fallback = String.format(Locale.ROOT, "Choix de trame trop lent (%.1f ms par image) : retour à la trame haute.", fieldCostMs)
-        } else if (next != null) {
-            if (renderSlow || gpuSlow) {
-                val prev = profile
-                switchTo(next)
+        } else {
+            val prev = name()
+            // FEAT-102 S4 : « Complet » est un choix forcé, gardé même trop lent (comme la page web)
+            val forced = profile == ImageProfile.ANIME4K && level == Anime4kLevel.FULL
+            if ((renderSlow || gpuSlow) && !forced && descend()) {
                 fallback = String.format(
                     Locale.ROOT,
                     "Profil %s trop lent (%.1f %% de retard%s) : retour à %s.",
-                    prev.label, if (renderSlow) latePct else gpuLatePct, if (renderSlow) "" else " GPU", next.label,
+                    prev, if (renderSlow) latePct else gpuLatePct, if (renderSlow) "" else " GPU", name(),
                 )
             }
         }

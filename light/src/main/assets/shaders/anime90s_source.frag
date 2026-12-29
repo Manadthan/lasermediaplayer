@@ -12,6 +12,7 @@ precision mediump float;
 //   5. Canal alpha (1 bit / 2 bits compatible RGB10_A2) : 0.0 sur aplat sûr, 1.0
 //      près d'un contour -> permet à anime90s_upscale2x de court-circuiter le Sobel.
 // FEAT-064 — `#define WIDE` (images entrelacées) : lissage large contre le grain.
+// FEAT-101 — `#define STRONG` avec WIDE (grain « Fort ») : second anneau de lissage ; bords de blocs traités avant.
 // FEAT-065 — `#define VERTICAL` (disques mous verticalement) : accentuation verticale.
 // =============================================================================
 
@@ -207,6 +208,15 @@ float alike(vec3 diff) {
     return 1.0 / (1.0 + k * k);
 }
 
+#ifdef STRONG
+const float FAR_LINE = 2.5;        // plus strict loin du point : sinon des hachures fines s'effacent (80 % gardés, 91 % ainsi)
+float alikeFar(vec3 diff) {
+    float dl = dot(diff, LUMA);
+    float k = min((3.0 * dl * dl + COLOR * dot(diff, diff)) * LINE * FAR_LINE, 200.0);
+    return 1.0 / (1.0 + k * k);
+}
+#endif
+
 vec3 near(highp vec2 offset) { return texture(uTexture, vTexCoord + offset * uTexelStep).rgb; }
 
 vec3 cleanWide(vec3 col, out float edgeFlag) {
@@ -226,6 +236,12 @@ vec3 cleanWide(vec3 col, out float edgeFlag) {
         sum += CORNER * (vec4(nw, 1.0) * alike(nw - col) + vec4(ne, 1.0) * alike(ne - col) + vec4(sw, 1.0) * alike(sw - col) + vec4(se, 1.0) * alike(se - col));
         vec3 f0 = near(vec2(3.5, 1.5)), f1 = near(vec2(-1.5, 3.5)), f2 = near(vec2(-3.5, -1.5)), f3 = near(vec2(1.5, -3.5));
         sum += FAR * (vec4(f0, 1.0) * alike(f0 - col) + vec4(f1, 1.0) * alike(f1 - col) + vec4(f2, 1.0) * alike(f2 - col) + vec4(f3, 1.0) * alike(f3 - col));
+#ifdef STRONG
+        f0 = near(vec2(1.5, 6.5)); f1 = near(vec2(-6.5, 1.5)); f2 = near(vec2(-1.5, -6.5)); f3 = near(vec2(6.5, -1.5));
+        sum += FAR * (vec4(f0, 1.0) * alikeFar(f0 - col) + vec4(f1, 1.0) * alikeFar(f1 - col) + vec4(f2, 1.0) * alikeFar(f2 - col) + vec4(f3, 1.0) * alikeFar(f3 - col));
+        f0 = near(vec2(5.5, 4.5)); f1 = near(vec2(-4.5, 5.5)); f2 = near(vec2(-5.5, -4.5)); f3 = near(vec2(4.5, -5.5));
+        sum += FAR * (vec4(f0, 1.0) * alikeFar(f0 - col) + vec4(f1, 1.0) * alikeFar(f1 - col) + vec4(f2, 1.0) * alikeFar(f2 - col) + vec4(f3, 1.0) * alikeFar(f3 - col));
+#endif
         clean = mix(col, sum.rgb / sum.a, 0.95 * flatMask);
     }
     if (flatMask < 1.0) {
@@ -273,6 +289,14 @@ void main() {
 #endif
 
 #ifdef WIDE
+#ifdef STRONG
+    // Image entrelacée : uDeblockStrength = 0, ses blocs ne sont plus alignés après reconstruction
+    float blocks = uDeblockStrength;
+    if (blocks > 0.001 && uHasQuant != 0) {
+        blocks *= DEBLOCK_COARSE * smoothstep(Q_FINE, Q_COARSE, 255.0 * texture(uQuant, vec2(vTexCoord.x, vTexCoord.y * uQuantRow.x + uQuantRow.y)).r);
+    }
+    if (blocks > 0.001) col = applyDeblock(vTexCoord, col, uTexelStep, blocks);
+#endif
     col = cleanWide(col, edgeFlag);
 #else
     float deblock = uDeblockStrength;

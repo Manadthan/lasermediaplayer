@@ -27,6 +27,7 @@ import io.github.manadthan.lmplight.core.GrainStep
 import io.github.manadthan.lmplight.core.HitchLog
 import io.github.manadthan.lmplight.core.GpuPass
 import io.github.manadthan.lmplight.core.GpuPassTimings
+import io.github.manadthan.lmplight.core.Anime4kLevel
 import io.github.manadthan.lmplight.core.ImageProfile
 import io.github.manadthan.lmplight.core.LightFilterParams
 import io.github.manadthan.lmplight.core.LightSmpteCrop
@@ -58,6 +59,7 @@ import javax.microedition.khronos.opengles.GL10
  * - FEAT-046 : grain des images progressives réduit dans le temps en `Anime 90s` ([GrainHistory]) ;
  * - FEAT-099 : une image est dessinée quand la suivante est arrivée ([NextImage]) ; elle dit quelles trames et quel grain compléter ;
  * - FEAT-100 : blocs et bruit de compression nettoyés selon le quantificateur du disque, tramage de la passe 2×, budget de repli du format ;
+ * - FEAT-101 : grain « Fort » en `Anime 90s` ; FEAT-102 : profil `Anime4K` ([Anime4kChain]), derrière `Anime 90s` le temps de le préparer ;
  * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
 @UnstableApi
@@ -65,6 +67,8 @@ class LightVideoView(
     context: Context,
     initialProfile: ImageProfile,
     aspectMode: AspectMode,
+    anime4kLevel: Anime4kLevel = Anime4kLevel.MEDIUM,
+    strongGrain: Boolean = false,
     @Volatile var flags: FrameFlagMap = FrameFlagMap(),
     private val diagLowBudget: Boolean = false,
     private val pacedDisplay: Boolean = true,
@@ -94,6 +98,8 @@ class LightVideoView(
         initialProfile = initialProfile,
         aspectMode = aspectMode,
         budgetMs = if (diagLowBudget) RenderGovernor.DIAGNOSTIC_LOW_BUDGET_MS else RenderGovernor.DEFAULT_BUDGET_MS,
+        level = anime4kLevel,
+        strongGrain = strongGrain,
     )
     private val renderer = Renderer()
 
@@ -122,6 +128,8 @@ class LightVideoView(
 
     val activeProfile: ImageProfile get() = governor.profile
     val activeAspectMode: AspectMode get() = aspectMode
+    val activeLevel: Anime4kLevel get() = governor.level
+    val activeStrongGrain: Boolean get() = governor.strongGrain
 
     @Volatile private var splitActive: Boolean = false
     @Volatile private var splitFraction: Float = 0.5f
@@ -157,6 +165,10 @@ class LightVideoView(
         queueEvent { renderer.markConfigChanged() }
         requestRender()
     }
+
+    /** FEAT-102 S3 / FEAT-101 S2 — niveau d'Anime4K et force du grain, à chaud. */
+    fun setAnime4kLevel(level: Anime4kLevel) { governor.setLevel(level); requestRender() }
+    fun setStrongGrain(strong: Boolean) { governor.setStrongGrain(strong); requestRender() }
 
     /** FEAT-039 S3 — bascule de proportions (SMPTE / Brutes) à chaud sur le fil GL. */
     fun setAspectMode(mode: AspectMode) {
@@ -361,6 +373,13 @@ class LightVideoView(
         private var animeWideProg = 0                                    // FEAT-064 : images entrelacées ; 0 = refusé, programme ordinaire
         private var animeVerticalProg = 0                                // FEAT-065 : disque mou verticalement ; 0 = refusé, sans accentuation
         private var animeUpProg = 0
+        // FEAT-101 — grain « Fort » : compilés au premier usage ; null = pas encore, 0 = refusé
+        private var strongProg: Int? = null
+        private var strongVerticalProg: Int? = null
+        private var uAStrong: SourceUniforms? = null
+        private var uAStrongVertical: SourceUniforms? = null
+        private val anime4k = Anime4kChain(::loadAsset, { linkProgram(loadAsset("shaders/light_vertex.vert"), it) }) { drawQuad(quadFbo) }
+        private var drawn = 0L
         private var lightOk = false
         private var animeOk = false
 
@@ -507,6 +526,7 @@ class LightVideoView(
                     uScreenTex = GLES30.glGetUniformLocation(screenProg, "uTexture")
                 }
             }
+            strongProg = null; strongVerticalProg = null; anime4k.forget()
             grainProg = linkProgram(vert, loadAsset("shaders/grain_temporal.frag"))
             grainOk = grainProg != 0
             if (grainOk) {
@@ -656,14 +676,16 @@ class LightVideoView(
             val requested = governor.profile
             val needFbo1x = requested != ImageProfile.PURIST || action != DeinterlaceAction.NONE
             val fbo1xOk = if (needFbo1x) ensureFbos(sw, sh) else false
-            val fbo2xOk = if (requested == ImageProfile.ANIME_90S && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
-            if (requested != ImageProfile.ANIME_90S && fbo2x != 0) releaseFbo2x()
-            if (requested != ImageProfile.ANIME_90S && grainFbos[0] != 0) releaseGrain()
+            val rich = requested == ImageProfile.ANIME_90S || requested == ImageProfile.ANIME4K
+            val fbo2xOk = if (rich && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
+            if (!rich && fbo2x != 0) releaseFbo2x()
+            if (!rich && grainFbos[0] != 0) releaseGrain()
+            if (requested != ImageProfile.ANIME4K) anime4k.release()
             val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk)
             if (active != requested) {
                 val reason = when {
-                    requested == ImageProfile.ANIME_90S && !animeOk -> "shader Anime 90s"
-                    requested == ImageProfile.ANIME_90S && !fbo2xOk -> "FBO 2×"
+                    rich && !animeOk -> "shader Anime 90s"
+                    rich && !fbo2xOk -> "FBO 2×"
                     !lightOk -> "shader Léger"
                     else -> "FBO 1×"
                 }
@@ -678,6 +700,8 @@ class LightVideoView(
             // FEAT-044 S1 / S2 — recadrage dans la seule passe écran, le même pour l'image d'origine et le profil actif
             val screenMat = RenderGeometry.screenMatrix(active, crop)
             gpu?.beginFrame()
+            var preparing = false
+            drawn++
 
             fun beginScreen(pass: GpuPass) {
                 gpu?.begin(pass)
@@ -722,30 +746,40 @@ class LightVideoView(
             }
 
             when (effectiveActive) {
-                ImageProfile.ANIME_90S -> {
+                ImageProfile.ANIME_90S, ImageProfile.ANIME4K -> {
+                    val strong = effectiveActive == ImageProfile.ANIME_90S && governor.strongGrain
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // FEAT-046 — grain réduit d'après l'image d'avant (DVD -> historique), comptée dans la passe source
-                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE, colorMat)
+                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE, colorMat, strong)
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
                     bindTarget(fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE, buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709)
+                    drawAnime90sSource(source, sw, sh, action != DeinterlaceAction.NONE, buf.colorspace == VideoDecoderOutputBuffer.COLORSPACE_BT709, strong)
                     gpu?.end()
+                    val level = governor.level
+                    val ready = effectiveActive == ImageProfile.ANIME4K && anime4kReady(level, sw, sh)
+                    preparing = effectiveActive == ImageProfile.ANIME4K && !ready
 
                     // Passe 3 (2× -> FBO 2×) : anime90s_upscale2x.frag (reconstruction traits & diagonales, zone visible + marge)
                     gpu?.begin(GpuPass.UPSCALE)
-                    bindTarget(fbo2x)
-                    GLES30.glViewport(0, 0, sw * 2, sh * 2)
-                    val scissor2x = RenderGeometry.upscaleScissorRect(sw, sh, crop)
-                    GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
-                    GLES30.glScissor(scissor2x.left, scissor2x.top, scissor2x.width, scissor2x.height)
-                    drawAnime90sUpscale(fboTex[1], sw, sh)
-                    GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
-                    gpu?.end()
+                    if (ready) {
+                        val shown = anime4k.draw(level, fboTex[1], fbo2x, fbo2xTex)
+                        gpu?.end()
+                        drawScreenOrSplit(shown)
+                    } else {
+                        bindTarget(fbo2x)
+                        GLES30.glViewport(0, 0, sw * 2, sh * 2)
+                        val scissor2x = RenderGeometry.upscaleScissorRect(sw, sh, crop)
+                        GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+                        GLES30.glScissor(scissor2x.left, scissor2x.top, scissor2x.width, scissor2x.height)
+                        drawAnime90sUpscale(fboTex[1], sw, sh)
+                        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+                        gpu?.end()
 
-                    // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire + recadrage, ou glScissor avant/après)
-                    drawScreenOrSplit(fbo2xTex)
+                        // Passe 4 (écran) : light_screen.frag (1 seule lecture bilinéaire + recadrage, ou glScissor avant/après)
+                        drawScreenOrSplit(fbo2xTex)
+                    }
                 }
                 ImageProfile.LIGHT -> {
                     gpu?.begin(GpuPass.SOURCE)
@@ -777,8 +811,13 @@ class LightVideoView(
             }
 
             val t1 = System.nanoTime()
-            if (holdOriginal || !counts) {
-                // « Maintenir : Original » (rendu Puriste) ou image redessinée : à ne pas compter au profil actif
+            if (preparing) {
+                // En pause, plus aucune image n'arrive : la préparation se redessine elle-même
+                val seen = drawn
+                main.postDelayed({ if (drawn == seen) requestRender() }, PREPARE_MS)
+            }
+            if (holdOriginal || !counts || preparing) {
+                // Anime4K en préparation, « Maintenir : Original » (rendu Puriste) ou image redessinée : à ne pas compter au profil actif
                 gpu?.abandonFrame()
             } else {
                 gpu?.endFrame(epoch)
@@ -1002,8 +1041,22 @@ class LightVideoView(
             GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, COLOR_ONLY, 0)
         }
 
+        /** FEAT-102 S3 / S5 — avance la préparation d'un programme ; refus : un cran de moins, avec un message. */
+        private fun anime4kReady(level: Anime4kLevel, sw: Int, sh: Int): Boolean {
+            try {
+                val ready = anime4k.prepare(level, fboTex[1], sw, sh, fbo2x)
+                if (ready && readyLevel != level) LightLog.i("Anime4K ${level.label.lowercase()} prêt")
+                readyLevel = if (ready) level else null
+                return ready
+            } catch (e: Anime4kChain.Refused) {
+                governor.refuse(e.message ?: "refusé")?.let { msg -> LightLog.w(msg); main.post { onFallback(msg) } }
+                return false
+            }
+        }
+        private var readyLevel: Anime4kLevel? = null
+
         /** FEAT-046 — texture à filtrer ensuite : l'image débruitée, ou [srcTex] si le débruitage ne s'applique pas. */
-        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, colorMat: FloatArray): Int {
+        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, colorMat: FloatArray, strong: Boolean): Int {
             val step = grain.step(grainOk && ensureGrain(sw, sh))
             if (step == GrainStep.OFF) return srcTex
             if (step == GrainStep.REUSE) return grainTex[grainShown]
@@ -1025,7 +1078,8 @@ class LightVideoView(
             bindUnit(1, before); GLES30.glUniform1i(u.history, 1)
             bindUnit(0, srcTex); GLES30.glUniform1i(u.tex, 0)
             GLES30.glUniform2f(u.step, 1f / sw, 1f / sh)
-            val part = if (interlaced) Anime90sFilterParams.GRAIN_STRENGTH_INTERLACED else Anime90sFilterParams.GRAIN_STRENGTH
+            val part = if (interlaced) Anime90sFilterParams.GRAIN_STRENGTH_INTERLACED
+                else if (strong) Anime90sFilterParams.GRAIN_STRENGTH_STRONG else Anime90sFilterParams.GRAIN_STRENGTH
             GLES30.glUniform1f(u.strength, if (step == GrainStep.BLEND) part else 0f)
             drawQuad(quadFbo)
             return grainTex[grainShown]
@@ -1088,11 +1142,24 @@ class LightVideoView(
             drawQuad(quadFbo)
         }
 
-        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, bt709: Boolean) {
+        /** FEAT-101 — variante « Fort » ; 0 si le shader est refusé : grain normal. */
+        private fun strongProgram(vertical: Boolean): Int {
+            (if (vertical) strongVerticalProg else strongProg)?.let { return it }
+            var text = withDefine(withDefine(loadAsset("shaders/anime90s_source.frag"), "WIDE"), "STRONG")
+            if (vertical) text = withDefine(text, "VERTICAL")
+            val p = linkProgram(loadAsset("shaders/light_vertex.vert"), text)
+            if (p == 0) LightLog.w("Grain fort : shader refusé, grain normal")
+            if (vertical) { strongVerticalProg = p; if (p != 0) uAStrongVertical = SourceUniforms(p) }
+            else { strongProg = p; if (p != 0) uAStrong = SourceUniforms(p) }
+            return p
+        }
+
+        private fun drawAnime90sSource(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, bt709: Boolean, strongGrain: Boolean) {
             val wide = interlaced && animeWideProg != 0
             val sharpen = if (interlaced || animeVerticalProg == 0) 0f else fields?.softEdges?.strength ?: 0f
-            val u = (if (wide) uAWide else if (sharpen > 0f) uAVertical else uASrc) ?: return
-            GLES30.glUseProgram(if (wide) animeWideProg else if (sharpen > 0f) animeVerticalProg else animeSrcProg)
+            val strong = if (strongGrain) strongProgram(sharpen > 0f) else 0
+            val u = (if (strong != 0) (if (sharpen > 0f) uAStrongVertical else uAStrong) else if (wide) uAWide else if (sharpen > 0f) uAVertical else uASrc) ?: return
+            GLES30.glUseProgram(if (strong != 0) strong else if (wide) animeWideProg else if (sharpen > 0f) animeVerticalProg else animeSrcProg)
             if (sharpen > 0f) GLES30.glUniform1f(u.vertical, sharpen * Anime90sFilterParams.VERTICAL_SHARPEN)
             GLES30.glUniformMatrix4fv(u.mat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -1100,7 +1167,7 @@ class LightVideoView(
             GLES30.glUniform1i(u.tex, 0)
             GLES30.glUniform2f(u.size, sw.toFloat(), sh.toFloat())
             GLES30.glUniform2f(u.step, 1f / sw, 1f / sh)
-            GLES30.glUniform1f(u.deblock, Anime90sFilterParams.DEBLOCK_STRENGTH)
+            GLES30.glUniform1f(u.deblock, if (strong != 0 && interlaced) 0f else Anime90sFilterParams.DEBLOCK_STRENGTH)
             GLES30.glUniform1f(u.deband, Anime90sFilterParams.DEBAND_STRENGTH)
             GLES30.glUniform1f(u.chroma, Anime90sFilterParams.CHROMA_SHARPEN)
             GLES30.glUniform1i(u.useColor, 1)
@@ -1278,6 +1345,8 @@ class LightVideoView(
 
     companion object {
         private const val VSYNC_REFRESH_MS = 1000L
+        /** FEAT-102 — en pause, délai entre deux programmes préparés. */
+        private const val PREPARE_MS = 80L
         /** FEAT-045b — images remises en avance et pas encore dessinées ([FieldChooser.OUTPUT_BUFFERS] en tout). */
         private const val MAX_PENDING = 3 + FieldChooser.HELD
         private val COLOR_ONLY = intArrayOf(GLES30.GL_COLOR_ATTACHMENT0)

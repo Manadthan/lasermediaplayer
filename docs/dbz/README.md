@@ -114,6 +114,11 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Compression** (FEAT-100, `Anime 90s`, images entières) : `lmp_mpeg2_quant` donne le quantificateur de chaque macrobloc, porté par
   `supplementalData` du tampon (page web : à la suite des plans) jusqu'à `uQuant` d'`anime90s_source.frag` : bloc fin épargné, bloc grossier plus nettoyé.
   Tramage de la passe 2×, budget de repli de 40 ms en 576 lignes, `glInvalidateFramebuffer` avant chaque passe entière.
+- **Grain « Fort »** (FEAT-101, `Anime 90s`, appli Android ; réglage, fort au départ) : `anime90s_source.frag` compilé avec `#define WIDE` + `STRONG` : bords de blocs
+  effacés d'abord, puis lissage des aplats sur deux anneaux ; mélange dans le temps 0,68 au lieu de 0,60. Trop lent : grain normal, puis `Léger`. Page web : inchangée.
+- **Anime4K dans l'appli** (FEAT-102) : profil après `Anime 90s`, pour appareils plus puissants que la Tab S3. `Anime4kNets` (light-core) décrit les réseaux, `Anime4kChain` les
+  dessine ; shaders de Plus et de la page web copiés au build (`anime4kAssets`), licence MIT dans `assets/licenses/`. Un programme préparé par image, derrière `Anime 90s`.
+  Moyen → allégé → `Anime 90s` si l'appareil ne suit pas, niveau gardé ; « Complet » reste, même trop lent.
 - **Anime4K dans la page web** (FEAT-098, `light-web/` seul) : filtre proposé après `Anime 90s`, dont il reprend le débruitage, le nettoyage et les couleurs.
   Trois niveaux : moyen au départ (Restore + ×2, taille M, shaders de Plus), allégé (Restore M seul) puis `Anime 90s` si l'appareil ne suit pas ; complet
   (taille VL, `light-web/shaders/`) gardé même trop lent. Niveau au choix dans « Filtre ». Préparé un programme par image affichée, derrière le filtre d'avant ; le niveau qui a tenu est gardé par appareil.
