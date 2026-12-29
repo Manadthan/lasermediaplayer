@@ -178,6 +178,19 @@ test("horloge du son : lissée, retard du haut-parleur compté une fois, pause e
   c.set({ frame: 99_000, sample: 9_000, playing: false }); assert.equal(c.position(6, o), 9_000);
 });
 
+test("horloge du son : relevé du navigateur resté à zéro ou figé (iPad, Safari 17), l'heure avance quand même", () => {
+  for (const contextTime of [0, 0.5]) {
+    const c = new SoundClock(48_000, 0); c.set({ frame: 48_000 * 12, sample: 0, playing: true });
+    let worst = 0, before = -1;
+    for (let k = 0; k < 1_200; k++) {
+      const now = 12_000 + k * 16.67, p = c.position(now, { currentTime: Math.floor((now / 1000) * 375) / 375, contextTime, performanceTime: now - 2, latency: 0.0027 }) / 48;
+      assert.ok(p >= before, "jamais en arrière"); before = p;
+      if (k > 60) worst = Math.max(worst, Math.abs(p - (now - 12_000)));
+    }
+    assert.ok(worst < 10, `${contextTime} : ${worst.toFixed(1)} ms`);
+  }
+});
+
 test("VF ou JP TV d'après le nom du fichier", () => {
   for (const [name, n] of [["DBZ_103_FR_dragon_box.flac", "103 fr_vf"], ["DBZ 007 - VF.flac", "7 fr_vf"], ["DBZ 103 - Fuji - R2J DVD video synced.flac", "103 jp_broadcast_tv"], ["DBZ 104 - Ishikawa - R2J - Dragon Box FR.flac", "104 jp_broadcast_tv"],
     ["DBZ 5 - Tokai.flac", "5 jp_broadcast_tv"], ["DB103 - DBOX video synced.flac", null], ["DB 103 - Fuji - R2J.flac", null], ["DBZ_103.flac", null], ["DBGT_01_FR.flac", "GT 1 fr_vf"], ["DBGT_065_FR.flac", null],

@@ -106,6 +106,17 @@ test("synchro sur 25 s : écart image/son, sauts dans la réserve sans relecture
   await s.close();
 });
 
+test("iPad, Safari 17 : heure du haut-parleur restée à zéro, l'image suit quand même le son", { skip, timeout: 90_000 }, async () => {
+  const s = await session({ mbit: 25 }), { page } = s;
+  await page.addInitScript(() => { AudioContext.prototype.getOutputTimestamp = () => ({ contextTime: 0, performanceTime: performance.now() }); });
+  await page.reload(); await page.click('#iso-list button[aria-label*="Vol. 18"]'); await page.click("text=Épisode 103");
+  await s.until("15 s", async () => (await s.seconds()) >= 15, 45_000);
+  await page.evaluate(() => document.getElementById("quit")!.click());
+  const j = await s.journal(), [, shown, lost] = /BILAN.*?(\d+) images affichées, (\d+) perdues/.exec(j)!.map(Number);
+  assert.ok(!/mise en mémoire à/.test(j), j); assert.ok(shown! > 250 && lost! <= 0.02 * shown!, `${lost} perdues sur ${shown! + lost!}`);
+  assert.deepEqual(s.errors, []); await s.close();
+});
+
 test("fichier qui n'est pas un DVD : message clair", { skip, timeout: 30_000 }, async () => {
   const s = await session({ mbit: 100, garbage: true });
   await s.until("message", async () => /pas un ISO de DVD/.test(await s.page.textContent("#notice")));
