@@ -48,6 +48,11 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(STRONG_GRAIN) != "0"
         set(v) { store.put(STRONG_GRAIN, if (v) "1" else "0") }
 
+    /** FEAT-103 — passer à un filtre plus léger quand des images manquent ; vrai par défaut. */
+    var autoFallback: Boolean
+        get() = store.get(AUTO_FALLBACK) != "0"
+        set(v) { store.put(AUTO_FALLBACK, if (v) "1" else "0") }
+
     /** FEAT-030e Q1 — proportions : SMPTE par défaut, ou Brutes. */
     var aspectMode: AspectMode
         get() = store.get(ASPECT_MODE)?.let { s -> AspectMode.values().firstOrNull { it.name == s } } ?: AspectMode.SMPTE
@@ -133,6 +138,7 @@ class LightSettings(private val store: KeyValueStore) {
         const val IMAGE_PROFILE = "image_profile"
         const val ANIME4K_LEVEL = "anime4k_level"
         const val STRONG_GRAIN = "strong_grain"
+        const val AUTO_FALLBACK = "auto_fallback"
         const val ASPECT_MODE = "aspect_mode"
         const val SHADERS_ENABLED = "shaders_enabled"
         const val DIAG_PACED = "diag_paced_display"

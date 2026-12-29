@@ -1947,7 +1947,7 @@ class MainActivity : Activity() {
         }
         // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger / Anime 90s) si shaders GPU activés
         val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
-            LightVideoView(this, settings.imageProfile, settings.aspectMode, settings.anime4kLevel, settings.strongGrain, diagLowBudget = settings.diagLowBudget, pacedDisplay = settings.pacedDisplay, displayAspect = aspect) { msg ->
+            LightVideoView(this, settings.imageProfile, settings.aspectMode, settings.anime4kLevel, settings.strongGrain, settings.autoFallback, diagLowBudget = settings.diagLowBudget, pacedDisplay = settings.pacedDisplay, displayAspect = aspect) { msg ->
                 // FEAT-102 S4 : le niveau qui tient sur cet appareil est gardé pour les lectures suivantes
                 (glView as? LightVideoView)?.let { settings.anime4kLevel = it.activeLevel }
                 notice.text = msg
@@ -2622,6 +2622,14 @@ class MainActivity : Activity() {
                     show()
                 }
             }
+            // FEAT-103 S2 : sans repli, le filtre choisi reste quelles que soient les performances
+            if (lv.activeProfile != ImageProfile.PURIST) addChoiceChip("Repli automatique : ${if (lv.autoFallback) "Oui" else "Non"}", lv.autoFallback) {
+                settings.autoFallback = !lv.autoFallback
+                lv.autoFallback = settings.autoFallback
+                LightLog.i("Repli automatique à chaud : ${if (settings.autoFallback) "oui" else "non"}")
+                choicesScroll.visibility = View.GONE
+                show()
+            }
             for (mode in AspectMode.values()) {
                 addChoiceChip(mode.label, mode == lv.activeAspectMode) {
                     settings.aspectMode = mode
@@ -2922,6 +2930,10 @@ class MainActivity : Activity() {
         body.addView(text("Niveau d'Anime4K (appareils puissants) :", 16f))
         choices(*Anime4kLevel.entries.map { it.label to (it == settings.anime4kLevel) }.toTypedArray()) { i ->
             settings.anime4kLevel = Anime4kLevel.entries[i]; LightLog.i("Réglage Anime4K : ${settings.anime4kLevel.label.lowercase()}")
+        }
+        body.addView(text("Repli automatique (filtre plus léger quand des images manquent) :", 16f))
+        choices("Oui" to settings.autoFallback, "Non, garder le filtre choisi" to !settings.autoFallback) { i ->
+            settings.autoFallback = i == 0; LightLog.i("Réglage repli automatique : ${if (i == 0) "oui" else "non"}")
         }
         section("Proportions")
         choices(*AspectMode.values().map { it.label to (it == settings.aspectMode) }.toTypedArray()) { i ->

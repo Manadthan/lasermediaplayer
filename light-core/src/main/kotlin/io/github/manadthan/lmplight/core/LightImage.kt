@@ -338,6 +338,8 @@ data class RenderReport(
  * palier (`Anime4K moyen → allégé → Anime 90s, grain fort → normal → Léger → Puriste`) :
  * - si > 2 % des images dépassent le budget sur une fenêtre de 25 s (au moins [MIN_FRAMES] mesures), en temps de rendu
  *   du fil GL ([record]) **ou** en temps GPU ([recordGpu]), descente d'un cran avec un message (une fois par palier) ;
+ * - FEAT-103 : ces temps ne suffisent pas (le GPU ralentit de lui-même quand il a le temps) : il faut aussi que des images manquent à
+ *   l'écran (plus de 2 % remplacées, ou plus de 5 % d'intervalles irréguliers). [autoFallback] faux : jamais de repli pour lenteur ;
  * - ligne `Rendu bilan` au format lu par `./lab.sh rp6-report` (`RENDER_RE`, `GPU_RE`, `CPU_RE`).
  *
  * Les temps GPU arrivent plusieurs images plus tard : chacun porte l'[epoch] de son image, et une mesure prise avant
@@ -370,7 +372,11 @@ class RenderGovernor(
     private var replaced = 0
 
     private var redrawn = 0
-    private var afterRedraw = false
+    @Volatile private var afterRedraw = false
+    /** FEAT-103 — images remplacées par la faute du filtre : ni en préparation, ni derrière une image redessinée. */
+    private var missed = 0
+    /** FEAT-103 S2 — réglage du PE : faux, le filtre choisi reste, même trop lent. Un shader refusé change toujours de filtre. */
+    @Volatile var autoFallback: Boolean = true
 
     /**
      * FEAT-046 — un dessin commence ; vrai : il compte dans le bilan et pour le repli. Une image redessinée (curseur « Avant / Après »,
@@ -399,14 +405,16 @@ class RenderGovernor(
     }
 
     /** FEAT-044 S5 — image remise à la vue ; [replacedPrevious] : la précédente n'avait pas encore été dessinée. */
-    @Synchronized fun recordReceived(replacedPrevious: Boolean) {
+    @Synchronized fun recordReceived(replacedPrevious: Boolean, preparing: Boolean = false) {
         received++
-        if (replacedPrevious) replaced++
+        if (!replacedPrevious) return
+        replaced++
+        if (!preparing && !afterRedraw) missed++
     }
 
     private fun clearWindow() {
         renderMs.clear(); cpuMs.clear(); gpuFrames.clear()
-        lateCount = 0; deinterlacedCount = 0; received = 0; replaced = 0; redrawn = 0
+        lateCount = 0; deinterlacedCount = 0; received = 0; replaced = 0; missed = 0; redrawn = 0
     }
 
     private fun switchTo(newProfile: ImageProfile) {
@@ -470,8 +478,18 @@ class RenderGovernor(
         return String.format(Locale.ROOT, "Profil %s indisponible (%s) : bascule vers %s.", prev.label, reason, target.label)
     }
 
-    /** Clôture la fenêtre (toutes les ~25 s) ; renvoie null si aucune image mesurée. */
-    @Synchronized fun take(minFramesForFallback: Int = MIN_FRAMES, fieldCostMs: Double = 0.0): RenderReport? {
+    /** Des images manquent à l'écran ; vrai aussi quand rien ne le dit (images reçues non comptées, seuil de diagnostic). */
+    private fun picturesMissing(irregularPct: Double?): Boolean {
+        if (received == 0 || budgetMs == DIAGNOSTIC_LOW_BUDGET_MS) return true
+        val calm = redrawn * 100.0 <= received * FALLBACK_LATE_PCT      // curseur « Avant / Après » : l'irrégularité vient de lui
+        return missed * 100.0 / received > FALLBACK_LATE_PCT || (calm && irregularPct != null && irregularPct > IRREGULAR_PCT)
+    }
+
+    /**
+     * Clôture la fenêtre (toutes les ~25 s) ; renvoie null si aucune image mesurée. [irregularPct] : part d'intervalles irréguliers de la
+     * même période, null si le filtre a changé pendant qu'on la mesurait.
+     */
+    @Synchronized fun take(minFramesForFallback: Int = MIN_FRAMES, fieldCostMs: Double = 0.0, irregularPct: Double? = null): RenderReport? {
         val n = renderMs.size
         if (n == 0) return null
         fun q(l: List<Double>, p: Double) = l.sorted().let { it[((it.size - 1) * p).toInt()] }
@@ -507,15 +525,16 @@ class RenderGovernor(
         var fallback: String? = null
         val renderSlow = n >= minFramesForFallback && latePct > FALLBACK_LATE_PCT
         val gpuSlow = gpuTotals.size >= minFramesForFallback && gpuLatePct > FALLBACK_LATE_PCT
+        val slow = (renderSlow || gpuSlow) && autoFallback && picturesMissing(irregularPct)
         // FEAT-045 S6 : un choix de trame trop lent est arrêté d'abord ; le profil n'est jugé qu'à la fenêtre suivante
-        val fieldsOff = (renderSlow || gpuSlow) && fieldCostMs > FieldChooser.MAX_COST_MS
+        val fieldsOff = slow && fieldCostMs > FieldChooser.MAX_COST_MS
         if (fieldsOff) {
             fallback = String.format(Locale.ROOT, "Choix de trame trop lent (%.1f ms par image) : retour à la trame haute.", fieldCostMs)
         } else {
             val prev = name()
             // FEAT-102 S4 : « Complet » est un choix forcé, gardé même trop lent (comme la page web)
             val forced = profile == ImageProfile.ANIME4K && level == Anime4kLevel.FULL
-            if ((renderSlow || gpuSlow) && !forced && descend()) {
+            if (slow && !forced && descend()) {
                 fallback = String.format(
                     Locale.ROOT,
                     "Profil %s trop lent (%.1f %% de retard%s) : retour à %s.",
@@ -538,6 +557,8 @@ class RenderGovernor(
         /** Seuil bas de diagnostic (A8/A9 : vérifier le retour automatique sur l'appareil). */
         const val DIAGNOSTIC_LOW_BUDGET_MS = 0.5
         const val FALLBACK_LATE_PCT = 2.0
+        /** FEAT-103 — au-delà, l'affichage est irrégulier à l'œil (Tab S3 : 0 à 3 % en lecture fluide, 19 % ou plus en « Complet »). */
+        const val IRREGULAR_PCT = 5.0
         const val WINDOW_S = 25
         const val MIN_FRAMES = 60
     }
