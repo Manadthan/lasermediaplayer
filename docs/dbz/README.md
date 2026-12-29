@@ -146,6 +146,11 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Réglage `LightSettings.cdFolder` (« CD » ou le dossier qui le contient) : les CD ne sont alors cherchés que là. Tests : `CdLibraryTest`, `CdFlacTest`.
 - Coffret des films (FEAT-047) : `light-core/MovieBox.kt` nomme aussi les titres DVD sur la page du disque, dans le lecteur et dans
   « Reprendre ». Les films sont les premiers titres, seuls à dépasser 35 min ; sinon les titres gardent « Titre n ».
+- **Nom des épisodes des autres DVD (FEAT-107, Light et page web)** : `DiscTitles` (`light-core`) et `src/core/titles.ts` (`light-web`) lisent
+  la même table, `light-core/src/main/resources/io/github/manadthan/lmplight/core/disc-titles.json` : 59 disques, clé = `discId` (deux disques différents
+  peuvent porter la même étiquette). `titles` : n° de titre → nom ; `order` : ordre des épisodes s'il n'est pas celui du DVD ;
+  `episodes` et `starts` : chapitre où commence chaque épisode d'un titre qui contient tout le volume (Saint Seiya). Un disque ou un titre
+  absent garde « Titre n ». La clé de reprise reste le n° de titre. Tests : `DiscTitlesTest`, `titles.test.ts`, `pagetitles.test.ts`.
 - **Attentes inutiles (FEAT-054, Light)** : `AddressScout` (`light-core`) sonde IPv6 et IPv4 avant la première connexion à Google ;
   si IPv6 est muet, les connexions passent par un relais local limité aux serveurs Google (tunnel, chiffrement de bout en bout).
   Branché par `HttpRoute` (`plus-stream`), sans effet dans Plus. `LogWriter` écrit `light.log` sur un fil à part.

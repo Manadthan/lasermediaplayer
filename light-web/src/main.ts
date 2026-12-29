@@ -93,6 +93,7 @@ const logged = (e: Playable) => (e.kind === "title" ? `titre ${e.title}` : `épi
 function resumeText({ episode: e, file: f }: Saved) {
   if (e.kind === "us") return `Reprendre l'épisode ${e.number} de la ${US_NAME} à`;
   if (e.kind === "gt") return `Reprendre l'épisode ${e.number} de Dragon Ball GT à`;
+  if (e.detail) return `Reprendre ${pretty(f.name)}, ${e.name[0]!.toLowerCase()}${e.name.slice(1)}, à`;             // « Épisode 2 » ne dit pas de quelle série
   return e.kind === "title" ? `Reprendre ${e.name ? `« ${e.name} »` : `${pretty(f.name)}, titre ${e.title},`} à` : `Reprendre l'épisode ${e.number} à`;
 }
 const connected = () => token !== null && token.expiresAt > Date.now() + 30_000;
@@ -250,7 +251,7 @@ function showTitles(all: boolean) {
   allTitles = all;
   $("episodes").replaceChildren();
   for (const ep of episodes) if (all || !ep.minor) {
-    const parts = [labelEpisode(ep) + (ep.kind === "gt" ? ` — ${ep.name}` : "")];
+    const name = ep.kind === "gt" ? ep.name : ep.detail, parts = [labelEpisode(ep) + (name ? ` — ${name}` : "")];
     if (ep.kind === "title") parts.push(ep.ms < 60_000 ? `${Math.round(ep.ms / 1000)} s` : `${Math.round(ep.ms / 60_000)} min`);
     const tracks = tracksOf(ep).map((t) => labelOf(ep, t)), langs = [...langsOf(ep).map(upper), ...ep.dvdSubtitles.map((s) => s.label)];
     parts.push(...(tracks.length ? tracks : ["aucun son lisible ici"]), ...(langs.length ? [`ST ${langs.join(", ")}`] : []));
@@ -592,7 +593,7 @@ function trackPanel() {
 function chapterPanel() {
   const now = indexAt(starts, map.toVideo(presenter!.position));
   unfold("chapters");
-  row(...starts.map((s, i): Item => [`${chapterName(starts, i)} · ${clock(s)}`, i === now, () => { $("panel").hidden = true; jump(s); }]));
+  row(...starts.map((s, i): Item => [`${episode?.chapterNames?.[i + 1] ?? chapterName(starts, i)} · ${clock(s)}`, i === now, () => { $("panel").hidden = true; jump(s); }]));
 }
 const sleep = new Sleep();
 function sleepPanel() {

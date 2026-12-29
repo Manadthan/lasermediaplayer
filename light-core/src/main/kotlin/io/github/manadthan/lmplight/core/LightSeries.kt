@@ -415,9 +415,9 @@ object ResumeShelf {
                 ?: item.progressKeys.firstNotNullOfOrNull { resumes.get(it) }
                 ?: return@mapNotNull null
             if (last != null && last.episode == point.episode) last.copy(positionMs = point.positionMs, trackId = point.trackId,
-                title = if (item.gt != null || item.us != null || item.box != null) item.refOf(point.episode).label else last.title)   // « Titre 7 » gardé par une version plus ancienne
+                title = if (item.gt != null || item.us != null || item.box != null || DiscTitles.of(discId) != null) item.refOf(point.episode, discId).label else last.title)   // « Titre 7 » gardé par une version plus ancienne
             else LastPlayed(item.iso.key, item.iso.name, item.volume, discId, point.episode,
-                item.refOf(point.episode).label, point.positionMs, 0L, point.trackId, 0L)
+                item.refOf(point.episode, discId).label, point.positionMs, 0L, point.trackId, 0L)
         }.sortedByDescending { it.updatedAtMs }
     }
 }

@@ -14,7 +14,7 @@ class MovieBoxTest {
     private fun title(n: Int, ms: Long) = GenericTitle(n, 5, ms, emptyList(), 16f / 9f, false)
     private val box1 = MovieBox.find("DSSD10371")!!
 
-    /** Vrais en-têtes des 8 disques (hors Git) : chaque film nomme le bon titre, les bonus gardent « Titre n ». */
+    /** Vrais en-têtes des 8 disques (hors Git) : chaque film nomme le bon titre, les bonus ont le nom relevé dans les menus (FEAT-107). */
     @Test fun realDiscs() {
         val dir = File(System.getenv("MEDIA_DIR") ?: "/home/user/lab-media", "films")
         assumeTrue("en-têtes des disques de films absents", File(dir, "DSSD10371.entetes.iso").isFile)
@@ -23,8 +23,8 @@ class MovieBoxTest {
                 val d = LightDisc.open(src, "quelconque.iso")
                 assertNull(d.filmProblem); assertFalse(d.known().plain); assertTrue(d.episodes.isEmpty())
                 assertEquals("Dragon Ball, les films, disque $n", d.shelfName)
-                val (films, rest) = d.allTitles().partition { it.film != null }
-                assertTrue(rest.isNotEmpty()); rest.forEach { assertEquals("Titre ${it.title}", it.ref.label) }
+                val (films, rest) = d.allTitles().partition { it.title <= d.filmDisc!!.films.size }
+                assertTrue(rest.isNotEmpty()); rest.forEach { assertEquals(DiscTitles.of(d.discId)!!.titles[it.title]?.full ?: "Titre ${it.title}", it.ref.fullLabel) }
                 println("Films disque $n : " + films.joinToString { "T${it.title} ${it.ref.label} ${it.durationLabel}" })
                 films.map { it.ref.label }
             }
@@ -53,7 +53,8 @@ class MovieBoxTest {
             return ResumeShelf.build(items, store).single().title
         }
         assertEquals("Le Château du démon", shelfTitle(2, false))
-        assertEquals("Titre 5", shelfTitle(5, false))
+        assertEquals("Résumé en images : La Légende de Shenron", shelfTitle(5, false))
+        assertEquals("Titre 12", shelfTitle(12, false))
         assertEquals("Titre 2", shelfTitle(2, true))
     }
 }

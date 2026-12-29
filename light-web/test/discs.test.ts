@@ -57,7 +57,7 @@ test("FEAT-074 A1 : genre, épisodes, titres, sons, cellules des disques = light
       return;
     }
     assert.equal(d.problem, null, name); assert.equal(d.episodes.length, want.length);
-    assert.deepEqual(d.episodes.map((e) => e.name), want.map((t) => t[8] ?? ""), name);
+    assert.deepEqual(d.episodes.map((e) => [e.name, e.detail ?? "", Object.entries(e.chapterNames ?? {}).map(([c, n]) => `${c}=${n}`).join("|")]), want.map((t) => [t[8] ?? "", t[12] ?? "", t[13] ?? ""]), name);
     if (film !== "null") assert.equal(d.name, `Dragon Ball, les films, disque ${film}`);
     // montrés : ceux de Light, moins les jumeaux d'un titre d'avant : mêmes cellules, à des cellules d'une demi-seconde près
     const same = (a: string[], b: string[]) => { const [x, y] = [a[9]!.split(" "), b[9]!.split(" ")].sort((p, q) => q.length - p.length); let k = 0; for (const c of x!) if (c === y![k]) k++; return k === y!.length; };
