@@ -126,8 +126,9 @@ class WebReferenceTest {
                 for (t in d.allTitles()) {
                     val sounds = t.audioTracks.joinToString(" ") { "${it.lang}:${if (it.codec == DvdAudioCodec.AC3) it.streamId else 0}" }
                     val cells = runCatching { d.cells(t.ref) }.getOrDefault(emptyList()).joinToString(" ") { "${it.firstSector}:${it.lastVobuStart}:${it.lastSector}" }
-                    w.write("title\t${t.title}\t${t.chapters}\t${t.durationMs}\t${t.aspect}\t${t.isPal}\t$sounds\t${d.dvdSpuTracks(t.ref).joinToString(" ") { it.lang }}\t${t.title in shown}\t${t.film.orEmpty()}\t$cells\t" +
-                        "${d.dvdSpuTracks(t.ref).joinToString(" ") { "${it.lang}:${it.streamId}" }}\t${d.spuClutOf(t.ref).joinToString(" ") { (it.toLong() and 0xFFFFFFFFL).toString() }}\n")
+                    w.write("title\t${t.title}\t${t.chapters}\t${t.durationMs}\t${t.aspect}\t${t.isPal}\t$sounds\t${d.dvdSpuTracks(t.ref).joinToString(" ") { it.lang }}\t${t.title in shown}\t${t.name.orEmpty()}\t$cells\t" +
+                        "${d.dvdSpuTracks(t.ref).joinToString(" ") { "${it.lang}:${it.streamId}" }}\t${d.spuClutOf(t.ref).joinToString(" ") { (it.toLong() and 0xFFFFFFFFL).toString() }}\t" +
+                        "${t.detail.orEmpty()}\t${(1..t.chapters).mapNotNull { c -> d.chapterName(t.ref, c)?.let { "$c=$it" } }.joinToString("|")}\n")
                 }
             }
         }

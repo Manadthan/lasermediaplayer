@@ -4,6 +4,7 @@
  */
 import { md5 } from "./md5.ts";
 import { FILMS_NAME, filmDisc, filmProblem, FIRST_TITLE, GT_BONUS, GT_NAME, gtDisc, gtEpisodes, gtProblem, gtTitle, isGt, isKai, type TitleInfo } from "./series.ts";
+import { chapterNames, namesOf, sorted } from "./titles.ts";
 import { isComplete, isLong, US_KEY, US_NAME, usDisc, usLayout, type Part, type UsTitle } from "./us.ts";
 import { ascii, be16, be32, DiscError, le32, SECTOR, u8, type ByteSource } from "./bytes.ts";
 
@@ -19,9 +20,9 @@ export interface Cell {
 }
 /**
  * Épisode ou titre à lire ; [title] : son n° sur le DVD, unique sur le disque ; un épisode de la Dragon Box US est une [part] d'un titre, et a une clé à lui. [number] : n° d'épisode, ou de titre si [kind] est « title ».
- * [name] : titre de l'épisode ou du film ; [ms] : durée de l'IFO (0 : non lue) ; [minor] : court, ou jumeau d'un autre ; [next] : titre à enchaîner.
+ * [name] : titre de l'épisode ou du film ; pour un titre d'un disque relevé (FEAT-107), « Épisode 2 », [detail] son nom, [chapterNames] ceux des chapitres où commence un épisode ; [ms] : durée de l'IFO (0 : non lue) ; [minor] : court, ou jumeau d'un autre ; [next] : titre à enchaîner.
  */
-export interface Episode { kind: "dbz" | "gt" | "us" | "title"; number: number; title: number; name: string; ms: number; minor: boolean; next: number | null; part?: Part }
+export interface Episode { kind: "dbz" | "gt" | "us" | "title"; number: number; title: number; name: string; ms: number; minor: boolean; next: number | null; part?: Part; detail?: string; chapterNames?: Record<number, string> }
 /** Sous-titres dessinés du DVD : sous-flux, langue. */
 export interface DvdSpu { stream: number; lang: string }
 /** Ce que l'IFO dit d'un titre. */
@@ -103,13 +104,15 @@ export class Disc {
       if (titles.some(isComplete)) decoys = new Set(titles.filter((t) => isLong(t) && !isComplete(t)).map((t) => t.title));
     }
     if (box && !(this.problem = filmProblem(box.films, all))) this.name = `${FILMS_NAME}, disque ${box.number}`;
-    const known: { ms: number; key: string }[] = [], firsts = new Map<number, string[]>();
-    for (const t of all) {
+    const known: { ms: number; key: string }[] = [], firsts = new Map<number, string[]>(), names = namesOf(await this.id());
+    for (const t of sorted(names, all)) {
       const cells = await this.raw(t.title), key = cells.filter((c) => c.ms >= 1000).map((c) => c.first).join(" ");
       firsts.set(t.title, key.split(" "));
       const twin = known.some((k) => k.key === key && Math.abs(k.ms - t.ms) <= 1000);
       known.push({ ms: t.ms, key });
-      this.episodes.push({ kind: "title", number: t.title, title: t.title, name: (box && !this.problem && box.films[t.title - 1]) || "", ms: t.ms, minor: twin || decoys.has(t.title) || t.ms < SHOWN_MS, next: null });
+      const [label, detail] = names?.titles[t.title] ?? [], chapters = chapterNames(names, t.title);
+      this.episodes.push({ kind: "title", number: t.title, title: t.title, name: label ?? ((box && !this.problem && box.films[t.title - 1]) || ""), ms: t.ms, minor: twin || decoys.has(t.title) || t.ms < SHOWN_MS, next: null,
+        ...(detail ? { detail } : {}), ...(chapters ? { chapterNames: chapters } : {}) });
     }
     if (this.episodes.every((e) => e.minor)) for (const e of this.episodes) e.minor = false;
     // enchaînés : deux titres longs qui se suivent dans la liste, sauf si le 2e est déjà dans le 1er (« tout lire »)

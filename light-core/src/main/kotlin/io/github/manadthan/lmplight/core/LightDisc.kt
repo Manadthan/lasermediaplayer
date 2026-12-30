@@ -20,17 +20,17 @@ data class Cell(val firstSector: Long, val lastVobuStart: Long, val lastSector: 
  * la progression ; FEAT-052 : pour Dragon Ball GT, c'est le n° de titre DVD et [gt] est le n° d'épisode (voir [GtBox]).
  */
 data class EpisodeRef(val episode: Int, val title: Int, val chapters: IntRange? = null, val generic: Boolean = false, val gt: Int? = null,
-    /** Nom du film (coffret [MovieBox]). */
-    val film: String? = null,
+    /** Nom du titre d'un DVD quelconque ([DiscTitles]), ou du film (coffret [MovieBox]) ; [detail] : nom de l'épisode (FEAT-107). */
+    val name: String? = null, val detail: String? = null,
     /** FEAT-062 : n° d'épisode d'un disque Dragon Box US ([episode] est alors une clé à part, voir [UsBox]). */
     val us: Int? = null,
     /** FEAT-062 : cellules à ne pas lire au début de [chapters] (avant le générique). */
     val skipCells: Int = 0) {
     /** N° d'épisode montré et cherché dans les noms de fichiers. */
     val number: Int get() = gt ?: us ?: episode
-    val label: String get() = if (generic) film ?: "Titre $title" else "Épisode $number"
-    /** « Épisode 5 — titre » (GT), sinon [label]. */
-    val fullLabel: String get() = gt?.let(GtBox::titleOf)?.let { "$label — $it" } ?: label
+    val label: String get() = if (generic) name ?: "Titre $title" else "Épisode $number"
+    /** « Épisode 5 — nom de l'épisode », sinon [label]. */
+    val fullLabel: String get() = (gt?.let(GtBox::titleOf) ?: detail)?.let { "$label — $it" } ?: label
 }
 
 /** FEAT-035 — un titre d'un DVD générique (hors catalogue DBZ), avec sa durée BCD, ses chapitres, son audio et son ratio. */
@@ -41,9 +41,10 @@ data class GenericTitle(
     val audioTracks: List<DvdAudioTrack>,
     val aspect: Float,
     val isPal: Boolean,
-    val film: String? = null,
+    val name: String? = null,
+    val detail: String? = null,
 ) {
-    val ref: EpisodeRef get() = EpisodeRef(episode = title, title = title, chapters = null, generic = true, film = film)
+    val ref: EpisodeRef get() = EpisodeRef(episode = title, title = title, chapters = null, generic = true, name = name, detail = detail)
     val durationLabel: String get() = "${durationMs / 60_000} min"
 }
 
@@ -162,10 +163,17 @@ class LightDisc private constructor(
         }
     }
 
-    /** FEAT-035 — tous les titres du DVD (sans filtrage), avec durée BCD, chapitres, pistes audio et ratio. */
+    /** FEAT-107 — noms relevés sur ce disque, ou null. */
+    private val names: DiscTitles.Disc? by lazy { DiscTitles.of(discId) }
+
+    /** FEAT-107 — épisode qui commence au chapitre [chapter] (à partir de 1) du titre [ref], ou null. */
+    fun chapterName(ref: EpisodeRef, chapter: Int): String? = if (ref.generic) names?.chapters?.get(ref.title)?.get(chapter)?.full else null
+
+    /** FEAT-035 — tous les titres du DVD (sans filtrage), avec durée BCD, chapitres, pistes audio et ratio ; FEAT-107 : nommés, dans l'ordre des épisodes. */
     fun allTitles(): List<GenericTitle> {
-        val films = filmDisc?.films ?: return readTitles()
-        return readTitles().map { it.copy(film = films.getOrNull(it.title - 1)) }
+        val films = filmDisc?.films.orEmpty()
+        val all = readTitles().map { t -> names?.titles?.get(t.title).let { t.copy(name = it?.label ?: films.getOrNull(t.title - 1), detail = it?.detail) } }
+        return names?.sorted(all) { it.title } ?: all
     }
 
     private fun readTitles(): List<GenericTitle> = vmg.titles.mapIndexedNotNull { idx, t ->

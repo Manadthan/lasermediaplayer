@@ -1689,14 +1689,14 @@ class MainActivity : Activity() {
             val langs = vf + t.audioTracks.filter { it.codec.supported }.joinToString(" · ") { it.label }.ifEmpty { "aucune piste audio supportée" }
             val ratio = if (t.aspect > 1.5f) "16:9" else "4:3"
             val st = iso?.let { subtitlesOf(t.ref, it, media).keys }.orEmpty()
-            "${t.ref.label} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs" +
+            "${t.ref.fullLabel} (${t.durationLabel}, ${t.chapters} chap., $ratio)" + (status?.let { " — $it" } ?: "") + "\n$langs" +
                 if (st.isEmpty()) "" else " · ST " + st.joinToString(" ") { EpisodeSubtitles.label(it) }
         }
         val lv = list(col, labels) { i -> openEpisode(shown[i].ref, resumes?.get(shown[i].title)) }
         lv.setOnItemLongClickListener { _, _, i, _ ->
             val t = shown[i]
             val p = resumes?.get(t.title)
-            val c = page(t.ref.label)
+            val c = page(t.ref.fullLabel)
             if (p != null) c.addView(button(p.label) { openEpisode(t.ref, p) })
             c.addView(button("Depuis le début") { openEpisode(t.ref, null) })
             c.addView(button("Retour") { showEpisodes() })
@@ -2573,7 +2573,8 @@ class MainActivity : Activity() {
             choices.removeAllViews(); choicesKind = "chap"
             val currentIdx = ch.indexAt(pl.positionMs)
             ch.startsMs.forEachIndexed { idx, startMs ->
-                addChoiceChip("Ch. ${idx + 1} · ${Jumps.clock(startMs)}", idx == currentIdx) {
+                val name = playing?.ref?.let { disc?.chapterName(it, idx + 1) } ?: "Ch. ${idx + 1}"     // FEAT-107 S4
+                addChoiceChip("$name · ${Jumps.clock(startMs)}", idx == currentIdx) {
                     choicesScroll.visibility = View.GONE
                     pl.seekTo(startMs, JumpKind.SLIDER)
                     render(startMs)

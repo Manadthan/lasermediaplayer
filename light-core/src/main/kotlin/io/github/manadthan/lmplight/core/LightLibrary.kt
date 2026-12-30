@@ -53,12 +53,13 @@ data class LibraryItem(val iso: CloudIso, val title: String, val volume: Int?, v
         else -> VolumeProgress.DVD_TITLES
     }
 
-    /** L'épisode ou le titre de clé [key]. */
-    fun refOf(key: Int): EpisodeRef =
+    /** L'épisode ou le titre de clé [key] ; [discId] : celui de l'historique si le disque n'a pas été ouvert sur cet appareil. */
+    fun refOf(key: Int, discId: String? = known?.discId): EpisodeRef =
         if (us != null) (if (key in us.keys) UsBox.refOf(key) else EpisodeRef(key, key, generic = true))   // « Titre 14 » lu avant FEAT-062
         else if (recognized && volume == null) GtBox.refs(gt!!).firstOrNull { it.episode == key } ?: EpisodeRef(key, key, generic = true)
-        else EpisodeRef(key, key, generic = generic,
-            film = box?.takeIf { known?.plain != true }?.films?.getOrNull(key - 1))
+        else DiscTitles.of(discId)?.titles?.get(key).let { n ->
+            EpisodeRef(key, key, generic = generic, name = n?.label ?: box?.takeIf { known?.plain != true }?.films?.getOrNull(key - 1), detail = n?.detail)
+        }
 
     /** « Vol. 18 » / nom de l'ISO. */
     val caption: String get() = volume?.let { "Vol. $it" }

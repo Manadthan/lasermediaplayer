@@ -57,15 +57,15 @@ test("FEAT-074 A6 : accueil par groupe, listes de titres, disques refusés", { s
   assert.equal(gt[0], "Épisode 1 — Les mystérieuses Dragon Balls apparaissent !! Goku redevient un enfant !? · VF · Japonais (DVD) · ST FR"); assert.match(gt[1]!, /^Épisode 2 — .* · Japonais \(DVD\)$/);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-074-gt.png"), fullPage: true });
   await page.click("#back"); await enter(s, "Disque 4"); assert.equal(await page.textContent("#disc-name"), "Dragon Ball, les films, disque 4");
-  const films = await labels(s, "#episodes"); assert.deepEqual(films.slice(0, 2), ["Cent mille guerriers de métal · 46 min · Japonais (DVD) · ST FR", "L'Offensive des cyborgs · 46 min · Japonais (DVD)"]); assert.match(films[2]!, /^Titre 4 · \d+ min · Japonais \(DVD\)$/);
+  const films = await labels(s, "#episodes"); assert.deepEqual(films.slice(0, 2), ["Cent mille guerriers de métal · 46 min · Japonais (DVD) · ST FR", "L'Offensive des cyborgs · 46 min · Japonais (DVD)"]); assert.match(films[2]!, /^Génériques sans texte : Cent mille guerriers de métal · \d+ min · Japonais \(DVD\)$/);
   await page.click("#back"); await enter(s, "DBZ Kai");
-  assert.ok((await labels(s, "#episodes")).includes("Titre 6 · 22 min · Français (DVD) · Japonais (DVD) · ST FR (DVD)"));
+  assert.ok((await labels(s, "#episodes")).includes("Épisode 1 — Le début du combat ! Le retour de Son Goku ! · 22 min · Français (DVD) · Japonais (DVD) · ST FR (DVD)"));
   await page.click("#back"); await enter(s, "Spin City"); assert.equal(await page.textContent("#disc-name"), "SPIN CITY SEASON 1 DISC 1");
-  const spin = await labels(s, "#episodes"); assert.deepEqual(spin.slice(0, 2), ["Titre 1 · 22 min · Anglais (DVD) 1 · Anglais (DVD) 2 · Anglais (DVD) 3", "Titre 3 · 22 min · Anglais (DVD)"]); assert.equal(spin.length, 10);
+  const spin = await labels(s, "#episodes"); assert.deepEqual(spin.slice(0, 2), ["Épisode 1 — Pilot · 22 min · Anglais (DVD) 1 · Anglais (DVD) 2 · Anglais (DVD) 3", "Épisode 2 — The Great Pretender · 22 min · Anglais (DVD)"]); assert.equal(spin.length, 10);
   await page.click("#all-titles"); assert.equal((await labels(s, "#episodes")).length, 15); assert.ok(await page.isHidden("#all-titles"));
   await page.click("#back"); await page.click('[aria-label*="Un Jeu"]'); await s.until("refus", async () => /pas un ISO de DVD/.test(await page.textContent("#notice")));
-  await enter(s, "Essai"); await s.start(/^Titre 3/); await s.until("chiffré", async () => /encore chiffré/.test(await page.textContent("#message")), 30_000);
-  await s.tap("quit"); await page.click("#back"); await enter(s, "Spin City"); await s.start(/^Titre 3/); await s.heard("un autre disque après les refus");
+  await enter(s, "Essai"); await s.start(/^Épisode 2 /); await s.until("chiffré", async () => /encore chiffré/.test(await page.textContent("#message")), 30_000);
+  await s.tap("quit"); await page.click("#back"); await enter(s, "Spin City"); await s.start(/^Épisode 2 /); await s.heard("un autre disque après les refus");
   const j = await s.journal(); assert.ok(!/essai|UN_JEU|\.iso|\.flac/i.test(j.replace(/disque \S+ ouvert/g, "")), j);
   assert.deepEqual(s.errors, []); await s.close();
 });
@@ -87,7 +87,7 @@ test("FEAT-074 A5, A6 : épisode de GT en VF calée sur le disque, sous-titres, 
 
 test("FEAT-074 A5 : Kai en PAL 16:9, français et japonais, avant et après un saut", { skip, timeout: 150_000 }, async () => {
   const mid = await middle(KAI, 6), s = await session({ mbit: 25, library: library(), first: null }), { page } = s, names = ["Français (DVD)", "Japonais (DVD)"];
-  await page.waitForSelector("#iso-list button"); await enter(s, "DBZ Kai"); await s.start(/^Titre 6/); await s.heard("français d'abord"); assert.equal(await page.textContent("#track"), `Piste : ${names[0]}`);
+  await page.waitForSelector("#iso-list button"); await enter(s, "DBZ Kai"); await s.start(/^Épisode 1 /); await s.heard("français d'abord"); assert.equal(await page.textContent("#track"), `Piste : ${names[0]}`);
   assert.ok(Math.abs((await shape(s)) - 16 / 9) < 0.0178, `${await shape(s)}`);
   if (process.env.SHOT) { await page.waitForTimeout(3000); await page.screenshot({ path: process.env.SHOT.replace(".png", "-074-kai.png") }); }
   await s.track(names[1]!); await s.heard("japonais"); await page.waitForTimeout(1500); await s.track(names[0]!); await s.heard("français"); await page.waitForTimeout(1500);
@@ -113,12 +113,12 @@ test("FEAT-074 A5, A6 : film et sous-titres du titre ; Spin City, titre suivant,
   await s.slide(mid.part + 5); await s.until("saut", async () => (await s.seconds()) > mid.at); await s.heard("film au milieu"); await s.until("sous-titre du film", async () => /^FILM n° \d+$/.test(await page.textContent("#subtitle")));
   await s.tap("track"); assert.equal(await page.textContent("#panel"), "Japonais (DVD)Pas d'autre piste pour ce titre."); await page.waitForTimeout(6_000); await s.tap("quit");
   assert.match(await page.textContent("#resume-button"), /^Reprendre « Cent mille guerriers de métal » à 2\d:/);
-  await page.click("#back"); await enter(s, "Spin City"); await s.start(/^Titre 1 /); await s.heard("titre 1"); await s.track("Anglais (DVD) 2"); await s.heard("2e son"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD) 2");
+  await page.click("#back"); await enter(s, "Spin City"); await s.start(/^Épisode 1 /); await s.heard("titre 1"); await s.track("Anglais (DVD) 2"); await s.heard("2e son"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD) 2");
   await s.tap("subtitles"); assert.match(await page.textContent("#panel"), /^Aucun sous-titre pour ce titre/); await s.tap("subtitles");
   assert.ok(Math.abs((await shape(s)) - 4 / 3) < 0.0134);
-  await s.slide(998); await s.until("carte", async () => /^Titre 3 dans/.test(await page.textContent("#message")), 30_000); await page.click("text=Lire maintenant"); await s.heard("titre 3"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD)");
+  await s.slide(998); await s.until("carte", async () => /^Épisode 2 dans/.test(await page.textContent("#message")), 30_000); await page.click("text=Lire maintenant"); await s.heard("titre 3"); assert.equal(await page.textContent("#track"), "Piste : Anglais (DVD)");
   await s.until("12 s", async () => (await s.seconds()) >= 12, 30_000); await s.tap("quit"); await page.reload();
-  await page.click("text=/Reprendre SPIN CITY SEASON 1 DISC 1, titre 3, à 0:1/"); await s.heard("reprise du titre 3"); await s.tap("quit");
+  await page.click("text=/Reprendre SPIN CITY SEASON 1 DISC 1, épisode 2, à 0:1/"); await s.heard("reprise du titre 3"); await s.tap("quit");
   // point de reprise écrit par la version d'avant
   await page.evaluate((id: string) => localStorage.setItem("lmp.saved", JSON.stringify({ file: { id, name: "DBGT_01.iso", size: Number(localStorage.getItem("n")) || 0 }, episode: { number: 1, title: 3, flacs: {}, dvd: 128, subtitles: {}, dvdSubtitles: [] }, position: 20 * 90_000, track: "dvd" })), "x3");
   await page.evaluate((n: number) => { const v = JSON.parse(localStorage.getItem("lmp.saved")!); v.file.size = n; localStorage.setItem("lmp.saved", JSON.stringify(v)); }, (await open(`${dir}/${GT}.iso`).then(async (f) => { const n = (await f.stat()).size; await f.close(); return n; })));
@@ -129,7 +129,7 @@ test("FEAT-074 A5, A6 : film et sous-titres du titre ; Spin City, titre suivant,
 test("FEAT-074 A7 : Kai et GT en VF, 3 × 25 s chacun sans image perdue", { skip, timeout: 240_000 }, async () => {
   const s = await session({ mbit: 40, library: library(), first: null }), { page } = s;
   await page.waitForSelector("#iso-list button");
-  for (const [name, title] of [["DBZ Kai", "Titre 6"], ["Dragon Ball GT, Disque 1", "Épisode 1 "]] as const) {
+  for (const [name, title] of [["DBZ Kai", "Épisode 1 "], ["Dragon Ball GT, Disque 1", "Épisode 1 "]] as const) {
     await enter(s, name);
     for (let k = 0; k < 3; k++) { await s.start(new RegExp(`^${title}`)); await s.heard(title); await s.until("25 s", async () => (await s.seconds()) >= 25, 60_000); await s.tap("quit"); }
     await page.click("#back");
