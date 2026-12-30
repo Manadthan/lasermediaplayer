@@ -1945,7 +1945,7 @@ class MainActivity : Activity() {
             background = LightStyle.roundedBg(this@MainActivity, LightPalette.HUD_PILL_BG, radiusDp = 20, strokeColor = LightPalette.BORDER)
             setPadding(dp(18), dp(8), dp(18), dp(8)); visibility = View.GONE
         }
-        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, Puriste / Léger / Anime 90s) si shaders GPU activés
+        // FEAT-030e : LightVideoView (GLES 3.0 : SMPTE, désentrelacement auto, filtres d'image) si shaders GPU activés
         val surface: SurfaceView = if (choice is VideoDecoderChoice.Integrated && settings.shadersEnabled) {
             LightVideoView(this, settings.imageProfile, settings.aspectMode, settings.anime4kLevel, settings.strongGrain, settings.autoFallback, diagLowBudget = settings.diagLowBudget, pacedDisplay = settings.pacedDisplay, displayAspect = aspect) { msg ->
                 // FEAT-102 S4 : le niveau qui tient sur cet appareil est gardé pour les lectures suivantes

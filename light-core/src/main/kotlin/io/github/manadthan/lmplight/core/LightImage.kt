@@ -3,17 +3,18 @@ package io.github.manadthan.lmplight.core
 import java.util.Locale
 import kotlin.math.abs
 
-/** Profil d'image de LMP Light, du plus simple au plus lourd : Puriste (défaut), Léger (FEAT-029b), Anime 90s (FEAT-036), Anime4K (FEAT-102). */
+/** Profil d'image de LMP Light, du plus simple au plus lourd : Puriste (défaut), Léger (FEAT-029b), Film / série (FEAT-106), Anime 90s (FEAT-036), Anime4K (FEAT-102). */
 enum class ImageProfile(val label: String) {
     PURIST("Puriste"),
     LIGHT("Léger"),
+    FILM("Film / série"),
     ANIME_90S("Anime 90s"),
     ANIME4K("Anime4K");
 
-    /** FEAT-036 Q4 — profil inférieur immédiat lors d'un repli automatique (`Anime 90s → Léger → Puriste`). */
+    /** FEAT-036 Q4 — profil inférieur immédiat lors d'un repli automatique (`Anime 90s → Léger → Puriste`, `Film / série → Léger`). */
     fun stepDown(): ImageProfile? = when (this) {
         ANIME4K -> ANIME_90S
-        ANIME_90S -> LIGHT
+        ANIME_90S, FILM -> LIGHT
         LIGHT -> PURIST
         PURIST -> null
     }
@@ -208,6 +209,8 @@ object RenderGeometry {
             ImageProfile.PURIST -> crop
             ImageProfile.LIGHT -> LightSmpteCrop.multiply(
                 LightSmpteCrop.overscanMatrix(LightFilterParams.OVERSCAN_X, LightFilterParams.OVERSCAN_Y), crop)
+            ImageProfile.FILM -> LightSmpteCrop.multiply(
+                LightSmpteCrop.overscanMatrix(FilmFilterParams.OVERSCAN_X, FilmFilterParams.OVERSCAN_Y), crop)
             ImageProfile.ANIME_90S, ImageProfile.ANIME4K -> LightSmpteCrop.multiply(
                 LightSmpteCrop.overscanMatrix(Anime90sFilterParams.OVERSCAN_X, Anime90sFilterParams.OVERSCAN_Y), crop)
         }
@@ -218,11 +221,11 @@ object RenderGeometry {
      * [marginPx] pixels de chaque côté pour couvrir le filtrage bilinéaire de la passe écran sans bordure noire.
      * Coordonnées OpenGL (origine en bas à gauche).
      */
-    fun upscaleScissorRect(sw: Int, sh: Int, cropFraction: Float, marginPx: Int = 4): LightSmpteCrop.Rect {
+    fun upscaleScissorRect(sw: Int, sh: Int, cropFraction: Float, marginPx: Int = 4, profile: ImageProfile = ImageProfile.ANIME_90S): LightSmpteCrop.Rect {
         val w2 = sw * 2
         val h2 = sh * 2
         if (w2 <= 0 || h2 <= 0) return LightSmpteCrop.Rect(0, 0, 0, 0)
-        val m = screenMatrix(ImageProfile.ANIME_90S, cropFraction)
+        val m = screenMatrix(profile, cropFraction)
         val uMin = m[12]
         val uMax = m[0] + m[12]
         val vMin = m[13]
@@ -260,8 +263,30 @@ object Anime90sFilterParams {
 }
 
 /**
+ * FEAT-106 — constantes du profil « Film / série » (prises de vue réelles) : grain réduit dans le temps, netteté à la définition du DVD,
+ * agrandissement FSR 1440×960, netteté bornée de `light.frag`. Aucun lissage dans l'image (il efface la peau) et couleurs du disque : seules
+ * les primaires NTSC ou PAL sont converties.
+ */
+object FilmFilterParams {
+    /** Part de l'image d'avant dans une zone fixe : compense le grain que la netteté fait ressortir. */
+    const val GRAIN_STRENGTH = 0.60f
+    /** Netteté : part ajoutée de l'écart entre le point et la moyenne de 9 points à [SHARPEN_RADIUS] pixel. */
+    const val SHARPEN = 0.60f
+    const val SHARPEN_RADIUS = 1.0f
+    /** Dépassement permis au-delà des voisins : plus haut, un halo se voit. */
+    const val SHARPEN_OVER = 0.02f
+    /** Cran allégé : sans FSR ni netteté finale, l'étirement de l'écran adoucit l'image ; la netteté du DVD compense. */
+    const val SHARPEN_ALONE = 1.70f
+    /** Netteté de `light.frag` après l'agrandissement. */
+    const val FINISH_SHARPEN = 0.40f
+    const val OVERSCAN_X = 0.02f
+    const val OVERSCAN_Y = 0.02f
+}
+
+/**
  * FEAT-036 S5 / A3 — choix du pipeline de rendu effectif selon la disponibilité des shaders et FBO :
  * - si `ANIME_90S` échoue (shader ou FBO 2× incomplet) → bascule propre vers `LIGHT` ;
+ * - si `FILM` échoue (shader de netteté ou FBO 1×) → bascule propre vers `LIGHT` ; son agrandissement a son propre cran ([RenderGovernor.fullFilm]) ;
  * - si `LIGHT` échoue (shader ou FBO 1× incomplet) → bascule propre vers `PURIST`.
  */
 object RenderPipelineChoice {
@@ -271,6 +296,7 @@ object RenderPipelineChoice {
         anime90sOk: Boolean,
         fbo1xOk: Boolean,
         fbo2xOk: Boolean,
+        filmOk: Boolean = true,
     ): ImageProfile = when (requested) {
         // les réseaux d'Anime4K ont leur propre repli ; il part de la même image nettoyée qu'Anime 90s, montré en attendant
         ImageProfile.ANIME4K -> if (anime90sOk && fbo1xOk && fbo2xOk) ImageProfile.ANIME4K else resolve(ImageProfile.ANIME_90S, lightOk, anime90sOk, fbo1xOk, fbo2xOk)
@@ -279,6 +305,7 @@ object RenderPipelineChoice {
             lightOk && fbo1xOk -> ImageProfile.LIGHT
             else -> ImageProfile.PURIST
         }
+        ImageProfile.FILM -> if (filmOk && lightOk && fbo1xOk) ImageProfile.FILM else resolve(ImageProfile.LIGHT, lightOk, anime90sOk, fbo1xOk, fbo2xOk)
         ImageProfile.LIGHT -> if (lightOk && fbo1xOk) ImageProfile.LIGHT else ImageProfile.PURIST
         ImageProfile.PURIST -> ImageProfile.PURIST
     }
@@ -335,7 +362,7 @@ data class RenderReport(
 
 /**
  * FEAT-030e S4 / S6 / Q4, FEAT-036 S4 / A1 & FEAT-044 S5-S7 — mesure du rendu et gouverneur de repli automatique par
- * palier (`Anime4K moyen → allégé → Anime 90s, grain fort → normal → Léger → Puriste`) :
+ * palier (`Anime4K moyen → allégé → Anime 90s, grain fort → normal → Léger → Puriste` ; `Film / série → allégé → Léger → Puriste`) :
  * - si > 2 % des images dépassent le budget sur une fenêtre de 25 s (au moins [MIN_FRAMES] mesures), en temps de rendu
  *   du fil GL ([record]) **ou** en temps GPU ([recordGpu]), descente d'un cran avec un message (une fois par palier) ;
  * - FEAT-103 : ces temps ne suffisent pas (le GPU ralentit de lui-même quand il a le temps) : il faut aussi que des images manquent à
@@ -359,6 +386,8 @@ class RenderGovernor(
     /** FEAT-102 — niveau d'Anime4K ; FEAT-101 — grain « Fort » d'Anime 90s. Baissés avant le profil si l'appareil ne suit pas. */
     @Volatile var level: Anime4kLevel = level; private set
     @Volatile var strongGrain: Boolean = strongGrain; private set
+    /** FEAT-106 S4 — `Film / série` avec l'agrandissement FSR ; retiré avant le profil. Choisir de nouveau le filtre le réessaie. */
+    @Volatile var fullFilm: Boolean = true; private set
     /** Numéro de la période de mesure : change avec le profil. */
     @Volatile var epoch: Int = 0; private set
     /** S7 — `false` si l'appareil n'a pas `GL_EXT_disjoint_timer_query`. */
@@ -426,6 +455,7 @@ class RenderGovernor(
     private fun name() = when (profile) {
         ImageProfile.ANIME4K -> "${profile.label} ${level.label.lowercase()}"
         ImageProfile.ANIME_90S -> profile.label + if (strongGrain) " grain fort" else ""
+        ImageProfile.FILM -> profile.label + if (fullFilm) "" else " allégé"
         else -> profile.label
     }
 
@@ -434,6 +464,7 @@ class RenderGovernor(
         val lower = level.lower()
         if (profile == ImageProfile.ANIME4K && lower != null) { level = lower; epoch++; return true }
         if (profile == ImageProfile.ANIME_90S && strongGrain) { strongGrain = false; epoch++; return true }
+        if (profile == ImageProfile.FILM && fullFilm) { fullFilm = false; epoch++; return true }
         switchTo(profile.stepDown() ?: return false)
         return true
     }
@@ -452,7 +483,9 @@ class RenderGovernor(
 
     /** FEAT-039 S3 / A2 — changement de profil à chaud : bascule immédiate et remise à zéro de la fenêtre de mesure. */
     @Synchronized fun setProfile(newProfile: ImageProfile) {
-        if (profile == newProfile) return
+        val retryFilm = newProfile == ImageProfile.FILM && !fullFilm
+        if (profile == newProfile && !retryFilm) return
+        fullFilm = true
         switchTo(newProfile)
         clearWindow()
     }
