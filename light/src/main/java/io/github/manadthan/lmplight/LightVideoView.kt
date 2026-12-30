@@ -20,6 +20,7 @@ import io.github.manadthan.lmplight.core.DeinterlaceRule
 import io.github.manadthan.lmplight.core.DisplayCadence
 import io.github.manadthan.lmplight.core.FieldChooser
 import io.github.manadthan.lmplight.core.FieldHistory
+import io.github.manadthan.lmplight.core.FilmFilterParams
 import io.github.manadthan.lmplight.core.FrameFlagMap
 import io.github.manadthan.lmplight.core.FrameTrace
 import io.github.manadthan.lmplight.core.GrainHistory
@@ -61,6 +62,7 @@ import javax.microedition.khronos.opengles.GL10
  * - FEAT-099 : une image est dessinée quand la suivante est arrivée ([NextImage]) ; elle dit quelles trames et quel grain compléter ;
  * - FEAT-100 : blocs et bruit de compression nettoyés selon le quantificateur du disque, tramage de la passe 2×, budget de repli du format ;
  * - FEAT-101 : grain « Fort » en `Anime 90s` ; FEAT-102 : profil `Anime4K` ([Anime4kChain]), derrière `Anime 90s` le temps de le préparer ;
+ * - FEAT-106 : profil `Film / série` (netteté à la définition du DVD, FSR 2×, netteté bornée), préparé au premier usage ;
  * - FEAT-045b : chaque image est demandée à l'écran pour son rafraîchissement visé ([VsyncScheduler]).
  */
 @UnstableApi
@@ -386,23 +388,41 @@ class LightVideoView(
         private var strongVerticalProg: Int? = null
         private var uAStrong: SourceUniforms? = null
         private var uAStrongVertical: SourceUniforms? = null
+        // FEAT-106 — « Film / série » : compilés au premier usage ; null = pas encore, 0 = refusé
+        private inner class FilmUniforms(p: Int) {
+            val mat = GLES30.glGetUniformLocation(p, "uTexMatrix")
+            val tex = GLES30.glGetUniformLocation(p, "uTexture")
+            val step = GLES30.glGetUniformLocation(p, "uTexelStep")
+            val amount = GLES30.glGetUniformLocation(p, "uAmount")
+            val radius = GLES30.glGetUniformLocation(p, "uRadius")
+            val over = GLES30.glGetUniformLocation(p, "uOver")
+            val useGamut = GLES30.glGetUniformLocation(p, "uUseGamut")
+            val gamut = GLES30.glGetUniformLocation(p, "uGamutMatrix")
+        }
+        private var filmProg: Int? = null
+        private var uFilm: FilmUniforms? = null
+        private var fsrProg: Int? = null
+        private var uFsrMat = -1; private var uFsrTex = -1; private var uFsrSize = -1
         private val anime4k = Anime4kChain(::loadAsset, { linkProgram(loadAsset("shaders/light_vertex.vert"), it) }) { drawQuad(quadFbo) }
         private var drawn = 0L
         private var lightOk = false
         private var animeOk = false
 
-        // FBO 1× à la définition du DVD (alloués si Léger ou Anime 90s est actif ; FEAT-094 S1 : RGB10_A2 avec repli RGBA8)
+        // FBO 1× à la définition du DVD (alloués pour tout filtre autre que Puriste ; FEAT-094 S1 : RGB10_A2 avec repli RGBA8)
         private var fboW = 0
         private var fboH = 0
         private val fbos = IntArray(2)
         private val fboTex = IntArray(2)
         private var fbo10BitOk = true
 
-        // FEAT-036 — FBO 2× (ex. 1440×960) alloué uniquement en mode Anime 90s, libéré lors d'un repli
+        // FEAT-036 — FBO 2× (ex. 1440×960) alloué en Anime 90s, Anime4K et Film / série, libéré lors d'un repli
         private var fbo2xW = 0
         private var fbo2xH = 0
         private var fbo2x = 0
         private var fbo2xTex = 0
+        // FEAT-106 — second FBO 2× : image agrandie de « Film / série » après sa netteté ; même taille que le premier
+        private var film2x = 0
+        private var film2xTex = 0
 
         // Uniforms yuv_render.frag, seul puis avec l'image d'avant
         private inner class YuvUniforms(p: Int) {
@@ -535,6 +555,7 @@ class LightVideoView(
                 }
             }
             strongProg = null; strongVerticalProg = null; anime4k.forget()
+            filmProg = null; fsrProg = null
             grainProg = linkProgram(vert, loadAsset("shaders/grain_temporal.frag"))
             grainOk = grainProg != 0
             if (grainOk) {
@@ -542,7 +563,7 @@ class LightVideoView(
                 grainNextProg = linkProgram(vert, withDefine(loadAsset("shaders/grain_temporal.frag"), "NEXT"))
                 if (grainNextProg != 0) uGrainNext = GrainUniforms(grainNextProg)
                 else LightLog.w("Grain : shader de l'image suivante refusé, image d'avant seule")
-            } else LightLog.w("Grain : shader refusé, Anime 90s sans débruitage temporel")
+            } else LightLog.w("Grain : shader refusé, Film / série et Anime 90s sans débruitage temporel")
             for (set in yuvSets) GLES30.glGenTextures(3, set, 0)
             quantTex = IntArray(1).also { GLES30.glGenTextures(1, it, 0) }[0]; quantOk = false
             for (i in 0..9) {
@@ -557,7 +578,7 @@ class LightVideoView(
             motionTex = 0; motionFbo = 0; motionW = 0; motionH = 0
             grainFbos.fill(0); grainTex.fill(0); grainW = 0; grainH = 0; grain.forget()
             fboW = 0; fboH = 0; fbos.fill(0); fboTex.fill(0); fbo10BitOk = true
-            fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0
+            fbo2xW = 0; fbo2xH = 0; fbo2x = 0; fbo2xTex = 0; film2x = 0; film2xTex = 0
             // Contexte GL neuf : les anciennes requêtes ont disparu avec le précédent
             val timer = GlTimerQueries.supported(GLES30.glGetString(GLES30.GL_EXTENSIONS))
             gpu = if (timer) GpuPassTimings(GlTimerQueries()) else null
@@ -685,16 +706,21 @@ class LightVideoView(
             val needFbo1x = requested != ImageProfile.PURIST || action != DeinterlaceAction.NONE
             val fbo1xOk = if (needFbo1x) ensureFbos(sw, sh) else false
             val rich = requested == ImageProfile.ANIME_90S || requested == ImageProfile.ANIME4K
+            val film = requested == ImageProfile.FILM
+            val filmOk = film && fbo1xOk && filmProgram() != 0
+            val fsr = filmOk && governor.fullFilm && prepareFilmUpscale(sw, sh)
             val fbo2xOk = if (rich && animeOk && fbo1xOk) ensureFbo2x(sw * 2, sh * 2) else false
-            if (!rich && fbo2x != 0) releaseFbo2x()
-            if (!rich && grainFbos[0] != 0) releaseGrain()
+            if (!rich && !fsr && fbo2x != 0) releaseFbo2x()
+            if (!fsr && film2x != 0) releaseFilm2x()
+            if (!rich && !film && grainFbos[0] != 0) releaseGrain()
             if (requested != ImageProfile.ANIME4K) anime4k.release()
-            val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk)
+            val active = RenderPipelineChoice.resolve(requested, lightOk, animeOk, fbo1xOk, fbo2xOk, filmOk)
             if (active != requested) {
                 val reason = when {
                     rich && !animeOk -> "shader Anime 90s"
                     rich && !fbo2xOk -> "FBO 2×"
                     !lightOk -> "shader Léger"
+                    film && fbo1xOk -> "shader Film / série"
                     else -> "FBO 1×"
                 }
                 governor.forceFallback(reason, active)?.let { msg ->
@@ -759,7 +785,9 @@ class LightVideoView(
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // FEAT-046 — grain réduit d'après l'image d'avant (DVD -> historique), comptée dans la passe source
-                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE, colorMat, strong)
+                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE, colorMat,
+                        if (action != DeinterlaceAction.NONE) Anime90sFilterParams.GRAIN_STRENGTH_INTERLACED
+                        else if (strong) Anime90sFilterParams.GRAIN_STRENGTH_STRONG else Anime90sFilterParams.GRAIN_STRENGTH)
                     // Passe 2 (DVD -> FBO 1) : anime90s_source.frag (deblock, flat denoise, deband, chroma, couleur, gamut)
                     bindTarget(fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
@@ -789,13 +817,32 @@ class LightVideoView(
                         drawScreenOrSplit(fbo2xTex)
                     }
                 }
+                ImageProfile.FILM -> {
+                    gpu?.begin(GpuPass.SOURCE)
+                    drawYuvToFbo()
+                    val source = drawGrain(fboTex[0], sw, sh, action != DeinterlaceAction.NONE, colorMat, FilmFilterParams.GRAIN_STRENGTH)
+                    // Passe 2 (DVD -> FBO 1) : film_sharpen.frag (netteté, gamut)
+                    bindTarget(fbos[1])
+                    GLES30.glViewport(0, 0, sw, sh)
+                    drawFilmSharpen(source, sw, sh, alone = !fsr)
+                    gpu?.end()
+                    if (fsr) {
+                        // Passe 3 (2×) : fsr_easu.frag puis light.frag (netteté bornée), zone visible + marge
+                        gpu?.begin(GpuPass.UPSCALE)
+                        GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+                        drawFilmUpscale(fboTex[1], sw, sh, crop)
+                        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+                        gpu?.end()
+                    }
+                    drawScreenOrSplit(if (fsr) film2xTex else fboTex[1])
+                }
                 ImageProfile.LIGHT -> {
                     gpu?.begin(GpuPass.SOURCE)
                     drawYuvToFbo()
                     // Passe 2 (DVD -> FBO 1) : light.frag (netteté, couleur, gamut)
                     bindTarget(fbos[1])
                     GLES30.glViewport(0, 0, sw, sh)
-                    drawLight(fboTex[0], sw, sh)
+                    drawLight(fboTex[0], sw, sh, LightFilterParams.SHARPEN, sh)
                     gpu?.end()
 
                     // Passe 3 (écran) : light_screen.frag (1 lecture bilinéaire + recadrage, ou glScissor avant/après)
@@ -1072,7 +1119,7 @@ class LightVideoView(
         private var cadenceClean = false
 
         /** FEAT-046 — texture à filtrer ensuite : l'image débruitée, ou [srcTex] si le débruitage ne s'applique pas. */
-        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, colorMat: FloatArray, strong: Boolean): Int {
+        private fun drawGrain(srcTex: Int, sw: Int, sh: Int, interlaced: Boolean, colorMat: FloatArray, part: Float): Int {
             val step = grain.step(grainOk && ensureGrain(sw, sh))
             if (step == GrainStep.OFF) return srcTex
             if (step == GrainStep.REUSE) return grainTex[grainShown]
@@ -1094,14 +1141,12 @@ class LightVideoView(
             bindUnit(1, before); GLES30.glUniform1i(u.history, 1)
             bindUnit(0, srcTex); GLES30.glUniform1i(u.tex, 0)
             GLES30.glUniform2f(u.step, 1f / sw, 1f / sh)
-            val part = if (interlaced) Anime90sFilterParams.GRAIN_STRENGTH_INTERLACED
-                else if (strong) Anime90sFilterParams.GRAIN_STRENGTH_STRONG else Anime90sFilterParams.GRAIN_STRENGTH
             GLES30.glUniform1f(u.strength, if (step == GrainStep.BLEND) part else 0f)
             drawQuad(quadFbo)
             return grainTex[grainShown]
         }
 
-        /** S5 — texture ou FBO refusé : `Anime 90s` continue sans débruitage temporel. */
+        /** S5 — texture ou FBO refusé : le filtre continue sans débruitage temporel. */
         private fun ensureGrain(w: Int, h: Int): Boolean {
             if (grainFbos[0] != 0 && grainW == w && grainH == h) return true
             releaseGrain()
@@ -1127,7 +1172,7 @@ class LightVideoView(
             if (complete && error == GLES30.GL_NO_ERROR) return true
             releaseGrain()
             grainOk = false
-            LightLog.w("Grain : texture refusée (erreur GL $error), Anime 90s sans débruitage temporel")
+            LightLog.w("Grain : texture refusée (erreur GL $error), filtre sans débruitage temporel")
             return false
         }
 
@@ -1139,23 +1184,78 @@ class LightVideoView(
             grainFbos.fill(0); grainTex.fill(0); grainW = 0; grainH = 0
         }
 
-        private fun drawLight(srcTex: Int, sw: Int, sh: Int) {
+        /** [gamutLines] : lignes du disque pour convertir ses primaires et régler les couleurs de `Léger` ; null : netteté seule. */
+        private fun drawLight(srcTex: Int, sw: Int, sh: Int, sharpen: Float, gamutLines: Int?) {
             GLES30.glUseProgram(lightProg)
             GLES30.glUniformMatrix4fv(uLightMat, 1, false, RenderGeometry.IDENTITY, 0)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcTex)
             GLES30.glUniform1i(uLightTex, 0)
             GLES30.glUniform2f(uLightStep, 1f / sw, 1f / sh)
-            GLES30.glUniform1f(uLightSharpen, LightFilterParams.SHARPEN)
-            GLES30.glUniform1i(uLightUseColor, 1)
+            GLES30.glUniform1f(uLightSharpen, sharpen)
+            GLES30.glUniform1i(uLightUseColor, if (gamutLines != null) 1 else 0)
             GLES30.glUniform3f(uLightGain, 1f, 1f, 1f)
             GLES30.glUniform1f(uLightBlack, LightFilterParams.BLACK_LIFT)
             GLES30.glUniform1f(uLightGamma, LightFilterParams.GAMMA)
             GLES30.glUniform1f(uLightSat, LightFilterParams.SATURATION)
-            GLES30.glUniform1i(uLightUseGamut, 1)
-            GLES30.glUniformMatrix3fv(uLightGamut, 1, false, LightFilterParams.gamutFor(sh), 0)
+            GLES30.glUniform1i(uLightUseGamut, if (gamutLines != null) 1 else 0)
+            GLES30.glUniformMatrix3fv(uLightGamut, 1, false, LightFilterParams.gamutFor(gamutLines ?: sh), 0)
             GLES30.glUniform1f(uLightDither, LightFilterParams.DITHER)
             drawQuad(quadFbo)
+        }
+
+        /** FEAT-106 — netteté de « Film / série » ; 0 si le shader est refusé : `Léger`. */
+        private fun filmProgram(): Int = filmProg ?: linkProgram(loadAsset("shaders/light_vertex.vert"), loadAsset("shaders/film_sharpen.frag")).also {
+            filmProg = it
+            if (it != 0) uFilm = FilmUniforms(it)
+        }
+
+        /** FEAT-106 S4 / S6 — agrandissement de « Film / série » prêt ; shader ou texture refusé : cran sans lui, avec un message. */
+        private fun prepareFilmUpscale(sw: Int, sh: Int): Boolean {
+            val p = fsrProg ?: linkProgram(loadAsset("shaders/light_vertex.vert"), loadAsset("shaders/fsr_easu.frag")).also {
+                fsrProg = it
+                if (it != 0) {
+                    uFsrMat = GLES30.glGetUniformLocation(it, "uTexMatrix")
+                    uFsrTex = GLES30.glGetUniformLocation(it, "uInputTex")
+                    uFsrSize = GLES30.glGetUniformLocation(it, "uSourceSize")
+                }
+            }
+            val reason = if (p == 0) "shader FSR" else if (!ensureFbo2x(sw * 2, sh * 2) || !ensureFilm2x(sw * 2, sh * 2)) "FBO 2×" else return true
+            governor.refuse(reason)?.let { msg -> LightLog.w(msg); main.post { onFallback(msg) } }
+            return false
+        }
+
+        /** [alone] : cran allégé, sans agrandissement ni netteté finale. */
+        private fun drawFilmSharpen(srcTex: Int, sw: Int, sh: Int, alone: Boolean) {
+            val u = uFilm ?: return
+            GLES30.glUseProgram(filmProg ?: 0)
+            GLES30.glUniformMatrix4fv(u.mat, 1, false, RenderGeometry.IDENTITY, 0)
+            bindUnit(0, srcTex); GLES30.glUniform1i(u.tex, 0)
+            GLES30.glUniform2f(u.step, 1f / sw, 1f / sh)
+            GLES30.glUniform1f(u.amount, if (alone) FilmFilterParams.SHARPEN_ALONE else FilmFilterParams.SHARPEN)
+            GLES30.glUniform1f(u.radius, FilmFilterParams.SHARPEN_RADIUS)
+            GLES30.glUniform1f(u.over, FilmFilterParams.SHARPEN_OVER)
+            GLES30.glUniform1i(u.useGamut, 1)
+            GLES30.glUniformMatrix3fv(u.gamut, 1, false, LightFilterParams.gamutFor(sh), 0)
+            drawQuad(quadFbo)
+        }
+
+        /** Agrandissement FSR (FBO 2×), puis netteté bornée (second FBO 2×). La première zone déborde de ce que la seconde lit autour. */
+        private fun drawFilmUpscale(srcTex: Int, sw: Int, sh: Int, crop: Float) {
+            fun target(fbo: Int, marginPx: Int) {
+                bindTarget(fbo)
+                GLES30.glViewport(0, 0, sw * 2, sh * 2)
+                val z = RenderGeometry.upscaleScissorRect(sw, sh, crop, marginPx, ImageProfile.FILM)
+                GLES30.glScissor(z.left, z.top, z.width, z.height)
+            }
+            target(fbo2x, 6)
+            GLES30.glUseProgram(fsrProg ?: 0)
+            GLES30.glUniformMatrix4fv(uFsrMat, 1, false, RenderGeometry.IDENTITY, 0)
+            bindUnit(0, srcTex); GLES30.glUniform1i(uFsrTex, 0)
+            GLES30.glUniform2f(uFsrSize, sw.toFloat(), sh.toFloat())
+            drawQuad(quadFbo)
+            target(film2x, 4)
+            drawLight(fbo2xTex, sw * 2, sh * 2, FilmFilterParams.FINISH_SHARPEN, null)
         }
 
         /** FEAT-101 — variante « Fort » ; 0 si le shader est refusé : grain normal. */
@@ -1283,6 +1383,21 @@ class LightVideoView(
         private fun ensureFbo2x(w: Int, h: Int): Boolean {
             if (fbo2x != 0 && fbo2xW == w && fbo2xH == h) return true
             releaseFbo2x()
+            val made = allocFbo2x(w, h) ?: return false
+            fbo2x = made.first; fbo2xTex = made.second; fbo2xW = w; fbo2xH = h
+            return true
+        }
+
+        /** Second FBO 2× ; à demander après [ensureFbo2x], qui le libère quand la taille change. */
+        private fun ensureFilm2x(w: Int, h: Int): Boolean {
+            if (film2x != 0) return true
+            val made = allocFbo2x(w, h) ?: return false
+            film2x = made.first; film2xTex = made.second
+            return true
+        }
+
+        /** FBO et texture, ou null si l'appareil les refuse. */
+        private fun allocFbo2x(w: Int, h: Int): Pair<Int, Int>? {
             val fb = IntArray(1)
             val tx = IntArray(1)
             GLES30.glGenFramebuffers(1, fb, 0)
@@ -1296,23 +1411,28 @@ class LightVideoView(
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb[0])
             GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tx[0], 0)
-            if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                GLES30.glDeleteFramebuffers(1, fb, 0)
-                GLES30.glDeleteTextures(1, tx, 0)
-                return false
-            }
+            val complete = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            fbo2x = fb[0]; fbo2xTex = tx[0]; fbo2xW = w; fbo2xH = h
-            return true
+            if (complete) return fb[0] to tx[0]
+            GLES30.glDeleteFramebuffers(1, fb, 0)
+            GLES30.glDeleteTextures(1, tx, 0)
+            return null
         }
 
         private fun releaseFbo2x() {
+            releaseFilm2x()
             if (fbo2x != 0) {
                 GLES30.glDeleteFramebuffers(1, intArrayOf(fbo2x), 0)
                 GLES30.glDeleteTextures(1, intArrayOf(fbo2xTex), 0)
                 fbo2x = 0; fbo2xTex = 0; fbo2xW = 0; fbo2xH = 0
             }
+        }
+
+        private fun releaseFilm2x() {
+            if (film2x == 0) return
+            GLES30.glDeleteFramebuffers(1, intArrayOf(film2x), 0)
+            GLES30.glDeleteTextures(1, intArrayOf(film2xTex), 0)
+            film2x = 0; film2xTex = 0
         }
 
         private fun loadAsset(path: String): String =

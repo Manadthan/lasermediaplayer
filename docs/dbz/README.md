@@ -121,6 +121,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Moyen → allégé → `Anime 90s` si l'appareil ne suit pas, niveau gardé ; « Complet » reste, même trop lent.
 - **Repli automatique** (FEAT-103, appli Android) : un temps de calcul long ne suffit plus, car le GPU ralentit de lui-même quand il a le temps ; il faut aussi que des images manquent
   (plus de 2 % remplacées ou plus de 5 % d'intervalles irréguliers, hors préparation du filtre et curseur « Avant / Après »). Réglage « Repli automatique : Non » : le filtre choisi reste toujours.
+- **Film / série** (FEAT-106, appli Android) : filtre pour prises de vue réelles, entre `Léger` et `Anime 90s`. Débruitage dans le temps (0,60), `film_sharpen.frag` à la définition du
+  DVD (netteté atténuée sur le grain, bornée aux voisins ± 5/255, primaires NTSC ou PAL), `fsr_easu.frag` de Plus copié au build (AMD FSR 1.0, licence MIT dans `assets/licenses/`), puis
+  netteté de `light.frag`. Aucun lissage : il efface la peau. Couleurs du disque. Trop lent ou refusé : allégé (sans FSR, netteté du DVD plus forte), puis `Léger`. Compilé au premier usage.
 - **Anime4K dans la page web** (FEAT-098, `light-web/` seul) : filtre proposé après `Anime 90s`, dont il reprend le débruitage, le nettoyage et les couleurs.
   Trois niveaux : moyen au départ (Restore + ×2, taille M, shaders de Plus), allégé (Restore M seul) puis `Anime 90s` si l'appareil ne suit pas ; complet
   (taille VL, `light-web/shaders/`) gardé même trop lent. Niveau au choix dans « Filtre ». Préparé un programme par image affichée, derrière le filtre d'avant ; le niveau qui a tenu est gardé par appareil.

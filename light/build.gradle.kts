@@ -189,7 +189,7 @@ val plusCatalogAsset = tasks.register<PlusCatalog>("plusCatalogAsset") {
     catalog.set(rootProject.file("plus/src/main/assets/default_catalog.json"))
 }
 
-/* FEAT-102 — shaders d'Anime4K (bloc97, licence MIT jointe). */
+/* FEAT-102 — shaders d'Anime4K (bloc97, licence MIT jointe) ; FEAT-106 — agrandissement FSR de Plus (AMD, licence MIT dans src/main/assets/licenses). */
 abstract class Anime4kAssets : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val folders: ConfigurableFileCollection
     @get:InputFile abstract val license: RegularFileProperty
@@ -203,7 +203,8 @@ abstract class Anime4kAssets : DefaultTask() {
 }
 val anime4kAssets = tasks.register<Anime4kAssets>("anime4kAssets") {
     val plusShaders = rootProject.file("plus/src/main/assets/shaders"); val webShaders = rootProject.file("light-web/shaders")
-    folders.from(File(plusShaders, "anime4k_restore_cnn"), File(plusShaders, "anime4k_cnn"), File(webShaders, "anime4k_restore_vl"), File(webShaders, "anime4k_cnn_vl"))
+    folders.from(File(plusShaders, "anime4k_restore_cnn"), File(plusShaders, "anime4k_cnn"), File(webShaders, "anime4k_restore_vl"), File(webShaders, "anime4k_cnn_vl"),
+        File(plusShaders, "fsr_easu.frag"))
     license.set(File(webShaders, "Anime4K-LICENSE.txt"))
 }
 
