@@ -7,9 +7,11 @@ import leger from "../../light/src/main/assets/shaders/light.frag";
 import motion from "../../light/src/main/assets/shaders/yuv_motion.frag";
 import grain from "../../light/src/main/assets/shaders/grain_temporal.frag";
 import screen from "../../light/src/main/assets/shaders/light_screen.frag";
+import sharpen from "../../light/src/main/assets/shaders/film_sharpen.frag";
+import fsr from "../../plus/src/main/assets/shaders/fsr_easu.frag";
 import { FieldChooser, FieldHistory, follows, GrainHistory, LumaGrid, SoftEdges, WholeFrames, type Seen } from "./core/fields.ts";
 import { Anime4k, type Pass as Program, type Surface as Target } from "./anime4k.ts";
-import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, LEVELS, PROFILES, rungName, screenMatrix, upscaleScissorRect, type Level, type Profile } from "./core/image.ts";
+import { ANIME_90S, BELOW, FILM, GAMUT_NTSC, GAMUT_PAL, IDENTITY, LABELS, LEGER, LEVELS, rungName, screenMatrix, upscaleScissorRect, type Level, type Profile, type Rung } from "./core/image.ts";
 import type { Frame } from "./protocol.ts";
 
 // = LightVideoView : BT.601 et BT.709, plage limitée, par colonnes
@@ -30,6 +32,8 @@ type Extra = keyof typeof EXTRAS;
 
 /** Filtres qui partent de l'image nettoyée d'`Anime 90s`. */
 const rich = (p: Profile) => p === "anime90s" || p === "anime4k";
+/** Filtres débruités d'après l'image d'avant. */
+const grainy = (p: Profile) => rich(p) || p === "film";
 
 export class Renderer {
   private gl: WebGL2RenderingContext;
@@ -39,7 +43,9 @@ export class Renderer {
   private direct: Program;
   private anime: { source: Program; upscale: Program } | null = null;
   private light: Program | null = null;
-  /** FEAT-098 : moteur d'Anime4K, créé au premier usage ; niveau montré ; niveau en préparation, le filtre d'avant restant à l'écran. */
+  /** FEAT-108 : netteté et agrandissement de `Film / série` ; au cran allégé, la netteté seule. */
+  private film: { sharpen: Program; upscale: Program | null } | null = null;
+  /** FEAT-098 : moteur d'Anime4K, créé au premier usage ; niveau montré (`Film / série` aussi) ; niveau en préparation, le filtre d'avant restant à l'écran. */
   private engine: Anime4k | null = null; private level: Level = "complet"; private next: Level | null = null;
   private extras = new Map<Extra, Program | null>();
   /** Carte de mouvement, et les deux dernières images débruitées. */
@@ -68,10 +74,10 @@ export class Renderer {
   private bt709 = false;
   private field: 0 | 1 | 2 | 3 | 4 = 0;
   private wanted: Profile = "puriste";
-  /** Filtre refusé par le navigateur : la page passe au suivant. */
-  onRefused: (reason: string, now: Profile) => void = () => {};
-  /** Niveau d'Anime4K refusé : [now] est essayé. */
-  onLevel: (reason: string, now: Level) => void = () => {};
+  /** Filtre [refused] refusé par le navigateur : la page passe à [now]. */
+  onRefused: (reason: string, now: Profile, refused: Profile) => void = () => {};
+  /** Niveau d'Anime4K ou de Film / série refusé : [now] le remplace. */
+  onLevel: (reason: string, now: Rung) => void = () => {};
   /** Anime4K vient d'arriver à l'écran. */
   onReady: (level: Level) => void = () => {};
   /** Complément refusé : le filtre continue sans lui. */
@@ -102,10 +108,10 @@ export class Renderer {
     if (p === "anime4k") {
       if (!this.anime4k().compiled(level)) { this.next = level; return; }
       this.level = level; if (this.width) this.trim();
-    } else this.engine?.release();
+    } else { this.engine?.release(); if (p === "film") this.level = level; }
     this.wanted = p;
     if (p === "puriste") { this.release(); this.split = null; }
-    if (!rich(p)) this.releaseGrain();
+    if (!grainy(p)) this.releaseGrain();
     this.redraw();
   }
   private anime4k() {
@@ -132,7 +138,7 @@ export class Renderer {
     this.engine?.abandon(); this.engine?.release();
     if (this.wanted === "anime4k" || !lower) this.wanted = "anime90s";
     this.next = lower;
-    if (lower) this.onLevel(reason, lower); else { this.redraw(); this.onRefused(reason, "anime90s"); }
+    if (lower) this.onLevel(reason, { profile: "anime4k", level: lower }); else { this.redraw(); this.onRefused(reason, "anime90s", "anime4k"); }
   }
   /** « Avant / Après », « Maintenir : Original », proportions. */
   setSplit(at: number | null) { this.split = this.profile === "puriste" ? null : at; this.redraw(); }
@@ -150,15 +156,20 @@ export class Renderer {
   prepare() {
     const profile = this.profile, level = this.next ?? this.level, y = 720 * 480, buffer = new ArrayBuffer(y * 1.5);
     new Uint8Array(buffer).fill(16, 0, y).fill(128, y);
-    this.next = null; let refused: Profile | null = null;
-    const tell = this.onRefused;
-    this.onRefused = (reason, now) => { refused = now; tell(reason, now); };
+    this.next = null; const refused = new Set<Profile>();
+    const tell = this.onRefused, say = this.onLevel; let filmLevel: Level = level;
+    this.onRefused = (reason, now, from) => { refused.add(from); tell(reason, now, from); };
+    this.onLevel = (reason, now) => { if (now.profile === "film") filmLevel = now.level; say(reason, now); };
     const tried = new Set<string>(), reduced = this.onReduced;
     this.onReduced = (what) => { if (!tried.has(what)) reduced(what); tried.add(what); };
     let pts = 0;
     const black = (field: 0 | 1): Frame => ({ buffer, width: 720, height: 480, pts: (pts += 3_000), duration: 0, bt709: false, field });
-    for (const p of ["puriste", "leger", "anime90s"] as const) for (const [field, next] of [[0, false], [0, true], [1, true], [1, true], [1, true], [1, false]] as const) {
-      this.wanted = p; const now = black(field); this.draw(now, next ? { ...now, pts: pts + 3_000 } : null);   // sans suivante aussi : avant un changement de plan
+    for (const p of ["puriste", "leger", "film", "anime90s"] as const) {
+      this.level = "complet";
+      for (const [field, next] of [[0, false], [0, true], [1, true], [1, true], [1, true], [1, false]] as const) {
+        if (refused.has(p)) break;
+        this.wanted = p; const now = black(field); this.draw(now, next ? { ...now, pts: pts + 3_000 } : null);   // sans suivante aussi : avant un changement de plan
+      }
     }
     this.extra("vertical");
     this.wanted = "puriste"; this.nextMs = Infinity;
@@ -167,8 +178,9 @@ export class Renderer {
       this.gl.readPixels(0, 0, 1, 1, this.gl.RGBA, this.gl.UNSIGNED_BYTE, new Uint8Array(4)); this.nextMs = Math.min(this.nextMs, performance.now() - from);
     }
     this.onReduced = reduced; this.forget(); this.soft.strength = 0; this.counts = { fields: 0, whole: 0, bottom: 0, alone: 0, sharp: 0, weave: 0, next: 0 };
-    this.onRefused = tell;
-    this.setProfile(refused && PROFILES.indexOf(refused) < PROFILES.indexOf(profile) ? refused : profile, level); this.advance(true);
+    this.onRefused = tell; this.onLevel = say;
+    let kept = profile; while (refused.has(rich(kept) ? "anime90s" : kept)) kept = BELOW[kept]!;
+    this.setProfile(kept, kept === "film" ? filmLevel : level); this.advance(true);
     this.gl.flush();
   }
 
@@ -227,9 +239,9 @@ export class Renderer {
     return t;
   }
 
-  /** Les [n] premières de : image convertie (10 bits si supporté), image filtrée (10 bits si supporté), image 2× (RGBA8). */
+  /** Les [n] premières de : image convertie (10 bits si supporté), image filtrée (10 bits si supporté), image 2× (RGBA8), autre image 2× (`Film / série` seul). */
   private ensureTargets(n: number) {
-    for (const k of [1, 1, 2].slice(this.targets.length, n)) {
+    for (const k of [1, 1, 2, 2].slice(this.targets.length, n)) {
       if (k === 1) {
         try { this.targets.push(this.target(this.width, this.height, this.gl.RGB10_A2)); continue; } catch { /* repli RGBA8 */ }
       }
@@ -287,8 +299,10 @@ export class Renderer {
   /** Redessine la dernière image (écran tourné, réglage changé). */
   redraw() {
     if (!this.width) return;
+    if (this.wanted !== "film" || this.level !== "complet") this.drop(this.targets.splice(3));
     while (this.wanted !== "puriste") {
       try {
+        if (this.wanted === "film") { if (!this.readyFilm()) return; break; }
         if (rich(this.wanted)) this.anime ??= { source: this.build(source), upscale: this.build(upscale) }; else this.light ??= this.build(leger);
         this.ensureTargets(rich(this.wanted) ? 3 : 2); if (this.wanted === "anime4k") this.anime4k().hold(this.level, this.width, this.height);
         break;
@@ -296,15 +310,15 @@ export class Renderer {
       catch (e) {
         if (this.gl.isContextLost()) return;                                            // la page le dit déjà
         if (this.wanted === "anime4k") { this.refuse(this.level, e); if (this.next) continue; return; }
-        const refused = this.wanted; this.wanted = refused === "anime90s" ? "leger" : "puriste"; this.release(); this.releaseGrain();
+        const refused = this.wanted; this.wanted = BELOW[refused]!; this.release(); this.releaseGrain();
         if (this.wanted === "puriste") this.split = null;
-        this.onRefused(`${LABELS[refused]} : ${(e as Error).message}`, this.wanted);
+        this.onRefused(`${LABELS[refused]} : ${(e as Error).message}`, this.wanted, refused);
       }
     }
     const matrix = screenMatrix(this.wanted, this.width, this.smpte);
     if (this.wanted === "puriste" || this.original) { this.drawOriginal(matrix); return; }
     this.drawRgb();
-    const out = rich(this.wanted) ? this.drawAnime90s(this.anime!) : this.drawLight(this.light!);
+    const out = rich(this.wanted) ? this.drawAnime90s(this.anime!) : this.wanted === "film" ? this.drawFilm(this.film!) : this.drawLight(this.light!);
     if (this.split === null) { this.toScreen(out, matrix); return; }
     const gl = this.gl, x = Math.floor(this.canvas.width * this.split);
     gl.enable(gl.SCISSOR_TEST);
@@ -375,8 +389,42 @@ export class Renderer {
     });
     return out;
   }
-  /** Image débruitée d'après celle d'avant, ou [rgb] si le débruitage ne s'applique pas. */
-  private drawGrain(rgb: Target): Target {
+  /** Programmes et textures de `Film / série` ; FSR refusé : cran allégé (S6). Faux : contexte perdu. Une exception refuse le filtre. */
+  private readyFilm(): boolean {
+    this.film ??= { sharpen: this.build(sharpen), upscale: null };
+    this.ensureTargets(2);
+    if (this.level === "complet") try { this.light ??= this.build(leger); this.film.upscale ??= this.build(fsr); this.ensureTargets(4); } catch (e) {
+      if (this.gl.isContextLost()) return false;
+      this.level = "allege"; this.onLevel(`${LABELS.film} : ${(e as Error).message}`, { profile: "film", level: "allege" });
+    }
+    return true;
+  }
+  /** FEAT-108 — `Film / série` : grain, netteté et couleurs à la définition du DVD ; au complet, FSR puis netteté bornée en 2×. */
+  private drawFilm(p: NonNullable<Renderer["film"]>): Target {
+    const [rgb, clean, twice, out] = this.targets as [Target, Target, Target, Target], w = this.width, h = this.height, full = this.level === "complet", from = this.drawGrain(rgb, FILM.GRAIN_STRENGTH);
+    this.pass(p.sharpen, clean, IDENTITY, (gl, at) => {
+      this.bind(0, from.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uTexelStep"), 1 / w, 1 / h);
+      gl.uniform1f(at("uAmount"), full ? FILM.SHARPEN : FILM.SHARPEN_ALONE); gl.uniform1f(at("uRadius"), FILM.SHARPEN_RADIUS); gl.uniform1f(at("uOver"), FILM.SHARPEN_OVER);
+      gl.uniform1i(at("uUseGamut"), 1); gl.uniformMatrix3fv(at("uGamutMatrix"), false, this.gamut());
+    });
+    if (!full) return clean;
+    // la première zone déborde de ce que la seconde lit autour
+    this.passVisible(p.upscale!, twice, 6, "film", (gl, at) => { this.bind(0, clean.texture); gl.uniform1i(at("uInputTex"), 0); gl.uniform2f(at("uSourceSize"), w, h); });
+    this.passVisible(this.light!, out, 4, "film", (gl, at) => {
+      this.bind(0, twice.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uTexelStep"), 0.5 / w, 0.5 / h);
+      gl.uniform1f(at("uSharpen"), FILM.FINISH_SHARPEN); gl.uniform1f(at("uDitherStrength"), LEGER.DITHER); gl.uniform1i(at("uUseColor"), 0); gl.uniform1i(at("uUseGamut"), 0);
+    });
+    return out;
+  }
+  /** Passe 2× limitée à ce que l'écran montre, plus [margin] points. */
+  private passVisible(p: Program, to: Target, margin: number, profile: Profile, set: Parameters<Renderer["pass"]>[3]) {
+    const gl = this.gl;
+    gl.enable(gl.SCISSOR_TEST); gl.scissor(...upscaleScissorRect(this.width, this.height, this.smpte, margin, profile));
+    this.pass(p, to, IDENTITY, set);
+    gl.disable(gl.SCISSOR_TEST);
+  }
+  /** Image débruitée d'après celle d'avant, ou [rgb] si le débruitage ne s'applique pas ; [strength] : part de l'image d'avant dans une zone fixe. */
+  private drawGrain(rgb: Target, strength: number): Target {
     const p = this.extra("grain");
     if (p && !this.grains.length) try { for (const _ of [0, 1]) this.grains.push(this.target(this.width, this.height, this.gl.RGB10_A2)); } catch (e) { this.releaseGrain(); this.reduce("grain", e); }
     const step = this.grain.step(!!p && this.grains.length === 2);
@@ -389,7 +437,7 @@ export class Renderer {
     this.pass(next ?? p!, out, IDENTITY, (gl, at) => {
       this.bind(1, old.texture); gl.uniform1i(at("uHistory"), 1); this.bind(0, rgb.texture); gl.uniform1i(at("uTexture"), 0);
       gl.uniform2f(at("uTexelStep"), 1 / this.width, 1 / this.height);
-      gl.uniform1f(at("uStrength"), step === "start" ? 0 : this.field ? ANIME_90S.GRAIN_STRENGTH_INTERLACED : ANIME_90S.GRAIN_STRENGTH);
+      gl.uniform1f(at("uStrength"), step === "start" ? 0 : strength);
       if (!next) return;
       ["uNextY", "uNextU", "uNextV"].forEach((name, i) => { this.bind(2 + i, this.after[i]!); gl.uniform1i(at(name), 2 + i); });
       gl.uniformMatrix3fv(at("uColorMatrix"), false, this.bt709 ? BT709 : BT601); gl.uniform2f(at("uNextRow"), 1, 0);          // même sens de lignes que les plans
@@ -398,7 +446,7 @@ export class Renderer {
     return this.grainAlone ? rgb : out;
   }
   private drawAnime90s(p: NonNullable<Renderer["anime"]>): Target {
-    const [rgb, clean, twice] = this.targets as [Target, Target, Target], w = this.width, h = this.height, from = this.drawGrain(rgb);
+    const [rgb, clean, twice] = this.targets as [Target, Target, Target], w = this.width, h = this.height, from = this.drawGrain(rgb, this.field ? ANIME_90S.GRAIN_STRENGTH_INTERLACED : ANIME_90S.GRAIN_STRENGTH);
     if (this.quants && !this.quantSent) {
       this.bind(0, this.quant); this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.R8, (w + 15) >> 4, (h + 15) >> 4, 0, this.gl.RED, this.gl.UNSIGNED_BYTE, this.quants); this.quantSent = true;
     }
@@ -415,13 +463,7 @@ export class Renderer {
       this.color(gl, at, ANIME_90S);
     });
     if (this.wanted === "anime4k") return this.anime4k().draw(this.level, clean, twice);
-    const [sx, sy, sw2, sh2] = upscaleScissorRect(w, h, this.smpte);
-    this.gl.enable(this.gl.SCISSOR_TEST);
-    this.gl.scissor(sx, sy, sw2, sh2);
-    this.pass(p.upscale, twice, IDENTITY, (gl, at) => {
-      this.bind(0, clean.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uSourceSize"), w, h);
-    });
-    this.gl.disable(this.gl.SCISSOR_TEST);
+    this.passVisible(p.upscale, twice, 4, "anime90s", (gl, at) => { this.bind(0, clean.texture); gl.uniform1i(at("uTexture"), 0); gl.uniform2f(at("uSourceSize"), w, h); });
     return twice;
   }
 

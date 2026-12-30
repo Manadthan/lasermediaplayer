@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { firstRung, lower, rungName, type Rung } from "../src/core/image.ts";
+import { firstRung, LABELS, lower, PROFILES, rungName, type Rung } from "../src/core/image.ts";
 import { FieldChooser, FieldHistory, Governor, GrainHistory, LumaGrid, SoftEdges, WholeFrames } from "../src/core/fields.ts";
 
 const reference = `${process.env.LIGHT_WEB_REFERENCE ?? ""}.fields`, skip = existsSync(reference) ? false : "référence light-core absente";
@@ -86,6 +86,15 @@ test("FEAT-098 A5 : cran par cran, dans l'ordre ; le cran qui a tenu est repris,
   assert.deepEqual(lower({ profile: "anime4k", level: "complet" }), held);
   // allégé réglé : départ à ce niveau, et le cran d'en dessous est gardé s'il ne tient pas
   assert.deepEqual(firstRung("anime4k", null, "allege"), { profile: "anime4k", level: "allege" }); assert.equal(firstRung("anime4k", lower({ profile: "anime4k", level: "allege" }), "allege").profile, "anime90s");
+});
+
+test("FEAT-108 A3 : Film / série, allégé, Léger, Puriste ; aucun autre filtre n'y descend ; chaque épisode repart du complet", () => {
+  assert.deepEqual(PROFILES.map((p) => LABELS[p]), ["Puriste", "Léger", "Film / série", "Anime 90s", "Anime4K"]);
+  const down = (r: Rung | null) => { const all: string[] = []; for (; r; r = lower(r)) all.push(rungName(r)); return all; };
+  assert.deepEqual(down(firstRung("film", null, "moyen")), ["Film / série", "Film / série allégé", "Léger", "Puriste"]);
+  assert.deepEqual(down(firstRung("anime90s", null, "moyen")), ["Anime 90s", "Léger", "Puriste"]);
+  assert.deepEqual(down({ profile: "anime4k", level: "complet" }), ["Anime4K (complet)", "Anime4K (moyen)", "Anime4K (allégé)", "Anime 90s", "Léger", "Puriste"]);
+  assert.deepEqual(firstRung("film", { profile: "anime4k", level: "allege" }, "allege"), { profile: "film", level: "complet" });
 });
 
 const dir = process.env.LIGHT_EXTRACTS ?? "";

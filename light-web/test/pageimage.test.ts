@@ -9,7 +9,7 @@ test("FEAT-080 A4 : filtres, proportions, avant / après, original, pause ; choi
   const look = async () => { await page.evaluate(() => document.getElementById("controls")!.style.setProperty("visibility", "hidden")); await page.waitForTimeout(300); const b = (await page.screenshot()) as Buffer; await page.evaluate(() => document.getElementById("controls")!.style.removeProperty("visibility")); return b.toString("base64"); };
   await s.start(/^Épisode 103/); await s.heard("103"); await s.slide(300); await s.until("saut", async () => (await s.seconds()) > 443); await s.heard("après le saut"); await s.tap("toggle"); await page.waitForTimeout(500);
   const pure = await look(); assert.equal(await look(), pure, "image fixe en pause");
-  await s.tap("profile"); assert.deepEqual(await page.locator("#panel button").allTextContents(), ["Puriste", "Léger", "Anime 90s", "Anime4K", "Proportions : SMPTE", "Proportions : Brutes"]);
+  await s.tap("profile"); assert.deepEqual(await page.locator("#panel button").allTextContents(), ["Puriste", "Léger", "Film / série", "Anime 90s", "Anime4K", "Proportions : SMPTE", "Proportions : Brutes"]);
   await pick("Léger"); const light = await look(); await pick("Anime 90s"); const anime = await look(); assert.equal(new Set([pure, light, anime]).size, 3); assert.equal(await look(), anime);
   assert.equal(await page.textContent("#profile"), "Filtre : Anime 90s");
   // proportions
@@ -73,4 +73,29 @@ test("FEAT-098 A3, A4 : Anime4K moyen, complet forcé et gardé même trop lent,
   await page.addInitScript(() => { const p = WebGL2RenderingContext.prototype, store = p.texStorage2D, check = p.checkFramebufferStatus; let half = false; p.texStorage2D = function (...a) { half = a[2] === this.RGBA16F; store.apply(this, a); }; p.checkFramebufferStatus = function (t) { return half ? 0 : check.call(this, t); }; });
   await page.reload(); await page.click('#iso-list button[aria-label*="Vol. 18"]'); await s.start(/^Épisode 103/); await s.heard("103 en Anime 90s"); await s.tap("toggle"); assert.equal(await page.textContent("#profile"), "Filtre : Anime 90s");
   j = await s.journal(); assert.match(j, /ERREUR filtre refusé : Anime4K \(allégé\)/); assert.deepEqual(s.errors, []); await s.close();
+});
+
+test("FEAT-108 A2 à A4 : Film / série choisi, gardé, comparé ; trop lent : allégé puis Léger ; épisode suivant au complet ; FSR refusé → allégé, netteté refusée → Léger", { skip, timeout: 240_000 }, async () => {
+  const s = await session({ mbit: 60 }), { page } = s, pick = async (l: string) => { await s.wake(); if (!(await page.isVisible("#panel"))) await s.tap("profile"); await page.click(`#panel >> text="${l}"`); };
+  const look = async () => { await page.evaluate(() => document.getElementById("controls")!.style.setProperty("visibility", "hidden")); await page.waitForTimeout(400); const b = (await page.screenshot()) as Buffer; await page.evaluate(() => document.getElementById("controls")!.style.removeProperty("visibility")); return b.toString("base64"); };
+  await s.start(/^Épisode 103/); await s.heard("103"); await s.slide(300); await s.until("saut", async () => (await s.seconds()) > 443); await s.heard("après le saut");
+  await pick("Film / série"); await s.heard("sans arrêt de la lecture"); await s.tap("toggle"); await page.waitForTimeout(500);
+  assert.equal(await page.textContent("#profile"), "Filtre : Film / série"); assert.equal(await page.locator("#panel button").filter({ hasText: "Niveau" }).count(), 0); assert.equal(await page.evaluate(() => localStorage.getItem("lmp.profile")), '"film"');
+  const film = await look(); assert.equal(await look(), film, "image fixe en pause");
+  await pick("Léger"); const light = await look(); await pick("Anime 90s"); const anime = await look(); await pick("Puriste"); const pure = await look(); assert.equal(new Set([pure, light, film, anime]).size, 4); await pick("Film / série");
+  await pick("Avant / Après"); const half = await look(); assert.notEqual(half, pure); await pick("Avant / Après"); const again = await look(); assert.notEqual(half, again);
+  await s.wake(); const hold = await page.locator('#panel >> text="Maintenir : Original"').boundingBox(); await page.mouse.move(hold!.x + 20, hold!.y + 10); await page.mouse.down(); const original = await look(); assert.ok(original !== again && original !== half); await page.mouse.up(); assert.equal(await look(), again);
+  // appareil lent : une image toutes les 90 ms
+  await page.evaluate(() => { const w = window as any; w.lent = true; const slow = () => { if (!w.lent) return; for (const t = performance.now(); performance.now() - t < 90;); requestAnimationFrame(slow); }; slow(); });
+  await s.tap("toggle"); await s.until("allégé", async () => /filtre Film \/ série trop lent/.test(await s.journal()), 60_000); assert.equal(await page.textContent("#caption"), "Film / série trop lent ici : image en Film / série allégé.");
+  assert.equal(await page.textContent("#profile"), "Filtre : Film / série");
+  await s.until("Léger", async () => /filtre Film \/ série allégé trop lent/.test(await s.journal()), 60_000); assert.equal(await page.textContent("#caption"), "Film / série allégé trop lent ici : image en Léger."); assert.equal(await page.textContent("#profile"), "Filtre : Léger");
+  await page.evaluate(() => { (window as any).lent = false; }); await s.tap("quit"); let j = await s.journal(); assert.ok(!/ERREUR/.test(j), j); assert.match(j, /BILAN.*filtre .*Film \/ série allégé/);
+  await s.start(/^Épisode 104/); await s.heard("104"); j = await s.journal(); assert.match(j.split("\n").filter((l: string) => l.includes("LECTURE")).at(-1)!, /filtre Film \/ série$/, "le complet est réessayé"); await s.tap("quit");
+  // refusés par le navigateur, page rechargée : choix gardé
+  const refuse = (word: string) => page.addInitScript((word: string) => { const p = WebGL2RenderingContext.prototype, make = p.shaderSource; p.shaderSource = function (x, t) { make.call(this, x, t.includes(word) ? "refusé" : t); }; }, word);
+  await refuse("uInputTex"); await page.reload(); assert.equal(await page.textContent("#profile"), "Filtre : Film / série"); await page.click('#iso-list button[aria-label*="Vol. 18"]'); await s.start(/^Épisode 103/); await s.heard("103 allégé"); await s.tap("toggle");
+  j = await s.journal(); assert.match(j, /ERREUR niveau refusé : Film \/ série/); assert.match(j.split("\n").filter((l: string) => l.includes("LECTURE")).at(-1)!, /filtre Film \/ série allégé$/); assert.equal(await page.textContent("#profile"), "Filtre : Film / série"); const small = await look(); await pick("Léger"); assert.notEqual(await look(), small); await pick("Film / série"); assert.match((await page.textContent("#caption"))!, /^Film \/ série indisponible ici : Film \/ série allégé/); await s.tap("quit");
+  await refuse("uAmount"); await page.reload(); await page.click('#iso-list button[aria-label*="Vol. 18"]'); await s.start(/^Épisode 103/); await s.heard("103 en Léger"); assert.equal(await page.textContent("#profile"), "Filtre : Léger");
+  j = await s.journal(); assert.match(j, /ERREUR filtre refusé : Film \/ série/); assert.deepEqual(s.errors, []); await s.close();
 });

@@ -5,7 +5,7 @@ name: LMP Light web
 on:
   push:
     branches: [ "dbz/main" ]
-    paths: [ "light-web/**", "light/src/main/cpp/lmp_mpeg2.*", "light/ffmpeg/build.sh", "light/dvdnav/build.sh", "light/src/main/assets/shaders/**", "light-core/src/main/resources/io/github/manadthan/lmplight/core/disc-titles.json", "plus/src/main/assets/default_catalog.json", "plus/src/main/assets/shaders/anime4k_cnn/**", "plus/src/main/assets/shaders/anime4k_restore_cnn/**", ".github/workflows/light-web-pages.yml" ]
+    paths: [ "light-web/**", "light/src/main/cpp/lmp_mpeg2.*", "light/ffmpeg/build.sh", "light/dvdnav/build.sh", "light/src/main/assets/shaders/**", "light-core/src/main/resources/io/github/manadthan/lmplight/core/disc-titles.json", "plus/src/main/assets/default_catalog.json", "plus/src/main/assets/shaders/anime4k_cnn/**", "plus/src/main/assets/shaders/anime4k_restore_cnn/**", "plus/src/main/assets/shaders/fsr_easu.frag", ".github/workflows/light-web-pages.yml" ]
 
 permissions:
   contents: write

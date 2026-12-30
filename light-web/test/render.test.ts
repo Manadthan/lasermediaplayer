@@ -187,8 +187,8 @@ test("FEAT-099 : après la préparation, aucun shader compilé pendant la lectur
     const canvas = document.createElement("canvas"), r = new (globalThis as any).page.Renderer(canvas), out: Record<string, number> = {}; r.fit(720, 540, 4 / 3); r.setProfile("anime90s"); r.prepare();
     const image = (pts: number, field: number) => { const b = new Uint8Array(720 * 576 * 1.5).fill(128); for (let i = 0; i < 720 * 576; i++) b[i] = 40 + ((i % 720) >> 3); return { buffer: b.buffer, width: 720, height: 576, pts, duration: 3600, bt709: false, field }; };
     let pts = 0;
-    for (const profile of ["puriste", "leger", "anime90s"]) for (const field of [0, 1, 2]) {
-      const n = links; r.setProfile(profile);
+    for (const profile of ["puriste", "leger", "film", "film allégé", "anime90s"]) for (const field of [0, 1, 2]) {
+      const n = links; r.setProfile(profile.split(" ")[0], profile.endsWith("é") ? "allege" : "complet");
       for (const next of [true, true, false, true, false, false]) { const now = image((pts += 3600), field); r.draw(now, next ? image(pts + 3600, field) : null); }
       out[`${profile} ${field}`] = links - n;
     }
@@ -233,4 +233,67 @@ test("FEAT-098 A1, A4, A6 : Anime4K = banc de shaders à chaque niveau (≤ 2/25
     assert.ok(r.memory.moyen < r.memory.complet / 2, "textures de trop rendues"); assert.deepEqual([r.after, r.back, r.most, r.moved, r.problems, r.error], [0, true, 1, 0, [], 0]);
   };
   for (let i = 0; i < jobs.length; i += 2) await Promise.all(jobs.slice(i, i + 2).map(one));
+});
+
+const film = shots.length > 0 && existsSync(`${bench}/${shots[0]}/film-complet-peigne-suivante.rgba`);
+test("FEAT-108 A1 : Film / série = banc de shaders aux deux crans (≤ 2/255), grain, peigne, PAL et image suivante compris", { skip: skip || (!film && "références de Film / série absentes"), timeout: 180_000 }, async () => {
+  const still = (shot: string, name = "", yuv = "anime90s.yuv", height = 480, field = 0) => ({ shot, name, yuv, height, field, drawn: 1, next: false }), one = shots[0]!;
+  const suite = (name: string, field: number, next: boolean) => ({ shot: one, name, yuv: `sequence-${field ? "interlaced" : "progressive"}.yuv`, height: 480, field, drawn: next ? 2 : 3, next });
+  const jobs = [...shots.map((s) => still(s)), still(one, "-entrelace", "interlaced.yuv", 480, 1), still(one, "-pal", "pal.yuv", 576), suite("-suite", 0, false), suite("-peigne", 1, false), suite("-suivante", 0, true), suite("-peigne-suivante", 1, true)];
+  const run = async ({ shot, name, yuv, height, field, drawn, next }: (typeof jobs)[number]) => {
+    const page = await browser.newPage(), b64 = (f: string) => readFileSync(`${bench}/${shot}/${f}`, "base64"); await page.addScriptTag({ content: bundle });
+    const r = await page.evaluate(({ yuv, wanted, height, field, drawn, next }: any) => {
+      const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), [w, h] = [1440, 1080], canvas = document.createElement("canvas"), problems: string[] = [], all = bytes(yuv), one = 720 * height * 1.5;
+      const r = new (globalThis as any).page.Renderer(canvas), gl = canvas.getContext("webgl2")!; r.onRefused = r.onReduced = r.onLevel = (m: string) => problems.push(m); r.fit(w, h, w / h);
+      const read = () => { const a = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+      const off = (a: Uint8Array, b: Uint8Array) => { let m = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w * 4; x++) if (x % 4 < 3) m = Math.max(m, Math.abs(a[(h - 1 - y) * w * 4 + x]! - b[y * w * 4 + x]!)); return m; };
+      let pts = 0; const worst: Record<string, number> = {}, differ: Record<string, number> = {}, want = Object.fromEntries(Object.entries(wanted).map(([k, v]) => [k, bytes(v as string)])) as Record<string, Uint8Array>;
+      for (const level of ["complet", "allege"]) {
+        r.forget(); r.setProfile("film", level); const f = Array.from({ length: drawn + (next ? 1 : 0) }, (_, i) => ({ buffer: all.slice(i * one, (i + 1) * one).buffer, width: 720, height, pts: (pts += 3_600), duration: 0, bt709: false, field }));
+        for (let i = 0; i < drawn; i++) r.draw(f[i], next ? f[i + 1] : null);
+        const a = read(); worst[level] = off(a, want[level]!); r.redraw(); if (read().some((v, i) => v !== a[i])) problems.push(`${level} : l'image redessinée change`);
+        r.setProfile("puriste"); differ[level] = off(read(), want[level]!);
+      }
+      return { worst, differ, crans: off(want.complet!, want.allege!), problems, error: gl.getError() };
+    }, { yuv: b64(yuv), wanted: Object.fromEntries(["complet", "allege"].map((l) => [l, b64(`film-${l}${name}.rgba`)])), height, field, drawn, next });
+    await page.close(); console.log(`FEAT-108 A1 ${shot}${name} : écarts max ${JSON.stringify(r.worst)} sur 255 ; contre Puriste ${JSON.stringify(r.differ)}`);
+    assert.ok(Object.values(r.worst).every((x) => (x as number) <= 2), "= banc"); assert.ok(Object.values(r.differ).every((x) => (x as number) > 8), "le filtre change l'image"); assert.deepEqual([r.problems, r.error], [[], 0]);
+  };
+  for (let i = 0; i < jobs.length; i += 3) await Promise.all(jobs.slice(i, i + 3).map(run));
+});
+
+test("FEAT-108 A4, A5 : FSR ou sa texture refusés → allégé, netteté refusée → Léger, Anime 90s refusé → Film / série reste ; texture rendue en quittant", { skip, timeout: 120_000 }, async () => {
+  const run = async (how: string, profile: string) => {
+    const page = await browser.newPage(); await page.addScriptTag({ content: bundle });
+    const r = await page.evaluate(({ how, profile }: any) => {
+      const p = WebGL2RenderingContext.prototype, sizes = new Map<WebGLTexture, number>(), said: string[] = [], canvas = document.createElement("canvas"); let bound: WebGLTexture | null = null, wide = 0;
+      const { bindTexture, texStorage2D, deleteTexture, shaderSource, checkFramebufferStatus } = p, word = { fsr: "uInputTex", nettete: "uAmount", anime90s: "uDebandStrength" }[how as "fsr"];
+      p.bindTexture = function (t, x) { bound = x; bindTexture.call(this, t, x); };
+      p.texStorage2D = function (...a) { sizes.set(bound!, a[3] * a[4] * 4); wide = a[3]; texStorage2D.apply(this, a); };
+      p.deleteTexture = function (x) { if (x) sizes.delete(x); deleteTexture.call(this, x); };
+      p.shaderSource = function (s, t) { shaderSource.call(this, s, word && t.includes(word) ? "refusé" : t); };
+      const held = () => [...sizes.values()].reduce((a, b) => a + b, 0), big = () => [...sizes.values()].filter((v) => v === 1440 * 960 * 4).length;
+      p.checkFramebufferStatus = function (t) { return how === "texture" && wide === 1440 && big() > 1 ? 0 : checkFramebufferStatus.call(this, t); };
+      const r = new (globalThis as any).page.Renderer(canvas), gl = canvas.getContext("webgl2")!; r.fit(1440, 1080, 4 / 3);
+      r.onRefused = (m: string, now: string, from: string) => said.push(`${from} → ${now}`); r.onLevel = (m: string, to: any) => said.push(`${to.profile} → ${to.level}`); r.onReduced = (m: string) => said.push(m);
+      const b = new Uint8Array(720 * 480 * 1.5).fill(128); for (let i = 0; i < 720 * 480; i++) b[i] = 60 + ((i % 720) >> 3) + (i % 16 < 8 ? 30 : 0);
+      const image = { buffer: b.buffer, width: 720, height: 480, pts: 3_600, duration: 3_600, bt709: false, field: 0 }, read = () => { const a = new Uint8Array(1440 * 1080 * 4); gl.readPixels(0, 0, 1440, 1080, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+      r.setProfile(profile); r.prepare(); const told = [...said], at = r.profile; r.draw(image); const shown = read();
+      const same = (name: string, level = "complet") => { r.setProfile(name, level); const a = read(); return a.every((v, i) => v === shown[i]); };
+      const like = ["film complet", "film allege", "leger complet", "puriste complet"].filter((x) => { const [n, l] = x.split(" "); return same(n!, l); });
+      // mémoire : une texture 2× de plus qu'`Anime 90s`, rendue
+      r.setProfile("anime90s"); const base = held(); r.setProfile("film"); const more = held() - base; r.setProfile("anime90s"); const after = held() - base; r.setProfile("film", "allege"); const small = held() - base;
+      let lit = false; for (let i = 0; i < shown.length; i += 4) if (shown[i]! > 40) { lit = true; break; }
+      return { told, at, like, more, after, small, lit, error: gl.getError() };
+    }, { how, profile });
+    await page.close(); return r;
+  };
+  const [plain, noFsr, noTexture, noSharp, noAnime, other] = await Promise.all([run("", "film"), run("fsr", "film"), run("texture", "film"), run("nettete", "film"), run("anime90s", "film"), run("nettete", "anime90s")]);
+  assert.deepEqual([plain.told, plain.at, plain.like], [[], "film", ["film complet"]]); assert.deepEqual([plain.more, plain.after, plain.small], [1440 * 960 * 4, 0, 0]);
+  for (const r of [noFsr, noTexture]) { assert.ok(r.told.length >= 1 && r.told.every((x: string) => x === "film → allege"), String(r.told)); assert.equal(r.at, "film"); assert.deepEqual(r.like, ["film complet", "film allege"]); }
+  assert.equal(noFsr.told.length, 1, "dit une fois");
+  assert.deepEqual([noSharp.told, noSharp.at], [["film → leger"], "leger"]); assert.ok(noSharp.like.includes("leger complet") && !noSharp.like.includes("puriste complet"));
+  assert.deepEqual([noAnime.told.filter((x: string) => x.includes("→")), noAnime.at], [["anime90s → leger"], "film"]);   // son piqué vertical est refusé avec lui
+  assert.deepEqual([other.told, other.at], [["film → leger"], "anime90s"]);
+  for (const r of [plain, noFsr, noTexture, noSharp, noAnime, other]) assert.deepEqual([r.lit, r.error], [true, 0]);
 });

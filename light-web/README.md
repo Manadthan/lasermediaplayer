@@ -1,8 +1,8 @@
-# LMP Light web (FEAT-070 à FEAT-104)
+# LMP Light web (FEAT-070 à FEAT-108)
 
 LMP Light dans Safari. Page statique, sans serveur : elle lit les ISO sur Google Drive par plages, décode en WebAssembly et
 dessine en WebGL 2. Volumes Dragon Ball Z, Dragon Ball GT, films, Dragon Box US et tout autre DVD non chiffré, titre par titre ; VF ou JP TV en FLAC (VF des
-films avec ses silences), ou un des sons du DVD (le son donne l'heure), sous-titres SRT ou du DVD, titre suivant, accueil en images par série et coffret, filtres `Puriste`, `Léger`, `Anime 90s` et `Anime4K` (grain, meilleure trame, avant / après), images entrelacées comprises.
+films avec ses silences), ou un des sons du DVD (le son donne l'heure), sous-titres SRT ou du DVD, titre suivant, accueil en images par série et coffret, filtres `Puriste`, `Léger`, `Film / série`, `Anime 90s` et `Anime4K` (grain, meilleure trame, avant / après), images entrelacées comprises.
 Reprise et « Vu » par épisode (mêmes clés que Light), chapitres, « Passer l'intro », double toucher, minuteur, vitesse sans changer les voix, verrou.
 CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écran éteint, au nom de leur dossier s'il a été renommé ; rangement à la main, sous les mêmes clés que Light.
 Épisodes gardés sur l'appareil pour les regarder sans réseau. Menus des DVD : images, musique, boutons et choix ; un titre hors de la liste (bonus) se lit dans le menu.
@@ -16,7 +16,7 @@ CD copiés par Plus (`CD/<dossier>/album.json`), enchaînés sans blanc et écra
 | `src/core/` | portage TypeScript du strict nécessaire de `light-core` ; égalité vérifiée par `test/media.test.ts` et, pour les catalogues, `test/catalog.test.ts` (catalogues inventés de `test/catalogs/`) et `test/subtitles.test.ts` (sous-titres inventés de `test/subtitles/`), `test/discs.test.ts` (index des vrais disques, noms inventés de `test/names/`), `test/library.test.ts` (bibliothèques inventées de `test/library/`), `test/films.test.ts`, `test/spu.test.ts`, `test/titles.test.ts` (table des noms de titres, partagée avec `light-core`) |
 | `src/audio.ts`, `src/sound.ts` | fil audio (`AudioWorklet`) et heure entendue, que suit l'image |
 | `offsets.mjs` | décalages de la VF et de la JP TV tirés du catalogue de Plus, noms de fichiers remplacés par leur empreinte ; les `*.catalog.json` de Drive passent avant |
-| `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
+| `src/render.ts` | shaders de `light/src/main/assets/shaders/`, repris au build, et `fsr_easu.frag` de LMP Plus (AMD FSR, MIT) pour `Film / série` (FEAT-108) ; image égale à celle du banc de shaders du labo (`test/render.test.ts`) |
 | `src/anime4k.ts`, `shaders/` | filtre `Anime4K` (FEAT-098) en trois niveaux : complet (taille VL, `shaders/`, convertie de bloc97/Anime4K, MIT), moyen et allégé (taille M de LMP Plus, reprise au build) ; préparé un programme à la fois, départ au moyen, allégé ou complet au choix dans « Filtre » (`Niveau`, complet gardé même trop lent), niveau qui a tenu gardé par appareil |
 | `src/cdplayer.ts`, `src/core/flacmp4.ts` | CD : FLAC mis en MP4 fragmenté, un seul flux pour tout le disque |
 | `src/core/sync.ts`, `src/syncview.ts` | avancement partagé avec Light et Plus (`lmpplus-progress.json`, seul fichier écrit sur Drive), mêmes règles que `LightProgressRules` ; éteint par défaut |

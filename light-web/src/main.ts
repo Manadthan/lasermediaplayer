@@ -663,8 +663,8 @@ const percent = (a: number, b: number) => `${b ? ((100 * a) / b).toFixed(2).repl
 
 function screenRenderer() {
   const r = new Renderer($<HTMLCanvasElement>("video"));
-  r.onRefused = (reason, now) => { log(`ERREUR filtre refusé : ${reason}`); if (PROFILES.indexOf(now) < PROFILES.indexOf(profile)) { const was = profile; if (was === "anime4k") { set4k("moyen"); hold4k({ profile: now, level: "complet" }); } choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
-  r.onLevel = (reason, now) => { log(`ERREUR niveau refusé : ${reason}`); const to: Rung = { profile: "anime4k", level: now }, was = rungName({ profile, level }); set4k("moyen"); hold4k(to); level = now; (episode ? caption : notice)(`${was} indisponible ici : ${rungName(to)}.`); };
+  r.onRefused = (reason, now, refused) => { log(`ERREUR filtre refusé : ${reason}`); if (refused === profile || (profile === "anime4k" && refused === "anime90s")) { const was = profile; if (was === "anime4k") { set4k("moyen"); hold4k({ profile: now, level: "complet" }); } choose(now, false); (episode ? caption : notice)(`${LABELS[was]} indisponible ici : image en ${LABELS[now]}.`); } };
+  r.onLevel = (reason, to) => { log(`ERREUR niveau refusé : ${reason}`); if (to.profile === "film" && profile !== "film") return; const was = rungName({ profile, level }); if (to.profile === "anime4k") { set4k("moyen"); hold4k(to); } level = to.level; (episode ? caption : notice)(`${was} indisponible ici : ${rungName(to)}.`); };
   r.onReady = (now) => { used.add(rungName({ profile: "anime4k", level: now })); governor.reset(); log(`filtre ${rungName({ profile: "anime4k", level: now })} à l'écran${askedFilter ? ` après ${Math.round(performance.now() - askedFilter)} ms` : ""}`); askedFilter = 0; };
   r.onReduced = (what) => log(`filtre sans un complément, refusé par le navigateur : ${what}`);
   r.setSmpte(smpte); r.setProfile(profile, level);
