@@ -14,7 +14,7 @@ npx esbuild src/main.ts src/worker.ts src/audio.ts --bundle --minify --format=ii
 cp static/*.{css,png,webmanifest} build/decoder.wasm build/menu.wasm dist/
 for f in index.html sw.js; do sed "s/@VERSION@/$version/g" "static/$f" > "dist/$f"; done
 { echo "LMP Light web : code source sur https://github.com/Manadthan/lasermediaplayer (light-web/), licence GPL (COPYING)."; echo
-  cat build/FFmpeg-SOURCES.txt; echo; cat build/FFmpeg-COPYING.LGPLv2.1.txt; echo; cat build/DVD-SOURCES.txt; echo; echo "Anime4K (https://github.com/bloc97/Anime4K), shaders du filtre Anime4K :"; cat shaders/Anime4K-LICENSE.txt; echo; cat build/DVD-COPYING.GPLv2.txt; } > dist/licenses.txt
+  cat build/FFmpeg-SOURCES.txt; echo; cat build/FFmpeg-COPYING.LGPLv2.1.txt; echo; cat build/DVD-SOURCES.txt; echo; echo "Anime4K (https://github.com/bloc97/Anime4K), shaders du filtre Anime4K :"; cat shaders/Anime4K-LICENSE.txt; echo; cat ../light/src/main/assets/licenses/AMD-FSR-LICENSE.txt; echo; cat build/DVD-COPYING.GPLv2.txt; } > dist/licenses.txt
 touch dist/.nojekyll
 if grep -rqE '[0-9]{6,}-[a-z0-9]+\.apps|ya29\.|GOCSPX-' dist; then echo "identifiant Google dans dist/" >&2; exit 1; fi
 du -sh dist; echo "version $version"

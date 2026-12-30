@@ -7,7 +7,7 @@ import { md5 } from "../src/core/md5.ts";
 import { authorizeUrl, parseReturn, SCOPE, clientIdIn } from "../src/core/auth.ts";
 import { volumeOf, firstEpisode, episodesIn } from "../src/core/disc.ts";
 import { flacOf, Drive, DriveError } from "../src/core/drive.ts";
-import { ANIME_90S, GAMUT_NTSC, GAMUT_PAL, screenMatrix, SIDE_COLUMNS } from "../src/core/image.ts";
+import { ANIME_90S, FILM, GAMUT_NTSC, GAMUT_PAL, screenMatrix, SIDE_COLUMNS } from "../src/core/image.ts";
 import { Presenter } from "../src/core/presenter.ts";
 import { BEHIND, CHUNK, PARALLEL, Store, WINDOW } from "../src/core/store.ts";
 import { SoundClock } from "../src/core/soundclock.ts";
@@ -236,11 +236,13 @@ test("réglages d'image : ceux de LightImage.kt, recadrage compris", () => {
   const part = (name: string) => { const i = kt.indexOf(`object ${name}`); assert.ok(i >= 0, name); return kt.slice(i, kt.indexOf("\n}", i)); };
   const matrix = (name: string) => new RegExp(`val ${name} = floatArrayOf\\(([^)]*)\\)`).exec(part("LightFilterParams"))![1]!.split(",").map((x) => x.trim()).filter(Boolean).map(parseFloat);
   for (const [name, value] of Object.entries(ANIME_90S)) assert.equal(value, Number(new RegExp(`const val ${name} = (-?[\\d.]+)f`).exec(part("Anime90sFilterParams"))![1]), name);
+  for (const [name, value] of Object.entries(FILM)) assert.equal(value, Number(new RegExp(`const val ${name} = (-?[\\d.]+)f`).exec(part("FilmFilterParams"))![1]), `FEAT-108 A6 : ${name}`);
+  assert.equal([...part("FilmFilterParams").matchAll(/const val/g)].length, Object.keys(FILM).length, "aucun réglage oublié");
   assert.deepEqual(GAMUT_NTSC, matrix("GAMUT_NTSC_SMPTE_C")); assert.deepEqual(GAMUT_PAL, matrix("GAMUT_PAL_EBU"));
   assert.equal(SIDE_COLUMNS, Number(/SIDE_COLUMNS = (\d+)/.exec(part("LightSmpteCrop"))![1]));
   // colonne et ligne de la source aux bords de l'écran : 6 en Puriste ; 2 % de plus de chaque côté en Anime 90s
   const edges = (m: number[], w: number) => [m[12]! * w, (m[0]! + m[12]!) * w, m[13]! * 480, (m[5]! + m[13]!) * 480].map((x) => Math.round(x * 100) / 100);
   assert.deepEqual(edges(screenMatrix("puriste", 720), 720), [6, 714, 0, 480]);
-  assert.deepEqual(edges(screenMatrix("anime90s", 720), 720), [20.16, 699.84, 9.6, 470.4]);
+  for (const p of ["leger", "film", "anime90s"] as const) assert.deepEqual(edges(screenMatrix(p, 720), 720), [20.16, 699.84, 9.6, 470.4]);
   assert.deepEqual(edges(screenMatrix("puriste", 704), 704), [0, 704, 0, 480]);
 });
