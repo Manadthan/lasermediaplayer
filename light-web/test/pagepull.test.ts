@@ -61,3 +61,17 @@ test("FEAT-090 A3 : sans réseau ou accès expiré, l'accueil le dit et garde se
   await s.until("connexion demandée", async () => page.isVisible("#connect")); assert.match((await page.textContent("#notice"))!, /Reconnecte-toi/);
   await s.until("étiquette partie", async () => (await s.label()) === ""); assert.deepEqual(s.errors, []); await s.close();
 });
+
+test("FEAT-104 A3 : deux dossiers de CD renommés sur Drive, l'accueil tiré : une case de deux disques", { skip, timeout: 60_000 }, async () => {
+  const cd = (n: number, title: string): Fake => ({ name: "album.json", folder: `ROOT/CD/Divers - ${title.replace(/[/:]/g, "_")} (Disque ${n})`, body: JSON.stringify({ format: 1, id: `jeu${n}`, artist: "Divers", title, discNumber: n, discCount: 2, discTitle: ["RED", "BLUE"][n - 1], tracks: [{ number: 1, title: "Un", durationMs: 1000, file: "01 - Un.flac" }] }) });
+  const two = [cd(1, "Le jeu: musiques choisies"), cd(2, "Le jeu / la suite: sélection")], s = await opened({ library: [disc(1), ...two] }), { page } = s;
+  const albums = () => page.locator("button.card[aria-label^='CD ']").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label")));
+  await page.evaluate(() => { (globalThis as Record<string, unknown>).same = true; });
+  await s.until("deux cases", async () => (await albums()).length === 2); assert.deepEqual(await albums(), ["CD Le jeu / la suite: sélection, Divers", "CD Le jeu: musiques choisies, Divers"]);
+  two.forEach((f, i) => { f.folder = `ROOT/CD/Divers - Le jeu 3DS_Wii U (Disque ${i + 1})`; });
+  await s.drag([200, 60], [200, 260]); await s.until("une case", async () => (await albums()).length === 1);
+  assert.deepEqual(await albums(), ["CD Le jeu 3DS_Wii U, Divers · 2 disques"]);
+  await page.locator("button.card[aria-label^='CD ']").click(); assert.equal(await page.textContent("#cd-title"), "Le jeu 3DS_Wii U");
+  assert.deepEqual(await page.locator("#cd-tracks h3").allTextContents(), ["Disque 1 · RED", "Disque 2 · BLUE"]);
+  assert.equal(await page.evaluate(() => (globalThis as Record<string, unknown>).same), true, "page rechargée"); assert.deepEqual(s.errors, []); await s.close();
+});

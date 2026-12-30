@@ -26,6 +26,24 @@ function parse(json: string | null): Album | null {
   } catch { return null; }
 }
 
+/** = `CdFiles.safe` : nom accepté par Drive, Windows et Android ; [end] reste entier même si [name] est coupé. */
+const safe = (name: string, end = "") => (name.normalize("NFC").replace(/[\x00-\x1f/\\:*?"<>|]/g, "_").slice(0, 120 - end.length).replace(/^[ .]+|[ .]+$/g, "") || "_") + end;
+/**
+ * FEAT-104 — nom d'un dossier de CD, comparé à celui que la copie lui a donné (= `CdNames.folder`). [changed] : ce n'est plus lui.
+ * [title] : le titre choisi par l'utilisateur ; null si seul un numéro de disque a changé, ou un caractère remplacé par la copie.
+ */
+function folderName(folder: string, a: Album, number: number | null): { changed: boolean; title: string | null } {
+  const id = [...a.id].filter((c) => /[\p{L}\p{Nd}]/u.test(c)).join("").slice(0, 8), end = ` (${id})`, bare = (s: string) => (s.endsWith(end) ? s.slice(0, -end.length) : s);
+  const name = folder.normalize("NFC").trim().replaceAll("∕", "/"), title = clean(a.title), artist = clean(a.artist);
+  const base = title === null ? `CD inconnu ${id}` : artist === null ? title : `${artist} - ${title}`, plain = safe(base), numbered = title !== null && number !== null ? safe(base, ` (Disque ${number})`) : plain;
+  const changed = ![plain, numbered].flatMap((x) => [x, safe(x + end)]).concat(safe(`CD inconnu ${id}`)).includes(safe(name));
+  // un nom coupé à 120 caractères l'est plus tôt avec un numéro
+  const album = albumOf(bare(safe(name))); if (!changed || album === plain || (number !== null && album === albumOf(numbered))) return { changed, title: null };
+  const by = artist === null ? null : safe(`${artist} - x`).slice(0, -1), own = bare(name);
+  const rest = by !== null && safe(`${own.slice(0, by.length)}x`).slice(0, -1).toLowerCase() === by.toLowerCase() ? own.slice(by.length).trim() : own;
+  return { changed, title: rest || own || null };
+}
+
 /** Le CD d'un dossier ; ne lève jamais d'erreur. */
 export function cdOf(f: CdFolder, json: string | null): Cd {
   const a = parse(json), artist = clean(a?.artist), files = new Map(f.files.map((x) => [x.name, x])), raw = Number(a?.discNumber ?? 0);
@@ -34,10 +52,11 @@ export function cdOf(f: CdFolder, json: string | null): Cd {
     const found = f.files.filter((x) => fits(x) && /\.(jpe?g|png)$/i.test(x.name) && names.includes(base(x))).sort((x, y) => names.indexOf(base(x)) - names.indexOf(base(y)) || (x.name < y.name ? -1 : 1)), cover = files.get("cover.jpg");
     return kind === "front" && cover && fits(cover) ? [...found, cover] : found;
   };
+  const written = Number.isInteger(raw) && raw > 0 ? raw : null, ended = numberOf(f.name), name = a && folderName(f.name, a, written);
   return {
-    id: clean(a?.id) ?? `CD/${f.name}/`, title: clean(a?.title) ?? f.name, artist, year: clean(a?.year), readable: a !== null,
+    id: clean(a?.id) ?? `CD/${f.name}/`, title: name?.title ?? clean(a?.title) ?? f.name, artist, year: clean(a?.year), readable: a !== null,
     tracks: (a?.tracks ?? []).map((t) => { const by = clean(t.artist), file = files.get(t.file ?? ""); return { number: t.number, title: clean(t.title) ?? `Piste ${t.number}`, artist: by === artist ? null : by, ms: t.durationMs ?? 0, file: file && file.size > 0 ? file : null }; }),
-    images: { front: images("front"), back: images("back"), disc: images("disc") }, number: Number.isInteger(raw) && raw > 0 ? raw : numberOf(f.name), discTitle: a && clean(a.discTitle),
+    images: { front: images("front"), back: images("back"), disc: images("disc") }, number: name?.changed ? ended ?? written : written ?? ended, discTitle: a && clean(a.discTitle),
   };
 }
 

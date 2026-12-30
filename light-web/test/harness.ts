@@ -67,7 +67,9 @@ export async function session(net: { mbit: number; /** Écran tactile. */ touch?
   }, ids: Record<string, string> = { ".iso": "f", ".flac": "s", "catalog.json": "c", ".srt": "t" };
   // dossiers (FEAT-084) : l'id est le chemin ; « ROOT » est le dossier des DVD, à côté d'« AILLEURS » dans Mon Drive ; un nom seul est dans « ROOT »
   const place = (f?: string) => (!f || f === "ROOT" ? "ROOT" : f.startsWith("ROOT/") || f.startsWith("AILLEURS") ? f : `ROOT/${f}`), folders = new Set(["ROOT", "AILLEURS"]), D = "application/vnd.google-apps.folder";
-  for (const f of net.library ?? []) { const all = place(f.folder).split("/"); all.forEach((_, i) => folders.add(all.slice(0, i + 1).join("/"))); }
+  /** Relu à chaque demande : des essais renomment un dossier en route (FEAT-104) ; l'ancien reste, vide. */
+  const grow = () => { for (const f of net.library ?? []) { const all = place(f.folder).split("/"); all.forEach((_, i) => folders.add(all.slice(0, i + 1).join("/"))); } };
+  grow();
   const above = (id: string) => (id.includes("/") ? id.slice(0, id.lastIndexOf("/")) : "root"), called = (id: string) => (id === "root" ? "Mon Drive" : id === "ROOT" ? "DVD" : id.split("/").at(-1)!);
   // relu à chaque demande : des essais retirent un fichier en route
   const all = () => net.library ? net.library.map((f, i) => ({ id: `x${i}`, name: f.name, folder: place(f.folder), size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))), md5Checksum: f.md5 }))
@@ -75,7 +77,7 @@ export async function session(net: { mbit: number; /** Écran tactile. */ touch?
   const files = (q: string) => {
     net.asked?.push(q); const within = [...q.matchAll(/'([^']*)' in parents/g)].map((m) => m[1]!), named = /^name = '([^']*)'/.exec(q)?.[1];
     if (!within.length && named === undefined) { errors.push(`tout le Drive demandé : ${q}`); return []; }
-    const dirs = [...folders].filter((f) => (named === undefined ? within.includes(above(f)) : called(f) === named)).map((f) => ({ id: f, name: called(f), mimeType: D, parents: [above(f)] }));
+    grow(); const dirs = [...folders].filter((f) => (named === undefined ? within.includes(above(f)) : called(f) === named)).map((f) => ({ id: f, name: called(f), mimeType: D, parents: [above(f)] }));
     return q.includes(`mimeType = '${D}'`) ? dirs : [...dirs, ...all().filter((f) => within.includes(f.folder)).map(({ folder, ...f }) => ({ ...f, parents: [folder], mimeType: /\.(jpe?g|png)$/i.test(f.name) ? "image/jpeg" : "application/octet-stream" }))];
   };
   let granted = "", logins = 0, line = Promise.resolve();
