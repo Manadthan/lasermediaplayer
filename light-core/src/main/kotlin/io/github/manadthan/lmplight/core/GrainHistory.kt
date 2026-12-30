@@ -51,7 +51,7 @@ class GrainHistory {
         follows = follow.onFrame(timeUs, true, sampled)
     }
 
-    /** L'image à l'écran va être dessinée ; [active] : `Anime 90s` et ressources GL prêtes. */
+    /** L'image à l'écran va être dessinée ; [active] : filtre qui débruite (`Film / série`, `Anime 90s`, `Anime4K`) et ressources GL prêtes. */
     @Synchronized fun step(active: Boolean): GrainStep {
         if (!active) return GrainStep.OFF
         if (stored == picture) return GrainStep.REUSE

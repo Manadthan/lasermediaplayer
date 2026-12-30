@@ -94,4 +94,15 @@ class LightShadersParityTest {
         assertTrue("FEAT-096 S1 : early-out aplat 1 lecture", up.contains("if (mcSample.a < 0.01)"))
         assertTrue("FEAT-096 S1 : pas de clamp UV redondant dans upscale2x", !up.contains("clamp(vTexCoord"))
     }
+
+    /** FEAT-106 — « Film / série » : netteté sans lissage, FSR repris de Plus sans copie, licence jointe, noms lus par LightVideoView. */
+    @Test fun filmShadersDeclareTheirUniforms() {
+        val film = findFile("light/src/main/assets/shaders/film_sharpen.frag").readText()
+        for (u in listOf("uTexture", "uTexelStep", "uAmount", "uRadius", "uOver", "uUseGamut", "uGamutMatrix")) assertTrue(u, Regex("uniform [^;]*\\b$u;").containsMatchIn(film))
+        assertTrue("écarts de l'ordre du grain (2/1000) : highp", film.contains("precision highp float;"))
+        val fsr = findFile("plus/src/main/assets/shaders/fsr_easu.frag").readText()
+        for (u in listOf("uInputTex", "uSourceSize")) assertTrue(u, Regex("uniform [^;]*\\b$u;").containsMatchIn(fsr))
+        assertTrue("fsr_easu.frag doit rester copié au build", !File(findFile("light/src/main/assets/shaders/film_sharpen.frag").parentFile, "fsr_easu.frag").exists())
+        assertTrue(findFile("light/src/main/assets/licenses/AMD-FSR-LICENSE.txt").readText().contains("Advanced Micro Devices, Inc."))
+    }
 }
