@@ -262,7 +262,7 @@ object SeriesShelf {
         }
 
         val all = placed.groupBy { keyOf(it.series) }.map { (key, members) ->
-            val sorted = members.sortedWith(ORDER)
+            val sorted = members.sortedWith(order(boxNumbers(members)))
             val naming = choices.namingOf(key)
             val title = if (key == OTHER_KEY) OTHER_NAME else members.first().series
             Series(key, title, label(sorted, numbers, naming, key), naming)
@@ -272,7 +272,16 @@ object SeriesShelf {
             .then { a, b -> natural(a.key, b.key) })
     }
 
-    private val ORDER: Comparator<Placed> = compareBy<Placed> { it.folder == null }
+    /** FEAT-109 S9 — n° de chaque coffret-dossier, dit par ses disques ; vide si l'un n'en a pas un seul, ou si deux ont le même. */
+    private fun boxNumbers(members: List<Placed>): Map<String, Int> {
+        val all = members.filter { it.folder != null }.groupBy { keyOf(it.folder!!) }
+            .mapValues { (_, m) -> m.mapNotNull { it.item.us?.box ?: it.name.box ?: it.name.season }.distinct().singleOrNull() }
+        val known = all.values.filterNotNull().distinct()
+        return if (known.size < all.size) emptyMap() else all.mapValues { it.value!! }
+    }
+
+    private fun order(boxes: Map<String, Int>): Comparator<Placed> = compareBy<Placed> { it.folder == null }
+        .thenBy { p -> p.folder?.let { boxes[keyOf(it)] } ?: 0 }
         .then { a, b -> natural(a.folder.orEmpty(), b.folder.orEmpty()) }
         .then { a, b -> natural(a.group, b.group) }
         .thenBy { if (it.item.us != null) 0 else it.name.season ?: 0 }

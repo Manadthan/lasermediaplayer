@@ -34,11 +34,20 @@ import io.github.manadthan.lmplight.core.CdDisc
 import io.github.manadthan.lmplight.core.CdEntry
 import io.github.manadthan.lmplight.core.CoverShape
 import io.github.manadthan.lmplight.core.CdImage
+import io.github.manadthan.lmplight.core.CdResumeStore
 import io.github.manadthan.lmplight.core.DiscState
 import io.github.manadthan.lmplight.core.EpisodeBadges
+import io.github.manadthan.lmplight.core.HomeCase
+import io.github.manadthan.lmplight.core.HomeEpisode
+import io.github.manadthan.lmplight.core.HomeFacts
+import io.github.manadthan.lmplight.core.HomeFilter
+import io.github.manadthan.lmplight.core.HomeKind
+import io.github.manadthan.lmplight.core.HomeShelf
+import io.github.manadthan.lmplight.core.HomeSort
+import io.github.manadthan.lmplight.core.HomeStatus
+import io.github.manadthan.lmplight.core.HomeView
 import io.github.manadthan.lmplight.core.Jumps
 import io.github.manadthan.lmplight.core.LastPlayed
-import io.github.manadthan.lmplight.core.LibraryFilter
 import io.github.manadthan.lmplight.core.LibraryItem
 import io.github.manadthan.lmplight.core.LightPalette
 import io.github.manadthan.lmplight.core.Series
@@ -52,18 +61,17 @@ import java.io.File
 import java.util.concurrent.Executor
 
 /** FEAT-047 — ce que l'accueil retrouve en revenant d'un autre écran (épisodes, lecture, réglages). */
-class HomeState {
-    /** Série affichée seule (clé) ; null : « Toutes ». */
+class HomeState(var view: HomeView = HomeView.GRID, var sort: HomeSort = HomeSort.NAME) {
+    /** Vue « Rangées » : série affichée seule (clé) ; null : « Toutes ». */
     var series: String? = null
     /** FEAT-066 : page de coffret ouverte (série, coffret) par-dessus la vue en cours ; son défilement. */
     var box: Pair<String, String>? = null
     var boxScroll: Parcelable? = null
-    var searching = false
+    /** FEAT-109 : recherche et filtres, communs à la grille et à la liste. */
     var query = ""
-    var filter = LibraryFilter.ALL
-    /** Défilement de « Toutes », de la vue en cours (série ou recherche), des rangées et des puces. */
-    var allScroll: Parcelable? = null
-    var viewScroll: Parcelable? = null
+    var filter = HomeFilter()
+    /** Défilement de chaque vue, des rangées et des puces. */
+    val scroll = HashMap<String, Parcelable>()
     val rowScroll = HashMap<String, Parcelable>()
     var chipScroll = 0
     /** Ordre des rangées à l'enregistrement du défilement : s'il a changé (lecture entre-temps), retour en haut. */
@@ -85,7 +93,20 @@ class HomeData(
     var cds: List<CdDisc> = emptyList(),
     /** FEAT-066 : cases de la rangée des CD (coffrets regroupés). */
     private val arrangeCds: (List<CdDisc>) -> List<CdEntry> = { l -> l.map { CdEntry.One(it) } },
+    /** FEAT-109 : date d'arrivée et `discId` des ISO sur Drive ; reprises des CD. */
+    private val added: Map<String, Long> = emptyMap(),
+    private val driveIds: Map<String, String> = emptyMap(),
+    private val cdResumes: CdResumeStore? = null,
 ) {
+    private var built: Pair<List<CdDisc>, HomeShelf>? = null
+
+    /** FEAT-109 — toutes les cases, refaites quand les CD arrivent. */
+    val shelf: HomeShelf get() = built?.takeIf { it.first === cds }?.second ?: HomeShelf(series, cdEntries, HomeFacts(
+        state = ::stateOf, touched = { progressOf(it.item).isTouched }, pinned = { it.isoKey in pinned },
+        playedAt = { last[it.isoKey]?.updatedAtMs ?: 0 }, addedAt = { added[it.isoKey] ?: 0 }, driveDiscId = { driveIds[it.isoKey] },
+        cdStarted = { cdResumes?.get(it) != null }, cdPlayedAt = { cdResumes?.playedAt(it) ?: 0 },
+    )).also { built = cds to it }
+
     val cdEntries: List<CdEntry> get() = arrangeCds(cds)
     fun stateOf(disc: SeriesDisc) = DiscState.of(progressOf(disc.item), last[disc.isoKey])
     fun box(at: Pair<String, String>): Pair<Series, BoxSet>? = series.firstOrNull { it.key == at.first }?.let { s ->
@@ -128,8 +149,9 @@ class CoverLoader(private val exec: Executor, private val main: Handler, private
 }
 
 /**
- * FEAT-047 — accueil de LMP Light : puces des séries, « Reprendre », une rangée de jaquettes par série ; une série seule en
- * grille ; recherche. Une seule liste recyclée ([GridLayoutManager]) dont les rangées sont elles-mêmes recyclées : seules les
+ * FEAT-047 — accueil de LMP Light. Vue « Rangées » : puces des séries, « Reprendre », une rangée de jaquettes par série, une
+ * série seule en grille. FEAT-109 : vues « Grille » et « Liste » de toutes les cases, avec filtres et tri ; la recherche est dans
+ * l'en-tête des trois. Une seule liste recyclée ([GridLayoutManager]) dont les rangées sont elles-mêmes recyclées : seules les
  * jaquettes visibles et leurs voisines sont chargées.
  */
 @SuppressLint("ViewConstructor")
@@ -150,8 +172,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         fun editBox(series: Series, box: BoxSet)
         fun editCdBox(box: CdEntry.Box)
         fun moveCd(cd: CdDisc)
-        /** Pochette de [cd], tout de suite si elle est en mémoire ; null : aucune. */
-        fun cdCover(cd: CdDisc, done: (Bitmap?) -> Unit)
+        /** Pochette de [cd], tout de suite si elle est en mémoire ; null : aucune. [small] : case de la grille. */
+        fun cdCover(cd: CdDisc, small: Boolean, done: (Bitmap?) -> Unit)
+        /** FEAT-109 : vue et tri à retrouver au prochain lancement. */
+        fun keepView(view: HomeView, sort: HomeSort)
     }
 
     private sealed class Row {
@@ -160,6 +184,9 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         class Cds(val cds: List<CdEntry>) : Row()
         class Title(val series: Series) : Row()
         class Cell(val series: Series, val entry: ShelfEntry) : Row()
+        class Section(val title: String, val count: String) : Row()
+        class Case(val case: HomeCase) : Row()
+        class Episode(val episode: HomeEpisode) : Row()
         class BoxTitle(val series: Series, val box: BoxSet) : Row()
         class BoxDisc(val series: Series, val disc: SeriesDisc) : Row()
         class Message(val text: String, val action: String?, val onClick: () -> Unit) : Row()
@@ -177,6 +204,17 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private var offlineLabel = ""
     private var offlineOn = false
     private val boundRows = HashSet<RowHolder>()
+
+    /** Ce que montre la liste. */
+    private enum class Body { BOX, ROWS, SERIES, GRID, LIST }
+    private var shownKey: String? = null
+    /** Puces sous l'en-tête : séries, ou filtres et tri ; refaites sans toucher au champ de recherche. */
+    private val under = LinearLayout(act).apply { orientation = VERTICAL }
+    private var field: EditText? = null
+    private val tabs = LinkedHashMap<HomeView, Button>()
+    private val filterChips = LinkedHashMap<HomeFilterChip, Button>()
+    private var sortChip: Button? = null
+    private data class HomeFilterChip(val kind: HomeKind? = null, val status: HomeStatus? = null)
 
     /** FEAT-068 : vues refaites (série choisie, recherche, liste relue). */
     var onRendered: (() -> Unit)? = null
@@ -199,6 +237,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     private fun dp(v: Int) = LightStyle.dp(act, v)
     private val landscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private val coverW get() = if (landscape) 168 else 156
+    private val widthDp get() = resources.configuration.screenWidthDp - 2 * edge
+    /** FEAT-109 S2 : grille serrée, 8 jaquettes par ligne sur 1024 dp ; la largeur restante va aux jaquettes. */
+    private val caseMargin get() = if (widthDp < 600) 16 else MARGIN
+    private val caseCols get() = ((widthDp - 2 * caseMargin + CASE_GAP) / (CASE_W + CASE_GAP)).coerceAtLeast(2)
+    private val caseW get() = (widthDp - 2 * caseMargin + CASE_GAP) / caseCols - CASE_GAP
     private fun columns() = ((resources.configuration.screenWidthDp - 2 * edge - 2 * MARGIN + GAP) / (coverW + GAP)).coerceAtLeast(2)
 
     /** Bouton « Hors-ligne (n) » de l'en-tête. */
@@ -211,36 +254,66 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         val d = data ?: return
         if (d.cds == cds) return
         d.cds = cds
-        if (state.searching) return                        // la recherche ne porte que sur les DVD : saisie laissée en place
         save()
-        render()
+        if (state.box != null) return
+        chips(rebuild = true)
+        body()
     }
 
-    /** Retour Android ; faux : l'accueil est déjà sur « Toutes ». */
+    /** Retour Android (FEAT-109 S10) ; faux : plus rien à refermer sur l'accueil. */
     fun back(): Boolean {
         when {
             state.box != null -> closeBox()
-            state.searching -> closeSearch()
-            state.series != null && (data?.series?.size ?: 0) > 1 -> select(null)
+            state.view == HomeView.ROWS && state.series != null && (data?.series?.size ?: 0) > 1 -> select(null)
+            state.query.isNotEmpty() -> { hideKeyboard(); field?.setText("") }
+            state.filter.active && state.view != HomeView.ROWS -> filter(HomeFilter())
             else -> return false
         }
         return true
     }
 
-    private fun select(key: String?) { save(); state.series = key; state.viewScroll = null; render() }
+    private fun select(key: String?) { save(); state.series = key; state.scroll.remove(Body.SERIES.name); render() }
 
     /** FEAT-066 S2 — page d'un coffret ; la vue d'où l'on vient garde sa position. */
     private fun openBox(series: Series, box: BoxSet) { save(); state.box = series.key to box.key; state.boxScroll = null; render() }
 
     private fun closeBox() { state.box = null; state.boxScroll = null; render() }
 
-    private fun openSearch() { save(); state.searching = true; state.viewScroll = null; render() }
-
-    private fun closeSearch() {
-        hideKeyboard()
-        state.searching = false; state.query = ""; state.filter = LibraryFilter.ALL; state.viewScroll = null
-        render()
+    /** S1 — change de vue ; l'en-tête reste en place, avec le focus sur le bouton touché. */
+    private fun choose(v: HomeView) {
+        if (v == state.view) return
+        save()
+        state.view = v; state.series = null
+        cb.keepView(v, state.sort)
+        tabs.forEach { (x, b) -> style(b, x == v) }
+        chips()
+        body()
     }
+
+    private fun filter(f: HomeFilter) { state.filter = f; renewed() }
+
+    private fun nextSort() { state.sort = state.sort.next(); cb.keepView(state.view, state.sort); renewed() }
+
+    /** Autres cases dans la même vue : retour en haut. */
+    private fun renewed() {
+        state.scroll.keys.removeAll { it != Body.ROWS.name }
+        chips()
+        if (shownKey == key()) { fill(); list.scrollToPosition(0) } else body()
+    }
+
+    /** S7 — à chaque lettre ; seuls les puces et la liste changent. */
+    private fun typed(q: String) {
+        val was = searching
+        if (!was) save()
+        state.query = q
+        if (searching && !was) state.series = null
+        if (!searching && was) {
+            if (state.view == HomeView.ROWS) state.filter = HomeFilter()   // ses puces ne se voient que pendant la recherche
+            chips(); body()
+        } else if (searching) { state.scroll.remove(key()); chips(); if (shownKey == key()) { fill(); list.scrollToPosition(0) } else body() }
+    }
+
+    private fun showEverything() { state.query = ""; state.filter = HomeFilter(); state.scroll.keys.removeAll { it != Body.ROWS.name }; render() }
 
     private fun hideKeyboard() {
         (act.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
@@ -250,7 +323,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     /**
      * FEAT-068 S2 — haut / bas à la télécommande : rangée voisine amenée à l'écran, élément le plus proche en largeur.
      * RecyclerView seul recycle la rangée qui a le focus quand la suivante dépasse de l'écran, et le focus part en haut.
-     * [focused] : bas de la liste, on n'en sort pas ; null : recherche normale (haut de la liste, vers l'en-tête).
+     * [focused] : bas de la liste, on n'en sort pas ; haut de la liste : [above].
      */
     private fun nextRow(focused: View, down: Boolean, cols: Int): View? {
         val item = list.findContainingItemView(focused) ?: return null
@@ -260,18 +333,25 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         var pos = list.getChildAdapterPosition(item)
         if (pos < 0) return null
         while (true) {
-            pos = TvFocusRule.neighbour(pos, down, cols, rows.size) { rows[it] is Row.Cell } ?: return if (down) focused else null
+            pos = TvFocusRule.neighbour(pos, down, cols, rows.size) { cell(rows[it]) } ?: return if (down) focused else above(x)
             val target = reveal(pos, down) ?: return focused
-            closest(inner(target) ?: target, x)?.let { return it }
+            val next = closest(inner(target) ?: target, x) ?: continue
+            if (focused.isAttachedToWindow) return next
+            // le défilement a recyclé la case qui avait le focus : Android planterait en cherchant sa place
+            next.requestFocus()
+            return focused
         }
     }
+
+    /** FEAT-109 S14 — bandeau, puce ou bouton au-dessus de la liste : un titre de partie, sans focus, y retiendrait RecyclerView. */
+    private fun above(x: Int): View? = listOf(notices, under, top).firstNotNullOfOrNull { closest(it, x) }
 
     private fun inner(item: View): RecyclerView? = (item as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { g.getChildAt(it) as? RecyclerView } }
 
     private fun centerX(v: View): Int { val at = IntArray(2); v.getLocationOnScreen(at); return at[0] + v.width / 2 }
 
     private fun closest(root: View, x: Int): View? =
-        root.getFocusables(View.FOCUS_DOWN).filter { it.isShown && it !is RecyclerView }.minByOrNull { kotlin.math.abs(centerX(it) - x) }
+        root.getFocusables(View.FOCUS_DOWN).filter { it.isShown && it !is RecyclerView && it !is HorizontalScrollView }.minByOrNull { kotlin.math.abs(centerX(it) - x) }
 
     /** Amène l'élément [pos] entier à l'écran (défilement immédiat). */
     private fun reveal(pos: Int, down: Boolean): View? {
@@ -286,13 +366,23 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         return lm.findViewByPosition(pos)
     }
 
-    private val onAll get() = state.box == null && !state.searching && state.series == null && (data?.series?.size ?: 0) > 1
+    private val searching get() = state.query.isNotBlank()
+    private val shown get() = when {
+        state.box != null -> Body.BOX
+        state.view == HomeView.ROWS && !searching -> if (state.series == null && (data?.series?.size ?: 0) > 1) Body.ROWS else Body.SERIES
+        state.view == HomeView.LIST -> Body.LIST
+        else -> Body.GRID
+    }
+    /** Vue dont on garde le défilement. */
+    private fun key() = shown.name + if (searching && state.box == null) "|recherche" else ""
+    /** Élément d'une grille : un par colonne ; tout autre élément prend la ligne. */
+    private fun cell(r: Row?) = r is Row.Cell || (r is Row.Case && shown == Body.GRID)
 
     /** Garde les positions de défilement ; appelé avant de quitter l'accueil ou de changer de vue. */
     fun save() {
         if (rows.isEmpty()) return
-        val pos = list.layoutManager?.onSaveInstanceState()
-        if (state.box != null) state.boxScroll = pos else if (onAll) { state.allScroll = pos; state.order = order() } else state.viewScroll = pos
+        list.layoutManager?.onSaveInstanceState()?.let { pos -> shownKey?.let { k -> if (k == Body.BOX.name) state.boxScroll = pos else state.scroll[k] = pos } }
+        if (shownKey == Body.ROWS.name) state.order = order()
         boundRows.forEach { it.save() }
         chips?.let { state.chipScroll = it.scrollX }
     }
@@ -305,30 +395,37 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         // coffret séparé, ou réduit à un disque : retour à la vue précédente
         val box = state.box?.let { d?.box(it) }
         if (d != null && box == null) state.box = null
-        top.removeAllViews()
-        chips = null
+        if (offlineOn) state.filter = state.filter.offline()
+        top.removeAllViews(); under.removeAllViews()
+        chips = null; field = null
+        tabs.clear(); filterChips.clear()
         if (box != null) top.addView(bar(icon(R.drawable.ic_hud_back, "Retour") { closeBox() },
             label(box.first.name, 20f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(8), 0, 0, 0) }))
-        else if (state.searching && d != null) searchHeader(d) else homeHeader(d)
-        val cols = columns()
-        val side = dp(MARGIN - GAP / 2)
+        else { header(); chips(rebuild = true) }
+        body()
+        onRendered?.invoke()
+    }
+
+    /** La liste de la vue en cours, à la position où elle a été laissée. */
+    private fun body() {
+        val now = shown
+        shownKey = key()
+        val cases = now == Body.GRID || now == Body.LIST
+        val cols = when (now) { Body.GRID -> caseCols; Body.LIST -> 1; else -> columns() }
+        val side = dp(when { now == Body.ROWS -> 0; cases -> caseMargin - CASE_GAP / 2; else -> MARGIN - GAP / 2 })
         val lm = object : GridLayoutManager(act, cols) {
             override fun onInterceptFocusSearch(focused: View, direction: Int): View? =
                 if (Tv.on && (direction == View.FOCUS_DOWN || direction == View.FOCUS_UP)) nextRow(focused, direction == View.FOCUS_DOWN, cols)
                 else super.onInterceptFocusSearch(focused, direction)
         }
         lm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-            override fun getSpanSize(position: Int) = if (rows.getOrNull(position) is Row.Cell) 1 else cols
+            override fun getSpanSize(position: Int) = if (cell(rows.getOrNull(position))) 1 else cols
         }
-        val grid = !onAll
-        list.setPadding(if (grid) side else 0, dp(4), if (grid) side else 0, dp(24))
+        list.setPadding(side, dp(4), side, dp(24))
         list.layoutManager = lm
         fill()
-        if (onAll) {
-            if (state.order != order()) { state.allScroll = null; state.rowScroll.clear() }
-            state.allScroll?.let(lm::onRestoreInstanceState)
-        } else (if (state.box != null) state.boxScroll else state.viewScroll)?.let(lm::onRestoreInstanceState)
-        onRendered?.invoke()
+        if (now == Body.ROWS && state.order != order()) { state.scroll.remove(Body.ROWS.name); state.rowScroll.clear() }
+        (if (now == Body.BOX) state.boxScroll else state.scroll[shownKey!!])?.let(lm::onRestoreInstanceState)
     }
 
     @SuppressLint("NotifyDataSetChanged")
@@ -337,16 +434,11 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         rows = when {
             d == null -> emptyList()
             state.box != null -> d.box(state.box!!)?.let { (s, b) -> listOf(Row.BoxTitle(s, b)) + b.discs.map { Row.BoxDisc(s, it) } }.orEmpty()
-            state.searching -> {
-                val found = SeriesShelf.search(d.series, state.query, state.filter, { it.iso.key in d.pinned }, d::progressOf)
-                if (found.isEmpty()) listOf(Row.Message("Aucun disque ne correspond à la recherche ou au filtre.", "Tout afficher") {
-                    state.query = ""; state.filter = LibraryFilter.ALL; render()
-                }) else found.map { (s, x) -> Row.Cell(s, ShelfEntry.One(x)) }   // FEAT-066 S4 : les disques, pas les coffrets
-            }
-            d.series.isEmpty() -> listOf(
+            d.series.isEmpty() && (d.cds.isEmpty() || (state.view == HomeView.ROWS && !searching)) -> listOf(
                 if (offlineOn) Row.Message("Aucun disque téléchargé hors-ligne.", null) {}
                 else Row.Message("Aucun ISO dans ce dossier ni ses sous-dossiers.", "Réglages") { cb.settings() },
             ) + cdRow(d)
+            shown == Body.GRID || shown == Body.LIST -> cases(d)
             else -> {
                 // S8 : une seule série → directement en grille
                 val one = d.series.singleOrNull() ?: d.series.firstOrNull { it.key == state.series }
@@ -356,6 +448,17 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             }
         }
         list.adapter!!.notifyDataSetChanged()
+    }
+
+    /** FEAT-109 S2, S3, S7, S11 — les cases de DVD, puis de CD, puis les épisodes trouvés. */
+    private fun cases(d: HomeData): List<Row> {
+        val r = d.shelf.show(state.filter, state.sort, state.query)
+        if (r.isEmpty) return listOf(Row.Message("Rien ne correspond à cette recherche ou à ce filtre.", "Tout afficher") { showEverything() })
+        fun count(n: Int, one: String) = if (n > 1) "$n ${one}s" else "$n $one"
+        fun section(title: String, l: List<HomeCase>) = if (l.isEmpty()) emptyList()
+            else listOf(Row.Section(title, "${count(l.size, "case")}, ${count(l.sumOf { it.discCount }, "disque")}")) + l.map { Row.Case(it) }
+        return section("DVD", r.dvds) + section("CD audio", r.cds) + if (r.episodes.isEmpty()) emptyList()
+            else listOf(Row.Section("Épisodes et films", count(r.episodes.size, "résultat"))) + r.episodes.map { Row.Episode(it) }
     }
 
     private fun cdRow(d: HomeData): List<Row> = if (d.cds.isEmpty()) emptyList() else listOf(Row.Cds(d.cdEntries))
@@ -398,17 +501,70 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         setPadding(dp(MARGIN), dp(2), dp(MARGIN), dp(8))
     }
 
-    private fun homeHeader(d: HomeData?) {
-        val title = label("LMP Light", 24f, bold = true)
-        title.layoutParams = LayoutParams(0, WRAP, 1f)
+    /** FEAT-109 S1, S7 — en-tête des trois vues : une ligne, deux sous 900 dp, trois sur un téléphone. */
+    private fun header() {
+        val title = label("LMP Light", 24f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         // Hors-ligne, aucune requête Drive (S9) : pas de bouton « Actualiser »
-        val refresh = if (offlineOn) null else icon(R.drawable.ic_hud_refresh, "Actualiser la liste des ISO") { cb.refresh() }
-        top.addView(bar(*listOfNotNull(title, chip(offlineLabel, offlineOn) { cb.toggleOffline() },
-            Space(dp(8)),
-            refresh,
-            icon(R.drawable.ic_home_search, "Rechercher") { if (data != null) openSearch() },
-            icon(R.drawable.ic_hud_settings, "Réglages") { cb.settings() }).toTypedArray()))
-        if (d == null || d.series.size < 2) return
+        val actions = listOfNotNull(chip(offlineLabel, offlineOn) { cb.toggleOffline() }, Space(dp(8)),
+            if (offlineOn) null else icon(R.drawable.ic_hud_refresh, "Actualiser la liste des ISO") { cb.refresh() },
+            icon(R.drawable.ic_hud_settings, "Réglages") { cb.settings() })
+        val search = searchField()
+        val picker = viewPicker()
+        fun row(vararg v: View) = top.addView(bar(*v))
+        if (widthDp >= ONE_LINE_DP) row(title, search, picker, Space(dp(12)), *actions.toTypedArray())
+        else {
+            title.layoutParams = LayoutParams(0, WRAP, 1f)
+            if (widthDp < 600) title.text = ""                             // téléphone : pas la place à côté des boutons
+            row(title, *actions.toTypedArray())
+            if (widthDp >= 600) row(search, picker) else { row(search); row(picker) }
+        }
+        top.addView(under, LayoutParams(MATCH, WRAP))
+    }
+
+    private fun viewPicker() = LinearLayout(act).apply {
+        background = LightStyle.roundedBg(act, LightPalette.SURFACE, radiusDp = 24, strokeColor = LightPalette.BORDER)
+        for (v in HomeView.entries) {
+            val b = chip(v.label, state.view == v) { choose(v) }.apply {
+                contentDescription = "Vue ${v.label}"
+                setPadding(dp(14), 0, dp(14), 0)
+                Tv.mark(this, "vue|$v", 0)
+            }
+            tabs[v] = b
+            addView(b, LayoutParams(WRAP, WRAP))
+        }
+    }
+
+    /**
+     * Puces de la vue : séries en « Rangées » ; type, état et tri sinon. Des filtres déjà là changent sur place : le focus y reste.
+     * [rebuild] : séries ou CD changés.
+     */
+    private fun chips(rebuild: Boolean = false) {
+        val d = data
+        val filters = state.view != HomeView.ROWS || searching
+        if (!filters || d == null) {
+            if (filterChips.isNotEmpty() || rebuild || chips == null) { under.removeAllViews(); filterChips.clear(); chips = null; if (d != null) seriesChips(d) }
+            return
+        }
+        if (filterChips.isEmpty()) {
+            under.removeAllViews(); chips = null
+            val kinds = if (offlineOn) listOf(HomeKind.ALL) else HomeKind.entries
+            val statuses = HomeStatus.entries.filter { !offlineOn || it != HomeStatus.PINNED }
+            fun add(c: HomeFilterChip, tap: () -> Unit) = chip("", false, tap).also { filterChips[c] = it; Tv.mark(it, "puce|$c", 0) }
+            val views = kinds.map { k -> add(HomeFilterChip(kind = k)) { filter(if (offlineOn) HomeFilter() else state.filter.copy(kind = k)) } } +
+                Space(dp(6)) + statuses.map { s -> add(HomeFilterChip(status = s)) { filter(state.filter.toggle(s)) } } + Space(dp(6)) +
+                chip("", false) { nextSort() }.also { sortChip = it; Tv.mark(it, "tri", 0) }
+            under.addView(chipRow(views), LayoutParams(MATCH, WRAP))
+        }
+        for ((c, b) in filterChips) {
+            val wanted = if (c.status != null) state.filter.copy(status = c.status) else if (offlineOn) HomeFilter() else state.filter.copy(kind = c.kind!!)
+            style(b, if (c.status != null) state.filter.status == c.status else if (offlineOn) !state.filter.active else state.filter.kind == c.kind)
+            b.text = "${c.status?.label ?: c.kind!!.label} (${d.shelf.count(wanted, state.query)})"
+        }
+        sortChip?.apply { text = "Tri : ${state.sort.label}"; contentDescription = "Tri : ${state.sort.label}. Toucher pour « ${state.sort.next().label} »" }
+    }
+
+    private fun seriesChips(d: HomeData) {
+        if (d.series.size < 2) return
         val views = listOf(chip("Toutes", state.series == null) { if (state.series != null) select(null) }) +
             d.series.map { s -> chip(s.name, state.series == s.key) { if (state.series != s.key) select(s.key) } } +
             // FEAT-061 : la rangée des CD est la dernière ; la puce y mène
@@ -417,52 +573,45 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 list.scrollToPosition(rows.lastIndex)
             }))
         chips = chipRow(views).also { row ->
-            top.addView(row, LayoutParams(MATCH, WRAP))
+            under.addView(row, LayoutParams(MATCH, WRAP))
             row.post { row.scrollTo(state.chipScroll, 0) }
         }
     }
 
     private inner class Space(w: Int) : View(act) { init { layoutParams = LayoutParams(w, 1) } }
 
-    private fun searchHeader(d: HomeData) {
+    /** Champ de recherche et son bouton « Effacer » ; le clavier ne s'ouvre qu'au toucher. */
+    private fun searchField(): View {
         val edit = LightStyle.styleEditText(act, EditText(act)).apply {
             setText(state.query)
-            hint = "Une série, un film, un numéro d'épisode…"
+            hint = "Titre, artiste, épisode ou son numéro"
             isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             minimumHeight = dp(48)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setOnEditorActionListener { _, _, _ -> hideKeyboard(); true }
-            layoutParams = LayoutParams(0, WRAP, 1f).apply { marginStart = dp(8); marginEnd = dp(8) }
         }
-        if (state.query.isEmpty()) Tv.mark(edit, "recherche", Tv.FIELD)
-        val clear = LightStyle.button(act, "Effacer") { edit.setText("") }.apply {
-            minimumHeight = dp(48)
-            visibility = if (state.query.isEmpty()) View.GONE else View.VISIBLE
-        }
+        Tv.mark(edit, "recherche", 0)
+        val clear = icon(R.drawable.ic_home_close, "Effacer la recherche") { edit.setText(""); if (Tv.on) edit.requestFocus() }
+        fun paint() { clear.visibility = if (state.query.isEmpty()) View.GONE else View.VISIBLE }
+        paint()
         edit.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
             override fun afterTextChanged(s: Editable?) {
-                state.query = s?.toString().orEmpty()
-                clear.visibility = if (state.query.isEmpty()) View.GONE else View.VISIBLE
-                fill()
-                list.scrollToPosition(0)
+                val q = s?.toString().orEmpty()
+                if (q == state.query) return
+                typed(q)
+                paint()
             }
         })
-        top.addView(bar(icon(R.drawable.ic_hud_back, "Retour") { closeSearch() }, edit, clear))
-        val counts = LibraryFilter.values().associateWith { f -> SeriesShelf.search(d.series, "", f, { it.iso.key in d.pinned }, d::progressOf).size }
-        val views = LinkedHashMap<LibraryFilter, Button>()
-        for (f in LibraryFilter.values()) views[f] = chip("${f.label} (${counts[f]})", state.filter == f) {
-            state.filter = f
-            views.forEach { (g, b) -> style(b, g == f) }
-            fill()
-            list.scrollToPosition(0)
-        }
-        top.addView(chipRow(views.values.toList()), LayoutParams(MATCH, WRAP))
-        if (state.query.isEmpty() && state.viewScroll == null) edit.post {
-            edit.requestFocus()
-            (act.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(edit, 0)
+        field = edit
+        return LinearLayout(act).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(edit, LayoutParams(0, WRAP, 1f))
+            addView(clear)
+            layoutParams = LayoutParams(0, WRAP, 1f).apply { marginStart = if (widthDp >= ONE_LINE_DP) dp(20) else 0; marginEnd = dp(12) }
         }
     }
 
@@ -474,6 +623,9 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             is Row.Resume, is Row.Shelf, is Row.Cds -> ROW
             is Row.Title -> TITLE
             is Row.Cell -> DISC
+            is Row.Case -> if (shown == Body.GRID) CASE else LINE
+            is Row.Section -> SECTION
+            is Row.Episode -> EPISODE
             is Row.BoxTitle, is Row.BoxDisc -> BOX
             is Row.Message -> MESSAGE
         }
@@ -481,6 +633,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder = when (viewType) {
             ROW -> RowHolder()
             DISC -> DiscHolder(inGrid = true)
+            CASE, LINE -> CaseHolder(inGrid = viewType == CASE)
             else -> object : RecyclerView.ViewHolder(LinearLayout(act).apply { layoutParams = RecyclerView.LayoutParams(MATCH, WRAP) }) {}
         }
 
@@ -489,7 +642,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 is Row.Resume -> (h as RowHolder).let { toEdges(it); it.bindResume(r.cards) }
                 is Row.Cds -> (h as RowHolder).let { toEdges(it); it.bindCds(r.cds) }
                 is Row.Shelf -> (h as RowHolder).bindShelf(r.series)
-                is Row.Cell -> (h as DiscHolder).bind(r.series, r.entry, if (state.searching) r.series.name else null, 5)
+                is Row.Cell -> (h as DiscHolder).bind(r.series, r.entry, null, 5)
+                is Row.Case -> (h as CaseHolder).bind(r.case)
+                is Row.Section -> bindSection(h.itemView as LinearLayout, r)
+                is Row.Episode -> bindEpisode(h.itemView as LinearLayout, r.episode)
                 is Row.BoxTitle -> bindBoxTitle(h.itemView as LinearLayout, r.series, r.box)
                 is Row.BoxDisc -> bindBoxDisc(h.itemView as LinearLayout, r.series, r.disc)
                 is Row.Title -> (h.itemView as LinearLayout).apply {
@@ -523,7 +679,34 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         override fun onViewRecycled(h: RecyclerView.ViewHolder) {
             (h as? RowHolder)?.let { it.save(); boundRows -= it }
             (h as? DiscHolder)?.unbind()
+            (h as? CaseHolder)?.unbind()
         }
+    }
+
+    private fun bindSection(v: LinearLayout, r: Row.Section) = v.run {
+        removeAllViews()
+        gravity = Gravity.BOTTOM
+        setPadding(dp(CASE_GAP / 2), dp(10), dp(CASE_GAP / 2), dp(8))
+        addView(label(r.title, 20f, bold = true).apply { isAccessibilityHeading = true })
+        addView(label(r.count, 15f, secondary = true), LayoutParams(WRAP, WRAP).apply { marginStart = dp(12) })
+    }
+
+    /** FEAT-109 S7 — un épisode ou un film trouvé ; un toucher ouvre son disque. */
+    private fun bindEpisode(v: LinearLayout, e: HomeEpisode) {
+        v.removeAllViews()
+        v.setPadding(dp(CASE_GAP / 2), dp(4), dp(CASE_GAP / 2), dp(4))
+        v.addView(LinearLayout(act).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            background = LightStyle.ripple(act, LightPalette.SURFACE, 12, strokeColor = LightPalette.BORDER)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(label(e.title, 16f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+            addView(label(e.place, 14f, secondary = true))
+            contentDescription = "${e.title}, ${e.place}, ouvrir le disque"
+            Tv.mark(this, "episode|${e.disc.isoKey}|${e.title}")
+            setOnClickListener { cb.openDisc(e.disc) }
+        }, LayoutParams(MATCH, WRAP))
     }
 
     /** FEAT-066 S2 — haut de la page d'un coffret : jaquette, nom, nombre de disques. */
@@ -618,16 +801,16 @@ class LightHome(private val act: Activity, private val state: HomeState, private
     }
 
     /** Deux cartes qui dépassent derrière une jaquette : un coffret. */
-    private inner class Stack(private val cover: View, w: Int, h: Int) : FrameLayout(act) {
+    private inner class Stack(private val cover: View, w: Int, h: Int, private val step: Int = STEP) : FrameLayout(act) {
         private val backs = listOf(2, 1).map { i ->
             View(act).apply {
                 background = LightStyle.roundedBg(act, if (i == 2) LightPalette.SURFACE else LightPalette.SURFACE_ELEVATED, radiusDp = 12, strokeColor = LightPalette.BORDER)
-            }.also { addView(it, FrameLayout.LayoutParams(MATCH, MATCH).apply { setMargins(dp(STEP * i), dp(STEP * (2 - i)), dp(STEP * (2 - i)), dp(STEP * i)) }) }
+            }.also { addView(it, FrameLayout.LayoutParams(MATCH, MATCH).apply { setMargins(dp(step * i), dp(step * (2 - i)), dp(step * (2 - i)), dp(step * i)) }) }
         }
         init { addView(cover, FrameLayout.LayoutParams(MATCH, MATCH)); layoutParams = LinearLayout.LayoutParams(dp(w), dp(h)); show(false) }
         fun show(stacked: Boolean) {
             backs.forEach { it.visibility = if (stacked) VISIBLE else GONE }
-            val m = if (stacked) dp(STEP * 2) else 0
+            val m = if (stacked) dp(step * 2) else 0
             (cover.layoutParams as FrameLayout.LayoutParams).let { if (it.topMargin != m) { it.setMargins(0, m, m, 0); cover.requestLayout() } }
         }
     }
@@ -736,6 +919,146 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         }
     }
 
+    /** Pastille d'état posée sur une jaquette. */
+    private fun mark(res: Int, tint: Int) = ImageView(act).apply {
+        setImageResource(res)
+        setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+        setPadding(dp(6), dp(6), dp(6), dp(6))
+        background = LightStyle.circleRipple(act, LightPalette.HUD_SCRIM)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    /** FEAT-109 S2, S3 — une case, DVD ou CD : jaquette et deux lignes dans la grille, une ligne entière dans la liste. */
+    private inner class CaseHolder(private val inGrid: Boolean) : RecyclerView.ViewHolder(LinearLayout(act)) {
+        private val w = if (inGrid) caseW else LINE_W
+        private val image = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val placeholder = label("", if (inGrid) 14f else 9f, bold = true).apply { gravity = Gravity.CENTER; setPadding(dp(4), dp(4), dp(4), dp(4)); maxLines = 4; ellipsize = TextUtils.TruncateAt.END }
+        private val offline = mark(R.drawable.ic_hud_offline, LightPalette.TEXT_PRIMARY)
+        private val seen = mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
+        private val transfer = FrameLayout(act)
+        private val bar = ThinProgressBar(act)
+        private val pill = numberPill(15f)
+        private val status = label("", 15f, secondary = true)
+        private val name = label("", if (inGrid) 14f else 17f, bold = true).apply { maxLines = if (inGrid) 3 else 2; ellipsize = TextUtils.TruncateAt.END }
+        private val detail = label("", 13f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        private val cover = FrameLayout(act).apply {
+            background = LightStyle.coverPlaceholderBg(act)
+            LightStyle.clipRounded(this, if (inGrid) 10 else 6)
+            addView(placeholder, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+        }
+        private val stack = Stack(cover, w, w * 3 / 2, CASE_STEP)
+
+        init {
+            (itemView as LinearLayout).apply {
+                layoutParams = RecyclerView.LayoutParams(MATCH, WRAP)
+                background = LightStyle.ripple(act, Color.TRANSPARENT, 10)
+                addView(stack)
+                if (inGrid) {
+                    orientation = VERTICAL
+                    setPadding(dp(CASE_GAP / 2), dp(4), dp(CASE_GAP / 2), dp(8))
+                    fun corner(g: Int, size: Int = 26) = FrameLayout.LayoutParams(dp(size), dp(size), g).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) }
+                    cover.addView(offline, corner(Gravity.TOP or Gravity.START))
+                    cover.addView(seen, corner(Gravity.TOP or Gravity.END))
+                    cover.addView(transfer, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
+                    cover.addView(pill, corner(Gravity.BOTTOM or Gravity.START, 28).apply { bottomMargin = dp(14) })
+                    cover.addView(bar, FrameLayout.LayoutParams(MATCH, dp(5), Gravity.BOTTOM).apply { setMargins(dp(5), 0, dp(5), dp(5)) })
+                    addView(name, LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+                    addView(detail, LayoutParams(MATCH, WRAP).apply { topMargin = dp(1) })
+                } else {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(84)
+                    setPadding(dp(CASE_GAP / 2), dp(6), dp(CASE_GAP / 2), dp(6))
+                    addView(LinearLayout(act).apply { orientation = VERTICAL; addView(name); addView(detail, LayoutParams(MATCH, WRAP).apply { topMargin = dp(2) }) },
+                        LayoutParams(0, WRAP, 1f).apply { marginStart = dp(16) })
+                    fun end(v: View, w: Int, h: Int) = addView(v, LayoutParams(w, h).apply { marginStart = dp(12) })
+                    end(transfer, WRAP, WRAP)
+                    end(offline, dp(30), dp(30))
+                    end(bar, dp(72), dp(6))
+                    end(status, WRAP, WRAP)
+                    end(seen, dp(30), dp(30))
+                }
+            }
+        }
+
+        fun bind(c: HomeCase) {
+            val discs = if (c.discCount > 1) "${c.discCount} disques" else null
+            val st = (c as? HomeCase.Dvd)?.state
+            name.text = c.title
+            placeholder.text = c.title
+            detail.text = if (inGrid) c.subtitle else listOfNotNull(c.subtitle, discs).joinToString(" · ")
+            stack.show(inGrid && discs != null)
+            show(pill, inGrid && discs != null)
+            pill.text = "${c.discCount}"
+            show(offline, st?.offline == true)
+            show(seen, st?.disc?.seen == true)
+            show(bar, st?.disc?.fraction != null)
+            bar.progress = st?.disc?.fraction ?: 0f
+            status.text = when {
+                st?.disc?.seen == true -> "Vu"
+                st?.disc?.fraction != null -> "${kotlin.math.round(st.disc.fraction!! * 100).toInt()} %"
+                c.inProgress -> "En cours"
+                else -> ""
+            }
+            show(status, status.text.isNotEmpty())
+            transfer.removeAllViews()
+            when (c) { is HomeCase.Dvd -> bindDvd(c); is HomeCase.Cd -> bindCd(c) }
+            itemView.contentDescription = listOfNotNull(if (c is HomeCase.Cd) "CD audio" else null, c.title, c.subtitle, discs,
+                if (st?.disc?.seen == true) "vu" else if (c.inProgress) "commencé" else null, if (c.pinned) "téléchargé" else null).joinToString(", ")
+        }
+
+        private fun bindDvd(c: HomeCase.Dvd) {
+            val d = data ?: return
+            showCover(image, c.series, c.discs[0]) { missing ->
+                show(placeholder, missing)
+                fitCover(stack, image, w, w * 3 / 2)
+            }
+            when (val e = c.entry) {
+                is ShelfEntry.One -> {
+                    val key = e.disc.isoKey
+                    if (!c.pinned) EpisodeBadges.forVolume(false, d.downloading[key], d.partial[key])?.let { transfer.addView(LightStyle.badge(act, it)) }
+                    Tv.mark(itemView, "disque|$key")
+                    itemView.setOnClickListener { cb.openDisc(e.disc) }
+                    itemView.setOnLongClickListener { cb.moveDisc(c.series, e.disc); true }
+                }
+                is ShelfEntry.Box -> {
+                    Tv.mark(itemView, "coffret|${c.series.key}|${e.box.key}")
+                    itemView.setOnClickListener { openBox(c.series, e.box) }
+                    itemView.setOnLongClickListener { cb.editBox(c.series, e.box); true }
+                }
+            }
+        }
+
+        private fun bindCd(c: HomeCase.Cd) {
+            val cd = c.discs.firstOrNull { it.images[CdImage.FRONT] != null } ?: c.discs[0]
+            stack.layoutParams.let { if (it.height != dp(w)) { it.height = dp(w); stack.requestLayout() } }   // pochette carrée
+            image.tag = cd.folder
+            image.animate().cancel(); image.alpha = 1f
+            image.setImageBitmap(null)
+            show(placeholder, true)
+            if (cd.images[CdImage.FRONT] != null) cb.cdCover(cd, small = true) { b -> if (b != null && image.tag == cd.folder) { image.setImageBitmap(b); show(placeholder, false) } }
+            when (val e = c.entry) {
+                is CdEntry.One -> {
+                    Tv.mark(itemView, "cd|${e.cd.folder}")
+                    itemView.setOnClickListener { cb.openCd(e.cd) }
+                    itemView.setOnLongClickListener { cb.moveCd(e.cd); true }
+                }
+                is CdEntry.Box -> {
+                    Tv.mark(itemView, "cd|coffret|${e.discs[0].cd.folder}")
+                    itemView.setOnClickListener { cb.openCdBox(e) }
+                    itemView.setOnLongClickListener { cb.editCdBox(e); true }
+                }
+            }
+        }
+
+        private fun show(v: View, on: Boolean) { v.visibility = if (on) View.VISIBLE else View.GONE }
+
+        fun unbind() { image.tag = null; image.setImageBitmap(null) }
+    }
+
     /** Une jaquette, son état et son nom. */
     private inner class DiscHolder(inGrid: Boolean) : RecyclerView.ViewHolder(LinearLayout(act)) {
         private val image = ImageView(act).apply {
@@ -777,14 +1100,6 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 addView(name, LayoutParams(dp(w), WRAP).apply { topMargin = dp(8) })
                 addView(detail, LayoutParams(dp(w), WRAP).apply { topMargin = dp(2) })
             }
-        }
-
-        private fun mark(res: Int, tint: Int) = ImageView(act).apply {
-            setImageResource(res)
-            setColorFilter(tint, PorterDuff.Mode.SRC_IN)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = LightStyle.circleRipple(act, LightPalette.HUD_SCRIM)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
         fun bind(series: Series, entry: ShelfEntry, seriesName: String?, detailLines: Int) = when (entry) {
@@ -898,7 +1213,7 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             placeholder.text = title
             image.tag = cd.folder
             image.setImageBitmap(null)
-            if (cd.images[CdImage.FRONT] != null) cb.cdCover(cd) { b -> if (b != null && image.tag == cd.folder) image.setImageBitmap(b) }
+            if (cd.images[CdImage.FRONT] != null) cb.cdCover(cd, small = false) { b -> if (b != null && image.tag == cd.folder) image.setImageBitmap(b) }
             itemView.contentDescription = listOf("CD audio", title, who).filter { it.isNotEmpty() }.joinToString(", ")
             Tv.mark(itemView, "cd|$key")
             itemView.setOnClickListener { open() }
@@ -974,6 +1289,16 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         const val BOX = 5
         const val RESUME = 6
         const val CD = 7
+        const val CASE = 8
+        const val LINE = 9
+        const val SECTION = 10
+        const val EPISODE = 11
+        /** FEAT-109 — grille serrée : jaquette d'au moins 106 dp, vignette de la liste, en-tête sur une ligne. */
+        const val CASE_W = 106
+        const val CASE_GAP = 12
+        const val CASE_STEP = 4
+        const val LINE_W = 48
+        const val ONE_LINE_DP = 900
         /** Décalage des cartes d'une pile (dp). */
         const val STEP = 7
         const val RESUME_KEY = "|reprendre"

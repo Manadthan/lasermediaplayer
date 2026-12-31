@@ -159,7 +159,11 @@ data class VolumeProgress(
     val watchedCount: Int,
     val totalCount: Int,
     val hasResume: Boolean,
+    /** FEAT-109 — DVD quelconque : un de ses titres est vu ([watchedCount] ne compte que des épisodes, dans la page web aussi). */
+    val titleSeen: Boolean = false,
 ) {
+    /** FEAT-109 — déjà ouvert pour de bon : un épisode ou un titre vu ou commencé. */
+    val isTouched: Boolean get() = !isUnwatched || titleSeen
     val isComplete: Boolean get() = totalCount > 0 && watchedCount >= totalCount
     val isInProgress: Boolean get() = hasResume || (totalCount > 0 && watchedCount in 1 until totalCount)
     val isUnwatched: Boolean get() = watchedCount == 0 && !hasResume
@@ -178,7 +182,7 @@ data class VolumeProgress(
             if (total == 0) {
                 // DVD générique : vérifie si au moins un titre a une reprise
                 val anyResume = item.progressKeys.any { resumeStore.get(it) != null }
-                return VolumeProgress(0, 0, anyResume)
+                return VolumeProgress(0, 0, anyResume, titleSeen = item.progressKeys.any(watchedStore::isWatched))
             }
             var w = 0
             var r = false

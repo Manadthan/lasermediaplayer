@@ -16,6 +16,7 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.time.Instant
 
 /** Un dossier Google Drive. */
 data class DriveFolder(val id: String, val name: String)
@@ -62,7 +63,7 @@ class DriveBrowser(
         do {
             val q = "'${parent.replace("'", "\\'")}' in parents and trashed = false"
             val url = "$api/drive/v3/files?q=${enc(q)}&pageSize=1000&spaces=drive" +
-                "&fields=${enc("nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)")}" +
+                "&fields=${enc("nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,properties)")}" +
                 (page?.let { "&pageToken=${enc(it)}" } ?: "")
             val o = get(url)
             o["files"]?.jsonArray?.forEach { f ->
@@ -72,7 +73,9 @@ class DriveBrowser(
                 if (m.str("mimeType") == DriveClient.FOLDER) subs += DriveFolder(id, name)
                 else {
                     val size = m.str("size")?.toLongOrNull() ?: return@forEach
-                    files += name to DriveEntry(id, name, size, m.str("md5Checksum") ?: m.str("modifiedTime"))
+                    files += name to DriveEntry(id, name, size, m.str("md5Checksum") ?: m.str("modifiedTime"),
+                        m.str("createdTime")?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() },
+                        (m["properties"] as? JsonObject)?.str("discId"))
                 }
             }
             page = o.str("nextPageToken")

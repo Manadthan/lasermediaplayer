@@ -33,7 +33,7 @@ import kotlin.concurrent.thread
 class DriveListingTest {
     /** Faux Drive v3 : arborescence en mémoire, `files.list` paginé (2 par page), requêtes et simultanéité comptées. */
     private class FakeDrive(private val tree: Map<String, List<Item>>, private val delayMs: Long = 0) {
-        data class Item(val id: String, val name: String, val folder: Boolean = false, val size: Long? = 10, val md5: String? = "m-$id")
+        data class Item(val id: String, val name: String, val folder: Boolean = false, val size: Long? = 10, val md5: String? = "m-$id", val created: String? = null, val discId: String? = null)
         val requests = AtomicInteger()
         val maxConcurrent = AtomicInteger()
         private val current = AtomicInteger()
@@ -53,7 +53,10 @@ class DriveListingTest {
                     val next = if (start + 2 < all.size) ",\"nextPageToken\":\"${start + 2}\"" else ""
                     val files = page.joinToString(",") { i ->
                         "{\"id\":\"${i.id}\",\"name\":\"${i.name}\",\"mimeType\":\"${if (i.folder) DriveClient.FOLDER else "application/octet-stream"}\"" +
-                            (i.size?.let { ",\"size\":\"$it\"" } ?: "") + (i.md5?.let { ",\"md5Checksum\":\"$it\"" } ?: "") + "}"
+                            (i.size?.let { ",\"size\":\"$it\"" } ?: "") + (i.md5?.let { ",\"md5Checksum\":\"$it\"" } ?: "") +
+                            // comme Drive : seulement les champs demandés
+                            (i.created?.takeIf { "createdTime" in q["fields"]!! }?.let { ",\"createdTime\":\"$it\"" } ?: "") +
+                            (i.discId?.takeIf { "properties" in q["fields"]!! }?.let { ",\"properties\":{\"autre\":\"x\",\"discId\":\"$it\"}" } ?: "") + "}"
                     }
                     val body = "{\"files\":[$files]$next}".toByteArray()
                     ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
@@ -117,6 +120,20 @@ class DriveListingTest {
         assertEquals(8, par.isos.size)
         assertTrue("requêtes simultanées : ${d.maxConcurrent.get()}", d.maxConcurrent.get() >= 3)
         assertTrue("parallèle $parMs ms, séquentiel $seqMs ms", parMs * 10 < seqMs * 7)
+    }
+
+    /** FEAT-109 A4 — date et `discId` lus dans la même requête, gardés sur disque ; `etag` et listes inchangés. */
+    @Test fun feat109DateAndDiscIdComeWithTheSameRequests() {
+        val dated = mapOf("root" to listOf(FakeDrive.Item("a", "A.iso", created = "2026-12-31T10:00:00.500Z", discId = "ABC"),
+            FakeDrive.Item("b", "B.iso", created = "pas une date"), FakeDrive.Item("c", "C.iso", md5 = null)))
+        val d = drive(dated)
+        val l = DriveTree(DriveBrowser(Token, d.api)::children).walk("root")
+        assertEquals("3 fichiers, 2 par page : 2 requêtes, comme avant", 2, d.requests.get())
+        assertEquals(listOf(DriveEntry("a", "A.iso", 10, "m-a", 1_798_711_200_500, "ABC"), DriveEntry("b", "B.iso", 10, "m-b"), DriveEntry("c", "C.iso", 10, null)), l.entries)
+        assertEquals("aller-retour", l.entries, FolderListing.decode(l.encode()).entries)
+        // liste gardée par la version précédente : 4 champs
+        val old = "a\tDVD/A.iso\t10\tm-a\nb\tB.iso\t20\t\ncassée\tx\n"
+        assertEquals(listOf(DriveEntry("a", "DVD/A.iso", 10, "m-a"), DriveEntry("b", "B.iso", 20, null)), FolderListing.decode(old).entries)
     }
 
     @Test fun cachedListingShownAtOnceAndRefreshedAfter60s() {

@@ -173,6 +173,13 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
 - **Dossiers de Drive (FEAT-087)** : `<série>/<coffret>/x.iso`, comptés après le dernier dossier de rangement (`DVD`, `ISO`…). Le 2e dossier fait le
   coffret et lui donne son nom (`DiscSlot.folder`, clé `f:<nom>`), sans condition d'image ni de nom ; numéros propres à chaque coffret. Un seul
   niveau : règles de FEAT-066. Même règle dans `light-web/src/core/library.ts` ; cas communs : `light-web/test/library/niveaux.txt`.
+- **Vues de l'accueil (FEAT-109, Light)** : `light-core/HomeShelf.kt` (Kotlin pur) range toute la bibliothèque en cases (coffret, disque seul, CD) et
+  répond à la recherche (titre, artiste, titre ou numéro d'épisode, film), aux filtres (DVD / CD ; en cours / non vus / téléchargés) et aux tris (nom,
+  dernier lu, ajout récent). `LightHome` l'affiche en « Grille » ou en « Liste » ; « Rangées » est l'accueil par série de FEAT-047. L'en-tête reste à
+  l'écran. Vue et tri gardés dans `home_view` et `home_sort` (Grille, Nom au départ) ; recherche et filtres ne sont pas gardés.
+  Date d'ajout et identifiant de disque (`createdTime`, propriété `discId`) viennent de la même requête Drive que la liste, et de son cache.
+  Sans rang choisi, les coffrets d'un dossier suivent le numéro porté par leurs disques (`…_S3_D1` → 3) si chacun en a un seul ; même règle dans
+  `light-web/src/core/library.ts`, cas communs : `light-web/test/library/numeros.txt`.
 - Dragon Ball GT (FEAT-052) : `light-core/GtBox.kt` reconnaît les disques 1 à 12 (`DBGT_01`, « Dragon Ball GT 02 ») par l'étiquette ou
   le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
   associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT

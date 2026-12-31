@@ -14,8 +14,11 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
-/** FEAT-030d — un fichier d'un dossier Drive : identifiant, chemin sous le dossier, taille, version (md5 ou date). */
-data class DriveEntry(val id: String, val path: String, val size: Long, val etag: String?)
+/**
+ * FEAT-030d — un fichier d'un dossier Drive : identifiant, chemin sous le dossier, taille, version (md5 ou date).
+ * FEAT-109 : date d'arrivée sur Drive (null : inconnue) et `discId` écrit par le copieur (propriété du fichier).
+ */
+data class DriveEntry(val id: String, val path: String, val size: Long, val etag: String?, val createdMs: Long? = null, val discId: String? = null)
 
 /**
  * FEAT-030d (retour Tab S3, corrections 2 et 3) — tout le contenu d'un dossier Drive, lu **une fois** : les ISO de la
@@ -44,16 +47,19 @@ class FolderListing(val entries: List<DriveEntry>) {
 
     fun encode(): String = buildString {
         for (e in entries) {
-            if (listOf(e.id, e.path, e.etag ?: "").any { '\t' in it || '\n' in it }) continue
-            append(e.id).append('\t').append(e.path).append('\t').append(e.size).append('\t').append(e.etag ?: "").append('\n')
+            if (listOf(e.id, e.path, e.etag ?: "", e.discId ?: "").any { '\t' in it || '\n' in it }) continue
+            append(e.id).append('\t').append(e.path).append('\t').append(e.size).append('\t').append(e.etag ?: "")
+                .append('\t').append(e.createdMs ?: "").append('\t').append(e.discId ?: "").append('\n')
         }
     }
 
     companion object {
+        /** Une ligne à 4 champs vient d'une version d'avant FEAT-109 : ni date ni `discId`. */
         fun decode(text: String): FolderListing = FolderListing(text.lineSequence().mapNotNull { line ->
             val p = line.split('\t')
-            if (p.size != 4) return@mapNotNull null
-            DriveEntry(p[0], p[1], p[2].toLongOrNull() ?: return@mapNotNull null, p[3].ifEmpty { null })
+            if (p.size != 4 && p.size != 6) return@mapNotNull null
+            DriveEntry(p[0], p[1], p[2].toLongOrNull() ?: return@mapNotNull null, p[3].ifEmpty { null },
+                p.getOrNull(4)?.toLongOrNull(), p.getOrNull(5)?.ifEmpty { null })
         }.toList())
     }
 }

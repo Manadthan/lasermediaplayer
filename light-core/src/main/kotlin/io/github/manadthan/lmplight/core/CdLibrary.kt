@@ -24,7 +24,7 @@ enum class CdImage(val title: String, val names: List<String>) {
 }
 
 /** FEAT-061 — dossier d'un CD terminé (il contient `album.json`) : [files] par nom, chemin [path] terminé par `/`. */
-class CdFolder(val path: String, val json: CloudFile, val files: Map<String, CloudFile>) {
+class CdFolder(val path: String, val json: CloudFile, val files: Map<String, CloudFile>, val addedMs: Long = 0) {
     val name: String get() = path.trimEnd('/').substringAfterLast('/')
 }
 
@@ -42,6 +42,8 @@ data class CdDisc(
     /** FEAT-066 : numéro dans un coffret, d'après `album.json` (FEAT-067) sinon la fin du nom du dossier (d'abord elle, s'il a été renommé : FEAT-104) ; titre propre du disque. */
     val discNumber: Int? = null,
     val discTitle: String? = null,
+    /** FEAT-109 : arrivée d'`album.json` sur Drive ; 0 : inconnue. */
+    val addedMs: Long = 0,
 ) {
     val durationMs: Long get() = tracks.sumOf { it.durationMs }
     val playable: Boolean get() = tracks.any { it.file != null }
@@ -60,7 +62,7 @@ object CdLibrary {
         .filterKeys { IS_ALBUM.containsMatchIn(it) }
         .mapNotNull { (path, entries) ->
             val files = entries.associate { e -> e.path.substringAfterLast('/').let { it to CloudFile(e.id, e.path, e.size, e.etag) } }
-            files[CdAlbum.FILE]?.let { CdFolder(path, it, files) }
+            files[CdAlbum.FILE]?.let { json -> CdFolder(path, json, files, entries.first { it.id == json.key }.createdMs ?: 0) }
         }
         .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
@@ -86,6 +88,7 @@ object CdLibrary {
             images = CdImage.entries.associateWith { images(f, it) }.filterValues { it.isNotEmpty() },
             discNumber = if (name?.changed == true) numbered ?: written else written ?: numbered,
             discTitle = field(json, "discTitle").clean(),
+            addedMs = f.addedMs,
         )
     }
 
@@ -168,9 +171,10 @@ data class CdResume(val track: Int, val positionMs: Long)
 class CdResumeStore(private val store: KeyValueStore) {
     private fun key(d: CdDisc) = "cd_resume|${d.id}"
 
-    fun save(d: CdDisc, track: Int, positionMs: Long) {
+    /** FEAT-109 : 3e champ, date de l'écoute ; absent des points gardés par une version plus ancienne. */
+    fun save(d: CdDisc, track: Int, positionMs: Long, nowMs: Long = System.currentTimeMillis()) {
         val t = d.tracks.getOrNull(track) ?: return
-        if (track == 0 && positionMs < MIN_MS) store.remove(key(d)) else store.put(key(d), "${t.number};${positionMs.coerceAtLeast(0)}")
+        if (track == 0 && positionMs < MIN_MS) store.remove(key(d)) else store.put(key(d), "${t.number};${positionMs.coerceAtLeast(0)};$nowMs")
     }
 
     fun get(d: CdDisc): CdResume? {
@@ -181,6 +185,9 @@ class CdResumeStore(private val store: KeyValueStore) {
         val length = d.tracks[track].durationMs
         return CdResume(track, if (length in 1..pos) 0 else pos)
     }
+
+    /** Date du point de reprise ; 0 : aucun, ou date inconnue. */
+    fun playedAt(d: CdDisc): Long = store.get(key(d))?.split(';')?.getOrNull(2)?.toLongOrNull() ?: 0
 
     /** CD écouté jusqu'au bout. */
     fun clear(d: CdDisc) = store.remove(key(d))

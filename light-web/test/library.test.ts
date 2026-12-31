@@ -89,3 +89,11 @@ test("FEAT-087 A1 : série/coffret/ sur Drive ; un « / » dans un nom ne fait p
   const t = await fake([["a", "Films/Séries", "r", D], ["b", "AC/DC", "a", D], ["1", "x.iso", "b"]]).drive.walk("r"); assert.deepEqual([...t.paths], [["a", "Films∕Séries"], ["b", "Films∕Séries/AC∕DC"]]);
   assert.deepEqual(arrange(t.files, [], t.paths).map((s) => s.name), ["Films∕Séries"]);
 });
+
+test("FEAT-109 A5 : sans rang choisi, les coffrets d'un dossier suivent le numéro porté par leurs disques", () => {
+  const { isos, images, folders } = load("numeros.txt"), all = arrange(isos, images, folders);
+  const order = (name: string) => [...new Set(all.find((s) => s.name === name)!.discs.map((d) => d.file.id.split("/")[1]!))];
+  assert.deepEqual(order("Coffrets Z"), ["Dragon Box One", "Dragon Box Two", "Dragon Box Three", "Dragon Box Seven"]);
+  assert.deepEqual(order("Chevaliers"), ["Pégase", "Dragon", "Cygne", "CHEVALIERS_FILM.iso"]);                       // disque hors dossier : à la fin
+  assert.deepEqual(order("Sans numéro"), ["Alpha", "Zoulou"]); assert.deepEqual(order("Doublons"), ["Alpha", "Milieu", "Zoulou"]); // un numéro manque ou se répète : ordre des dossiers
+});

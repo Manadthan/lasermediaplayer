@@ -29,6 +29,15 @@ class LightSettings(private val store: KeyValueStore) {
         get() = store.get(SIZE)?.let { s -> SubtitleSize.values().firstOrNull { it.name == s } } ?: SubtitleSize.MEDIUM
         set(v) { store.put(SIZE, v.name) }
 
+    /** FEAT-109 S1, S6 — vue et tri de l'accueil, gardés d'un lancement à l'autre. */
+    var homeView: HomeView
+        get() = store.get(HOME_VIEW)?.let { s -> HomeView.entries.firstOrNull { it.name == s } } ?: HomeView.GRID
+        set(v) { store.put(HOME_VIEW, v.name) }
+
+    var homeSort: HomeSort
+        get() = store.get(HOME_SORT)?.let { s -> HomeSort.entries.firstOrNull { it.name == s } } ?: HomeSort.NAME
+        set(v) { store.put(HOME_SORT, v.name) }
+
     var autoplay: Boolean
         get() = store.get(AUTOPLAY) != "0"
         set(v) { store.put(AUTOPLAY, if (v) "1" else "0") }
@@ -135,6 +144,8 @@ class LightSettings(private val store: KeyValueStore) {
         const val SUBTITLES = "subtitle_lang"
         const val SIZE = "subtitle_size"
         const val AUTOPLAY = "autoplay"
+        const val HOME_VIEW = "home_view"
+        const val HOME_SORT = "home_sort"
         const val IMAGE_PROFILE = "image_profile"
         const val ANIME4K_LEVEL = "anime4k_level"
         const val STRONG_GRAIN = "strong_grain"
