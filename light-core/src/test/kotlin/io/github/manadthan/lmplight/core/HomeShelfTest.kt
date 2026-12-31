@@ -175,6 +175,16 @@ class HomeShelfTest {
         assertEquals("ni « Épisodes 1 à 6 » ni bonus", emptyList<String>(), h.episodes("générique") + h.episodes("menus"))
     }
 
+    /** Un film vu n'est plus « Non vu » ; l'avancement partagé avec la page web ne change pas. */
+    @Test fun aWatchedTitleOfAnyDvdIsTouched() {
+        val film = LightLibrary.build(listOf(CloudIso(CloudObject("f", 1, null), "Film.iso", null, null))) { KnownDisc(null, "FILM", "c") }.single()
+        assertFalse(VolumeProgress.compute(film, store).isTouched)
+        WatchedStore(store, "c").mark(film.progressKeys.first())
+        val p = VolumeProgress.compute(film, store)
+        assertTrue(p.isTouched); assertEquals(0, p.watchedCount); assertTrue(p.isUnwatched)
+        assertTrue(VolumeProgress(1, 6, false).isTouched); assertTrue(VolumeProgress(0, 0, true).isTouched)
+    }
+
     // --- A6
 
     @Test fun viewAndSortAreKept() {

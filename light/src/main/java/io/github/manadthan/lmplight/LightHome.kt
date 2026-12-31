@@ -102,7 +102,7 @@ class HomeData(
 
     /** FEAT-109 — toutes les cases, refaites quand les CD arrivent. */
     val shelf: HomeShelf get() = built?.takeIf { it.first === cds }?.second ?: HomeShelf(series, cdEntries, HomeFacts(
-        state = ::stateOf, touched = { !progressOf(it.item).isUnwatched }, pinned = { it.isoKey in pinned },
+        state = ::stateOf, touched = { progressOf(it.item).isTouched }, pinned = { it.isoKey in pinned },
         playedAt = { last[it.isoKey]?.updatedAtMs ?: 0 }, addedAt = { added[it.isoKey] ?: 0 }, driveDiscId = { driveIds[it.isoKey] },
         cdStarted = { cdResumes?.get(it) != null }, cdPlayedAt = { cdResumes?.playedAt(it) ?: 0 },
     )).also { built = cds to it }

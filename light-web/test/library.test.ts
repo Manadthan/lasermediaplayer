@@ -92,8 +92,8 @@ test("FEAT-087 A1 : série/coffret/ sur Drive ; un « / » dans un nom ne fait p
 
 test("FEAT-109 A5 : sans rang choisi, les coffrets d'un dossier suivent le numéro porté par leurs disques", () => {
   const { isos, images, folders } = load("numeros.txt"), all = arrange(isos, images, folders);
-  const boxes = (name: string) => entries(all.find((s) => s.name === name)!).filter((e) => e.box).map((e) => e.box!.name);
-  assert.deepEqual(boxes("Coffrets Z"), ["Dragon Box One", "Dragon Box Two", "Dragon Box Three", "Dragon Box Seven"]);
-  assert.deepEqual(boxes("Chevaliers"), ["Pégase", "Dragon", "Cygne"]);
-  assert.deepEqual(boxes("Sans numéro"), ["Alpha", "Zoulou"]); // un coffret sans numéro : tout l'ordre reste alphabétique
+  const order = (name: string) => [...new Set(all.find((s) => s.name === name)!.discs.map((d) => d.file.id.split("/")[1]!))];
+  assert.deepEqual(order("Coffrets Z"), ["Dragon Box One", "Dragon Box Two", "Dragon Box Three", "Dragon Box Seven"]);
+  assert.deepEqual(order("Chevaliers"), ["Pégase", "Dragon", "Cygne", "CHEVALIERS_FILM.iso"]);                       // disque hors dossier : à la fin
+  assert.deepEqual(order("Sans numéro"), ["Alpha", "Zoulou"]); assert.deepEqual(order("Doublons"), ["Alpha", "Milieu", "Zoulou"]); // un numéro manque ou se répète : ordre des dossiers
 });
