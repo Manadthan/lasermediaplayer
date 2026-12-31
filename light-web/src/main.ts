@@ -183,9 +183,9 @@ function stateOf(s: Series, { box, discs }: Entry) {
 function advanced(part: number) { const bar = element("i", "advance"); bar.style.width = `${Math.min(100, 100 * part)}%`; return bar; }
 const enter = ({ box, discs }: Entry) => { if (box) go({ ...place, box: box.key }); else open(discs[0]!.file); };
 function pressable(name: string, said: string, act: () => void, ...inside: Node[]) { const b = element("button", name, "", ...inside); b.setAttribute("aria-label", said); b.onclick = act; return b; }
-/** Case d'un disque ou d'un coffret ; [badge] : n° du disque dans son coffret ; [home] : case de la grille (FEAT-110), qui a ses propres textes et compte ses disques. */
+/** Case d'un disque ou d'un coffret ; [badge] : n° du disque dans son coffret ; [home] : case de la grille (FEAT-110), qui a ses propres textes. */
 function card(s: Series, e: Entry, badge: boolean, home?: HomeCase) {
-  const d = e.discs[0]!, pile = e.box !== null, st = stateOf(s, e), name = e.box?.name ?? d.label, label = home?.title ?? name, cover = face(s, e, name, pile), number = home ? (pile ? e.discs.length : null) : badge ? d.box?.number : null;
+  const d = e.discs[0]!, pile = e.box !== null, st = stateOf(s, e), name = e.box?.name ?? d.label, label = home?.title ?? name, cover = face(s, e, name, pile), number = badge ? d.box?.number : null;
   if (number) cover.append(element("b", "badge", String(number)));
   if (st.done) cover.append(element("b", "done", st.done));
   if (st.here) cover.append(element("b", "here", "Hors ligne"));
