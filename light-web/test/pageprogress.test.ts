@@ -15,7 +15,7 @@ test("FEAT-078 A3 : chaque disque reprend où il en était ; menu, vu, accueil, 
   const filters = () => page.locator("#filters button").allTextContents() as Promise<string[]>;
   const mark = async (label: RegExp) => { const [, m, sec] = /Reprise (\d+):(\d\d)$/.exec(await text(label))!; return Number(m) * 60 + Number(sec); };
   const moving = async () => { const at = await s.seconds(); await s.until("lecture repartie", async () => (await s.seconds()) >= at + 1); };
-  await page.waitForSelector("#iso-list .card"); assert.deepEqual(await filters(), ["Tous (2)", "En cours (0)", "Non vus (2)"]);
+  await page.waitForSelector("#iso-list .card"); assert.deepEqual(await filters(), ["Tout (2)", "DVD (2)", "CD (0)", "En cours (0)", "Non vus (2)", "Tri : Nom"]);
   // S1 : deux disques quittés
   await enter("Vol. 18"); assert.equal(await text(/^Épisode 103/), "Épisode 103 · VF · Japonais (DVD)"); await row(/^Épisode 103/).locator(".go").click(); await s.heard("103");
   await s.slide(300); await s.until("saut", async () => (await s.seconds()) > 430); await moving(); await s.tap("quit"); const first = await mark(/^Épisode 103/); assert.ok(first >= 440 && first < 460, `${first}`);
@@ -32,10 +32,10 @@ test("FEAT-078 A3 : chaque disque reprend où il en était ; menu, vu, accueil, 
   if (process.env.SHOT) { await page.setViewportSize({ width: 390, height: 844 }); await row(/^Épisode 103/).locator(".more").click(); await page.screenshot({ path: process.env.SHOT.replace(".png", "-078-disque.png") }); await row(/^Épisode 103/).locator(".more").click(); }
   await page.click("#back"); const card = '#iso-list .card[aria-label*="Vol. 18"]'; assert.equal(await page.textContent(`${card} .done`), "1/6"); assert.ok(await page.isVisible(`${card} .advance`)); assert.ok(await page.isVisible('#iso-list .card[aria-label*="Spin City"] .advance'));
   if (process.env.SHOT) { await page.screenshot({ path: process.env.SHOT.replace(".png", "-078-accueil.png") }); await page.setViewportSize({ width: 844, height: 390 }); }
-  assert.deepEqual(await filters(), ["Tous (2)", "En cours (2)", "Non vus (0)"]);
-  await page.click("#filters >> text=/^Non vus/"); assert.match(await page.textContent("#iso-list"), /Aucun disque ne correspond/); await page.click("text=Voir tous les disques"); assert.equal(await page.locator("#iso-list .card").count(), 2);
-  await page.click("#filters >> text=/^En cours/"); await page.fill("#filter", "105"); assert.equal(await page.locator("#iso-list .card").count(), 1); await page.fill("#filter", ""); await page.click("#filters >> text=/^Tous/");
-  await enter("Spin City"); await act(/^Épisode 1 /, "Effacer la reprise"); assert.ok(!/Reprise/.test(await text(/^Épisode 1 /))); await page.click("#back"); assert.deepEqual(await filters(), ["Tous (2)", "En cours (1)", "Non vus (1)"]);
+  assert.deepEqual(await filters(), ["Tout (2)", "DVD (2)", "CD (0)", "En cours (2)", "Non vus (0)", "Tri : Nom"]);
+  await page.click("#filters >> text=/^Non vus/"); assert.match(await page.textContent("#iso-list"), /Rien ne correspond/); await page.click("text=Tout afficher"); assert.equal(await page.locator("#iso-list .card").count(), 2);
+  await page.click("#filters >> text=/^En cours/"); await page.fill("#filter", "105"); assert.deepEqual(await page.locator("#iso-list .line .label").allTextContents(), ["Épisode 105"]); await page.fill("#filter", ""); await page.click("#filters >> text=/^En cours/");
+  await enter("Spin City"); await act(/^Épisode 1 /, "Effacer la reprise"); assert.ok(!/Reprise/.test(await text(/^Épisode 1 /))); await page.click("#back"); assert.deepEqual(await filters(), ["Tout (2)", "DVD (2)", "CD (0)", "En cours (1)", "Non vus (1)", "Tri : Nom"]);
   assert.ok(await page.isHidden("#resume"));                                             // c'était elle, la dernière lecture
   // vu à la fin, plus rien à reprendre
   await enter("Vol. 18"); await row(/^Épisode 103/).locator(".go").click(); await page.waitForSelector("#player", { state: "visible" }); await s.heard("103"); await s.slide(998);

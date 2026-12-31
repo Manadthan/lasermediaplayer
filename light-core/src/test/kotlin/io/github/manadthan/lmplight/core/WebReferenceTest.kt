@@ -173,13 +173,7 @@ class WebReferenceTest {
     @Test fun exportCds() {
         val out = System.getenv("LIGHT_WEB_REFERENCE")
         assumeTrue("export non demandé", out != null)
-        val rows = Json.parseToJsonElement(File("../light-web/test/cds/cds.json").readText()).jsonArray.map { it.jsonObject }
-        fun JsonObject.text(k: String) = getValue(k).jsonPrimitive.content
-        val discs = rows.map { r ->
-            val path = "CD/${r.text("name")}/"
-            val files = r.getValue("files").jsonArray.map { it.jsonObject }.associate { f -> f.text("name").let { it to CloudFile(f.text("id"), path + it, f.text("size").toLong(), null) } }
-            CdLibrary.disc(CdFolder(path, files.getValue("album.json"), files), r.text("json"))
-        }
+        val discs = inventedCds()
         val memory = HashMap<String, String>()
         val store = object : KeyValueStore {
             override fun get(key: String) = memory[key]
@@ -276,6 +270,67 @@ class WebReferenceTest {
                         *BoxImage.entries.map { BackCover.find(listing.images, d.item.iso.name, "", null, it)?.path }.toTypedArray()).joinToString("\t") { it?.toString() ?: "" } + "\n")
                 }
             }
+        }
+    }
+
+    /**
+     * FEAT-110 A1, A2 — `light-web/test/home/cas.txt` : ce que montrent la grille, la liste et la recherche, pour chaque filtre et chaque tri.
+     * L'avancement passe par les vrais [WatchedStore], [ResumeStore] et [VolumeProgress].
+     */
+    @Test fun exportHome() {
+        val out = System.getenv("LIGHT_WEB_REFERENCE")
+        assumeTrue("export non demandé", out != null)
+        val lines = File("../light-web/test/home/cas.txt").readLines().filter { it.isNotEmpty() && !it.startsWith("#") }.map { it.split("\t") }
+        val starts = lines.indices.filter { lines[it][0] == "L" }
+        fun nums(s: String) = if (s == "-") emptyList() else s.split(" ").map { it.toInt() }
+        File("$out.home").bufferedWriter().use { w ->
+            starts.forEachIndexed { i, from ->
+                val ops = lines.subList(from, starts.getOrElse(i + 1) { lines.size })
+                val listing = FolderListing(File("../light-web/test/library", ops[0][1]).readLines().filter { it.isNotEmpty() }.map { l -> l.split("\t").let { DriveEntry(it[0], it[0], 1000, it.getOrNull(1)) } })
+                val store = Memory()
+                val all = ops.groupBy({ it[0] }, { it.drop(1) })
+                fun of(op: String) = all[op].orEmpty()
+                val opened = of("O").associate { (iso, id) -> iso to KnownDisc(LightLibrary.volumeOfName(iso.substringAfterLast('/')), "", id) }
+                val items = LightLibrary.build(listing.isos) { opened[it.key] }
+                for ((iso, id, seen, begun) in of("O")) {
+                    val item = items.first { it.iso.key == iso }
+                    fun key(n: Int) = if (item.us != null) item.progressKeys.first { it % 1000 == n } else n
+                    nums(seen).forEach { WatchedStore(store, id).mark(key(it)) }
+                    nums(begun).forEach { ResumeStore(store, id).save(key(it), 60_000, EpisodeChapters(listOf(0), 1_000_000), "x") }
+                }
+                val images = CoverIds(listing.images)
+                val series = BoxShelf.mark(SeriesShelf.arrange(items, store), store) { images.of(it) }
+                val added = of("C").associate { it[0] to (it[2].toLongOrNull() ?: 0) }
+                of("C").filter { it[1] != "-" }.forEach { store.put("cd_resume|${it[0]}", it[1]) }
+                val resumes = CdResumeStore(store)
+                fun dates(op: String) = of(op).associate { it[0] to it[1].toLong() }
+                val played = dates("P"); val arrived = dates("A"); val pinned = of("K").map { it[0] }; val ids = of("I").associate { it[0] to it[1] }
+                val home = HomeShelf(series, CdShelf.arrange(inventedCds().map { it.copy(addedMs = added[it.id] ?: 0) }, store), HomeFacts(
+                    state = { DiscState.of(VolumeProgress.compute(it.item, store), null) }, touched = { VolumeProgress.compute(it.item, store).isTouched }, pinned = { it.isoKey in pinned },
+                    playedAt = { played[it.isoKey] ?: 0 }, addedAt = { arrived[it.isoKey] ?: 0 }, driveDiscId = { ids[it.isoKey] }, cdStarted = { resumes.get(it) != null }, cdPlayedAt = resumes::playedAt))
+                fun write(r: HomeResult) {
+                    fun case(kind: String, c: HomeCase, id: String) = w.write(listOf(kind, c.title, c.subtitle, c.discCount, c.inProgress, c.unwatched, c.pinned, id).joinToString("\t", "", "\n"))
+                    r.dvds.forEach { case("dvd", it, it.discs[0].isoKey) }
+                    r.cds.forEach { case("cd", it, it.discs[0].id) }
+                    r.episodes.forEach { w.write("episode\t${it.title}\t${it.place}\t${it.disc.isoKey}\n") }
+                }
+                w.write("accueil\t${ops[0][1]}\n")
+                for ((k, kind) in HomeKind.entries.zip(listOf("all", "dvd", "cd"))) for ((s, status) in (listOf(null) + HomeStatus.entries).zip(listOf("null", "going", "unseen", "kept"))) {
+                    val f = HomeFilter(k, s)
+                    for ((o, sort) in HomeSort.entries.zip(listOf("name", "played", "added"))) { w.write("montre\t$kind\t$status\t$sort\t${home.count(f)}\n"); write(home.show(f, o)) }
+                    for ((q) in of("Q")) { w.write("cherche\t$kind\t$status\t$q\t${home.count(f, q)}\n"); write(home.show(f, HomeSort.NAME, q)) }
+                }
+            }
+        }
+    }
+
+    private fun inventedCds(): List<CdDisc> {
+        val rows = Json.parseToJsonElement(File("../light-web/test/cds/cds.json").readText()).jsonArray.map { it.jsonObject }
+        fun JsonObject.text(k: String) = getValue(k).jsonPrimitive.content
+        return rows.map { r ->
+            val path = "CD/${r.text("name")}/"
+            val files = r.getValue("files").jsonArray.map { it.jsonObject }.associate { f -> f.text("name").let { it to CloudFile(f.text("id"), path + it, f.text("size").toLong(), null) } }
+            CdLibrary.disc(CdFolder(path, files.getValue("album.json"), files), r.text("json"))
         }
     }
 

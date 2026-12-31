@@ -1,10 +1,11 @@
 /** FEAT-070 à FEAT-073 — la page : connexion Google, volumes et épisodes, image calée sur la piste choisie, sous-titres, enchaînement, filtre d'image, mesures. */
 import { authorizeUrl, parseReturn, clientIdIn, type Token } from "./core/auth.ts";
 import { pretty } from "./core/disc.ts";
-import { arrange, boxImage, coverIn, entries, keyOf as seriesKey, KINDS, OTHER, search, type Entry, type ImageKind, type Series } from "./core/library.ts";
+import { EVERYTHING, HomeShelf, known, nextSort, offlineFilter, SORTS, STATUSES, toggle as toggled, TYPES, VIEWS, type HomeCase, type HomeFacts, type HomeFilter, type Sort, type View } from "./core/home.ts";
+import { arrange, boxImage, coverIn, entries, keyOf as seriesKey, KINDS, OTHER, type Entry, type ImageKind, type Series } from "./core/library.ts";
 import { chapterName, following, indexAt, previous, skipAt, SLEEP, Sleep, speedLabel, SPEEDS, Taps } from "./core/comfort.ts";
 import { US_NAME } from "./core/us.ts";
-import { FILTERS, keyOf, keysOf, Progress as Advance, seenAt, sum, type Filter, type Summary } from "./core/progress.ts";
+import { keyOf, keysOf, Progress as Advance, seenAt, sum, type Summary } from "./core/progress.ts";
 import { SpuTrack, type SpuImage } from "./core/spu.ts";
 import { forgetImages } from "./images.ts";
 import { ArrangeView } from "./arrangeview.ts";
@@ -64,23 +65,24 @@ const list = () => { const r = roots(); if (r) { listing++; send({ type: "list",
 const same = (a: Library, b: Library) => JSON.stringify([a.files, a.images, a.folders]) === JSON.stringify([b.files, b.images, b.folders]);
 let shelves: Series[] = [];
 /** Ce que montre l'accueil : tout, une série, ou les disques d'un coffret. */
-let place: { series?: string; box?: string } = {}, scrolled = 0;
+let place: { series?: string; box?: string } = {}, scrolled = 0, sought = "";
+/** FEAT-110 : vue et tri gardés sur l'appareil ; filtre jusqu'à la fermeture de la page. */
+let view: View = known<View>(VIEWS, read("view"), "grid"), sort: Sort = known<Sort>(SORTS, read("sort"), "name"), filter = EVERYTHING;
 let file: IsoFile | null = null;
 let episodes: Playable[] = [];     // du disque ouvert
 let saved = read<Saved>("saved");
 let unkept = false;
 /** Où j'en suis, par disque et par épisode. */
 const advance = new Advance({ read, write: (key, v) => { try { write(key, v); } catch { if (!unkept) { unkept = true; log("ERREUR avancement non gardé : mémoire de la page pleine"); (episode ? caption : notice)("L'avancement n'est plus gardé : la mémoire de la page est pleine."); } } } });
-let discId = "", filter: Filter | "kept" = "all", allTitles = false, discNow = { name: "", id: "", label: "" };
+let discId = "", allTitles = false, discNow = { name: "", id: "", label: "" };
 /** Épisodes gardés sur l'appareil (FEAT-086). */
 const offline = new OfflineView({
   element, send: (m) => send(m), log, notice, label: (e) => (e.kind === "title" ? labelEpisode(e) : `${labelEpisode(e)}${e.kind === "us" ? ` (${US_NAME})` : ""}`), connected: () => connected(),
-  changed: () => { if (offline.active) notice(null); if (busy()) return; if (filter === "kept" && !offline.files().length) filter = "all"; if (file && episodes.length) showTitles(allTitles); else if (!file) showFiles(); home(); vigil(); },
+  changed: () => { if (offline.active) notice(null); if (busy()) return; if (file && episodes.length) showTitles(allTitles); else if (!file) showFiles(); home(); vigil(); },
   retry: () => { offline.lost = false; notice("Lecture des dossiers…"); showFiles(); home(); list(); },
 });
 /** Disques à montrer : ceux de Drive, plus ceux qui ne sont plus qu'ici ; sans Drive, ceux d'ici seulement. */
 const stock = () => { const here = offline.files(); return offline.away ? here : [...library.files, ...here.filter((f) => !library.files.some((x) => x.id === f.id))]; };
-const fits = (id: string, f: Filter | "kept") => (f === "kept" ? offline.has(id) : advance.matches(id, f));
 /** Lecteur ou menu du DVD à l'écran. */
 const busy = () => !$("player").hidden || dvdMenu.opened;
 /** Téléchargement en cours : écran allumé, sinon l'appareil endort la page. */
@@ -163,60 +165,108 @@ function pictured(id: string, side: number, blob: Blob | null) {
 
 function element(tag: string, name: string, text = "", ...inside: Node[]) { const e = document.createElement(tag); e.className = name; if (text) e.textContent = text; e.append(...inside); return e; }
 const progressOf = ({ seen, total }: Summary) => (seen ? (seen === total ? "✓" : `${seen}/${total}`) : "");
-/** Case d'un disque ou d'un coffret ; [badge] : n° du disque dans son coffret. */
-function card(s: Series, { box, discs }: Entry, badge: boolean) {
-  const d = discs[0]!, pile = box !== null, label = pile ? box.name : d.label, detail = pile ? `${discs.length} disques` : d.detail, b = element("button", "card") as HTMLButtonElement;
-  const image = pile ? discs.map((x) => x.cover).find(Boolean) ?? coverIn(s, d) : coverIn(s, d), face = element("span", pile ? "cover pile" : "cover", "", element("span", "name", label));
+/** Jaquette d'une case ; [name] : écrit tant que l'image manque ; [pile] : dessinée en pile de disques. */
+function face(s: Series, { discs }: Entry, name: string, pile: boolean) {
+  const d = discs[0]!, image = pile ? discs.map((x) => x.cover).find(Boolean) ?? coverIn(s, d) : coverIn(s, d), out = element("span", pile ? "cover pile" : "cover", "", element("span", "name", name));
   if (image) {
-    const img = picture(image, SMALL); face.append(img);
-    if (pile) img.addEventListener("load", () => face.classList.toggle("square", Math.abs(img.naturalWidth / img.naturalHeight - 1) < 0.1));       // boîte carrée : la pile suit l'image
+    const img = picture(image, SMALL); out.append(img);
+    if (pile) img.addEventListener("load", () => out.classList.toggle("square", Math.abs(img.naturalWidth / img.naturalHeight - 1) < 0.1));       // boîte carrée : la pile suit l'image
   }
-  if (badge && d.box) face.append(element("b", "badge", String(d.box.number)));
-  const state = sum(discs.map((x) => advance.of(x.file.id))), done = progressOf(state), last = !pile && state.resume ? advance.known(d.file.id)?.last : undefined;
-  if (done) face.append(element("b", "done", done));
-  if (discs.some((x) => offline.has(x.file.id))) face.append(element("b", "here", "Hors ligne"));
-  if (last) { const bar = element("i", "advance"); bar.style.width = `${Math.min(100, (100 * last.ms) / last.of)}%`; face.append(bar); }
-  b.append(face, element("span", "label", label), element("span", "detail", detail));
-  b.setAttribute("aria-label", `${pile ? "Coffret " : ""}${s.name}, ${label}, ${detail}${done ? `, ${state.seen === state.total ? "tout vu" : `${state.seen} vus sur ${state.total}`}` : ""}`);
-  b.onclick = () => { if (pile) go({ ...place, box: box.key }); else open(d.file); };
-  return b;
+  return out;
 }
+/** Avancement d'une case, et ce que dit le lecteur d'écran, pareil dans toutes les vues. */
+function stateOf(s: Series, { box, discs }: Entry) {
+  const d = discs[0]!, pile = box !== null, state = sum(discs.map((x) => advance.of(x.file.id))), done = progressOf(state), last = !pile && state.resume ? advance.known(d.file.id)?.last : undefined, detail = pile ? `${discs.length} disques` : d.detail;
+  return { done, detail, here: discs.some((x) => offline.has(x.file.id)), bar: last ? advanced(last.ms / last.of) : null,
+    said: `${pile ? "Coffret " : ""}${s.name}, ${box?.name ?? d.label}, ${detail}${done ? `, ${state.seen === state.total ? "tout vu" : `${state.seen} vus sur ${state.total}`}` : ""}` };
+}
+function advanced(part: number) { const bar = element("i", "advance"); bar.style.width = `${Math.min(100, 100 * part)}%`; return bar; }
+const enter = ({ box, discs }: Entry) => { if (box) go({ ...place, box: box.key }); else open(discs[0]!.file); };
+function pressable(name: string, said: string, act: () => void, ...inside: Node[]) { const b = element("button", name, "", ...inside); b.setAttribute("aria-label", said); b.onclick = act; return b; }
+/** Case d'un disque ou d'un coffret ; [badge] : n° du disque dans son coffret ; [home] : case de la grille (FEAT-110), qui a ses propres textes et compte ses disques. */
+function card(s: Series, e: Entry, badge: boolean, home?: HomeCase) {
+  const d = e.discs[0]!, pile = e.box !== null, st = stateOf(s, e), name = e.box?.name ?? d.label, label = home?.title ?? name, cover = face(s, e, name, pile), number = home ? (pile ? e.discs.length : null) : badge ? d.box?.number : null;
+  if (number) cover.append(element("b", "badge", String(number)));
+  if (st.done) cover.append(element("b", "done", st.done));
+  if (st.here) cover.append(element("b", "here", "Hors ligne"));
+  if (st.bar) cover.append(st.bar);
+  return pressable("card", st.said, () => enter(e), cover, element("span", "label", label), element("span", "detail", home?.subtitle ?? st.detail));
+}
+/** FEAT-110 S3 — ligne : petite jaquette, nom, ce qui le précise, état. */
+const lineCase = (said: string, act: () => void, cover: Node, title: string, detail: string, state = "", bar: Node | null = null) =>
+  pressable("line", said, act, cover, element("span", "text", "", element("span", "label", title), element("span", "detail", detail), ...(bar ? [bar] : [])), ...(state ? [element("span", "state", state)] : []));
+function lineOf(c: HomeCase) {
+  const more = c.count > 1 ? ` · ${c.count} disques` : "";
+  if (c.kind === "cd") return lineCase(cds.said(c.entry), () => cds.open(c.entry), cds.face(c.entry, false), c.title, c.subtitle + more, c.going ? "En cours" : "");
+  const st = stateOf(c.series, c.entry);
+  return lineCase(st.said, () => enter(c.entry), face(c.series, c.entry, "", false), c.title, `${c.subtitle}${more}${st.here ? " · Hors ligne" : ""}`, st.done === "✓" ? "Vu" : st.done || (c.going && !st.bar ? "En cours" : ""), st.bar);
+}
+const cardOf = (c: HomeCase) => (c.kind === "cd" ? cds.card(c.entry, c) : card(c.series, c.entry, false, c));
+
+const atRoot = () => !place.series && !place.box;
+/** Une série, un coffret, ou l'accueil : on y revient avec la recherche et à la hauteur où on l'a quitté. */
 function go(to: typeof place) {
-  if (!place.series && !place.box) scrolled = scrollY;
-  place = to; $<HTMLInputElement>("filter").value = ""; showFiles();
-  scrollTo(0, to.series || to.box ? 0 : scrolled);
+  const field = $<HTMLInputElement>("filter");
+  if (atRoot()) { scrolled = scrollY; sought = field.value; }
+  place = to; field.value = atRoot() ? sought : ""; showFiles();
+  scrollTo(0, atRoot() ? scrolled : 0);
 }
-/** L'accueil : rangées par série ; une série ou un coffret en grille ; ou ce que trouve la recherche. */
+const homeFacts = (played: Record<string, number>): HomeFacts => ({
+  seen: (d) => { const s = advance.of(d.file.id); return s.total > 0 && s.seen >= s.total; }, touched: (d) => !advance.matches(d.file.id, "unseen"), kept: (d) => offline.has(d.file.id),
+  playedAt: (d) => played[d.file.id] ?? 0, openedId: (d) => advance.known(d.file.id)?.id ?? null, cdStarted: (d) => cds.started(d), cdPlayedAt: (d) => cds.playedAt(d),
+});
+/** Vue ou tri choisi ; la mémoire de la page peut être pleine (S12) : il vaut alors jusqu'à la fermeture. */
+function keepChoice(key: "view" | "sort", v: string) { try { write(key, v); } catch { log(`ERREUR ${key} non gardé : mémoire de la page pleine`); } }
+const chip = (text: string, on: boolean | null, act: () => void) => { const b = element("button", on ? "on" : "", text); if (on !== null) b.ariaPressed = String(on); b.onclick = act; return b; };
+const several = (n: number, one: string) => `${n} ${one}${n > 1 ? "s" : ""}`;
+/** S5, S6 — types, états et tri : une ligne qui défile, laissée où elle est quand on la refait. */
+function showChips(all: HomeShelf, now: HomeFilter, q: string) {
+  const bar = $("filters"), at = bar.scrollLeft, some = <K extends string>(names: Record<K, string>) => Object.entries(names) as [K, string][];
+  const put = (label: string, on: boolean, wanted: HomeFilter) => chip(`${label} (${all.count(wanted, q)})`, on, () => { filter = wanted; showFiles(); });
+  bar.replaceChildren(...some(TYPES).filter(([k]) => k === "all" || !offline.away).map(([k, label]) => (offline.away ? put(label, now.status === null, EVERYTHING) : put(label, now.kind === k, { ...now, kind: k }))),
+    ...some(STATUSES).filter(([k]) => k !== "kept" || (!offline.away && offline.files().length > 0)).map(([k, label]) => { const b = put(label, now.status === k, { ...now, status: k }); b.onclick = () => { filter = toggled(now, k); showFiles(); }; return b; }),
+    chip(`Tri : ${SORTS[sort]}`, null, () => { sort = nextSort(sort); keepChoice("sort", sort); showFiles(); }));
+  bar.scrollLeft = at;
+}
+/** L'accueil : rangées par série, grille ou liste de toutes les cases, ou ce que trouve la recherche ; une série ou un coffret, en grille. */
 function showFiles() {
-  const list = $("iso-list"), q = $<HTMLInputElement>("filter").value.trim(), played = read<Record<string, number>>("played") ?? {}, files = stock(), grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
+  const list = $("iso-list"), field = $<HTMLInputElement>("filter"), q = field.value.trim(), played = read<Record<string, number>>("played") ?? {}, files = stock(), grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
   shelves = arrange(files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0, kept());
+  if (view !== "rows" && place.series) place = place.box ? { box: place.box } : {};                      // après un rangement : la grille et la liste n'ont pas de page de série
   near.disconnect(); list.replaceChildren();
   const series = shelves.find((s) => s.key === place.series), boxed = place.box ? shelves.flatMap((s) => entries(s).filter((e) => e.box?.key === place.box).map((e) => ({ s, e })))[0] : undefined;
   if ((place.series && !series) || (place.box && !boxed)) { place = {}; return showFiles(); }              // disparus de Drive
-  $("chips").replaceChildren(); $("chips").hidden = shelves.length < 2 || q !== "" || boxed !== undefined;
-  for (const s of [null, ...shelves]) { const b = element("button", (s?.key ?? undefined) === place.series ? "on" : "", s?.name ?? "Toutes"); b.onclick = () => go(s ? { series: s.key } : {}); $("chips").append(b); }
-  $("filters").replaceChildren(); $("filters").hidden = boxed !== undefined || !files.length;
-  for (const f of [...Object.keys(FILTERS) as Filter[], ...(offline.files().length ? ["kept" as const] : [])]) {
-    const b = element("button", f === filter ? "on" : "", `${f === "kept" ? "Hors ligne" : FILTERS[f]} (${files.filter((x) => fits(x.id, f)).length})`);
-    b.ariaPressed = String(f === filter); b.onclick = () => { filter = f; showFiles(); }; $("filters").append(b);
-  }
-  if (q || (filter !== "all" && !boxed)) {
-    const found = (q ? search(shelves, q) : (series ? [series] : shelves).flatMap((s) => s.discs.map((disc) => ({ series: s, disc })))).filter((x) => fits(x.disc.file.id, filter));
-    list.append(...(found.length ? [grid("grid", ...found.map(({ series: s, disc: d }) => card(s, { box: null, discs: [d] }, true)))] : [document.createTextNode("Aucun disque ne correspond.")]));
-    if (!found.length && filter !== "all") { const b = element("button", "", "Voir tous les disques"); b.onclick = () => { filter = "all"; $<HTMLInputElement>("filter").value = ""; showFiles(); }; list.append(document.createElement("br"), b); }
-  } else if (boxed) {
+  const rows = view === "rows" && !q, albums = offline.away ? [] : cds.entries(), some = files.length > 0 || albums.length > 0;
+  $("views").hidden = boxed !== undefined || !some;
+  $("views").replaceChildren(...(Object.keys(VIEWS) as View[]).map((v) => chip(VIEWS[v], v === view, () => { place = {}; view = v; keepChoice("view", v); showFiles(); })));
+  $("chips").replaceChildren(); $("chips").hidden = !rows || shelves.length < 2 || boxed !== undefined;
+  for (const s of [null, ...shelves]) $("chips").append(chip(s?.name ?? "Toutes", (s?.key ?? undefined) === place.series, () => go(s ? { series: s.key } : {})));
+  $("filters").hidden = boxed !== undefined || rows || !some;
+  if (boxed) {
     const b = element("button", "up", series ? `‹ ${series.name}` : "‹ Accueil"); b.onclick = () => go(series ? { series: series.key } : {});
     const { s, e } = boxed, title = e.box!.name === s.name ? s.name : `${s.name} · ${e.box!.name}`;
     const apart = element("button", "", "Séparer les disques"); apart.onclick = () => ranger.box("box_disc|", title, e.discs.map((d) => d.file.id));
     list.append(b, element("h2", "", title), grid("grid", ...e.discs.map((d) => card(s, { box: null, discs: [d] }, true))), apart);
-  } else for (const s of series ? [series] : shelves) {
-    const alone = series !== undefined || shelves.length === 1, h = element("div", "head", "", element("h2", "", s.name)), n = `${s.discs.length} disque${s.discs.length > 1 ? "s" : ""}`;
-    if (alone) h.append(element("span", "count", n)); else { const b = element("button", "count", `${n} ›`); b.setAttribute("aria-label", `${s.name} : voir les ${n}`); b.onclick = () => go({ series: s.key }); h.append(b); }
-    list.append(h, grid(alone ? "grid" : "row", ...entries(s).map((e) => card(s, e, false))));
-    if (alone && s.name !== OTHER) { const b = element("button", "", "Renommer ou ranger"); b.onclick = () => ranger.series(s); list.append(b); }
+  } else if (!rows) {
+    const all = new HomeShelf(shelves, albums, homeFacts(played)), now = offline.away ? offlineFilter(filter) : filter.status === "kept" && !offline.files().length ? { ...filter, status: null } : filter, found = all.show(now, sort, q);
+    showChips(all, now, q);
+    const part = (title: string, l: HomeCase[]) => (l.length ? [element("div", "head", "", element("h2", "", title), element("span", "count", `${several(l.length, "case")}, ${several(l.reduce((n, c) => n + c.count, 0), "disque")}`)), view === "list" ? grid("lines", ...l.map(lineOf)) : grid("grid tiles", ...l.map(cardOf))] : []);
+    list.append(...part("DVD", found.dvds), ...part("CD audio", found.cds));
+    if (found.episodes.length) list.append(element("div", "head", "", element("h2", "", "Épisodes et films"), element("span", "count", several(found.episodes.length, "résultat"))),
+      grid("lines episodes", ...found.episodes.map((x) => lineCase(`${x.title}, ${x.place}`, () => open(x.disc.file), face(x.series, { box: null, discs: [x.disc] }, "", false), x.title, x.place))));
+    if (!list.firstChild && (q || now.kind !== "all" || now.status)) list.append(element("p", "", "Rien ne correspond à cette recherche ou à ce filtre."), chip("Tout afficher", null, () => { filter = EVERYTHING; field.value = ""; showFiles(); scrollTo(0, 0); }));
+  } else {
+    for (const s of series ? [series] : shelves) {
+      const alone = series !== undefined || shelves.length === 1, h = element("div", "head", "", element("h2", "", s.name)), n = several(s.discs.length, "disque");
+      if (alone) h.append(element("span", "count", n)); else { const b = element("button", "count", `${n} ›`); b.setAttribute("aria-label", `${s.name} : voir les ${n}`); b.onclick = () => go({ series: s.key }); h.append(b); }
+      list.append(h, grid(alone ? "grid" : "row", ...entries(s).map((e) => card(s, e, false))));
+      if (alone && s.name !== OTHER) { const b = element("button", "", "Renommer ou ranger"); b.onclick = () => ranger.series(s); list.append(b); }
+    }
+    if (!series && !offline.away) list.append(...cds.row());
   }
-  if (!series && !boxed && filter === "all" && !offline.away) list.append(...cds.row(q));
 }
+/** Chercher se fait dans toute la bibliothèque : on quitte la série ou le coffret ouvert. */
+function seek() { if ($<HTMLInputElement>("filter").value.trim()) place = {}; showFiles(); }
 const enlarge = (f: IsoFile) => { $("viewer").replaceChildren(picture(f, LARGE)); $("viewer").classList.remove("zoom"); $("viewer").hidden = $("viewer-close").hidden = false; };
 // Rangement à la main : gardé sur l'appareil, rien n'est modifié sur Drive
 const kept = () => read<Kept>("order") ?? {};
@@ -892,7 +942,8 @@ function report(now: number) {
 // ---------------------------------------------------------------- Boutons et cycle de vie
 
 $("signin").onclick = signIn;
-$("filter").oninput = showFiles;
+$("filter").oninput = seek;
+$("filter").onkeydown = (e) => { if (e.key === "Enter") $("filter").blur(); };          // range le clavier de l'iPhone
 $("viewer").onclick = () => { const v = $("viewer"); v.classList.toggle("zoom"); v.scrollTo((v.scrollWidth - v.clientWidth) / 2, 0); };
 $("viewer-close").onclick = () => { $("viewer").hidden = $("viewer-close").hidden = true; $("viewer").replaceChildren(); };
 $("all-titles").onclick = () => showTitles(true);

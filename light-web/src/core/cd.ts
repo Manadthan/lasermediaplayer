@@ -8,7 +8,7 @@ export interface CdTrack { number: number; title: string; artist: string | null;
 export const CD_IMAGES = { front: ["Pochette", ["front"]], back: ["Dos de la pochette", ["back"]], disc: ["Image du disque", ["disc", "disk"]] } as const;
 export type CdImage = keyof typeof CD_IMAGES;
 /** [readable] faux : `album.json` illisible ; [number] : place dans un coffret. */
-export interface Cd { id: string; title: string; artist: string | null; year: string | null; readable: boolean; tracks: CdTrack[]; images: Record<CdImage, IsoFile[]>; number: number | null; discTitle: string | null }
+export interface Cd { id: string; title: string; artist: string | null; year: string | null; readable: boolean; tracks: CdTrack[]; images: Record<CdImage, IsoFile[]>; number: number | null; discTitle: string | null; /** Arrivée d'`album.json` sur Drive (ms). */ added?: number }
 /** Une case de la rangée : un CD, ou les disques d'un même album. */
 export interface CdEntry { /** du coffret */ key: string | null; title: string; artist: string | null; year: string | null; discs: { number: number; cd: Cd }[] | null; cd: Cd }
 
@@ -56,7 +56,7 @@ export function cdOf(f: CdFolder, json: string | null): Cd {
   return {
     id: clean(a?.id) ?? `CD/${f.name}/`, title: name?.title ?? clean(a?.title) ?? f.name, artist, year: clean(a?.year), readable: a !== null,
     tracks: (a?.tracks ?? []).map((t) => { const by = clean(t.artist), file = files.get(t.file ?? ""); return { number: t.number, title: clean(t.title) ?? `Piste ${t.number}`, artist: by === artist ? null : by, ms: t.durationMs ?? 0, file: file && file.size > 0 ? file : null }; }),
-    images: { front: images("front"), back: images("back"), disc: images("disc") }, number: name?.changed ? ended ?? written : written ?? ended, discTitle: a && clean(a.discTitle),
+    images: { front: images("front"), back: images("back"), disc: images("disc") }, number: name?.changed ? ended ?? written : written ?? ended, discTitle: a && clean(a.discTitle), ...(files.get("album.json")?.added ? { added: files.get("album.json")!.added } : {}),
   };
 }
 
@@ -86,11 +86,12 @@ export class CdQueue {
 }
 
 export interface CdPoint { track: number; ms: number }
-/** Points de reprise, un par CD, par numéro de piste : le CD peut être recopié. */
-export function keep(all: Kept, d: Cd, track: number, ms: number): Kept {
+/** Points de reprise, un par CD, par numéro de piste : le CD peut être recopié ; 3e champ : date de l'écoute (FEAT-110), comme `CdResumeStore`. */
+export function keep(all: Kept, d: Cd, track: number, ms: number, now = Date.now()): Kept {
   const { [d.id]: _, ...rest } = all, t = d.tracks[track];
-  return !t ? all : track === 0 && ms < 5_000 ? rest : { ...rest, [d.id]: `${t.number};${Math.max(0, Math.floor(ms))}` };
+  return !t ? all : track === 0 && ms < 5_000 ? rest : { ...rest, [d.id]: `${t.number};${Math.max(0, Math.floor(ms))};${now}` };
 }
+export const playedAt = (all: Kept, d: Cd): number => Number(/^-?\d+;-?\d+;(\d+)$/.exec(all[d.id] ?? "")?.[1] ?? 0);
 export function pointOf(all: Kept, d: Cd): CdPoint | null {
   const m = /^(-?\d+);(-?\d+)/.exec(all[d.id] ?? "");
   if (!m) return null;

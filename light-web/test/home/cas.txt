@@ -1,0 +1,201 @@
+# FEAT-110 — accueils à montrer pareil dans l'appli et dans la page (noms inventés). L bibliothèque ; O ISO, disque lu, épisodes vus, épisodes commencés ; I ISO, disque écrit sur Drive ;
+# K gardé ici ; P lu le ; A arrivé le ; C CD, reprise, arrivé le ; Q recherche. Après chaque série de Q : toutes les combinaisons de filtres et de tris.
+L	reelle.txt
+C	b1	1;10000;500	70
+C	j1	-	900
+C	j3	1;8000	-
+C	m	2;0;800	10
+C	n	1;9000;999	5
+C	d1	7;9000;999	-
+O	DRAGONBALL_Z_18.iso	z18	103 104	105
+O	DRAGONBALL_Z_21.iso	z21	121 122 123 124 125 126	-
+O	Un film seul.iso	film	1	-
+O	MAIRIE_CITY_SEASON_1_DISC_1.iso	f5e6b46aeb31d96152ee5619ab2a8404	1 2	3
+O	DSSD10372.iso	f2	1	-
+O	DBZ_KAI_C1D1.iso	8b37076701fbde1c8415dc0e15a9ba05	-	-
+I	DBZ_KAI_C1D1.iso	923e634d9efb7f45999c6333af4c11fa
+I	MAIRIE_CITY_SEASON_1_DISC_2.iso	374a0912f879ddcdb00d88e58c4dac81
+I	MAIRIE_CITY_SEASON_2_DISC_1.iso	inconnu
+I	DBGT_02.iso	923e634d9efb7f45999c6333af4c11fa
+K	DRAGONBALL_Z_42.iso
+K	DBZ_KAI_C1D7.iso
+P	DRAGONBALL_Z_18.iso	600
+P	MAIRIE_CITY_SEASON_1_DISC_3.iso	900
+P	DBGT_05.iso	600
+A	DSSD10374.iso	50
+A	DBGT_SP.iso	7000
+A	DRAGONBALL_Z_21.iso	60
+Q	105
+Q	99
+Q	3
+Q	018
+Q	1037
+Q	garlic
+Q	garlic films
+Q	broly
+Q	dragon ball
+Q	vol 18
+Q	pilot
+Q	heros renait
+Q	épisode 3
+Q	episode 7
+Q	generique
+Q	mairie 2
+Q	  MAIRIE  cité 
+Q	cygne
+Q	album
+Q	essai
+Q	blue
+Q	selection
+Q	zzz
+Q	.,
+Q	film
+Q	1
+L	niveaux.txt
+C	b1	1;10000;500	70
+C	j1	-	900
+O	ISO/Mairie City/Intégrale/MAIRIE_CITY_SEASON_1_DISC_1.iso	2c924bb01acd3ca3c9108369aefa9a31	-	1
+I	ISO/Mairie City/Intégrale/MAIRIE_CITY_SEASON_1_DISC_1.iso	f5e6b46aeb31d96152ee5619ab2a8404
+I	ISO/Mairie City/Intégrale/MAIRIE_CITY_SEASON_2_DISC_1.iso	f5e6b46aeb31d96152ee5619ab2a8404
+O	Média/DVD/ISO/Volumes/Lot/DBZ_VOL_18.iso	z18	103 104 105 106 107 108	-
+O	Média/DVD/ISO/Volumes/Lot/DBZ_VOL_21.iso	z21	121 122 123 124 125 126	-
+O	ISO/Dragon Box (Japan)/Livret.iso	l	-	4
+K	ISO/Dragon Box (Japan)/Dragon Box The Movies/DSSD10371.iso
+A	ISO/Mairie City/MAIRIE_CITY_SEASON_4_DISC_2.iso	1
+Q	105
+Q	99
+Q	3
+Q	018
+Q	1037
+Q	garlic
+Q	garlic films
+Q	broly
+Q	dragon ball
+Q	vol 18
+Q	pilot
+Q	heros renait
+Q	épisode 3
+Q	episode 7
+Q	generique
+Q	mairie 2
+Q	  MAIRIE  cité 
+Q	cygne
+Q	album
+Q	essai
+Q	blue
+Q	selection
+Q	zzz
+Q	.,
+Q	film
+Q	1
+L	numeros.txt
+I	Chevaliers/Pégase/CHEVALIERS_C1D1.iso	923e634d9efb7f45999c6333af4c11fa
+O	Coffrets Z/Dragon Box Three/DRAGON_BOX_S3_D3.iso	b3	99 100 101 102 103 104 105	-
+P	Chevaliers/CHEVALIERS_FILM.iso	4
+Q	105
+Q	99
+Q	3
+Q	018
+Q	1037
+Q	garlic
+Q	garlic films
+Q	broly
+Q	dragon ball
+Q	vol 18
+Q	pilot
+Q	heros renait
+Q	épisode 3
+Q	episode 7
+Q	generique
+Q	mairie 2
+Q	  MAIRIE  cité 
+Q	cygne
+Q	album
+Q	essai
+Q	blue
+Q	selection
+Q	zzz
+Q	.,
+Q	film
+Q	1
+L	cas.txt
+Q	105
+Q	99
+Q	3
+Q	018
+Q	1037
+Q	garlic
+Q	garlic films
+Q	broly
+Q	dragon ball
+Q	vol 18
+Q	pilot
+Q	heros renait
+Q	épisode 3
+Q	episode 7
+Q	generique
+Q	mairie 2
+Q	  MAIRIE  cité 
+Q	cygne
+Q	album
+Q	essai
+Q	blue
+Q	selection
+Q	zzz
+Q	.,
+Q	film
+Q	1
+L	dossiers.txt
+Q	105
+Q	99
+Q	3
+Q	018
+Q	1037
+Q	garlic
+Q	garlic films
+Q	broly
+Q	dragon ball
+Q	vol 18
+Q	pilot
+Q	heros renait
+Q	épisode 3
+Q	episode 7
+Q	generique
+Q	mairie 2
+Q	  MAIRIE  cité 
+Q	cygne
+Q	album
+Q	essai
+Q	blue
+Q	selection
+Q	zzz
+Q	.,
+Q	film
+Q	1
+L	isoles.txt
+Q	105
+Q	99
+Q	3
+Q	018
+Q	1037
+Q	garlic
+Q	garlic films
+Q	broly
+Q	dragon ball
+Q	vol 18
+Q	pilot
+Q	heros renait
+Q	épisode 3
+Q	episode 7
+Q	generique
+Q	mairie 2
+Q	  MAIRIE  cité 
+Q	cygne
+Q	album
+Q	essai
+Q	blue
+Q	selection
+Q	zzz
+Q	.,
+Q	film
+Q	1

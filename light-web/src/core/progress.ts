@@ -13,8 +13,7 @@ export interface Shelf { read(key: string): unknown; write(key: string, value: u
 
 /** Point gardé à partir de [MIN_MS] ; « Vu » au 5e chapitre, l'aperçu. */
 const MIN_MS = 10_000, PREVIEW = 4;
-export const FILTERS = { all: "Tous", going: "En cours", unseen: "Non vus" } as const;
-export type Filter = keyof typeof FILTERS;
+export type Filter = "all" | "going" | "unseen";
 
 export const keyOf = (e: Pick<Episode, "kind" | "number" | "title">) => (e.kind === "dbz" ? e.number : e.kind === "us" ? US_KEY + e.number : e.title);
 /** Clés à compter sur le disque ; un DVD quelconque n'a pas de total. */

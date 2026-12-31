@@ -33,9 +33,10 @@
   <section id="offline" hidden></section>
 
   <section id="isos" hidden>
-    <input id="filter" type="search" aria-label="Chercher un disque" placeholder="Série, film, volume ou n° d'épisode" autocomplete="off">
+    <input id="filter" type="search" aria-label="Chercher un disque, un CD ou un épisode" placeholder="Titre, artiste, épisode ou son numéro" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+    <div id="views" role="group" aria-label="Vue" hidden></div>
     <div id="chips" hidden></div>
-    <div id="filters" hidden></div>
+    <div id="filters" role="group" aria-label="Filtres et tri" hidden></div>
     <div id="iso-list"></div>
   </section>
 

@@ -180,6 +180,9 @@ du lecteur USB et de la copie DVD → ISO. Aucun fichier amont touché hors de l
   Date d'ajout et identifiant de disque (`createdTime`, propriété `discId`) viennent de la même requête Drive que la liste, et de son cache.
   Sans rang choisi, les coffrets d'un dossier suivent le numéro porté par leurs disques (`…_S3_D1` → 3) si chacun en a un seul ; même règle dans
   `light-web/src/core/library.ts`, cas communs : `light-web/test/library/numeros.txt`.
+- **Vues de l'accueil dans la page web (FEAT-110, `light-web/` seul)** : `src/core/home.ts` porte `HomeShelf.kt`, qui fait foi ; égalité vérifiée par `test/home.test.ts` contre l'export
+  `WebReferenceTest.exportHome` (cas communs : `light-web/test/home/cas.txt`). Toute règle de case, de tri ou de recherche se change des deux côtés. Date d'ajout et `discId` lus dans la même demande
+  à Drive. Le point de reprise d'un CD (`lmp.cd-resume`) porte la date de l'écoute, comme `CdResumeStore`.
 - Dragon Ball GT (FEAT-052) : `light-core/GtBox.kt` reconnaît les disques 1 à 12 (`DBGT_01`, « Dragon Ball GT 02 ») par l'étiquette ou
   le nom de l'ISO ; épisodes 1 à 64 sur les disques 1 à 11 si la disposition est celle attendue, sinon DVD quelconque. Fichiers
   associés : `DBGT_005_FR.srt|.flac` ou `DBGT_01_T07_FR.srt`, jamais mélangés à ceux de DBZ. **La progression d'un disque GT

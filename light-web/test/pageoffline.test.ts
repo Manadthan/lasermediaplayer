@@ -28,7 +28,7 @@ test("FEAT-086 A2-A3 : télécharger, arrêter, reprendre, puis tout couper", { 
   // arrêt à la main, coupure, reprise
   await press(103, "Arrêter le téléchargement"); await s.until("arrêté", async () => /Épisode 103.*?arrêté/.test(await box())); net.down = true; await s.until("coupure dite", async () => /Épisode 104[^É]*arrêté : /.test(await box()), 60_000); await shot("coupure"); net.down = false;
   await press(104, "Reprendre le téléchargement"); await press(103, "Reprendre le téléchargement"); await s.until("deux épisodes", async () => /Sur l'appareil : 2 épisodes/.test(await box()), 60_000); assert.match((await row(103).locator(".go").textContent())!, /Hors ligne/); await page.click("#back"); await shot("accueil");
-  assert.deepEqual((await page.locator("#filters button").allTextContents()).at(-1), "Hors ligne (1)");
+  assert.deepEqual((await page.locator("#filters button").allTextContents()).slice(-2), ["Téléchargés (1)", "Tri : Nom"]);
   // en ligne aussi, il est lu ici
   await page.click('#iso-list button[aria-label*="Vol. 18"]'); await row(103).waitFor(); seen.length = 0; await s.start(/Épisode 103/); await s.heard("copie lue en ligne"); assert.deepEqual(seen, []); await s.wake(); await s.tap("quit");
   // plus rien : ni serveur, ni Drive, ni accès Google
@@ -39,6 +39,10 @@ test("FEAT-086 A2-A3 : télécharger, arrêter, reprendre, puis tout couper", { 
   await s.until("essai fini", async () => !/shown/.test(await pull()), 60_000); assert.match(await box(), /Hors ligne : voici/); assert.equal(await page.locator("#iso-list .card").count(), 1);
   await page.evaluate(() => localStorage.removeItem("lmp.token")); const asked: string[] = []; page.on("request", (r: any) => { if (/googleapis/.test(r.url())) asked.push(r.url()); });
   await page.reload(); await s.until("accueil hors ligne", async () => /Hors ligne : voici/.test(await box())); await page.waitForSelector("#iso-list .card"); assert.equal(await page.locator("#iso-list .card").count(), 1); await shot("sans-reseau");
+  // FEAT-110 S11 : les trois vues et la recherche, sans Drive
+  assert.deepEqual((await page.locator("#filters button").allTextContents()).map((t: string) => t.replace(/ \(\d+\)/, "")), ["Tout", "En cours", "Non vus", "Tri : Nom"]);
+  await page.click("#views >> text=Liste"); assert.match((await page.locator("#iso-list .line").textContent())!, /Hors ligne/); await page.fill("#filter", "104"); assert.deepEqual(await page.locator("#iso-list .line .label").allTextContents(), ["Épisode 104"]); await page.fill("#filter", "");
+  await page.click("#views >> text=Rangées"); assert.equal(await page.locator("#iso-list .card").count(), 1); assert.ok(await page.isHidden("#filters")); await page.click("#views >> text=Grille"); assert.deepEqual(asked, []);
   await page.click("#iso-list .card"); await row(103).waitFor(); assert.equal(await page.locator("#episodes li").count(), 2); await s.start(/Épisode 103/); await s.heard("lecture sans réseau"); await s.until("image avance", async () => (await s.seconds()) >= 3);
   await s.wake(); await s.track("JP TV"); await s.heard("autre FLAC"); await s.track("Japonais (DVD)"); await s.heard("son du DVD"); assert.match((await page.textContent("#track"))!, /DVD/);
   await s.slide(500); await s.until("saut", async () => (await s.seconds()) > 40); await s.heard("après le saut"); await s.tap("subtitles"); await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("#panel button")].find((b) => b.textContent === "FR")!.click()); await s.until("sous-titre", async () => /réplique \d+/.test((await page.textContent("#subtitle"))!)); await shot("lecture");
