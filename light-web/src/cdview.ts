@@ -58,10 +58,9 @@ export class CdView {
   private detail(e: CdEntry) { return [e.artist, e.discs && `${e.discs.length} disques`, !e.discs && !e.cd.readable && "Indisponible"].filter(Boolean).join(" · "); }
   /** Pour le lecteur d'écran, pareil dans toutes les vues. */
   said(e: CdEntry) { return `CD ${e.title}, ${this.detail(e)}`; }
-  /** Case ; [home] : dans la grille (FEAT-110), qui a ses propres textes et compte ses disques. */
-  card(e: CdEntry, home?: { title: string; subtitle: string; count: number }) {
+  /** Case ; [home] : dans la grille (FEAT-110), qui a ses propres textes. */
+  card(e: CdEntry, home?: { title: string; subtitle: string }) {
     const { element } = this.tools, face = this.face(e);
-    if (home && home.count > 1) face.append(element("b", "badge", String(home.count)));
     const b = element("button", "card", "", face, element("span", "label", home?.title ?? e.title), element("span", "detail", home?.subtitle ?? this.detail(e)));
     b.setAttribute("aria-label", this.said(e)); b.onclick = () => this.open(e);
     return b;

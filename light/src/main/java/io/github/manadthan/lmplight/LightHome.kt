@@ -940,7 +940,6 @@ class LightHome(private val act: Activity, private val state: HomeState, private
         private val seen = mark(R.drawable.ic_home_check, LightPalette.SUCCESS)
         private val transfer = FrameLayout(act)
         private val bar = ThinProgressBar(act)
-        private val pill = numberPill(15f)
         private val status = label("", 15f, secondary = true)
         private val name = label("", if (inGrid) 14f else 17f, bold = true).apply { maxLines = if (inGrid) 3 else 2; ellipsize = TextUtils.TruncateAt.END }
         private val detail = label("", 13f, secondary = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
@@ -960,11 +959,10 @@ class LightHome(private val act: Activity, private val state: HomeState, private
                 if (inGrid) {
                     orientation = VERTICAL
                     setPadding(dp(CASE_GAP / 2), dp(4), dp(CASE_GAP / 2), dp(8))
-                    fun corner(g: Int, size: Int = 26) = FrameLayout.LayoutParams(dp(size), dp(size), g).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) }
+                    fun corner(g: Int) = FrameLayout.LayoutParams(dp(26), dp(26), g).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) }
                     cover.addView(offline, corner(Gravity.TOP or Gravity.START))
                     cover.addView(seen, corner(Gravity.TOP or Gravity.END))
                     cover.addView(transfer, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply { setMargins(dp(5), dp(5), dp(5), dp(5)) })
-                    cover.addView(pill, corner(Gravity.BOTTOM or Gravity.START, 28).apply { bottomMargin = dp(14) })
                     cover.addView(bar, FrameLayout.LayoutParams(MATCH, dp(5), Gravity.BOTTOM).apply { setMargins(dp(5), 0, dp(5), dp(5)) })
                     addView(name, LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
                     addView(detail, LayoutParams(MATCH, WRAP).apply { topMargin = dp(1) })
@@ -991,8 +989,6 @@ class LightHome(private val act: Activity, private val state: HomeState, private
             placeholder.text = c.title
             detail.text = if (inGrid) c.subtitle else listOfNotNull(c.subtitle, discs).joinToString(" · ")
             stack.show(inGrid && discs != null)
-            show(pill, inGrid && discs != null)
-            pill.text = "${c.discCount}"
             show(offline, st?.offline == true)
             show(seen, st?.disc?.seen == true)
             show(bar, st?.disc?.fraction != null)

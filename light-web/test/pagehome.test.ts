@@ -53,6 +53,7 @@ test("FEAT-110 A4, A5 : trois vues, colonnes et hauteur sur iPhone et iPad, sans
       if (process.env.SHOT) { await page.waitForTimeout(500); await page.screenshot({ path: process.env.SHOT.replace(".png", `-110-${name}-${v.toLowerCase().replace("é", "e")}.png`) }); }
     }
   }
+  assert.equal(await page.locator(".tiles .pile").count(), 21); assert.equal(await page.locator(".tiles .badge").count(), 0, "nombre de disques sur la jaquette");
   // sans jaquette, la case dit lequel c'est
   assert.deepEqual(await page.locator('.tiles [aria-label*="Vol. "] .name').allTextContents(), ["Vol. 18", "Vol. 21", "Vol. 42"]);
   // trois lignes au plus, sans rendre deux coffrets identiques
