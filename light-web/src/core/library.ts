@@ -90,6 +90,17 @@ function homesOf(discs: { place: Place | null; family: string | null; part: stri
   };
 }
 
+/** FEAT-109 S9 — n° de chaque coffret-dossier, dit par ses disques ; vide si l'un n'en a pas un seul, ou si deux ont le même. */
+function boxNumbers(members: Placed[]): Map<string, number> {
+  const said = new Map<string, Set<number>>(), out = new Map<string, number>();
+  for (const p of members) if (p.folder !== null) {
+    const k = keyOf(p.folder), n = p.us?.box ?? p.name.box ?? p.name.season, all = said.get(k) ?? new Set<number>();
+    said.set(k, all); if (n !== undefined) all.add(n);
+  }
+  for (const [k, all] of said) if (all.size === 1) out.set(k, [...all][0]!);
+  return new Set(out.values()).size < said.size ? new Map() : out;
+}
+
 /** [folders] : chemin de chaque sous-dossier de Drive, depuis celui choisi comme racine ; [playedAt] : date de la dernière lecture (0 : jamais). */
 export function arrange(files: IsoFile[], images: IsoFile[] = [], folders: ReadonlyMap<string, string> = new Map(), playedAt: (f: IsoFile) => number = () => 0, kept: Kept = {}): Series[] {
   const choices = new Choices(kept, keyOf);
@@ -124,7 +135,8 @@ export function arrange(files: IsoFile[], images: IsoFile[] = [], folders: Reado
   for (const p of placed) groups.set(keyOf(p.series), [...(groups.get(keyOf(p.series)) ?? []), p]);
   const far = (n: number | null) => n ?? Infinity, by = (a: number, b: number) => (a === b ? 0 : a - b);
   const all = [...groups].map(([key, members]): Series & { at: number } => {
-    const sorted = [...members].sort((a, b) => Number(a.folder === null) - Number(b.folder === null) || natural(a.folder ?? "", b.folder ?? "") || natural(a.group, b.group) || by(a.us ? 0 : a.name.season ?? 0, b.us ? 0 : b.name.season ?? 0) || by(a.name.box ?? 0, b.name.box ?? 0) ||
+    const ranks = boxNumbers(members), rank = (p: Placed) => (p.folder === null ? 0 : ranks.get(keyOf(p.folder)) ?? 0);
+    const sorted = [...members].sort((a, b) => Number(a.folder === null) - Number(b.folder === null) || by(rank(a), rank(b)) || natural(a.folder ?? "", b.folder ?? "") || natural(a.group, b.group) || by(a.us ? 0 : a.name.season ?? 0, b.us ? 0 : b.name.season ?? 0) || by(a.name.box ?? 0, b.name.box ?? 0) ||
       by(far(a.number), far(b.number)) || by(a.name.disc ?? 0, b.name.disc ?? 0) || natural(a.name.pretty, b.name.pretty));
     const other = key === keyOf(OTHER), name = other ? OTHER : members[0]!.series, naming = choices.namingOf(key);
     return { key, name, naming, at: Math.max(...members.map((p) => playedAt(p.file))), discs: boxes(name, other, label(sorted, numbers, key, other, naming, covers), choices) };

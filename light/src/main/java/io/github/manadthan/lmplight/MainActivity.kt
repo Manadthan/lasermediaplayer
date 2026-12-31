@@ -71,6 +71,8 @@ import io.github.manadthan.lmplight.core.CdDisc
 import io.github.manadthan.lmplight.core.CdImage
 import io.github.manadthan.lmplight.core.CdLibrary
 import io.github.manadthan.lmplight.core.CdResumeStore
+import io.github.manadthan.lmplight.core.HomeSort
+import io.github.manadthan.lmplight.core.HomeView
 import io.github.manadthan.lmplight.core.EpisodeRef
 import io.github.manadthan.lmplight.core.EpisodeRow
 import io.github.manadthan.lmplight.core.EpisodeRows
@@ -205,7 +207,7 @@ class MainActivity : Activity() {
     private var offlineOnly = false
     /** FEAT-047 : accueil affiché (null sur les autres écrans) et ce qu'il retrouve au retour. */
     private var home: LightHome? = null
-    private val homeState = HomeState()
+    private val homeState by lazy { HomeState(settings.homeView, settings.homeSort) }
     private var homeOrientation = Configuration.ORIENTATION_UNDEFINED
     /** FEAT-051 : page du DVD affichée (vignette du dos) et dos en plein écran. */
     private var backRow: BackCoverRow? = null
@@ -347,7 +349,7 @@ class MainActivity : Activity() {
     /** Écran dont [TvFocus] place le focus ; null dans le lecteur, qui a ses propres règles ([TvPlayerKeys]). */
     private fun focusScreen(): String? = when (screen) {
         Screen.PLAYER -> if (player != null) null else "PLAYER"
-        Screen.LIBRARY -> "LIBRARY|" + (homeState.box?.let { "coffret|${it.first}|${it.second}" } ?: if (homeState.searching) "recherche" else homeState.series.orEmpty())
+        Screen.LIBRARY -> "LIBRARY|" + (homeState.box?.let { "coffret|${it.first}|${it.second}" } ?: homeState.series.orEmpty())
         Screen.EPISODES -> "EPISODES|" + iso?.key
         Screen.FOLDERS -> "FOLDERS|" + if (auth.connected) browse.lastOrNull()?.id else "connexion"
         Screen.CD -> "CD|" + cdView?.id
@@ -776,8 +778,9 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Ce qui change les cases de l'accueil : les ISO, et les images (FEAT-066 : elles disent si des disques forment un coffret). */
-    private fun shape(l: FolderListing): List<String> = l.isos.map { it.key + it.name } + l.images.map { it.path + it.etag }
+    /** Ce qui change les cases de l'accueil : les ISO (date et `discId` compris, FEAT-109), et les images (FEAT-066 : elles disent si des disques forment un coffret). */
+    private fun shape(l: FolderListing): List<String> = l.isos.map { it.key + it.name } + l.images.map { it.path + it.etag } +
+        l.isos.map { it.key }.toSet().let { isos -> l.entries.filter { it.id in isos } }.map { "${it.createdMs}|${it.discId}" }
 
     /**
      * Séries et états, sans réseau ni ouverture d'ISO. S9 : hors-ligne, le rangement se fait sur toute la liste connue puis
@@ -795,6 +798,7 @@ class MainActivity : Activity() {
         val series = BoxShelf.mark(SeriesShelf.arrange(items, store), store, images::of).let { all -> if (onlyPinned) all.only { it.isoKey in pinnedKeys } else all }
         val shown = series.flatMap { s -> s.discs.map { it.item } }
         val history = LastPlayedStore(store)
+        val drive = listingOf(isoFolderId()).peek()?.entries.orEmpty().associateBy { it.id }   // FEAT-109 : dates et `discId`
         return HomeData(
             items = items,
             series = series,
@@ -806,6 +810,9 @@ class MainActivity : Activity() {
             last = shown.mapNotNull { history.get(it.iso.key) }.associateBy { it.isoKey },
             cds = if (onlyPinned) emptyList() else LibraryMemory.cds,   // FEAT-061 : CD hors-ligne hors périmètre
             arrangeCds = { CdShelf.arrange(it, store) },
+            added = shown.mapNotNull { i -> drive[i.iso.key]?.createdMs?.let { i.iso.key to it } }.toMap(),
+            driveIds = shown.mapNotNull { i -> drive[i.iso.key]?.discId?.let { i.iso.key to it } }.toMap(),
+            cdResumes = cdResumes,
         )
     }
 
@@ -830,7 +837,9 @@ class MainActivity : Activity() {
             showBoxEditor(if (box.name == series.name) series.name else "${series.name}, ${box.name}", box.countLabel, BoxStore(PrefsStore(prefs)), box.discs.map { it.isoKey })
         override fun editCdBox(box: CdEntry.Box) = showBoxEditor(box.title, box.countLabel, BoxStore(PrefsStore(prefs), BoxStore.CDS), box.discs.map { it.cd.id })
         override fun moveCd(cd: CdDisc) = showCdMover(cd)
-        override fun cdCover(cd: CdDisc, done: (Bitmap?) -> Unit) = cdImage(cd, CdImage.FRONT, dp(168) * 2, "case", done)
+        override fun cdCover(cd: CdDisc, small: Boolean, done: (Bitmap?) -> Unit) =
+            if (small) cdImage(cd, CdImage.FRONT, dp(168), "petite", done) else cdImage(cd, CdImage.FRONT, dp(168) * 2, "case", done)
+        override fun keepView(view: HomeView, sort: HomeSort) { settings.homeView = view; settings.homeSort = sort }
     }
 
     private fun scrollBody(col: LinearLayout): LinearLayout {

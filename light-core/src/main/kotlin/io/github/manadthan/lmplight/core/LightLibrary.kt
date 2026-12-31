@@ -178,7 +178,7 @@ data class VolumeProgress(
             if (total == 0) {
                 // DVD générique : vérifie si au moins un titre a une reprise
                 val anyResume = item.progressKeys.any { resumeStore.get(it) != null }
-                return VolumeProgress(0, 0, anyResume)
+                return VolumeProgress(item.progressKeys.count(watchedStore::isWatched), 0, anyResume)   // FEAT-109 : un titre déjà vu n'est pas « Non vu »
             }
             var w = 0
             var r = false

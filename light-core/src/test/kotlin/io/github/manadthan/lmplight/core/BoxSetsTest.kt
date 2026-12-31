@@ -55,6 +55,18 @@ class BoxSetsTest {
             shelf("SHOW_S1_D1", "SHOW_S1_D2", "SHOW_S2_D2", "SHOW_S2_D1", covers = mapOf("SHOW_S1_D1" to 1, "SHOW_S2_D1" to 2)).shape())
     }
 
+    // --- FEAT-109 S9 : coffrets-dossiers dans l'ordre de leur numéro, pas de l'alphabet
+
+    @Test fun feat109FolderBoxesFollowTheNumberOfTheirDiscs() {
+        fun order(vararg ids: String) = shelf(*ids).single().entries.map { if (it is ShelfEntry.Box) it.box.name else (it as ShelfEntry.One).disc.item.title }
+        fun box(name: String, n: Int) = arrayOf("Z/$name/DRAGON_BOX_S${n}_D1", "Z/$name/DRAGON_BOX_S${n}_D2")
+        assertEquals(listOf("Box One", "Box Two", "Box Three", "Box Seven"), order(*box("Box One", 1), *box("Box Seven", 7), *box("Box Three", 3), *box("Box Two", 2)))
+        // un disque sans numéro de coffret ne gêne pas ; un disque hors dossier reste à la fin
+        assertEquals(listOf("Pégase", "Cygne", "SERIE_FILM"), order("S/Cygne/SERIE_C3D1", "S/Cygne/SERIE_VOL_12", "S/Pégase/SERIE_C1D1", "S/Pégase/SERIE_C1D2", "S/SERIE_FILM"))
+        assertEquals("un coffret sans numéro : ordre des dossiers", listOf("Alpha", "Zoulou"), order("S/Zoulou/SERIE_S1_D1", "S/Zoulou/SERIE_S1_D2", "S/Alpha/Un", "S/Alpha/Deux"))
+        assertEquals("deux fois le même numéro : ordre des dossiers", listOf("Alpha", "Zoulou"), order("S/Zoulou/SERIE_S1_D1", "S/Zoulou/SERIE_S1_D2", "S/Alpha/SERIE_S1_D3", "S/Alpha/SERIE_S1_D4"))
+    }
+
     // --- « C1D1 » : coffret 1, disque 1
 
     @Test fun kaiDiscsAreOneBoxAndNeverDbzVolumes() {
@@ -270,7 +282,7 @@ class BoxSetsTest {
         assertEquals(listOf("Dragon Box GT[1, 2]", "Films[1, 2]"),
             shelf("DBGT_02", "J/Dragon Box GT/DBGT_01", "J/Films/DSSD10371", "J/Films/DSSD10372").shape())
         val us = arrayOf("NA/Un/DRAGON_BOX_S1_D1", "NA/Un/DRAGON_BOX_S1_D2", "NA/Deux/DRAGON_BOX_S2_D1")
-        assertEquals(listOf("Deux[1, 5]", "Un[1, 2, 3]"), shelf(*us, "DRAGON_BOX_S1_D3", "DRAGON_BOX_S2_D5").shape())
+        assertEquals("FEAT-109 S9 : par numéro", listOf("Un[1, 2, 3]", "Deux[1, 5]"), shelf(*us, "DRAGON_BOX_S1_D3", "DRAGON_BOX_S2_D5").shape())
         val s = shelf(*us, "DRAGON_BOX_S3_D1")
         assertEquals("coffret sans dossier : dans la série, à part", "NA", s.single().name)
         assertNull(s.single().discs.first { it.isoKey == "DRAGON_BOX_S3_D1" }.box)

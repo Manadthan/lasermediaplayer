@@ -167,6 +167,11 @@ class CdLibraryTest {
         assertNull(s.get(d))
         s.save(d, 1, 42_000); s.clear(d)
         assertTrue("CD fini : rien à reprendre", mem.m.isEmpty())
+        // FEAT-109 : date de l'écoute ; un point gardé par une version plus ancienne n'en a pas
+        s.save(d, 1, 42_000, nowMs = 77)
+        assertEquals(77, s.playedAt(d)); assertEquals(CdResume(1, 42_000), s.get(d))
+        mem.m.keys.toList().forEach { mem.m[it] = "2;42000" }
+        assertEquals(0, s.playedAt(d)); assertEquals(CdResume(1, 42_000), s.get(d))
     }
 
     @Test fun `S6 - au moins 30 s de nouveaux essais, sauf acces refuse ou piste perdue`() {
