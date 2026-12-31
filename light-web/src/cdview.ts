@@ -1,12 +1,11 @@
 /** FEAT-081 — les CD dans la page : rangée de l'accueil, page d'un album, barre de lecture, boutons de l'écran verrouillé. */
-import { CD_IMAGES, keep, pointOf, shelf, type Cd, type CdEntry, type CdImage } from "./core/cd.ts";
+import { CD_IMAGES, keep, playedAt, pointOf, shelf, type Cd, type CdEntry, type CdImage } from "./core/cd.ts";
 import type { Kept } from "./core/choices.ts";
 import type { IsoFile } from "./core/drive.ts";
 import { CdPlayer } from "./cdplayer.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const time = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 export interface Tools {
   element(tag: string, name: string, text?: string, ...inside: Node[]): HTMLElement;
   picture(f: IsoFile, side: number): HTMLImageElement;
@@ -29,7 +28,7 @@ export class CdView {
     $("cd-back").onclick = () => this.open(null);
     $("cd-toggle").onclick = () => { if (player.error && !tools.connected()) tools.signIn(); else player.toggle(); };
     $("cd-previous").onclick = () => player.previous(); $("cd-next").onclick = () => player.next(); $("cd-stop").onclick = () => this.stop();
-    $("cd-now").onclick = () => { const e = this.shelf().find((x) => x.cd.id === player.cd?.id || x.discs?.some((d) => d.cd.id === player.cd?.id)); if (e) this.open(e); };
+    $("cd-now").onclick = () => { const e = this.entries().find((x) => x.cd.id === player.cd?.id || x.discs?.some((d) => d.cd.id === player.cd?.id)); if (e) this.open(e); };
     $("cd-seek").oninput = () => { this.seeking = true; };
     $("cd-seek").onchange = () => { this.seeking = false; player.seek((Number($<HTMLInputElement>("cd-seek").value) / 1000) * this.length()); };
     addEventListener("pagehide", () => this.save());
@@ -38,7 +37,7 @@ export class CdView {
   private points() { return this.tools.read<Record<string, string>>("cd-resume") ?? {}; }
   private length() { return this.player.cd?.tracks[this.player.current]?.ms ?? 0; }
 
-  private shelf() { return shelf(this.all, this.tools.kept()); }
+  entries() { return shelf(this.all, this.tools.kept()); }
   /** Vrai si la liste a changé. */
   receive(cds: Cd[]): boolean {
     if (JSON.stringify(cds) === JSON.stringify(this.all)) return false;
@@ -50,18 +49,30 @@ export class CdView {
   clear() { this.stop(); this.all = []; this.entry = null; this.tools.write("cds", null); }
   stop() { this.save(); this.player.stop(); }
 
-  /** Rangée « CD audio » de l'accueil ; [text] : ce qu'on cherche. */
-  row(text: string): Node[] {
-    const { element, picture } = this.tools, found = this.shelf().filter((e) => plain(`${e.title} ${e.artist ?? ""}`).includes(plain(text)));
-    if (!found.length) return [];
-    return [element("div", "head", "", element("h2", "", "CD audio"), element("span", "count", String(found.length))), element("div", text ? "grid" : "row", "", ...found.map((e) => {
-      const face = element("span", e.discs ? "cover square pile" : "cover square", "", element("span", "name", e.title)), image = (e.discs?.map((d) => d.cd) ?? [e.cd]).flatMap((d) => d.images.front)[0];
-      if (image) face.append(picture(image, SMALL));
-      const detail = [e.artist, e.discs && `${e.discs.length} disques`, !e.discs && !e.cd.readable && "Indisponible"].filter(Boolean).join(" · "), b = element("button", "card", "", face, element("span", "label", e.title), element("span", "detail", detail));
-      b.setAttribute("aria-label", `CD ${e.title}, ${detail}`); b.onclick = () => this.open(e);
-      return b;
-    }))];
+  /** Pochette ; [pile] : un coffret est dessiné en pile. */
+  face(e: CdEntry, pile = true) {
+    const out = this.tools.element("span", e.discs && pile ? "cover square pile" : "cover square", "", this.tools.element("span", "name", pile ? e.title : "")), image = (e.discs?.map((d) => d.cd) ?? [e.cd]).flatMap((d) => d.images.front)[0];
+    if (image) out.append(this.tools.picture(image, SMALL));
+    return out;
   }
+  private detail(e: CdEntry) { return [e.artist, e.discs && `${e.discs.length} disques`, !e.discs && !e.cd.readable && "Indisponible"].filter(Boolean).join(" · "); }
+  /** Pour le lecteur d'écran, pareil dans toutes les vues. */
+  said(e: CdEntry) { return `CD ${e.title}, ${this.detail(e)}`; }
+  /** Case ; [home] : dans la grille (FEAT-110), qui a ses propres textes et compte ses disques. */
+  card(e: CdEntry, home?: { title: string; subtitle: string; count: number }) {
+    const { element } = this.tools, face = this.face(e);
+    if (home && home.count > 1) face.append(element("b", "badge", String(home.count)));
+    const b = element("button", "card", "", face, element("span", "label", home?.title ?? e.title), element("span", "detail", home?.subtitle ?? this.detail(e)));
+    b.setAttribute("aria-label", this.said(e)); b.onclick = () => this.open(e);
+    return b;
+  }
+  /** Rangée « CD audio » de l'accueil. */
+  row(): Node[] {
+    const { element } = this.tools, all = this.entries();
+    return all.length ? [element("div", "head", "", element("h2", "", "CD audio"), element("span", "count", String(all.length))), element("div", "row", "", ...all.map((e) => this.card(e)))] : [];
+  }
+  started(cd: Cd) { return pointOf(this.points(), cd) !== null; }
+  playedAt(cd: Cd) { return playedAt(this.points(), cd); }
   open(e: CdEntry | null) { this.entry = e; this.tools.shown(e !== null); this.album(); scrollTo(0, 0); }
 
   private album() {

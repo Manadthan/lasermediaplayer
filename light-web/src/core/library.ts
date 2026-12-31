@@ -227,15 +227,6 @@ export function entries(s: Series): Entry[] {
 export const coverIn = (s: Series, d: ShelfDisc): IsoFile | null =>
   d.cover ?? (s.name === OTHER ? null : (d.box && s.discs.find((x) => x.cover && x.box?.key === d.box!.key)?.cover) || s.discs.find((x) => x.cover)?.cover || null);
 
-/** Recherche : chaque mot dans la série, le nom, les films ou le fichier ; un nombre trouve aussi le disque de cet épisode. */
-export function search(all: Series[], text: string): { series: Series; disc: ShelfDisc }[] {
-  const words = plain(text).split(/\s+/).filter(Boolean);
-  return all.flatMap((series) => series.discs.map((disc) => ({ series, disc }))).filter(({ series, disc }) => {
-    const hay = plain(`${series.name} ${disc.label} ${disc.detail} ${titleOf(disc.file)} ${titleOf(disc.file).replace(/_/g, " ")}`);
-    return words.every((w) => hay.includes(w) || (/^\d+$/.test(w) && disc.episodes !== null && Number(w) >= disc.episodes[0] && Number(w) <= disc.episodes[1]));
-  });
-}
-
 const IMAGE = /\.(jpe?g|png)$/i, COVER_MAX = 5 * 2 ** 20, BOX_MAX = 15 * 2 ** 20;
 export const isImage = (name: string) => IMAGE.test(name);
 /** Images de la page d'un disque (dos de la boîte, disque) : fins de nom admises. */

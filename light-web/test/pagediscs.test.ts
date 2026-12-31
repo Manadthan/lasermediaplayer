@@ -46,7 +46,7 @@ const bilan = (j: string) => [...j.matchAll(/BILAN.*?(\d+) perdues.*méd ([\d.]+
 
 test("FEAT-074 A6 : accueil par groupe, listes de titres, disques refusés", { skip, timeout: 90_000 }, async () => {
   const seen: string[] = [], s = await session({ mbit: 60, library: library(), first: null, seen }), { page } = s;
-  await page.waitForSelector("#iso-list button");
+  await page.waitForSelector("#iso-list button"); await page.click("#views >> text=Rangées");
   assert.deepEqual(await page.locator("#iso-list h2").allTextContents(), ["DBZ Kai", "Dragon Ball GT", "Dragon Ball, les films", "Dragon Box US", "Spin City", "Autres DVD"]);
   assert.deepEqual(await cards(s), ["DBZ Kai, Coffret 1, disque 1, DVD", "Dragon Ball GT, Disque 1, ép. 1-6", "Dragon Ball, les films, Disque 4, Cent mille guerriers de métal · L'Offensive des cyborgs", "Dragon Box US, Coffret 1, disque 1, ép. 1-7", "Spin City, Saison 1, disque 1, DVD", "Autres DVD, Essai Chiffre, DVD", "Autres DVD, Un Jeu, DVD"]);
   assert.deepEqual(seen, [], "aucun ISO ouvert pour ranger la liste");

@@ -56,7 +56,7 @@ after(async () => { await browser?.close(); server?.close(); await file?.close()
 /** Le serveur de la page ne répond plus (FEAT-086). */
 export const site = { down: false, /** Publication à moitié arrivée : main.js d'une autre version. */ mixed: false };
 /** Fichier du faux Drive : [path] sur le disque, ou [body]. */
-export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string; /** Octets changés au passage : [position, valeur]. */ patch?: [number, Buffer][] }
+export interface Fake { name: string; path?: string; body?: string | Buffer; size?: number; scrambled?: boolean; folder?: string; md5?: string; /** Arrivée sur Drive (ISO 8601), identifiant du disque écrit par le copieur (FEAT-110). */ created?: string; discId?: string; /** Octets changés au passage : [position, valeur]. */ patch?: [number, Buffer][] }
 /** Page connectée à un faux Google : [net] règle le débit (Mbit/s), l'expiration et la panne. */
 export async function session(net: { mbit: number; /** Écran tactile. */ touch?: boolean; /** La page se garde pour le hors-ligne. */ keep?: boolean; expired?: boolean; down?: boolean; mute?: boolean; garbage?: boolean; broken?: boolean; slowSubs?: boolean; badSubs?: boolean; dvdSubs?: boolean; probe?: boolean; jp?: boolean; brokenJp?: boolean; /** Avancement partagé (FEAT-085) : fichiers, à qui ils sont, portées refusées à la connexion ; chaque appel. */ cloud?: { text: string; ours: boolean }[]; calls?: string[]; noWrite?: boolean; library?: Fake[]; first?: string | null; seen?: string[]; /** Faux : dossiers à choisir. */ roots?: false; asked?: string[] }) {
   const context = await browser.newContext({ viewport: { width: 844, height: 390 }, hasTouch: net.touch === true, serviceWorkers: net.keep ? "allow" : "block" }), page = await context.newPage();
@@ -72,8 +72,8 @@ export async function session(net: { mbit: number; /** Écran tactile. */ touch?
   grow();
   const above = (id: string) => (id.includes("/") ? id.slice(0, id.lastIndexOf("/")) : "root"), called = (id: string) => (id === "root" ? "Mon Drive" : id === "ROOT" ? "DVD" : id.split("/").at(-1)!);
   // relu à chaque demande : des essais retirent un fichier en route
-  const all = () => net.library ? net.library.map((f, i) => ({ id: `x${i}`, name: f.name, folder: place(f.folder), size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))), md5Checksum: f.md5 }))
-    : Object.entries(names).flatMap(([k, list]) => list.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, folder: "ROOT", size: String(n), md5Checksum: undefined })));
+  const all = () => net.library ? net.library.map((f, i) => ({ id: `x${i}`, name: f.name, folder: place(f.folder), size: String(f.size ?? (f.path ? statSync(f.path).size : Buffer.byteLength(f.body ?? ""))), md5Checksum: f.md5, createdTime: f.created, properties: f.discId ? { discId: f.discId } : undefined }))
+    : Object.entries(names).flatMap(([k, list]) => list.map(([name, n], i) => ({ id: `${ids[k]}${i + 1}`, name, folder: "ROOT", size: String(n), md5Checksum: undefined, createdTime: undefined, properties: undefined })));
   const files = (q: string) => {
     net.asked?.push(q); const within = [...q.matchAll(/'([^']*)' in parents/g)].map((m) => m[1]!), named = /^name = '([^']*)'/.exec(q)?.[1];
     if (!within.length && named === undefined) { errors.push(`tout le Drive demandé : ${q}`); return []; }

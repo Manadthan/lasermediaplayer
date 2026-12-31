@@ -9,18 +9,20 @@ export class DriveError extends Error {
   readonly kind: DriveKind;
   constructor(kind: DriveKind, message: string) { super(message); this.kind = kind; }
 }
-/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle ; [folder] : son dossier ; [md5] : son contenu ; [picture] : une image. */
-export interface IsoFile { id: string; name: string; size: number; modified?: string; folder?: string; md5?: string; picture?: true }
+/** Fichier de Drive ; [modified] : date de Drive, comparable telle quelle ; [folder] : son dossier ; [md5] : son contenu ; [picture] : une image ; [added] : arrivée sur Drive (ms) ;
+ *  [discId] : identifiant du disque écrit par le copieur (FEAT-110). Absents d'une liste gardée par une version d'avant. */
+export interface IsoFile { id: string; name: string; size: number; modified?: string; folder?: string; md5?: string; picture?: true; added?: number; discId?: string }
 export interface Folder { id: string; name: string }
 /** Contenu d'un dossier choisi ; [folders] : nom de chaque sous-dossier, sans [root] ; [paths] : son chemin depuis [root] ; [full] : trop de dossiers, liste coupée. */
 export interface Tree { root: string; files: IsoFile[]; folders: Map<string, string>; paths: Map<string, string>; full: boolean }
-interface Row { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string }
+interface Row { id: string; name: string; mimeType?: string; size?: string; modifiedTime?: string; parents?: string[]; md5Checksum?: string; createdTime?: string; properties?: Record<string, unknown> }
 export interface Net { fetch: typeof fetch; sleep(ms: number): Promise<void>; now(): number; log(line: string): void }
 
 const API = "https://www.googleapis.com/drive/v3/files", UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER = "application/vnd.google-apps.folder", MAX_FOLDERS = 500, MAX_DEPTH = 8, BATCH = 20;
 const inside = (id: string) => `'${id.replace(/[\\']/g, "")}' in parents`;
-const fileOf = (f: Row): IsoFile => ({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime, folder: f.parents?.[0], md5: f.md5Checksum, ...(f.mimeType?.startsWith("image/") ? { picture: true as const } : {}) });
+const fileOf = (f: Row): IsoFile => ({ id: f.id, name: f.name, size: Number(f.size ?? 0), modified: f.modifiedTime, folder: f.parents?.[0], md5: f.md5Checksum, ...(f.mimeType?.startsWith("image/") ? { picture: true as const } : {}),
+  ...(Date.parse(f.createdTime ?? "") > 0 ? { added: Date.parse(f.createdTime!) } : {}), ...(typeof f.properties?.discId === "string" ? { discId: f.properties.discId } : {}) });
 const QUOTA = /rateLimitExceeded|userRateLimitExceeded|downloadQuotaExceeded|quotaExceeded|dailyLimitExceeded/i;
 /** Attente des en-têtes, puis du corps ; durée totale des nouveaux essais (S7 de FEAT-030 : 30 s). */
 const HEADERS_MS = 6_000, BODY_MS = 20_000, GIVE_UP_MS = 30_000;
@@ -109,7 +111,7 @@ export class Drive {
     const out: Row[] = [];
     let page = "";
     do {
-      const q = new URLSearchParams({ q: `${what} and trashed = false`, pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,md5Checksum)" });
+      const q = new URLSearchParams({ q: `${what} and trashed = false`, pageSize: "1000", spaces: "drive", orderBy: "name", fields: "nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,md5Checksum,createdTime,properties)" });
       if (page) q.set("pageToken", page);
       const j = JSON.parse(new TextDecoder().decode(await this.request(`${API}?${q}`))) as { nextPageToken?: string; files: Row[] };
       out.push(...j.files);

@@ -16,7 +16,7 @@ test("FEAT-076 A2, A3, A4 : accueil par série, coffret, jaquettes, recherche, i
     { name: "DSSD10373.jpg", body: image("orange", "600x590"), md5: "e".repeat(32) }, { name: "PHOTO_PRIVEE.jpg", body: red, folder: "AILLEURS" }, { name: "IMG_0001.jpg", body: red }];
   const s = await session({ mbit: 100, library, first: null, seen }), { page } = s, names = () => page.locator("#iso-list .card").evaluateAll((all: Element[]) => all.map((b) => b.getAttribute("aria-label"))) as Promise<string[]>;
   const shown = (at: string) => page.evaluate((q: string) => { const i = document.querySelector<HTMLImageElement>(q); return i?.complete && i.naturalWidth ? [i.naturalWidth, i.naturalHeight] : null; }, `${at} img`) as Promise<number[] | null>;
-  await page.waitForSelector("#iso-list .card");
+  await page.waitForSelector("#iso-list .card"); await page.click("#views >> text=Rangées");              // vue gardée ensuite (FEAT-110)
   assert.deepEqual(await page.locator("#iso-list h2").allTextContents(), ["Dragon Ball, les films", "Dragon Ball Z", "Spin City", "Vacances 1999", "Autres DVD"]);
   assert.deepEqual(await names(), ["Coffret Dragon Ball, les films, Dragon Ball, les films, 2 disques", "Dragon Ball Z, Vol. 18, ép. 103-108", "Dragon Ball Z, Vol. 21, ép. 121-126", "Coffret Spin City, Saison 1, 4 disques", "Spin City, Saison 2, disque 1, DVD", "Vacances 1999, Bonus, DVD", "Autres DVD, Un Film, DVD"]);
   const pile = '[aria-label^="Coffret Spin City"]'; await page.locator(pile).scrollIntoViewIfNeeded(); await s.until("jaquette", async () => (await shown(pile)) !== null); assert.deepEqual(await shown(pile), [343, 480]);
@@ -37,7 +37,7 @@ test("FEAT-076 A2, A3, A4 : accueil par série, coffret, jaquettes, recherche, i
   await page.click("#back"); assert.equal(await page.textContent("#iso-list h2"), "Spin City · Saison 1"); await page.click(".up"); assert.equal((await names()).length, 7);
   // une série en grille, puis la recherche
   await page.click('button:has-text("Dragon Ball, les films") >> nth=0'); assert.deepEqual(await names(), ["Coffret Dragon Ball, les films, Dragon Ball, les films, 2 disques"]); await page.click("#iso-list .card"); assert.equal(await page.textContent(".up"), "‹ Dragon Ball, les films"); await page.click(".up"); await page.click("#chips button >> nth=0");
-  await page.fill("#filter", "105"); assert.deepEqual(await names(), ["Dragon Ball Z, Vol. 18, ép. 103-108"]); await page.fill("#filter", "spin 3"); assert.deepEqual(await names(), ["Spin City, Saison 1, disque 3, DVD"]); assert.equal(await page.textContent(".badge"), "3"); await page.fill("#filter", "zzz"); assert.match(await page.textContent("#iso-list"), /Aucun disque/); await page.fill("#filter", "");
+  await page.fill("#filter", "105"); assert.deepEqual(await names(), []); assert.deepEqual(await page.locator("#iso-list .line .label").allTextContents(), ["Épisode 105"]); await page.fill("#filter", "spin 3"); assert.deepEqual(await names(), ["Coffret Spin City, Saison 1, 4 disques"]); assert.equal(await page.textContent(".badge"), "4"); await page.fill("#filter", "zzz"); assert.match(await page.textContent("#iso-list"), /Rien ne correspond/); await page.fill("#filter", "");
   // la série lue en dernier vient en premier ; images et liste déjà là à la réouverture
   await page.click(pile); await page.click('[aria-label*="disque 1"]'); await s.start(/^Épisode 1 /); await s.heard("lecture"); await s.tap("quit");
   const before = seen.filter((n) => /\.(jpe?g|png)$/i.test(n)); assert.deepEqual([...new Set(before)].sort(), ["DRAGONBALL_Z_18.jpg", "DSSD10373.jpg", "SPIN_CITY_SEASON_1_DISC_1-back.jpg", "SPIN_CITY_SEASON_1_DISC_1-disc.png", "SPIN_CITY_SEASON_1_DISC_1.JPG"]);
@@ -48,6 +48,6 @@ test("FEAT-076 A2, A3, A4 : accueil par série, coffret, jaquettes, recherche, i
 
 test("FEAT-076 S8 : une seule série en grille ; images refusées par Google : l'accueil reste", { skip, timeout: 60_000 }, async () => {
   const s = await session({ mbit: 100, first: null, library: [{ name: "SPIN_CITY_SEASON_1_DISC_1.iso", path: `${dir}/SPIN_CITY_SEASON_1_DISC_1.iso` }, { name: "SPIN_CITY_SEASON_1_DISC_1.jpg", body: Buffer.alloc(10), size: 6e6 }] }), { page } = s;
-  await page.waitForSelector("#iso-list .grid .card"); assert.ok(await page.isHidden("#chips")); assert.equal(await page.locator("#iso-list .row").count(), 0); assert.equal(await page.locator("#iso-list img").count(), 0);
+  await page.click("#views >> text=Rangées"); await page.waitForSelector("#iso-list .grid .card"); assert.ok(await page.isHidden("#chips")); assert.equal(await page.locator("#iso-list .row").count(), 0); assert.equal(await page.locator("#iso-list img").count(), 0);
   assert.deepEqual(s.errors, []); await s.close();
 });
