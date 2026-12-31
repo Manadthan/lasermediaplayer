@@ -232,12 +232,13 @@ function showChips(all: HomeShelf, now: HomeFilter, q: string) {
 function showFiles() {
   const list = $("iso-list"), field = $<HTMLInputElement>("filter"), q = field.value.trim(), played = read<Record<string, number>>("played") ?? {}, files = stock(), grid = (name: string, ...cards: Node[]) => element("div", name, "", ...cards);
   shelves = arrange(files, library.images, new Map(library.folders), (f) => played[f.id] ?? 0, kept());
+  if (view !== "rows" && place.series) place = place.box ? { box: place.box } : {};                      // après un rangement : la grille et la liste n'ont pas de page de série
   near.disconnect(); list.replaceChildren();
   const series = shelves.find((s) => s.key === place.series), boxed = place.box ? shelves.flatMap((s) => entries(s).filter((e) => e.box?.key === place.box).map((e) => ({ s, e })))[0] : undefined;
   if ((place.series && !series) || (place.box && !boxed)) { place = {}; return showFiles(); }              // disparus de Drive
   const rows = view === "rows" && !q, albums = offline.away ? [] : cds.entries(), some = files.length > 0 || albums.length > 0;
   $("views").hidden = boxed !== undefined || !some;
-  $("views").replaceChildren(...(Object.keys(VIEWS) as View[]).map((v) => chip(VIEWS[v], v === view, () => { if (place.series) place = {}; view = v; keepChoice("view", v); showFiles(); })));
+  $("views").replaceChildren(...(Object.keys(VIEWS) as View[]).map((v) => chip(VIEWS[v], v === view, () => { place = {}; view = v; keepChoice("view", v); showFiles(); })));
   $("chips").replaceChildren(); $("chips").hidden = !rows || shelves.length < 2 || boxed !== undefined;
   for (const s of [null, ...shelves]) $("chips").append(chip(s?.name ?? "Toutes", (s?.key ?? undefined) === place.series, () => go(s ? { series: s.key } : {})));
   $("filters").hidden = boxed !== undefined || rows || !some;

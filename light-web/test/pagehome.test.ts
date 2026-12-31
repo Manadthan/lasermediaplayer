@@ -84,9 +84,11 @@ test("FEAT-110 A4 : filtres, tris, recherche, retours à la même hauteur, choix
   await page.fill("#filter", "season"); const before = await s.said(); await page.click('#iso-list [aria-label*="Season 3"]'); assert.equal(await page.inputValue("#filter"), ""); assert.ok(await page.isHidden("#views")); await page.click(".up"); assert.equal(await page.inputValue("#filter"), "season"); assert.deepEqual(await s.said(), before);
   // chercher depuis un coffret : toute la bibliothèque
   await page.click('#iso-list [aria-label*="Season 3"]'); await page.fill("#filter", "akira"); assert.equal((await s.said()).length, 1); await page.fill("#filter", ""); assert.equal((await s.said()).length, 33);
+  // un rangement fait depuis la grille y ramène, et le retour garde la hauteur
+  await page.click('#iso-list [aria-label="Coffret Akira, Akira [Édition Collector], 2 disques"]'); await page.click("text=Séparer les disques"); await page.locator("#arrange button.primary").click(); assert.equal((await s.said()).length, 34); await back("après un rangement", "CD Album numéro 9", "#cd-back"); await back("coffret après un rangement", "Grand Coffret Two", ".up"); assert.equal((await s.said()).length, 34);
   // S1, S6 : vue et tri gardés ; valeur inconnue ; mémoire pleine
   await page.reload(); await page.waitForSelector("#iso-list .line"); assert.equal((await s.chips()).at(-1), "Tri : Ajout récent");
   await page.evaluate(() => { localStorage.setItem("lmp.view", '"mosaic"'); localStorage.setItem("lmp.sort", "{"); }); await page.reload(); await page.waitForSelector("#iso-list .tiles"); assert.equal((await s.chips()).at(-1), "Tri : Nom");
-  await page.evaluate(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k: string, v: string) { if (/view|sort/.test(k)) throw new DOMException("plein", "QuotaExceededError"); set.call(this, k, v); }; }); await s.view("Liste"); assert.equal((await s.said()).length, 33);
+  await page.evaluate(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k: string, v: string) { if (/view|sort/.test(k)) throw new DOMException("plein", "QuotaExceededError"); set.call(this, k, v); }; }); await s.view("Liste"); assert.equal((await s.said()).length, 34);
   const j = await s.journal(); assert.match(j, /view non gardé/); assert.ok(!/zelda|pilot|akira|season|Mairie|Album/i.test(j), "ni titre ni texte cherché au journal"); assert.deepEqual(s.errors, []); await s.close();
 });
